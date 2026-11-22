@@ -1,0 +1,171 @@
+import type { VlmConfig } from '../../types/schema';
+
+export interface VlmTestResult {
+  ok: boolean;
+  message: string;
+  latencyMs?: number;
+}
+
+/**
+ * 尝试从错误响应体中提取可读的接口错误信息
+ */
+async function extractErrorDetail(response: Response): Promise<string> {
+  try {
+    const text = (await response.text()).trim();
+    if (!text) {
+      return `HTTP ${response.status}`;
+    }
+    try {
+      const json = JSON.parse(text) as {
+        error?: { message?: string } | string;
+        message?: string;
+      };
+      if (typeof json.error === 'string' && json.error) {
+        return json.error;
+      }
+      if (json.error && typeof json.error === 'object' && json.error.message) {
+        return json.error.message;
+      }
+      if (json.message) {
+        return json.message;
+      }
+    } catch {
+      // 非 JSON 文本直接截断返回
+    }
+    return text.length > 160 ? `${text.slice(0, 160)}...` : text;
+  } catch {
+    return `HTTP ${response.status}`;
+  }
+}
+
+/**
+ * 构建 OpenAI 兼容接口的 chat/completions 请求地址
+ */
+function buildOpenAiChatUrl(baseUrl: string): string {
+  const trimmed = baseUrl.trim().replace(/\/+$/, '');
+  if (trimmed.endsWith('/chat/completions')) {
+    return trimmed;
+  }
+  return `${trimmed}/chat/completions`;
+}
+
+/**
+ * 构建 Gemini Native 的 generateContent 请求地址
+ */
+function buildGeminiGenerateUrl(
+  baseUrl: string,
+  model: string,
+  apiKey: string,
+): string {
+  let trimmed = baseUrl.trim().replace(/\/+$/, '');
+  if (!trimmed) {
+    trimmed = 'https://generativelanguage.googleapis.com';
+  }
+  const hasVersionSegment = /\/v1(?:beta|alpha)?$/i.test(trimmed);
+  const apiBase = hasVersionSegment ? trimmed : `${trimmed}/v1beta`;
+  const cleanModel = model.trim().replace(/^models\//, '');
+  return `${apiBase}/models/${encodeURIComponent(cleanModel)}:generateContent?key=${encodeURIComponent(apiKey.trim())}`;
+}
+
+/**
+ * 测试当前 VLM 配置的接口连通性与鉴权有效性
+ */
+export async function testVlmConnection(
+  config: VlmConfig,
+): Promise<VlmTestResult> {
+  const baseUrl = config.baseUrl.trim();
+  const apiKey = config.apiKey.trim();
+  const model = config.model.trim();
+
+  if (!baseUrl) {
+    return { ok: false, message: '请先填写 Base URL' };
+  }
+  if (!apiKey) {
+    return { ok: false, message: '请先填写 API Key' };
+  }
+  if (!model) {
+    return { ok: false, message: '请先填写 Model Name' };
+  }
+
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), 15_000);
+  const startedAt = performance.now();
+
+  try {
+    let response: Response;
+
+    if (config.provider === 'gemini') {
+      const endpoint = buildGeminiGenerateUrl(baseUrl, model, apiKey);
+      response = await fetch(endpoint, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          contents: [
+            {
+              parts: [{ text: 'Reply OK' }],
+            },
+          ],
+          generationConfig: {
+            maxOutputTokens: 8,
+          },
+        }),
+        signal: controller.signal,
+      });
+    } else {
+      const endpoint = buildOpenAiChatUrl(baseUrl);
+      response = await fetch(endpoint, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${apiKey}`,
+        },
+        body: JSON.stringify({
+          model,
+          messages: [{ role: 'user', content: 'Reply OK' }],
+          max_tokens: 8,
+        }),
+        signal: controller.signal,
+      });
+    }
+
+    const latencyMs = Math.round(performance.now() - startedAt);
+
+    if (!response.ok) {
+      const detail = await extractErrorDetail(response);
+      if (response.status === 401 || response.status === 403) {
+        return {
+          ok: false,
+          message: `鉴权失败（HTTP ${response.status}）：${detail}`,
+          latencyMs,
+        };
+      }
+      return {
+        ok: false,
+        message: `接口请求失败（HTTP ${response.status}）：${detail}`,
+        latencyMs,
+      };
+    }
+
+    return {
+      ok: true,
+      message: `连接成功！模型「${model}」响应正常（耗时 ${latencyMs} ms）`,
+      latencyMs,
+    };
+  } catch (err) {
+    if (err instanceof DOMException && err.name === 'AbortError') {
+      return {
+        ok: false,
+        message: '连接超时（超过 15 秒），请检查网络或 Base URL 地址',
+      };
+    }
+    const msg = err instanceof Error ? err.message : String(err);
+    return {
+      ok: false,
+      message: `无法连接到模型接口：${msg}`,
+    };
+  } finally {
+    window.clearTimeout(timer);
+  }
+}

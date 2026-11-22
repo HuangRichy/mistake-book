@@ -1,0 +1,30 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  html,
+  body {
+    overscroll-behavior-y: contain;
+    -webkit-tap-highlight-color: transparent;
+  }
+}
+
+/* 题目渲染中内嵌插图的基础样式 */
+.mistake-fig {
+  margin: 0.75rem 0;
+  text-align: center;
+}
+
+.mistake-fig img {
+  max-width: 100%;
+  height: auto;
+  display: inline-block;
+}
+
+@media print {
+  /* 打印模式下隐藏非打印 UI 控件 */
+  .no-print {
+    display: none !important;
+  }
+}

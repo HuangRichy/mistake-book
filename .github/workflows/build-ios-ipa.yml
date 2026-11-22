@@ -1,0 +1,132 @@
+name: Build iOS Unsigned IPA
+
+on:
+  workflow_dispatch:
+    inputs:
+      server_url:
+        description: '可选：开发调试期挂载的线上 Web 地址（留空则打包内置本地静态资源）'
+        required: false
+        default: ''
+        type: string
+  push:
+    tags:
+      - 'v*'
+
+jobs:
+  build-ios-ipa:
+    name: 编译 iOS 未签名 IPA
+    runs-on: macos-latest
+    steps:
+      - name: 拉取代码
+        uses: actions/checkout@v4
+
+      - name: 安装 Node 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      # Capacitor 8 要求 Xcode 26.0+，显式切换到 Runner 上最新稳定版，避免默认 Xcode 版本过低导致编译失败
+      - name: 选择最新稳定版 Xcode
+        uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: latest-stable
+
+      - name: 安装项目依赖
+        run: |
+          if [ -f package-lock.json ]; then
+            npm ci
+          else
+            npm install
+          fi
+
+      - name: 构建 Web 静态产物
+        run: npm run build
+
+      - name: 初始化或同步 Capacitor iOS 工程
+        env:
+          CAP_SERVER_URL: ${{ inputs.server_url }}
+        run: |
+          if [ ! -d "ios" ]; then
+            npx cap add ios
+          fi
+          # 无论是否新建，都再执行一次 sync，确保 Web 产物与全部原生插件（SPM / CocoaPods）完整链接
+          npx cap sync ios
+          npx cap ls ios
+
+      - name: 校验原生插件已链接
+        run: |
+          # Capacitor 8 默认使用 SPM（CapApp-SPM/Package.swift），兼容旧版 CocoaPods 工程（Podfile）
+          MANIFESTS=""
+          [ -f ios/App/CapApp-SPM/Package.swift ] && MANIFESTS="$MANIFESTS ios/App/CapApp-SPM/Package.swift"
+          [ -f ios/App/Podfile ] && MANIFESTS="$MANIFESTS ios/App/Podfile"
+          if [ -z "$MANIFESTS" ]; then
+            echo "::error::未找到 iOS 原生依赖清单（Package.swift / Podfile）"
+            exit 1
+          fi
+          for PLUGIN in "@capacitor/haptics" "@capgo/capacitor-printer"; do
+            if ! grep -q "$PLUGIN" $MANIFESTS; then
+              echo "::error::原生插件 $PLUGIN 未被链接到 iOS 工程"
+              cat $MANIFESTS
+              exit 1
+            fi
+            echo "已链接原生插件：$PLUGIN"
+          done
+
+      - name: 写入相机与相册权限声明到 Info.plist
+        run: |
+          PLIST="ios/App/App/Info.plist"
+          set_plist_string() {
+            /usr/libexec/PlistBuddy -c "Set :$1 $2" "$PLIST" 2>/dev/null || \
+              /usr/libexec/PlistBuddy -c "Add :$1 string $2" "$PLIST"
+          }
+          set_plist_string NSCameraUsageDescription "需要使用相机拍摄纸质错题与试卷照片"
+          set_plist_string NSPhotoLibraryUsageDescription "需要访问相册以导入错题照片并保存备份"
+          set_plist_string NSPhotoLibraryAddUsageDescription "需要将错题图片与打印预览保存到相册"
+          /usr/libexec/PlistBuddy -c "Print" "$PLIST"
+
+      - name: 执行 xcodebuild archive 编译无签名归档
+        run: |
+          ARCHIVE_PATH="$PWD/build/MistakeBook.xcarchive"
+          if [ -d "ios/App/App.xcworkspace" ]; then
+            BUILD_ENTRY=(-workspace ios/App/App.xcworkspace)
+          else
+            BUILD_ENTRY=(-project ios/App/App.xcodeproj)
+          fi
+
+          # 若缺少 AppIcon 图标集，关闭图标编译要求，避免 actool 报 "no matching app icon set" 导致归档失败
+          EXTRA_SETTINGS=()
+          if [ ! -f "ios/App/App/Assets.xcassets/AppIcon.appiconset/Contents.json" ]; then
+            echo "::warning::未检测到 AppIcon.appiconset，已跳过 App 图标编译"
+            EXTRA_SETTINGS+=(ASSETCATALOG_COMPILER_APPICON_NAME=)
+          fi
+
+          xcodebuild archive \
+            "${BUILD_ENTRY[@]}" \
+            -scheme App \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -archivePath "$ARCHIVE_PATH" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            "${EXTRA_SETTINGS[@]}"
+
+      - name: 打包 MistakeBook-unsigned.ipa
+        run: |
+          APP_PATH=$(find "$PWD/build/MistakeBook.xcarchive/Products/Applications" -maxdepth 1 -name "*.app" | head -n 1)
+          if [ -z "$APP_PATH" ]; then
+            echo "未在 xcarchive 中找到 .app 构建产物"
+            exit 1
+          fi
+          rm -rf "$PWD/build/ipa"
+          mkdir -p "$PWD/build/ipa/Payload"
+          cp -R "$APP_PATH" "$PWD/build/ipa/Payload/"
+          cd "$PWD/build/ipa"
+          zip -r -y "$GITHUB_WORKSPACE/MistakeBook-unsigned.ipa" Payload
+
+      - name: 上传未签名 IPA 产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: MistakeBook-unsigned-ipa
+          path: MistakeBook-unsigned.ipa
+          if-no-files-found: error

@@ -1,0 +1,571 @@
+import { Capacitor, CapacitorHttp, type HttpOptions } from '@capacitor/core';
+import type { SyncConfig, SyncManifest, SyncProvider } from '../../types/schema';
+
+export type WebDavConfig = NonNullable<SyncConfig['webdav']>;
+
+// 扩展同步提供方能力（可选的远端 Blob 列表与存在性探测，用于精确增量同步）
+export interface ExtendedSyncProvider extends SyncProvider {
+  listRemoteBlobs?: () => Promise<Set<string> | null>;
+  hasBlob?: (key: string) => Promise<boolean>;
+}
+
+interface UnifiedHttpRequest {
+  url: string;
+  method: string;
+  headers?: Record<string, string>;
+  bodyText?: string;
+  bodyBlob?: Blob;
+  responseType: 'text' | 'blob';
+}
+
+interface UnifiedHttpResponse {
+  status: number;
+  headers: Record<string, string>;
+  text?: string;
+  blob?: Blob;
+}
+
+/**
+ * 将 UTF-8 字符串编码为 Base64（避免用户名或密码含非 ASCII 字符时 btoa 抛错）
+ */
+function utf8ToBase64(input: string): string {
+  const bytes = new TextEncoder().encode(input);
+  let binary = '';
+  const chunkSize = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    const chunk = bytes.subarray(i, i + chunkSize);
+    binary += String.fromCharCode(...chunk);
+  }
+  return btoa(binary);
+}
+
+/**
+ * 将 Blob 转换为纯 Base64 字符串（不含 data:*;base64, 前缀）
+ */
+async function blobToBase64(blob: Blob): Promise<string> {
+  const buffer = await blob.arrayBuffer();
+  const bytes = new Uint8Array(buffer);
+  let binary = '';
+  const chunkSize = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    const chunk = bytes.subarray(i, i + chunkSize);
+    binary += String.fromCharCode(...chunk);
+  }
+  return btoa(binary);
+}
+
+/**
+ * 将原生层返回的数据（纯 Base64 / DataURL / Blob / ArrayBuffer）安全还原为 Blob
+ */
+function dataToBlob(raw: unknown, fallbackMimeType: string): Blob {
+  if (raw instanceof Blob) {
+    return raw.type ? raw : new Blob([raw], { type: fallbackMimeType });
+  }
+  if (raw instanceof ArrayBuffer) {
+    return new Blob([raw], { type: fallbackMimeType });
+  }
+  if (raw instanceof Uint8Array) {
+    return new Blob([new Uint8Array(raw)], { type: fallbackMimeType });
+  }
+  if (typeof raw === 'string') {
+    let mimeType = fallbackMimeType;
+    let base64 = raw.trim();
+
+    // 兼容可能携带 data:xxx;base64, 前缀的情况
+    const dataUrlMatch = base64.match(/^data:([^;]+);base64,(.*)$/s);
+    if (dataUrlMatch) {
+      mimeType = dataUrlMatch[1] || fallbackMimeType;
+      base64 = dataUrlMatch[2];
+    }
+
+    // 清理原生层可能夹带的换行或空白符
+    const cleanBase64 = base64.replace(/\s+/g, '');
+    if (!cleanBase64) {
+      return new Blob([], { type: mimeType });
+    }
+
+    const binary = atob(cleanBase64);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) {
+      bytes[i] = binary.charCodeAt(i);
+    }
+    return new Blob([bytes], { type: mimeType });
+  }
+
+  // iOS buildResponse 在响应头含 application/json 时会无视 responseType 直接 JSON 解析为对象，此处序列化兜底
+  if (raw !== null && raw !== undefined && typeof raw === 'object') {
+    try {
+      return new Blob([JSON.stringify(raw)], { type: 'application/json' });
+    } catch {
+      // 忽略无法序列化的异常数据
+    }
+  }
+
+  return new Blob([], { type: fallbackMimeType });
+}
+
+/**
+ * 大小写不敏感地提取响应头中的指定字段
+ */
+function getHeaderIgnoreCase(
+  headers: Record<string, string>,
+  targetKey: string,
+): string | undefined {
+  const lower = targetKey.toLowerCase();
+  for (const [k, v] of Object.entries(headers)) {
+    if (k.toLowerCase() === lower) {
+      return v;
+    }
+  }
+  return undefined;
+}
+
+/**
+ * 根据 key 后缀推断常见图片 MIME 类型
+ */
+function guessMimeType(key: string): string {
+  const lower = key.toLowerCase();
+  if (lower.endsWith('.png')) return 'image/png';
+  if (lower.endsWith('.webp')) return 'image/webp';
+  if (lower.endsWith('.gif')) return 'image/gif';
+  if (lower.endsWith('.svg')) return 'image/svg+xml';
+  if (lower.endsWith('.jpg') || lower.endsWith('.jpeg')) return 'image/jpeg';
+  return 'application/octet-stream';
+}
+
+/**
+ * 规范化远端目录路径为各段数组（不含空段）
+ */
+function parseDirSegments(remoteDir: string): string[] {
+  return remoteDir
+    .trim()
+    .split('/')
+    .map((s) => s.trim())
+    .filter((s) => s.length > 0 && s !== '.' && s !== '..');
+}
+
+/**
+ * 适配坚果云等 WebDAV 服务的同步提供方
+ * - 原生环境（iOS / Android）显式走 CapacitorHttp.request 绕过 WebView CORS
+ * - 浏览器环境降级使用原生 fetch
+ */
+export class WebDavSyncProvider implements ExtendedSyncProvider {
+  readonly id = 'webdav';
+
+  private readonly baseUrl: string;
+  private readonly dirSegments: string[];
+  private readonly authHeader: string;
+  private dirsEnsured = false;
+
+  constructor(private readonly config: WebDavConfig) {
+    this.baseUrl = config.url.trim().replace(/\/+$/, '');
+    this.dirSegments = parseDirSegments(config.remoteDir || '');
+    const credentials = `${config.username}:${config.password}`;
+    this.authHeader = `Basic ${utf8ToBase64(credentials)}`;
+  }
+
+  /**
+   * 拼接带前缀目录的完整 URL
+   */
+  private buildUrl(extraSegments: string[] = [], trailingSlash = false): string {
+    const allSegments = [...this.dirSegments, ...extraSegments].map((seg) =>
+      encodeURIComponent(seg),
+    );
+    const suffix = allSegments.length > 0 ? `/${allSegments.join('/')}` : '';
+    return `${this.baseUrl}${suffix}${trailingSlash ? '/' : ''}`;
+  }
+
+  /**
+   * 统一封装底层 HTTP 请求：原生端用 CapacitorHttp.request，Web 端降级为 fetch
+   */
+  private async sendRequest(req: UnifiedHttpRequest): Promise<UnifiedHttpResponse> {
+    const headers: Record<string, string> = {
+      Authorization: this.authHeader,
+      ...(req.headers ?? {}),
+    };
+
+    if (Capacitor.isNativePlatform()) {
+      /*
+       * 以下行为已逐行核对 @capacitor/ios 8.x 源码：
+       * - CapacitorUrlRequest.setRequestBody：仅当请求头存在 Content-Type 时才会写入 httpBody，
+       *   缺失时将静默发送空 Body（坚果云会生成 0 字节文件）→ 必须在发起请求前确定 Content-Type。
+       * - CapacitorUrlRequest.getRequestData：dataType === 'file' 时执行 Data(base64Encoded:)，
+       *   原生层把 Base64 解码为真实二进制字节后作为 httpBody 发送，而非 Base64 文本。
+       *   注意 Data(base64Encoded:) 不容忍换行 / 空白，解码失败会返回 nil（同样导致空 Body）。
+       * - HttpRequestHandler.buildResponse：responseType 为 'blob' / 'arraybuffer' 时
+       *   返回 data.base64EncodedString()（纯 Base64，无 data: 前缀、无换行），由 dataToBlob 还原。
+       * - HttpRequestHandler.request：iOS 超时取 (connectTimeout ?? readTimeout) / 1000 作为
+       *   URLRequest.timeoutInterval，readTimeout 在 iOS 上不会单独生效。
+       */
+      const isBinaryTransfer = Boolean(req.bodyBlob) || req.responseType === 'blob';
+      let bodyData: string | undefined;
+      let dataType: HttpOptions['dataType'];
+
+      if (req.bodyBlob) {
+        // 原生层发送二进制数据必须转为纯 Base64 并标记 dataType: 'file'
+        bodyData = await blobToBase64(req.bodyBlob);
+        dataType = 'file';
+        if (!getHeaderIgnoreCase(headers, 'Content-Type')) {
+          headers['Content-Type'] = req.bodyBlob.type || 'application/octet-stream';
+        }
+      } else if (req.bodyText !== undefined) {
+        bodyData = req.bodyText;
+        if (!getHeaderIgnoreCase(headers, 'Content-Type')) {
+          headers['Content-Type'] = 'text/plain; charset=utf-8';
+        }
+      }
+
+      const options: HttpOptions = {
+        url: req.url,
+        method: req.method,
+        headers,
+        responseType: req.responseType === 'blob' ? 'blob' : 'text',
+        // 二进制传输放宽空闲超时，避免弱网下大图上传 / 下载被提前中断
+        connectTimeout: isBinaryTransfer ? 60000 : 20000,
+        readTimeout: 60000,
+      };
+      if (bodyData !== undefined) {
+        options.data = bodyData;
+      }
+      if (dataType) {
+        options.dataType = dataType;
+      }
+
+      const res = await CapacitorHttp.request(options);
+      const resHeaders = res.headers ?? {};
+
+      if (req.responseType === 'blob') {
+        // 去除 "image/jpeg; charset=xxx" 之类的参数，仅保留纯 MIME
+        const rawMime = getHeaderIgnoreCase(resHeaders, 'content-type') || '';
+        const mimeType = rawMime.split(';')[0].trim() || 'application/octet-stream';
+        return {
+          status: res.status,
+          headers: resHeaders,
+          blob: dataToBlob(res.data, mimeType),
+        };
+      }
+
+      const text =
+        typeof res.data === 'string'
+          ? res.data
+          : res.data == null
+            ? ''
+            : JSON.stringify(res.data);
+
+      return {
+        status: res.status,
+        headers: resHeaders,
+        text,
+      };
+    }
+
+    // Web 端降级为标准 fetch
+    const init: RequestInit = {
+      method: req.method,
+      headers,
+      mode: 'cors',
+    };
+
+    if (req.bodyBlob) {
+      init.body = req.bodyBlob;
+      if (!getHeaderIgnoreCase(headers, 'Content-Type')) {
+        headers['Content-Type'] = req.bodyBlob.type || 'application/octet-stream';
+      }
+    } else if (req.bodyText !== undefined) {
+      init.body = req.bodyText;
+    }
+
+    let response: Response;
+    try {
+      response = await fetch(req.url, init);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      throw new Error(
+        `网络请求失败（若在浏览器直连坚果云等 WebDAV，可能受 CORS 跨域策略拦截；在 iOS 客户端内可正常使用）：${msg}`,
+      );
+    }
+
+    const resHeaders: Record<string, string> = {};
+    response.headers.forEach((value, key) => {
+      resHeaders[key] = value;
+    });
+
+    if (req.responseType === 'blob') {
+      const blob = await response.blob();
+      return {
+        status: response.status,
+        headers: resHeaders,
+        blob,
+      };
+    }
+
+    const text = await response.text();
+    return {
+      status: response.status,
+      headers: resHeaders,
+      text,
+    };
+  }
+
+  /**
+   * 创建单个远端目录，已存在（405 / 301 / 302）视作成功
+   */
+  private async mkcol(url: string): Promise<void> {
+    const res = await this.sendRequest({
+      url,
+      method: 'MKCOL',
+      responseType: 'text',
+    });
+
+    // WebDAV 规范：201 表示新建成功；405/301/302/200/204 通常表示目录已存在
+    if ([200, 201, 204, 301, 302, 405].includes(res.status)) {
+      return;
+    }
+    if (res.status === 401 || res.status === 403) {
+      throw new Error(`WebDAV 认证或权限失败（HTTP ${res.status}），请检查账号与应用密码`);
+    }
+    throw new Error(`创建远端目录失败（${url}，HTTP ${res.status}）`);
+  }
+
+  /**
+   * 逐级确保远端根目录及 blobs/ 子目录存在
+   */
+  private async ensureRemoteDirectories(force = false): Promise<void> {
+    if (this.dirsEnsured && !force) {
+      return;
+    }
+
+    // 逐级创建 remoteDir 的每一层目录
+    let currentUrl = this.baseUrl;
+    for (const seg of this.dirSegments) {
+      currentUrl = `${currentUrl}/${encodeURIComponent(seg)}`;
+      await this.mkcol(`${currentUrl}/`);
+    }
+
+    // 创建 blobs 子目录
+    const blobsDirUrl = this.buildUrl(['blobs'], true);
+    await this.mkcol(blobsDirUrl);
+
+    this.dirsEnsured = true;
+  }
+
+  async testConnection(): Promise<{ ok: boolean; message: string }> {
+    if (!this.baseUrl) {
+      return { ok: false, message: '请先填写 WebDAV 服务器地址' };
+    }
+    if (!this.config.username.trim() || !this.config.password) {
+      return { ok: false, message: '请填写 WebDAV 用户名与应用密码' };
+    }
+
+    try {
+      // 先探测根路径认证是否有效
+      const probeRes = await this.sendRequest({
+        url: `${this.baseUrl}/`,
+        method: 'PROPFIND',
+        headers: {
+          Depth: '0',
+        },
+        responseType: 'text',
+      });
+
+      if (probeRes.status === 401 || probeRes.status === 403) {
+        return {
+          ok: false,
+          message: `认证失败（HTTP ${probeRes.status}），请检查用户名或坚果云第三方应用密码`,
+        };
+      }
+
+      if (probeRes.status >= 400 && probeRes.status !== 405) {
+        return {
+          ok: false,
+          message: `服务器返回异常状态码 HTTP ${probeRes.status}，请确认 WebDAV 地址正确`,
+        };
+      }
+
+      // 自动验证并创建目标同步目录及 blobs/ 子目录
+      await this.ensureRemoteDirectories(true);
+
+      const dirLabel =
+        this.dirSegments.length > 0 ? `/${this.dirSegments.join('/')}` : '/';
+      return {
+        ok: true,
+        message: `连接成功，已就绪远端目录 ${dirLabel} 及 blobs/ 子目录`,
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        message: err instanceof Error ? err.message : 'WebDAV 连接测试失败',
+      };
+    }
+  }
+
+  async pullManifest(): Promise<SyncManifest | null> {
+    const manifestUrl = this.buildUrl(['manifest.json']);
+    const res = await this.sendRequest({
+      url: manifestUrl,
+      method: 'GET',
+      headers: {
+        'Cache-Control': 'no-cache',
+      },
+      responseType: 'text',
+    });
+
+    if (res.status === 404) {
+      return null;
+    }
+    if (res.status === 401 || res.status === 403) {
+      throw new Error(`拉取清单认证失败（HTTP ${res.status}）`);
+    }
+    if (res.status < 200 || res.status >= 300) {
+      throw new Error(`拉取远端清单失败（HTTP ${res.status}）`);
+    }
+
+    const rawText = (res.text ?? '').trim();
+    if (!rawText) {
+      return null;
+    }
+
+    const parsed = JSON.parse(rawText) as Partial<SyncManifest>;
+    if (!parsed || !Array.isArray(parsed.questions)) {
+      throw new Error('远端 manifest.json 格式无效');
+    }
+
+    return {
+      version: 1,
+      updatedAt: typeof parsed.updatedAt === 'number' ? parsed.updatedAt : Date.now(),
+      questions: parsed.questions,
+    };
+  }
+
+  async pushManifest(manifest: SyncManifest): Promise<void> {
+    await this.ensureRemoteDirectories();
+    const manifestUrl = this.buildUrl(['manifest.json']);
+    const res = await this.sendRequest({
+      url: manifestUrl,
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json; charset=utf-8',
+      },
+      bodyText: JSON.stringify(manifest),
+      responseType: 'text',
+    });
+
+    if (res.status < 200 || res.status >= 300) {
+      throw new Error(`上传清单 manifest.json 失败（HTTP ${res.status}）`);
+    }
+  }
+
+  async uploadBlob(key: string, blob: Blob): Promise<void> {
+    await this.ensureRemoteDirectories();
+    const blobUrl = this.buildUrl(['blobs', key]);
+    const res = await this.sendRequest({
+      url: blobUrl,
+      method: 'PUT',
+      headers: {
+        'Content-Type': blob.type || guessMimeType(key),
+      },
+      bodyBlob: blob,
+      responseType: 'text',
+    });
+
+    if (res.status < 200 || res.status >= 300) {
+      throw new Error(`上传图片 ${key} 失败（HTTP ${res.status}）`);
+    }
+  }
+
+  async downloadBlob(key: string): Promise<Blob | null> {
+    const blobUrl = this.buildUrl(['blobs', key]);
+    const res = await this.sendRequest({
+      url: blobUrl,
+      method: 'GET',
+      responseType: 'blob',
+    });
+
+    if (res.status === 404) {
+      return null;
+    }
+    if (res.status < 200 || res.status >= 300) {
+      throw new Error(`下载图片 ${key} 失败（HTTP ${res.status}）`);
+    }
+
+    const fallbackMime = guessMimeType(key);
+    const blob = res.blob ?? new Blob([], { type: fallbackMime });
+    if (!blob.type || blob.type === 'application/octet-stream') {
+      return new Blob([blob], { type: fallbackMime });
+    }
+    return blob;
+  }
+
+  /**
+   * 通过 WebDAV PROPFIND (Depth: 1) 列举远端 blobs/ 目录已有文件名，支持严格增量上传
+   */
+  async listRemoteBlobs(): Promise<Set<string> | null> {
+    try {
+      const blobsDirUrl = this.buildUrl(['blobs'], true);
+      const res = await this.sendRequest({
+        url: blobsDirUrl,
+        method: 'PROPFIND',
+        headers: {
+          Depth: '1',
+        },
+        responseType: 'text',
+      });
+
+      if (res.status === 404) {
+        return new Set<string>();
+      }
+      if (res.status < 200 || res.status >= 300) {
+        return null;
+      }
+
+      const xmlText = res.text ?? '';
+      if (!xmlText.trim()) {
+        return new Set<string>();
+      }
+
+      const keys = new Set<string>();
+      const hrefRegex = /<(?:[a-zA-Z0-9_-]+:)?href[^>]*>([^<]+)<\/(?:[a-zA-Z0-9_-]+:)?href>/gi;
+      let match: RegExpExecArray | null = null;
+
+      while ((match = hrefRegex.exec(xmlText)) !== null) {
+        const rawHref = match[1].trim();
+        // 忽略以斜杠结尾的目录本身
+        if (!rawHref || rawHref.endsWith('/')) {
+          continue;
+        }
+        const cleanPath = rawHref.split('?')[0];
+        const lastSlash = cleanPath.lastIndexOf('/');
+        const encodedName = lastSlash >= 0 ? cleanPath.slice(lastSlash + 1) : cleanPath;
+        if (!encodedName || encodedName === 'blobs') {
+          continue;
+        }
+        try {
+          keys.add(decodeURIComponent(encodedName));
+        } catch {
+          keys.add(encodedName);
+        }
+      }
+
+      return keys;
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * 探测远端指定 blob 是否已存在（当目录列表不可用时作为增量兜底）
+   */
+  async hasBlob(key: string): Promise<boolean> {
+    try {
+      const blobUrl = this.buildUrl(['blobs', key]);
+      const res = await this.sendRequest({
+        url: blobUrl,
+        method: 'HEAD',
+        responseType: 'text',
+      });
+      return res.status >= 200 && res.status < 300;
+    } catch {
+      return false;
+    }
+  }
+}

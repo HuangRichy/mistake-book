@@ -1,0 +1,741 @@
+import type { BBox, CleanMode } from '../types/schema';
+
+interface DecodedImage {
+  source: CanvasImageSource;
+  width: number;
+  height: number;
+  cleanup: () => void;
+}
+
+const HEIF_MAGIC_SIGNATURES = [
+  'ftypheic',
+  'ftypheix',
+  'ftypmif1',
+  'ftyphevc',
+  'ftypmsf1',
+  'ftyphevx',
+  'ftypheim',
+  'ftypheis',
+] as const;
+
+const HEIF_COMPAT_BRANDS = ['heic', 'heix', 'mif1', 'hevc', 'msf1'] as const;
+
+/**
+ * 格式化文件体积，便于错误诊断提示
+ */
+function formatFileSize(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes < 0) return '未知大小';
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+/**
+ * 生成用于诊断的文件基本信息描述
+ */
+export function describeImageFile(file: File | Blob): string {
+  const name = file instanceof File && file.name ? file.name : '未命名/剪贴板图片';
+  const mime = file.type || '空(未知MIME)';
+  const size = formatFileSize(file.size);
+  return `文件「${name}」，类型 ${mime}，大小 ${size}`;
+}
+
+/**
+ * 统一提取未知异常（兼容 Error、ErrorEvent、普通对象 { code, message } 及字符串）的可读摘要，绝不吞错
+ */
+function formatUnknownError(err: unknown): string {
+  if (err === undefined || err === null) {
+    return '空异常（null/undefined，可能为 Worker 运行时中断）';
+  }
+  if (err instanceof Error) {
+    const msg = err.message?.trim();
+    const base = msg
+      ? err.name && err.name !== 'Error' && !msg.startsWith(err.name)
+        ? `${err.name}: ${msg}`
+        : msg
+      : err.name || '未知 Error';
+    const cause = (err as Error & { cause?: unknown }).cause;
+    const extraRecord: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(err)) {
+      if (k !== 'name' && k !== 'message' && k !== 'stack' && k !== 'cause') {
+        extraRecord[k] = v;
+      }
+    }
+    const parts = [base];
+    if (Object.keys(extraRecord).length > 0) {
+      try {
+        parts.push(JSON.stringify(extraRecord));
+      } catch {
+        // 忽略不可序列化的附加字段
+      }
+    }
+    if (cause !== undefined) {
+      parts.push(`cause=${formatUnknownError(cause)}`);
+    }
+    return parts.join(' ');
+  }
+  if (typeof ErrorEvent !== 'undefined' && err instanceof ErrorEvent) {
+    const loc = err.filename ? ` @ ${err.filename}:${err.lineno}` : '';
+    return `ErrorEvent(${err.message || err.type}${loc})`;
+  }
+  if (typeof err === 'object') {
+    try {
+      const json = JSON.stringify(err);
+      if (json && json !== '{}') {
+        return json;
+      }
+    } catch {
+      // 循环引用等情况回退到字段提取
+    }
+    const record = err as Record<string, unknown>;
+    const code = record.code !== undefined ? `code=${String(record.code)}` : '';
+    const message =
+      typeof record.message === 'string' && record.message.trim()
+        ? record.message.trim()
+        : '';
+    if (code || message) {
+      return [code, message].filter(Boolean).join(', ');
+    }
+    return Object.prototype.toString.call(err);
+  }
+  if (typeof err === 'string') {
+    return err.trim() || '空字符串异常';
+  }
+  return String(err);
+}
+
+/**
+ * 读取文件头前 64 字节用于魔数检测与失败诊断（仅在原生解码失败后调用，不影响正常路径性能）
+ */
+async function readFileHeaderInfo(
+  file: Blob,
+): Promise<{ ascii: string; hexPrefix: string; readError?: string }> {
+  try {
+    const buffer = await file.slice(0, 64).arrayBuffer();
+    const bytes = new Uint8Array(buffer);
+    let ascii = '';
+    for (let i = 0; i < bytes.length; i++) {
+      const b = bytes[i];
+      ascii += b >= 0x20 && b <= 0x7e ? String.fromCharCode(b) : ' ';
+    }
+    const hexPrefix = Array.from(bytes.slice(0, 12))
+      .map((b) => b.toString(16).padStart(2, '0'))
+      .join(' ');
+    return { ascii, hexPrefix };
+  } catch (err) {
+    return {
+      ascii: '',
+      hexPrefix: '',
+      readError: formatUnknownError(err),
+    };
+  }
+}
+
+/**
+ * 判断文件是否为 HEIC / HEIF（结合扩展名、MIME 与文件头魔数）
+ */
+function isHeicOrHeifFile(file: File | Blob, headerAscii: string): boolean {
+  if (file instanceof File && /\.(heic|heif)$/i.test(file.name.trim())) {
+    return true;
+  }
+  if (file.type && /heic|heif/i.test(file.type)) {
+    return true;
+  }
+  if (!headerAscii) {
+    return false;
+  }
+
+  const lowerAscii = headerAscii.toLowerCase();
+  if (HEIF_MAGIC_SIGNATURES.some((sig) => lowerAscii.includes(sig))) {
+    return true;
+  }
+
+  // 兼容 ISO BMFF 容器：offset 4..8 为 ftyp，后续兼容品牌段包含 HEIF 标识
+  if (lowerAscii.slice(4, 8) === 'ftyp') {
+    const brandSection = lowerAscii.slice(8);
+    if (HEIF_COMPAT_BRANDS.some((brand) => brandSection.includes(brand))) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
+/**
+ * 动态按需加载 heic-to（基于新版 libheif WASM）并将 HEIC/HEIF 转为标准正向 JPEG Blob
+ */
+async function convertHeicToJpegBlob(file: Blob): Promise<Blob> {
+  const { heicTo } = await import('heic-to');
+  if (typeof heicTo !== 'function') {
+    throw new Error('heic-to 模块加载异常，未找到 heicTo 导出函数');
+  }
+
+  // 兼容 Windows Chrome 下 .heic/.heif 文件 file.type 为空字符串的情况
+  const heicBlob =
+    file.type && file.type.trim().length > 0
+      ? file
+      : new Blob([file], { type: 'image/heic' });
+
+  const converted = await heicTo({
+    blob: heicBlob,
+    type: 'image/jpeg',
+    quality: 0.92,
+  });
+
+  if (!(converted instanceof Blob) || converted.size === 0) {
+    throw new Error('heic-to 返回了无效或空的 JPEG Blob');
+  }
+
+  return converted;
+}
+
+function validateDecodedDimensions(width: number, height: number, label: string): void {
+  if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) {
+    throw new Error(`${label} 解码后尺寸无效 (${width}x${height})`);
+  }
+}
+
+async function loadHtmlImage(src: string, channel: string): Promise<HTMLImageElement> {
+  const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+    const el = new Image();
+    el.decoding = 'async';
+    el.onload = () => resolve(el);
+    el.onerror = () =>
+      reject(new Error(`<img>(${channel}) 加载失败，浏览器不支持该图像格式或文件已损坏`));
+    el.src = src;
+  });
+
+  if (typeof img.decode === 'function') {
+    try {
+      await img.decode();
+    } catch (err) {
+      const w = img.naturalWidth || img.width;
+      const h = img.naturalHeight || img.height;
+      if (w <= 0 || h <= 0) {
+        throw new Error(`<img>(${channel}) decode() 异常: ${formatUnknownError(err)}`);
+      }
+    }
+  }
+
+  const width = img.naturalWidth || img.width;
+  const height = img.naturalHeight || img.height;
+  validateDecodedDimensions(width, height, `<img>(${channel})`);
+  return img;
+}
+
+async function decodeViaObjectUrl(blob: Blob): Promise<DecodedImage> {
+  const objectUrl = URL.createObjectURL(blob);
+  let released = false;
+  const release = () => {
+    if (!released) {
+      released = true;
+      URL.revokeObjectURL(objectUrl);
+    }
+  };
+
+  try {
+    const img = await loadHtmlImage(objectUrl, 'ObjectURL');
+    return {
+      source: img,
+      width: img.naturalWidth || img.width,
+      height: img.naturalHeight || img.height,
+      cleanup: () => {
+        // 仅在 Canvas 绘制完毕后的 cleanup 阶段才释放 ObjectURL，避免提前撤销导致绘制失败
+        img.src = '';
+        release();
+      },
+    };
+  } catch (err) {
+    release();
+    throw err;
+  }
+}
+
+async function decodeViaDataUrl(blob: Blob): Promise<DecodedImage> {
+  const dataUrl = await blobToDataUrl(blob);
+  const img = await loadHtmlImage(dataUrl, 'DataURL');
+  return {
+    source: img,
+    width: img.naturalWidth || img.width,
+    height: img.naturalHeight || img.height,
+    cleanup: () => {
+      img.src = '';
+    },
+  };
+}
+
+/**
+ * 浏览器原生解码链路：createImageBitmap(from-image) -> 无参 createImageBitmap -> HTMLImageElement(ObjectURL) -> HTMLImageElement(FileReader DataURL)
+ */
+async function decodeNativeImage(
+  blob: Blob,
+  attemptErrors: string[],
+): Promise<DecodedImage | null> {
+  if (typeof createImageBitmap === 'function') {
+    try {
+      const bitmap = await createImageBitmap(blob, {
+        imageOrientation: 'from-image',
+      });
+      try {
+        validateDecodedDimensions(bitmap.width, bitmap.height, 'createImageBitmap(from-image)');
+      } catch (dimErr) {
+        bitmap.close();
+        throw dimErr;
+      }
+      return {
+        source: bitmap,
+        width: bitmap.width,
+        height: bitmap.height,
+        cleanup: () => bitmap.close(),
+      };
+    } catch (err) {
+      attemptErrors.push(`createImageBitmap(from-image): ${formatUnknownError(err)}`);
+    }
+
+    // 部分移动端 WebView 不支持带 imageOrientation 选项，降级为无参调用
+    try {
+      const bitmap = await createImageBitmap(blob);
+      try {
+        validateDecodedDimensions(bitmap.width, bitmap.height, 'createImageBitmap');
+      } catch (dimErr) {
+        bitmap.close();
+        throw dimErr;
+      }
+      return {
+        source: bitmap,
+        width: bitmap.width,
+        height: bitmap.height,
+        cleanup: () => bitmap.close(),
+      };
+    } catch (err) {
+      attemptErrors.push(`createImageBitmap: ${formatUnknownError(err)}`);
+    }
+  }
+
+  try {
+    return await decodeViaObjectUrl(blob);
+  } catch (err) {
+    attemptErrors.push(`Image(ObjectURL): ${formatUnknownError(err)}`);
+  }
+
+  try {
+    return await decodeViaDataUrl(blob);
+  } catch (err) {
+    attemptErrors.push(`Image(DataURL): ${formatUnknownError(err)}`);
+  }
+
+  return null;
+}
+
+/**
+ * 兼容桌面端与移动端 WebView 的图片解码函数：
+ * 1. 原生优先（零额外加载，保障 iOS 原生 HEIC 性能）
+ * 2. 仅当原生全部失败且检测到 HEIC/HEIF 时，动态按需 import('heic-to') 转为正向 JPEG Blob 后再进入原生解码与缩放归一化
+ * 3. 若仍失败，完整保留所有路径及转码器真实报错并输出清晰诊断信息
+ */
+async function decodeImageWithOrientation(
+  file: File | Blob,
+  allowHeicFallback = true,
+): Promise<DecodedImage> {
+  const fileDesc = describeImageFile(file);
+
+  if (file.size === 0) {
+    throw new Error(
+      `图片解码失败：文件内容为空（0 字节），可能是云盘占位文件未下载到本地或剪贴板数据为空。（${fileDesc}）`,
+    );
+  }
+
+  const attemptErrors: string[] = [];
+  const nativeDecoded = await decodeNativeImage(file, attemptErrors);
+  if (nativeDecoded) {
+    return nativeDecoded;
+  }
+
+  // 原生解码全部失败后，再读取前 64 字节魔数进行格式识别与诊断
+  const header = await readFileHeaderInfo(file);
+  if (header.readError) {
+    attemptErrors.push(`读取文件头失败: ${header.readError}`);
+  }
+
+  const detectedHeic = allowHeicFallback && isHeicOrHeifFile(file, header.ascii);
+  let heicFallbackError: string | null = null;
+
+  if (detectedHeic) {
+    try {
+      // heic-to 内部由 libheif 自动应用 HEIF 旋转并输出无 EXIF 旋转标签的正向 JPEG，后续原生解码不会重复旋转
+      const jpegBlob = await convertHeicToJpegBlob(file);
+      const fallbackErrors: string[] = [];
+      const fallbackDecoded = await decodeNativeImage(jpegBlob, fallbackErrors);
+      if (fallbackDecoded) {
+        return fallbackDecoded;
+      }
+      heicFallbackError = `heic-to 转 JPEG 成功（${formatFileSize(jpegBlob.size)}），但二次原生解码失败: ${fallbackErrors.join(' | ') || '未知原因'}`;
+      attemptErrors.push(heicFallbackError);
+    } catch (err) {
+      heicFallbackError = `heic-to 转码异常: ${formatUnknownError(err)}`;
+      attemptErrors.push(heicFallbackError);
+    }
+  }
+
+  console.error('[imageProcessor] 图片解码失败', {
+    file: fileDesc,
+    detectedHeic,
+    headerHex: header.hexPrefix,
+    heicFallbackError,
+    errors: attemptErrors,
+  });
+
+  const hint = detectedHeic
+    ? '已检测到 HEIC/HEIF 格式并尝试使用 heic-to 本地转码，但仍未成功，请参考下方转码器真实异常。'
+    : header.readError
+      ? '无法读取该文件数据，可能是文件已被移动、权限受限或云盘占位文件未同步完成。'
+      : '请确认该文件为有效的常见图片格式（JPG/PNG/WebP/HEIC）且未损坏。';
+
+  const headerInfo = header.hexPrefix ? `；文件头: ${header.hexPrefix}` : '';
+  const detailLines: string[] = [];
+  if (heicFallbackError) {
+    detailLines.push(`HEIC 转码器详情：${heicFallbackError}`);
+  }
+  // 完整输出原生解码异常记录，绝不截断
+  const nativeOnlyErrors = heicFallbackError
+    ? attemptErrors.filter((item) => item !== heicFallbackError)
+    : attemptErrors;
+  if (nativeOnlyErrors.length > 0) {
+    detailLines.push(`原生解码异常：${nativeOnlyErrors.join(' | ')}`);
+  }
+
+  throw new Error(
+    `图片解码失败（${fileDesc}${headerInfo}）。${hint}\n${detailLines.join('\n')}`,
+  );
+}
+
+function dataUrlToBlob(dataUrl: string): Blob {
+  const commaIdx = dataUrl.indexOf(',');
+  if (commaIdx === -1) {
+    throw new Error('Canvas 导出的 DataURL 格式无效');
+  }
+  const header = dataUrl.slice(0, commaIdx);
+  const base64 = dataUrl.slice(commaIdx + 1);
+  const mimeMatch = header.match(/:(.*?);/);
+  const mimeType = mimeMatch ? mimeMatch[1] : 'image/jpeg';
+  const binary = atob(base64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return new Blob([bytes], { type: mimeType });
+}
+
+function canvasToBlob(
+  canvas: HTMLCanvasElement,
+  mimeType: string,
+  quality?: number,
+): Promise<Blob> {
+  return new Promise((resolve, reject) => {
+    canvas.toBlob(
+      (blob) => {
+        if (blob && blob.size > 0) {
+          resolve(blob);
+          return;
+        }
+        // 部分浏览器在特定内存或尺寸条件下 toBlob 会返回 null，尝试经 toDataURL 回退导出
+        try {
+          const fallbackDataUrl = canvas.toDataURL(mimeType, quality);
+          const fallbackBlob = dataUrlToBlob(fallbackDataUrl);
+          if (fallbackBlob.size > 0) {
+            resolve(fallbackBlob);
+            return;
+          }
+          reject(
+            new Error(
+              `Canvas 导出 Blob 失败（目标尺寸 ${canvas.width}x${canvas.height}，类型 ${mimeType}）`,
+            ),
+          );
+        } catch (err) {
+          reject(
+            new Error(
+              `Canvas 导出 Blob 失败（目标尺寸 ${canvas.width}x${canvas.height}）：${formatUnknownError(err)}`,
+            ),
+          );
+        }
+      },
+      mimeType,
+      quality,
+    );
+  });
+}
+
+function blobToDataUrl(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === 'string') {
+        resolve(reader.result);
+      } else {
+        reject(new Error('FileReader 未返回字符串类型的 DataURL'));
+      }
+    };
+    reader.onerror = () =>
+      reject(
+        new Error(
+          `FileReader 读取失败: ${formatUnknownError(reader.error ?? '未知读取错误')}`,
+        ),
+      );
+    reader.readAsDataURL(blob);
+  });
+}
+
+/**
+ * 归一化手机拍摄图片：修正 EXIF 旋转并按最大边等比缩放，输出 JPEG (0.92)
+ */
+export async function normalizeImageFile(
+  file: File | Blob,
+  maxEdge = 2048,
+): Promise<{ blob: Blob; dataUrl: string; width: number; height: number }> {
+  const decoded = await decodeImageWithOrientation(file, true);
+  let canvas: HTMLCanvasElement | null = null;
+  try {
+    validateDecodedDimensions(decoded.width, decoded.height, '归一化图片');
+
+    const longest = Math.max(decoded.width, decoded.height);
+    const scale = longest > maxEdge ? maxEdge / longest : 1;
+    const targetWidth = Math.max(1, Math.round(decoded.width * scale));
+    const targetHeight = Math.max(1, Math.round(decoded.height * scale));
+
+    canvas = document.createElement('canvas');
+    canvas.width = targetWidth;
+    canvas.height = targetHeight;
+
+    const ctx = canvas.getContext('2d');
+    if (!ctx) {
+      throw new Error(
+        `无法获取 Canvas 2D 上下文（${describeImageFile(file)}，目标尺寸 ${targetWidth}x${targetHeight}）`,
+      );
+    }
+
+    // 填充白底，防止透明通道转 JPEG 后变黑
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, targetWidth, targetHeight);
+    ctx.drawImage(decoded.source, 0, 0, targetWidth, targetHeight);
+
+    const blob = await canvasToBlob(canvas, 'image/jpeg', 0.92);
+    const dataUrl = await blobToDataUrl(blob);
+
+    return {
+      blob,
+      dataUrl,
+      width: targetWidth,
+      height: targetHeight,
+    };
+  } finally {
+    decoded.cleanup();
+    if (canvas) {
+      // 主动归零 Canvas 尺寸以释放显存，避免移动端连续处理大图时内存飙升
+      canvas.width = 0;
+      canvas.height = 0;
+    }
+  }
+}
+
+/**
+ * 计算 RGB 对应的 HSV 分量：h ∈ [0, 360), s ∈ [0, 1], v ∈ [0, 1]
+ */
+function rgbToHsv(r: number, g: number, b: number): [number, number, number] {
+  const rn = r / 255;
+  const gn = g / 255;
+  const bn = b / 255;
+  const max = Math.max(rn, gn, bn);
+  const min = Math.min(rn, gn, bn);
+  const delta = max - min;
+
+  let h = 0;
+  if (delta > 1e-6) {
+    if (max === rn) {
+      h = 60 * (((gn - bn) / delta) % 6);
+    } else if (max === gn) {
+      h = 60 * ((bn - rn) / delta + 2);
+    } else {
+      h = 60 * ((rn - gn) / delta + 4);
+    }
+    if (h < 0) {
+      h += 360;
+    }
+  }
+
+  const s = max === 0 ? 0 : delta / max;
+  return [h, s, max];
+}
+
+/**
+ * 滤除红/蓝/紫批改笔迹，保留黑色印刷体并适度提亮纸面背景
+ */
+function applyRemoveRedBlue(imageData: ImageData): void {
+  const { data } = imageData;
+  for (let i = 0; i < data.length; i += 4) {
+    const r = data[i];
+    const g = data[i + 1];
+    const b = data[i + 2];
+
+    const [h, s, v] = rgbToHsv(r, g, b);
+
+    const isRed =
+      ((h <= 28 || h >= 325) && s > 0.22 && v > 0.2) ||
+      (r - Math.max(g, b) > 32 && s > 0.2);
+    const isBlue =
+      (h >= 170 && h <= 265 && s > 0.2 && v > 0.18) ||
+      (b - Math.max(r, g) > 28 && s > 0.18);
+    const isMagenta = h > 265 && h < 325 && s > 0.24 && v > 0.22;
+
+    if (isRed || isBlue || isMagenta) {
+      data[i] = 255;
+      data[i + 1] = 255;
+      data[i + 2] = 255;
+      data[i + 3] = 255;
+      continue;
+    }
+
+    // 纸面浅灰底色轻度提亮，使印刷文字更干净
+    if (v > 0.74 && s < 0.15) {
+      data[i] = 255;
+      data[i + 1] = 255;
+      data[i + 2] = 255;
+    }
+  }
+}
+
+/**
+ * 利用积分图进行局部背景估计，去除拍照阴影并增强黑白文字对比度
+ */
+function applyBwEnhance(imageData: ImageData): void {
+  const { width, height, data } = imageData;
+  const total = width * height;
+  const gray = new Float32Array(total);
+
+  for (let idx = 0; idx < total; idx++) {
+    const p = idx * 4;
+    gray[idx] = 0.299 * data[p] + 0.587 * data[p + 1] + 0.114 * data[p + 2];
+  }
+
+  // 构建积分图（尺寸为 (width + 1) x (height + 1)）
+  const stride = width + 1;
+  const integral = new Float64Array(stride * (height + 1));
+  for (let y = 1; y <= height; y++) {
+    let rowSum = 0;
+    const srcOffset = (y - 1) * width;
+    const dstOffset = y * stride;
+    const prevOffset = (y - 1) * stride;
+    for (let x = 1; x <= width; x++) {
+      rowSum += gray[srcOffset + x - 1];
+      integral[dstOffset + x] = integral[prevOffset + x] + rowSum;
+    }
+  }
+
+  // 局部窗口半径随裁剪区域尺寸自适应
+  const radius = Math.max(12, Math.round(Math.min(width, height) * 0.06));
+
+  for (let y = 0; y < height; y++) {
+    const y0 = Math.max(0, y - radius);
+    const y1 = Math.min(height - 1, y + radius);
+    for (let x = 0; x < width; x++) {
+      const x0 = Math.max(0, x - radius);
+      const x1 = Math.min(width - 1, x + radius);
+
+      const area = (x1 - x0 + 1) * (y1 - y0 + 1);
+      const sum =
+        integral[(y1 + 1) * stride + (x1 + 1)] -
+        integral[y0 * stride + (x1 + 1)] -
+        integral[(y1 + 1) * stride + x0] +
+        integral[y0 * stride + x0];
+
+      const localMean = sum / area;
+      const gVal = gray[y * width + x];
+
+      // 比值归一化消除阴影，并做软阈值对比度拉伸保留清晰笔画边缘
+      const normalized = (gVal / Math.max(localMean, 24)) * 238;
+      let out: number;
+      if (normalized >= 202) {
+        out = 255;
+      } else if (normalized <= 72) {
+        out = Math.max(0, Math.round((normalized / 72) * 28));
+      } else {
+        const t = (normalized - 72) / (202 - 72);
+        // S 曲线对比度增强
+        const curved = t * t * (3 - 2 * t);
+        out = Math.round(28 + curved * (255 - 28));
+      }
+
+      const p = (y * width + x) * 4;
+      data[p] = out;
+      data[p + 1] = out;
+      data[p + 2] = out;
+      data[p + 3] = 255;
+    }
+  }
+}
+
+function clampCoord(val: number): number {
+  if (!Number.isFinite(val)) return 0;
+  return Math.min(1000, Math.max(0, val));
+}
+
+/**
+ * 按 0-1000 归一化 BBox ([ymin, xmin, ymax, xmax]) 裁剪图像并执行像素净化
+ */
+export async function cropAndCleanBBox(
+  sourceBlob: Blob,
+  bbox: BBox,
+  cleanMode: CleanMode,
+): Promise<Blob> {
+  const decoded = await decodeImageWithOrientation(sourceBlob, true);
+  let canvas: HTMLCanvasElement | null = null;
+  try {
+    validateDecodedDimensions(decoded.width, decoded.height, '裁剪原图');
+
+    const ymin = clampCoord(bbox[0]);
+    const xmin = clampCoord(bbox[1]);
+    const ymax = Math.max(ymin + 1, clampCoord(bbox[2]));
+    const xmax = Math.max(xmin + 1, clampCoord(bbox[3]));
+
+    const sx = Math.min(decoded.width - 1, Math.round((xmin / 1000) * decoded.width));
+    const sy = Math.min(decoded.height - 1, Math.round((ymin / 1000) * decoded.height));
+    const ex = Math.min(decoded.width, Math.round((xmax / 1000) * decoded.width));
+    const ey = Math.min(decoded.height, Math.round((ymax / 1000) * decoded.height));
+
+    const sw = Math.max(1, ex - sx);
+    const sh = Math.max(1, ey - sy);
+
+    canvas = document.createElement('canvas');
+    canvas.width = sw;
+    canvas.height = sh;
+
+    const ctx = canvas.getContext('2d');
+    if (!ctx) {
+      throw new Error(`无法获取 Canvas 2D 上下文（裁剪尺寸 ${sw}x${sh}）`);
+    }
+
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, sw, sh);
+    ctx.drawImage(decoded.source, sx, sy, sw, sh, 0, 0, sw, sh);
+
+    if (cleanMode === 'original') {
+      return await canvasToBlob(canvas, 'image/jpeg', 0.92);
+    }
+
+    const imageData = ctx.getImageData(0, 0, sw, sh);
+    if (cleanMode === 'remove_red_blue') {
+      applyRemoveRedBlue(imageData);
+    } else if (cleanMode === 'bw_enhance') {
+      applyBwEnhance(imageData);
+    }
+    ctx.putImageData(imageData, 0, 0);
+
+    // 净化后的图片使用 PNG 避免文字和线条边缘出现压缩噪点
+    return await canvasToBlob(canvas, 'image/png');
+  } finally {
+    decoded.cleanup();
+    if (canvas) {
+      canvas.width = 0;
+      canvas.height = 0;
+    }
+  }
+}

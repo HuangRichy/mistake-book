@@ -1,0 +1,175 @@
+import type { BBox, CleanMode } from '../../types/schema';
+
+/**
+ * 归一化后的拍摄原图结构（与 normalizeImageFile 返回一致）
+ */
+export interface NormalizedImage {
+  blob: Blob;
+  dataUrl: string;
+  width: number;
+  height: number;
+}
+
+/**
+ * 编辑态插图草稿
+ */
+export interface DraftFigure {
+  id: string;
+  bbox: BBox;
+  cleanMode: CleanMode;
+  /** 用户使用「擦笔迹」白笔涂抹后的自定义图像（当 bbox 或 cleanMode 变化时自动清除重置） */
+  customBlob?: Blob;
+}
+
+/**
+ * 编辑态错题草稿
+ */
+export interface DraftQuestion {
+  tempId: string;
+  questionBBox: BBox;
+  renderMode: 'hybrid' | 'crop_only';
+  /** 仅裁剪模式及入库原题截图使用的像素净化模式 */
+  cropCleanMode: CleanMode;
+  subject: string;
+  tags: string[];
+  markdownContent: string;
+  figures: DraftFigure[];
+  answerSpaceMm: number;
+  /** VLM 给出的错题人工标记举证（例如：题号 12 左侧有红笔圆圈） */
+  markEvidence?: string;
+  /** 仅裁剪模式下用户使用「擦笔迹」涂抹后的原题图像（当 questionBBox 或 cropCleanMode 变化时自动清除重置） */
+  customCropBlob?: Blob;
+  /** 标识是否为手动补画的新题框 */
+  isManual?: boolean;
+  /** 单题重新识别中的加载状态 */
+  recognizing?: boolean;
+  /** 单题重新识别错误信息 */
+  recognizeError?: string | null;
+  /** 单题重新识别解析失败时的原始返回文本 */
+  recognizeRawOutput?: string;
+}
+
+/**
+ * 多图批量处理队列中单页任务状态
+ */
+export type PageTaskStatus =
+  | 'queued'
+  | 'normalizing'
+  | 'recognizing'
+  | 'ready'
+  | 'error';
+
+/**
+ * 多图批量队列中的单页任务模型
+ */
+export interface PageTask {
+  id: string;
+  file: File;
+  fileName: string;
+  /** 顶部缩略图预览 ObjectURL（替换、移除或组件卸载时需及时 revokeObjectURL） */
+  thumbnailUrl: string;
+  status: PageTaskStatus;
+  normalizedImage: NormalizedImage | null;
+  questions: DraftQuestion[];
+  selectedQuestionId: string | null;
+  errorStage: 'normalize' | 'recognize' | null;
+  errorMessage: string | null;
+  rawVlmOutput: string;
+  recognizedEmptyHint: boolean;
+  /** 本页是否已入库保存（避免重复入库） */
+  saved: boolean;
+  /** 本页已入库保存的题目 ID 列表 */
+  savedIds: string[];
+}
+
+/**
+ * 默认答题留白高度（毫米）
+ */
+export const DEFAULT_ANSWER_SPACE_MM = 40;
+
+/**
+ * 常见学科快捷选项
+ */
+export const COMMON_SUBJECTS = [
+  '数学',
+  '物理',
+  '化学',
+  '语文',
+  '英语',
+  '生物',
+  '地理',
+  '历史',
+  '政治',
+  '未分类',
+] as const;
+
+/**
+ * 像素净化模式显示配置
+ */
+export const CLEAN_MODE_OPTIONS: ReadonlyArray<{
+  value: CleanMode;
+  label: string;
+  shortLabel: string;
+}> = [
+  { value: 'remove_red_blue', label: '去红蓝笔迹', shortLabel: '去红蓝' },
+  { value: 'bw_enhance', label: '黑白去阴影', shortLabel: '黑白增强' },
+  { value: 'original', label: '保留原图', shortLabel: '原图' },
+];
+
+/**
+ * 生成安全的本地唯一 ID（统一委托 utils/id，兼容非 HTTPS 局域网调试与旧版 WebView）
+ */
+export { generateLocalId } from '../../utils/id';
+
+/**
+ * 将坐标值约束到 0-1000 整数区间
+ */
+export function clampCoord1000(value: number): number {
+  if (!Number.isFinite(value)) return 0;
+  return Math.round(Math.min(1000, Math.max(0, value)));
+}
+
+/**
+ * 规范化 BBox 坐标，保证 0-1000 范围、ymin < ymax、xmin < xmax 且满足最小尺寸
+ */
+export function normalizeBBox(bbox: BBox, minSize = 10): BBox {
+  let y1 = clampCoord1000(bbox[0]);
+  let x1 = clampCoord1000(bbox[1]);
+  let y2 = clampCoord1000(bbox[2]);
+  let x2 = clampCoord1000(bbox[3]);
+
+  if (y1 > y2) [y1, y2] = [y2, y1];
+  if (x1 > x2) [x1, x2] = [x2, x1];
+
+  if (y2 - y1 < minSize) {
+    if (y1 + minSize <= 1000) {
+      y2 = y1 + minSize;
+    } else {
+      y1 = Math.max(0, 1000 - minSize);
+      y2 = 1000;
+    }
+  }
+
+  if (x2 - x1 < minSize) {
+    if (x1 + minSize <= 1000) {
+      x2 = x1 + minSize;
+    } else {
+      x1 = Math.max(0, 1000 - minSize);
+      x2 = 1000;
+    }
+  }
+
+  return [y1, x1, y2, x2];
+}
+
+/**
+ * 生成题目内下一个不重复的插图 ID（如 FIG_0, FIG_1）
+ */
+export function getNextFigureId(figures: ReadonlyArray<{ id: string }>): string {
+  const used = new Set(figures.map((fig) => fig.id));
+  let idx = 0;
+  while (used.has(`FIG_${idx}`)) {
+    idx += 1;
+  }
+  return `FIG_${idx}`;
+}

@@ -1,0 +1,352 @@
+import { useMemo, useState } from 'react';
+import { useLiveQuery } from 'dexie-react-hooks';
+import {
+  BookOpen,
+  CheckSquare,
+  Printer,
+  RotateCcw,
+  Search,
+  Square,
+  X,
+} from 'lucide-react';
+import { db } from '../../db';
+import type { MistakeQuestion } from '../../types/schema';
+import { haptics } from '../../utils/haptics';
+import { QuestionCard } from './QuestionCard';
+import { QuestionEditSheet, SUBJECT_OPTIONS } from './QuestionEditSheet';
+
+const FILTER_SUBJECTS = ['全部', ...SUBJECT_OPTIONS] as const;
+type SubjectFilter = (typeof FILTER_SUBJECTS)[number];
+
+export interface LibraryPageProps {
+  selectedIds: string[];
+  onToggleSelect: (id: string) => void;
+  onGoPrint: (ids: string[]) => void;
+}
+
+export function LibraryPage({
+  selectedIds,
+  onToggleSelect,
+  onGoPrint,
+}: LibraryPageProps) {
+  const [activeSubject, setActiveSubject] = useState<SubjectFilter>('全部');
+  const [searchKeyword, setSearchKeyword] = useState('');
+  const [editingId, setEditingId] = useState<string | null>(null);
+
+  // 使用 useLiveQuery 响应式读取未删除错题，按 createdAt 倒序排列
+  const questions = useLiveQuery(
+    async () => {
+      const list = await db.questions.orderBy('createdAt').reverse().toArray();
+      return list.filter((q) => q.deleted !== true);
+    },
+    [],
+    undefined as MistakeQuestion[] | undefined,
+  );
+
+  const allQuestions = questions ?? [];
+  const isLoading = questions === undefined;
+
+  // 各学科题目数量统计（未归类到预设 5 大科目的均归入“其他”）
+  const subjectCounts = useMemo(() => {
+    const counts: Record<string, number> = { 全部: allQuestions.length };
+    const coreSubjects = new Set<string>(['数学', '物理', '化学', '英语', '语文']);
+    for (const q of allQuestions) {
+      const normalized = coreSubjects.has(q.subject) ? q.subject : '其他';
+      counts[normalized] = (counts[normalized] ?? 0) + 1;
+    }
+    return counts;
+  }, [allQuestions]);
+
+  // 学科 + 关键词复合筛选
+  const filteredQuestions = useMemo(() => {
+    const keyword = searchKeyword.trim().toLowerCase();
+    const coreSubjects = new Set<string>(['数学', '物理', '化学', '英语', '语文']);
+
+    return allQuestions.filter((q) => {
+      if (activeSubject !== '全部') {
+        const normalized = coreSubjects.has(q.subject) ? q.subject : '其他';
+        if (normalized !== activeSubject) {
+          return false;
+        }
+      }
+
+      if (!keyword) {
+        return true;
+      }
+
+      const haystack = [
+        q.subject,
+        q.markdownContent,
+        q.userNote ?? '',
+        q.aiAnalysis ?? '',
+        ...(q.tags ?? []),
+      ]
+        .join(' ')
+        .toLowerCase();
+
+      return haystack.includes(keyword);
+    });
+  }, [allQuestions, activeSubject, searchKeyword]);
+
+  // 仅保留当前仍未删除的有效选中 ID
+  const activeIdSet = useMemo(
+    () => new Set(allQuestions.map((q) => q.id)),
+    [allQuestions],
+  );
+  const selectedSet = useMemo(() => new Set(selectedIds), [selectedIds]);
+  const validSelectedIds = useMemo(
+    () => selectedIds.filter((id) => activeIdSet.has(id)),
+    [selectedIds, activeIdSet],
+  );
+
+  const allFilteredSelected =
+    filteredQuestions.length > 0 &&
+    filteredQuestions.every((q) => selectedSet.has(q.id));
+
+  // 一键全选 / 取消全选当前筛选结果
+  const handleToggleSelectFiltered = () => {
+    void haptics.selection();
+    if (allFilteredSelected) {
+      for (const q of filteredQuestions) {
+        if (selectedSet.has(q.id)) {
+          onToggleSelect(q.id);
+        }
+      }
+    } else {
+      for (const q of filteredQuestions) {
+        if (!selectedSet.has(q.id)) {
+          onToggleSelect(q.id);
+        }
+      }
+    }
+  };
+
+  // 清空所有勾选
+  const handleClearSelection = () => {
+    void haptics.impactLight();
+    for (const id of validSelectedIds) {
+      onToggleSelect(id);
+    }
+  };
+
+  const editingQuestion = useMemo(
+    () => (editingId ? allQuestions.find((q) => q.id === editingId) ?? null : null),
+    [editingId, allQuestions],
+  );
+
+  const hasFloatingBar = validSelectedIds.length > 0;
+
+  return (
+    <div className={`flex min-h-full flex-col ${hasFloatingBar ? 'pb-24' : 'pb-4'}`}>
+      {/* 顶部液态玻璃搜索胶囊 + 横向滑动玻璃学科药丸 */}
+      <div className="space-y-2.5 px-4 pt-1">
+        {/* 液态玻璃搜索胶囊 */}
+        <div className="lg-capsule relative flex h-11 items-center px-3.5">
+          <Search className="h-4 w-4 shrink-0 text-[var(--lg-text-tertiary)]" />
+          <input
+            type="search"
+            value={searchKeyword}
+            onChange={(e) => setSearchKeyword(e.target.value)}
+            placeholder="搜索题干、公式、标签、错因笔记..."
+            aria-label="搜索错题"
+            className="h-full w-full bg-transparent pl-2.5 pr-7 text-[14px] text-[var(--lg-text)] placeholder:text-[var(--lg-text-tertiary)] focus:outline-none"
+          />
+          {searchKeyword && (
+            <button
+              type="button"
+              onClick={() => {
+                void haptics.impactLight();
+                setSearchKeyword('');
+              }}
+              aria-label="清空搜索词"
+              className="absolute right-2.5 flex h-6 w-6 items-center justify-center rounded-full bg-[var(--lg-surface-tertiary)] text-[var(--lg-text-secondary)] active:scale-90"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          )}
+        </div>
+
+        {/* 横向滑动液态玻璃学科药丸 */}
+        <div
+          role="tablist"
+          aria-label="按学科筛选"
+          className="no-scrollbar -mx-4 flex gap-2 overflow-x-auto px-4 py-0.5"
+        >
+          {FILTER_SUBJECTS.map((subj) => {
+            const isActive = activeSubject === subj;
+            const count = subjectCounts[subj] ?? 0;
+            return (
+              <button
+                key={subj}
+                type="button"
+                role="tab"
+                aria-selected={isActive}
+                data-active={isActive}
+                onClick={() => {
+                  if (activeSubject !== subj) {
+                    void haptics.selection();
+                    setActiveSubject(subj);
+                  }
+                }}
+                className="lg-chip shrink-0 px-3.5 py-1.5 text-[12px] font-semibold"
+              >
+                <span>{subj}</span>
+                {count > 0 && (
+                  <span
+                    className={`rounded-full px-1.5 py-0.5 text-[10px] leading-none ${
+                      isActive
+                        ? 'bg-white/25 text-white'
+                        : 'bg-[var(--lg-surface-tertiary)] text-[var(--lg-text-secondary)]'
+                    }`}
+                  >
+                    {count}
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </div>
+
+        {/* 统计与批量勾选栏 */}
+        {!isLoading && allQuestions.length > 0 && (
+          <div className="flex items-center justify-between px-1 pt-0.5 text-[12px] text-[var(--lg-text-secondary)]">
+            <span>
+              共{' '}
+              <strong className="font-semibold text-[var(--lg-text)]">
+                {filteredQuestions.length}
+              </strong>{' '}
+              道错题
+              {activeSubject !== '全部' ? ` · ${activeSubject}` : ''}
+            </span>
+            {filteredQuestions.length > 0 && (
+              <button
+                type="button"
+                onClick={handleToggleSelectFiltered}
+                className="inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[12px] font-semibold text-[var(--lg-accent)] active:bg-[var(--lg-accent-soft)]"
+              >
+                {allFilteredSelected ? (
+                  <>
+                    <CheckSquare className="h-3.5 w-3.5" />
+                    取消全选
+                  </>
+                ) : (
+                  <>
+                    <Square className="h-3.5 w-3.5" />
+                    全选当前
+                  </>
+                )}
+              </button>
+            )}
+          </div>
+        )}
+      </div>
+
+      {/* 错题列表区域（内容阅读层：高对比度纯洁卡片） */}
+      <div className="flex-1 space-y-3 px-4 pt-3">
+        {isLoading ? (
+          <div className="space-y-3">
+            {[1, 2, 3].map((idx) => (
+              <div key={idx} className="lg-card h-32 animate-pulse p-4">
+                <div className="mb-3 flex gap-2">
+                  <div className="h-5 w-12 rounded-full bg-[var(--lg-surface-tertiary)]" />
+                  <div className="h-5 w-16 rounded-full bg-[var(--lg-surface-secondary)]" />
+                </div>
+                <div className="space-y-2">
+                  <div className="h-3.5 w-full rounded bg-[var(--lg-surface-secondary)]" />
+                  <div className="h-3.5 w-4/5 rounded bg-[var(--lg-surface-secondary)]" />
+                </div>
+              </div>
+            ))}
+          </div>
+        ) : allQuestions.length === 0 ? (
+          <div className="lg-card mt-8 flex flex-col items-center justify-center border-dashed px-6 py-12 text-center">
+            <div className="mb-3 flex h-12 w-12 items-center justify-center rounded-2xl bg-[var(--lg-accent-soft)] text-[var(--lg-accent)]">
+              <BookOpen className="h-6 w-6" />
+            </div>
+            <h3 className="text-[15px] font-semibold text-[var(--lg-text)]">
+              错题本还是空的
+            </h3>
+            <p className="mt-1.5 text-[12px] leading-relaxed text-[var(--lg-text-secondary)]">
+              切换到下方「拍题」标签页，拍照识别试卷错题后将自动归档到这里。
+            </p>
+          </div>
+        ) : filteredQuestions.length === 0 ? (
+          <div className="lg-card mt-8 flex flex-col items-center justify-center border-dashed px-6 py-10 text-center">
+            <p className="text-[15px] font-semibold text-[var(--lg-text)]">
+              没有找到匹配的错题
+            </p>
+            <p className="mt-1 text-[12px] text-[var(--lg-text-secondary)]">
+              试试更换关键词或切换回「全部」学科查看
+            </p>
+            <button
+              type="button"
+              onClick={() => {
+                void haptics.impactLight();
+                setActiveSubject('全部');
+                setSearchKeyword('');
+              }}
+              className="lg-pill-btn mt-4 h-9 px-4 text-[12px] font-semibold"
+            >
+              <RotateCcw className="h-3.5 w-3.5" />
+              重置筛选条件
+            </button>
+          </div>
+        ) : (
+          filteredQuestions.map((question) => (
+            <QuestionCard
+              key={question.id}
+              question={question}
+              selected={selectedSet.has(question.id)}
+              onToggleSelect={onToggleSelect}
+              onEdit={(q) => {
+                void haptics.impactLight();
+                setEditingId(q.id);
+              }}
+            />
+          ))
+        )}
+      </div>
+
+      {/* 形态变化悬浮液态玻璃操作胶囊（位于悬浮 Tab 胶囊上方，弹簧动画浮现） */}
+      {hasFloatingBar && (
+        <div
+          className="no-print lg-animate-spring-up fixed left-1/2 z-30 w-[calc(100%-28px)] max-w-[420px] -translate-x-1/2"
+          style={{ bottom: 'calc(84px + env(safe-area-inset-bottom))' }}
+        >
+          <div className="lg-capsule flex items-center justify-between gap-2 p-1.5 pl-3">
+            <button
+              type="button"
+              onClick={handleClearSelection}
+              className="inline-flex h-9 shrink-0 items-center gap-1 rounded-full bg-[var(--lg-surface-tertiary)]/80 px-3 text-[12px] font-medium text-[var(--lg-text-secondary)] transition active:scale-95"
+            >
+              <X className="h-3.5 w-3.5" />
+              清空
+            </button>
+
+            <button
+              type="button"
+              onClick={() => onGoPrint(validSelectedIds)}
+              className="lg-primary-pill h-10 flex-1 px-4 text-[13px] font-semibold"
+            >
+              <Printer className="h-4 w-4" />
+              <span>已选 {validSelectedIds.length} 题 · 去排版打印</span>
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* iOS 27 悬浮圆角底部编辑抽屉 */}
+      <QuestionEditSheet
+        question={editingQuestion}
+        onClose={() => setEditingId(null)}
+        onDeleted={(deletedId) => {
+          if (selectedSet.has(deletedId)) {
+            onToggleSelect(deletedId);
+          }
+        }}
+      />
+    </div>
+  );
+}
+
+export default LibraryPage;

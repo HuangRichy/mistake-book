@@ -1,0 +1,1161 @@
+import { useEffect, useRef, useState, type ChangeEvent } from 'react';
+import { useLiveQuery } from 'dexie-react-hooks';
+import {
+  AlertCircle,
+  CheckCircle2,
+  Cloud,
+  Database,
+  Download,
+  Eye,
+  EyeOff,
+  HardDrive,
+  Laptop,
+  Loader2,
+  Moon,
+  Palette,
+  PlugZap,
+  RefreshCw,
+  Save,
+  Sparkles,
+  Sun,
+  Trash2,
+  Upload,
+} from 'lucide-react';
+import { LiquidSegmented } from '../../components/LiquidSegmented';
+import {
+  db,
+  getSyncConfig,
+  getVlmConfig,
+  saveSyncConfig,
+  saveVlmConfig,
+} from '../../db';
+import type { SyncConfig, VlmConfig } from '../../types/schema';
+import {
+  createSyncProvider,
+  exportBackupZip,
+  importBackupZip,
+  runSyncWithConfig,
+  type SyncLogEntry,
+} from '../../services/sync';
+import { haptics } from '../../utils/haptics';
+import { useThemeMode, type ThemeMode } from '../../utils/theme';
+import { testVlmConnection } from './vlmTester';
+
+interface StatusNotice {
+  type: 'success' | 'error' | 'info';
+  text: string;
+}
+
+const DEFAULT_OPENAI_BASE_URL = 'https://api.openai.com/v1';
+const DEFAULT_OPENAI_MODEL = 'gpt-4o';
+const DEFAULT_GEMINI_BASE_URL = 'https://generativelanguage.googleapis.com';
+const DEFAULT_GEMINI_MODEL = 'gemini-2.5-flash';
+
+const DEFAULT_WEBDAV_FORM = {
+  url: 'https://dav.jianguoyun.com/dav/',
+  username: '',
+  password: '',
+  remoteDir: '/MistakeBook',
+};
+
+const DEFAULT_SUPABASE_FORM = {
+  url: '',
+  anonKey: '',
+  bucket: 'mistake-book',
+};
+
+/**
+ * 格式化字节体积为易读的 B / KB / MB / GB
+ */
+function formatBytes(bytes: number): string {
+  if (bytes <= 0) return '0 B';
+  const units = ['B', 'KB', 'MB', 'GB'];
+  let value = bytes;
+  let unitIdx = 0;
+  while (value >= 1024 && unitIdx < units.length - 1) {
+    value /= 1024;
+    unitIdx += 1;
+  }
+  return `${value >= 10 || unitIdx === 0 ? value.toFixed(0) : value.toFixed(2)} ${units[unitIdx]}`;
+}
+
+/**
+ * 格式化时间戳为本地可读字符串
+ */
+function formatDateTime(ts?: number): string {
+  if (!ts) return '尚未同步';
+  const d = new Date(ts);
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+}
+
+/**
+ * 格式化日志条目的时分秒
+ */
+function formatLogTime(ts: number): string {
+  const d = new Date(ts);
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+}
+
+/**
+ * 状态提示条组件（适配浅色/深色语义变量）
+ */
+function NoticeBanner({ notice }: { notice: StatusNotice | null }) {
+  if (!notice) return null;
+
+  const styles =
+    notice.type === 'success'
+      ? 'border-[var(--lg-green)]/30 bg-[var(--lg-green-soft)] text-[var(--lg-green)]'
+      : notice.type === 'error'
+        ? 'border-[var(--lg-red)]/30 bg-[var(--lg-red-soft)] text-[var(--lg-red)]'
+        : 'border-[var(--lg-accent-border)] bg-[var(--lg-accent-soft)] text-[var(--lg-accent)]';
+
+  const Icon =
+    notice.type === 'success'
+      ? CheckCircle2
+      : notice.type === 'error'
+        ? AlertCircle
+        : Cloud;
+
+  return (
+    <div
+      role="status"
+      className={`flex items-start gap-2 rounded-2xl border px-3.5 py-2.5 text-[12px] leading-relaxed ${styles}`}
+    >
+      <Icon className="mt-0.5 h-4 w-4 shrink-0" />
+      <span className="break-all font-medium">{notice.text}</span>
+    </div>
+  );
+}
+
+export function SettingsPage() {
+  // ---------------- 0. 外观模式（浅色 / 深色 / 跟随系统） ----------------
+  const { mode: themeMode, setMode: setThemeMode } = useThemeMode();
+
+  // ---------------- 1. AI 视觉模型配置状态 ----------------
+  const [vlmConfig, setVlmConfig] = useState<VlmConfig>({
+    provider: 'openai',
+    baseUrl: DEFAULT_OPENAI_BASE_URL,
+    apiKey: '',
+    model: DEFAULT_OPENAI_MODEL,
+  });
+  const [showVlmKey, setShowVlmKey] = useState(false);
+  const [vlmSaving, setVlmSaving] = useState(false);
+  const [vlmTesting, setVlmTesting] = useState(false);
+  const [vlmNotice, setVlmNotice] = useState<StatusNotice | null>(null);
+
+  // ---------------- 2. 云端同步配置状态 ----------------
+  const [activeProvider, setActiveProvider] =
+    useState<SyncConfig['activeProvider']>('none');
+  const [webdavForm, setWebdavForm] = useState(DEFAULT_WEBDAV_FORM);
+  const [supabaseForm, setSupabaseForm] = useState(DEFAULT_SUPABASE_FORM);
+  const [lastSyncAt, setLastSyncAt] = useState<number | undefined>(undefined);
+  const [showWebdavPass, setShowWebdavPass] = useState(false);
+  const [showSupabaseKey, setShowSupabaseKey] = useState(false);
+  const [syncSaving, setSyncSaving] = useState(false);
+  const [syncTesting, setSyncTesting] = useState(false);
+  const [syncing, setSyncing] = useState(false);
+  const [syncNotice, setSyncNotice] = useState<StatusNotice | null>(null);
+  const [syncLogs, setSyncLogs] = useState<SyncLogEntry[]>([]);
+
+  // ---------------- 3. 离线 / iCloud 备份状态 ----------------
+  const [exporting, setExporting] = useState(false);
+  const [importing, setImporting] = useState(false);
+  const [backupNotice, setBackupNotice] = useState<StatusNotice | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  // 从 IndexedDB 初始化已保存的配置
+  useEffect(() => {
+    let active = true;
+    (async () => {
+      const [loadedVlm, loadedSync] = await Promise.all([
+        getVlmConfig(),
+        getSyncConfig(),
+      ]);
+      if (!active) return;
+
+      setVlmConfig(loadedVlm);
+      setActiveProvider(loadedSync.activeProvider);
+      setWebdavForm({
+        ...DEFAULT_WEBDAV_FORM,
+        ...(loadedSync.webdav ?? {}),
+      });
+      setSupabaseForm({
+        ...DEFAULT_SUPABASE_FORM,
+        ...(loadedSync.supabase ?? {}),
+      });
+      setLastSyncAt(loadedSync.lastSyncAt);
+    })();
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  // 响应式监听本地题目数量与图片占用体积估算
+  const storageStats = useLiveQuery(async () => {
+    const [allQuestions, allBlobs] = await Promise.all([
+      db.questions.toArray(),
+      db.blobs.toArray(),
+    ]);
+    const activeCount = allQuestions.filter((q) => !q.deleted).length;
+    const deletedCount = allQuestions.length - activeCount;
+    let totalBlobBytes = 0;
+    for (const record of allBlobs) {
+      totalBlobBytes += record.blob?.size ?? 0;
+    }
+    return {
+      activeCount,
+      deletedCount,
+      blobCount: allBlobs.length,
+      totalBlobBytes,
+    };
+  }, []);
+
+  // 构造当前表单对应的完整 SyncConfig
+  const buildCurrentSyncConfig = (): SyncConfig => ({
+    activeProvider,
+    webdav: {
+      url: webdavForm.url.trim(),
+      username: webdavForm.username.trim(),
+      password: webdavForm.password,
+      remoteDir: webdavForm.remoteDir.trim() || '/MistakeBook',
+    },
+    supabase: {
+      url: supabaseForm.url.trim(),
+      anonKey: supabaseForm.anonKey.trim(),
+      bucket: supabaseForm.bucket.trim(),
+    },
+    lastSyncAt,
+  });
+
+  // 切换 VLM Provider 时，仅在当前值为默认模板或空值时自动切换推荐地址与模型
+  const handleVlmProviderChange = (nextProvider: VlmConfig['provider']) => {
+    setVlmNotice(null);
+    setVlmConfig((prev) => {
+      if (prev.provider === nextProvider) return prev;
+      const isDefaultOrEmptyBase =
+        !prev.baseUrl.trim() ||
+        prev.baseUrl === DEFAULT_OPENAI_BASE_URL ||
+        prev.baseUrl === DEFAULT_GEMINI_BASE_URL;
+      const isDefaultOrEmptyModel =
+        !prev.model.trim() ||
+        prev.model === DEFAULT_OPENAI_MODEL ||
+        prev.model === DEFAULT_GEMINI_MODEL;
+
+      return {
+        ...prev,
+        provider: nextProvider,
+        baseUrl: isDefaultOrEmptyBase
+          ? nextProvider === 'gemini'
+            ? DEFAULT_GEMINI_BASE_URL
+            : DEFAULT_OPENAI_BASE_URL
+          : prev.baseUrl,
+        model: isDefaultOrEmptyModel
+          ? nextProvider === 'gemini'
+            ? DEFAULT_GEMINI_MODEL
+            : DEFAULT_OPENAI_MODEL
+          : prev.model,
+      };
+    });
+  };
+
+  // 保存 VLM 配置
+  const handleSaveVlm = async () => {
+    setVlmSaving(true);
+    setVlmNotice(null);
+    try {
+      const normalized: VlmConfig = {
+        provider: vlmConfig.provider,
+        baseUrl: vlmConfig.baseUrl.trim(),
+        apiKey: vlmConfig.apiKey.trim(),
+        model: vlmConfig.model.trim(),
+      };
+      await saveVlmConfig(normalized);
+      setVlmConfig(normalized);
+      void haptics.notifySuccess();
+      setVlmNotice({ type: 'success', text: 'AI 视觉模型配置已保存到本地。' });
+    } catch (err) {
+      void haptics.notifyWarning();
+      setVlmNotice({
+        type: 'error',
+        text: err instanceof Error ? err.message : '保存配置失败',
+      });
+    } finally {
+      setVlmSaving(false);
+    }
+  };
+
+  // 测试 VLM 连通性（同时自动持久化最新输入）
+  const handleTestVlm = async () => {
+    void haptics.impactLight();
+    setVlmTesting(true);
+    setVlmNotice(null);
+    try {
+      const normalized: VlmConfig = {
+        provider: vlmConfig.provider,
+        baseUrl: vlmConfig.baseUrl.trim(),
+        apiKey: vlmConfig.apiKey.trim(),
+        model: vlmConfig.model.trim(),
+      };
+      await saveVlmConfig(normalized);
+      setVlmConfig(normalized);
+
+      const res = await testVlmConnection(normalized);
+      if (res.ok) {
+        void haptics.notifySuccess();
+      } else {
+        void haptics.notifyWarning();
+      }
+      setVlmNotice({
+        type: res.ok ? 'success' : 'error',
+        text: res.message,
+      });
+    } finally {
+      setVlmTesting(false);
+    }
+  };
+
+  // 保存同步配置
+  const handleSaveSync = async () => {
+    setSyncSaving(true);
+    setSyncNotice(null);
+    try {
+      const cfg = buildCurrentSyncConfig();
+      await saveSyncConfig(cfg);
+      void haptics.notifySuccess();
+      setSyncNotice({ type: 'success', text: '云端同步配置已保存。' });
+    } catch (err) {
+      void haptics.notifyWarning();
+      setSyncNotice({
+        type: 'error',
+        text: err instanceof Error ? err.message : '保存同步配置失败',
+      });
+    } finally {
+      setSyncSaving(false);
+    }
+  };
+
+  // 测试云端同步连接
+  const handleTestSync = async () => {
+    void haptics.impactLight();
+    setSyncTesting(true);
+    setSyncNotice(null);
+    try {
+      const cfg = buildCurrentSyncConfig();
+      await saveSyncConfig(cfg);
+
+      const provider = createSyncProvider(cfg);
+      if (!provider) {
+        setSyncNotice({
+          type: 'info',
+          text: '当前为「仅本地」模式，无需连接云端。',
+        });
+        return;
+      }
+
+      const result = await provider.testConnection();
+      if (result.ok) {
+        void haptics.notifySuccess();
+      } else {
+        void haptics.notifyWarning();
+      }
+      setSyncNotice({
+        type: result.ok ? 'success' : 'error',
+        text: result.message,
+      });
+    } catch (err) {
+      void haptics.notifyWarning();
+      setSyncNotice({
+        type: 'error',
+        text: err instanceof Error ? err.message : '连接测试出现异常',
+      });
+    } finally {
+      setSyncTesting(false);
+    }
+  };
+
+  // 立即执行增量双向同步
+  const handleSyncNow = async () => {
+    void haptics.impactMedium();
+    setSyncing(true);
+    setSyncNotice(null);
+    setSyncLogs([]);
+
+    const cfg = buildCurrentSyncConfig();
+    try {
+      await saveSyncConfig(cfg);
+
+      const result = await runSyncWithConfig(cfg, (entry) => {
+        setSyncLogs((prev) => [...prev, entry]);
+      });
+
+      setLastSyncAt(result.syncedAt);
+      void haptics.notifySuccess();
+      setSyncNotice({
+        type: 'success',
+        text: `同步完成：拉取 ${result.addedFromRemote + result.updatedFromRemote} 题，推送 ${result.pushedToRemote} 题，下载 ${result.downloadedBlobs} 图，上传 ${result.uploadedBlobs} 图。`,
+      });
+    } catch (err) {
+      void haptics.notifyWarning();
+      const message = err instanceof Error ? err.message : '同步失败';
+      setSyncLogs((prev) => [
+        ...prev,
+        { time: Date.now(), level: 'error', message: `同步中止：${message}` },
+      ]);
+      setSyncNotice({ type: 'error', text: message });
+    } finally {
+      setSyncing(false);
+    }
+  };
+
+  // 导出 ZIP 备份包
+  const handleExportZip = async () => {
+    void haptics.impactMedium();
+    setExporting(true);
+    setBackupNotice({ type: 'info', text: '正在打包本地错题与图片，请稍候...' });
+    try {
+      const res = await exportBackupZip((msg) => {
+        setBackupNotice({ type: 'info', text: msg });
+      });
+      void haptics.notifySuccess();
+      setBackupNotice({
+        type: 'success',
+        text: `已生成备份包 ${res.fileName}（${formatBytes(res.sizeBytes)}，含 ${res.activeQuestions} 道有效题目与 ${res.blobCount} 张图片），可在 iPhone「文件」或 iCloud 云盘中长期保存。`,
+      });
+    } catch (err) {
+      void haptics.notifyWarning();
+      setBackupNotice({
+        type: 'error',
+        text: err instanceof Error ? err.message : '导出备份包失败',
+      });
+    } finally {
+      setExporting(false);
+    }
+  };
+
+  // 触发文件选择器导入 ZIP
+  const handleSelectImportFile = () => {
+    void haptics.impactLight();
+    fileInputRef.current?.click();
+  };
+
+  const handleImportZipChange = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    // 重置 input 值以允许重复选择同一文件
+    e.target.value = '';
+    if (!file) return;
+
+    setImporting(true);
+    setBackupNotice({ type: 'info', text: `正在解析 ${file.name}...` });
+    try {
+      const res = await importBackupZip(file, (msg) => {
+        setBackupNotice({ type: 'info', text: msg });
+      });
+      void haptics.notifySuccess();
+      setBackupNotice({
+        type: 'success',
+        text: `恢复成功：新增 ${res.addedQuestions} 题，更新 ${res.updatedQuestions} 题，跳过较旧/相同 ${res.skippedQuestions} 题，补充导入 ${res.importedBlobs} 张图片。`,
+      });
+    } catch (err) {
+      void haptics.notifyWarning();
+      setBackupNotice({
+        type: 'error',
+        text: err instanceof Error ? err.message : '导入恢复失败',
+      });
+    } finally {
+      setImporting(false);
+    }
+  };
+
+  return (
+    <div className="space-y-6 px-4 pb-6 pt-2">
+      {/* ==================== 分组 0：外观模式（iOS 27 Inset Grouped） ==================== */}
+      <section className="space-y-2">
+        <div className="flex items-center gap-1.5 px-2">
+          <Palette className="h-3.5 w-3.5 text-[var(--lg-accent)]" />
+          <h2 className="lg-section-label">外观与显示</h2>
+        </div>
+
+        <div className="lg-inset-group p-3.5">
+          <div className="mb-2.5 flex items-center justify-between">
+            <span className="text-[14px] font-medium text-[var(--lg-text)]">
+              主题模式
+            </span>
+            <span className="text-[12px] text-[var(--lg-text-secondary)]">
+              {themeMode === 'system'
+                ? '跟随系统自动切换'
+                : themeMode === 'dark'
+                  ? '深邃暗灰 OLED'
+                  : '通透浅色纸感'}
+            </span>
+          </div>
+
+          <LiquidSegmented<ThemeMode>
+            ariaLabel="外观模式"
+            size="sm"
+            value={themeMode}
+            onChange={setThemeMode}
+            options={[
+              {
+                value: 'system',
+                label: '跟随系统',
+                icon: <Laptop className="h-3.5 w-3.5" />,
+              },
+              {
+                value: 'light',
+                label: '浅色',
+                icon: <Sun className="h-3.5 w-3.5" />,
+              },
+              {
+                value: 'dark',
+                label: '深色',
+                icon: <Moon className="h-3.5 w-3.5" />,
+              },
+            ]}
+          />
+        </div>
+      </section>
+
+      {/* ==================== 分组 1：AI 视觉模型配置（BYOK） ==================== */}
+      <section className="space-y-2">
+        <div className="flex items-center justify-between px-2">
+          <div className="flex items-center gap-1.5">
+            <Sparkles className="h-3.5 w-3.5 text-[var(--lg-accent)]" />
+            <h2 className="lg-section-label">AI 视觉模型（BYOK）</h2>
+          </div>
+          <span className="text-[11px] text-[var(--lg-text-tertiary)]">
+            密钥仅存本机
+          </span>
+        </div>
+
+        <div className="lg-inset-group space-y-3.5 p-4">
+          {/* Provider 分段滑块切换 */}
+          <LiquidSegmented<VlmConfig['provider']>
+            ariaLabel="AI 视觉模型供应商"
+            size="sm"
+            value={vlmConfig.provider}
+            onChange={handleVlmProviderChange}
+            options={[
+              { value: 'openai', label: 'OpenAI Compatible' },
+              { value: 'gemini', label: 'Gemini Native' },
+            ]}
+          />
+
+          <div className="space-y-3">
+            <div>
+              <label
+                htmlFor="vlm-base-url"
+                className="mb-1 block text-[12px] font-medium text-[var(--lg-text-secondary)]"
+              >
+                Base URL
+              </label>
+              <input
+                id="vlm-base-url"
+                type="url"
+                inputMode="url"
+                autoComplete="off"
+                spellCheck={false}
+                value={vlmConfig.baseUrl}
+                onChange={(e) =>
+                  setVlmConfig((prev) => ({ ...prev, baseUrl: e.target.value }))
+                }
+                placeholder={
+                  vlmConfig.provider === 'gemini'
+                    ? DEFAULT_GEMINI_BASE_URL
+                    : DEFAULT_OPENAI_BASE_URL
+                }
+                className="lg-input px-3 py-2.5 text-[14px]"
+              />
+            </div>
+
+            <div>
+              <label
+                htmlFor="vlm-api-key"
+                className="mb-1 block text-[12px] font-medium text-[var(--lg-text-secondary)]"
+              >
+                API Key
+              </label>
+              <div className="relative">
+                <input
+                  id="vlm-api-key"
+                  type={showVlmKey ? 'text' : 'password'}
+                  autoComplete="off"
+                  spellCheck={false}
+                  value={vlmConfig.apiKey}
+                  onChange={(e) =>
+                    setVlmConfig((prev) => ({ ...prev, apiKey: e.target.value }))
+                  }
+                  placeholder={
+                    vlmConfig.provider === 'gemini' ? 'AIzaSy...' : 'sk-...'
+                  }
+                  className="lg-input py-2.5 pl-3 pr-10 text-[14px]"
+                />
+                <button
+                  type="button"
+                  aria-label={showVlmKey ? '隐藏 API Key' : '显示 API Key'}
+                  onClick={() => {
+                    void haptics.selection();
+                    setShowVlmKey((v) => !v);
+                  }}
+                  className="absolute right-2 top-1/2 -translate-y-1/2 rounded-full p-1.5 text-[var(--lg-text-tertiary)] active:bg-[var(--lg-surface-tertiary)]"
+                >
+                  {showVlmKey ? (
+                    <EyeOff className="h-4 w-4" />
+                  ) : (
+                    <Eye className="h-4 w-4" />
+                  )}
+                </button>
+              </div>
+            </div>
+
+            <div>
+              <label
+                htmlFor="vlm-model"
+                className="mb-1 block text-[12px] font-medium text-[var(--lg-text-secondary)]"
+              >
+                Model Name
+              </label>
+              <input
+                id="vlm-model"
+                type="text"
+                autoComplete="off"
+                spellCheck={false}
+                value={vlmConfig.model}
+                onChange={(e) =>
+                  setVlmConfig((prev) => ({ ...prev, model: e.target.value }))
+                }
+                placeholder={
+                  vlmConfig.provider === 'gemini'
+                    ? DEFAULT_GEMINI_MODEL
+                    : DEFAULT_OPENAI_MODEL
+                }
+                className="lg-input px-3 py-2.5 text-[14px]"
+              />
+            </div>
+
+            <div className="grid grid-cols-2 gap-2.5 pt-1">
+              <button
+                type="button"
+                disabled={vlmSaving || vlmTesting}
+                onClick={handleSaveVlm}
+                className="lg-primary-pill min-h-[42px] px-3 text-[14px] font-semibold"
+              >
+                {vlmSaving ? (
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                ) : (
+                  <Save className="h-4 w-4" />
+                )}
+                <span>保存配置</span>
+              </button>
+              <button
+                type="button"
+                disabled={vlmSaving || vlmTesting}
+                onClick={handleTestVlm}
+                className="lg-pill-btn min-h-[42px] px-3 text-[14px] font-medium"
+              >
+                {vlmTesting ? (
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                ) : (
+                  <PlugZap className="h-4 w-4 text-[var(--lg-accent)]" />
+                )}
+                <span>测试连通</span>
+              </button>
+            </div>
+
+            <NoticeBanner notice={vlmNotice} />
+          </div>
+        </div>
+      </section>
+
+      {/* ==================== 分组 2：云端同步配置 ==================== */}
+      <section className="space-y-2">
+        <div className="flex items-center justify-between px-2">
+          <div className="flex items-center gap-1.5">
+            <Cloud className="h-3.5 w-3.5 text-[var(--lg-accent)]" />
+            <h2 className="lg-section-label">云端同步引擎</h2>
+          </div>
+          <span className="text-[11px] text-[var(--lg-text-tertiary)]">
+            WebDAV / Supabase
+          </span>
+        </div>
+
+        <div className="lg-inset-group space-y-3.5 p-4">
+          {/* 同步引擎三选一滑块分段器 */}
+          <LiquidSegmented<SyncConfig['activeProvider']>
+            ariaLabel="云端同步引擎"
+            size="sm"
+            value={activeProvider}
+            onChange={(next) => {
+              setActiveProvider(next);
+              setSyncNotice(null);
+            }}
+            options={[
+              { value: 'none', label: '仅本地' },
+              { value: 'webdav', label: '坚果云' },
+              { value: 'supabase', label: 'Supabase' },
+            ]}
+          />
+
+          <div className="space-y-3">
+            {activeProvider === 'none' && (
+              <div className="rounded-[20px] border border-[var(--lg-card-border)] bg-[var(--lg-surface-secondary)] px-3.5 py-3 text-[12px] leading-relaxed text-[var(--lg-text-secondary)]">
+                当前处于「仅本地」模式，所有错题与图片仅存储在当前设备的本地数据库中。您可随时切换到云端同步，或通过下方 ZIP 备份包存入 iCloud。
+              </div>
+            )}
+
+            {activeProvider === 'webdav' && (
+              <div className="space-y-3">
+                <div>
+                  <div className="mb-1 flex items-center justify-between">
+                    <label
+                      htmlFor="webdav-url"
+                      className="text-[12px] font-medium text-[var(--lg-text-secondary)]"
+                    >
+                      WebDAV 服务器地址
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        void haptics.selection();
+                        setWebdavForm((prev) => ({
+                          ...prev,
+                          url: DEFAULT_WEBDAV_FORM.url,
+                        }));
+                      }}
+                      className="text-[11px] font-semibold text-[var(--lg-accent)] active:opacity-70"
+                    >
+                      填入坚果云默认地址
+                    </button>
+                  </div>
+                  <input
+                    id="webdav-url"
+                    type="url"
+                    inputMode="url"
+                    autoComplete="off"
+                    spellCheck={false}
+                    value={webdavForm.url}
+                    onChange={(e) =>
+                      setWebdavForm((prev) => ({ ...prev, url: e.target.value }))
+                    }
+                    placeholder="https://dav.jianguoyun.com/dav/"
+                    className="lg-input px-3 py-2.5 text-[14px]"
+                  />
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="webdav-username"
+                    className="mb-1 block text-[12px] font-medium text-[var(--lg-text-secondary)]"
+                  >
+                    账号（邮箱）
+                  </label>
+                  <input
+                    id="webdav-username"
+                    type="text"
+                    autoComplete="off"
+                    spellCheck={false}
+                    value={webdavForm.username}
+                    onChange={(e) =>
+                      setWebdavForm((prev) => ({
+                        ...prev,
+                        username: e.target.value,
+                      }))
+                    }
+                    placeholder="example@email.com"
+                    className="lg-input px-3 py-2.5 text-[14px]"
+                  />
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="webdav-password"
+                    className="mb-1 block text-[12px] font-medium text-[var(--lg-text-secondary)]"
+                  >
+                    应用密码
+                  </label>
+                  <div className="relative">
+                    <input
+                      id="webdav-password"
+                      type={showWebdavPass ? 'text' : 'password'}
+                      autoComplete="off"
+                      spellCheck={false}
+                      value={webdavForm.password}
+                      onChange={(e) =>
+                        setWebdavForm((prev) => ({
+                          ...prev,
+                          password: e.target.value,
+                        }))
+                      }
+                      placeholder="坚果云第三方应用专用密码"
+                      className="lg-input py-2.5 pl-3 pr-10 text-[14px]"
+                    />
+                    <button
+                      type="button"
+                      aria-label={showWebdavPass ? '隐藏应用密码' : '显示应用密码'}
+                      onClick={() => {
+                        void haptics.selection();
+                        setShowWebdavPass((v) => !v);
+                      }}
+                      className="absolute right-2 top-1/2 -translate-y-1/2 rounded-full p-1.5 text-[var(--lg-text-tertiary)] active:bg-[var(--lg-surface-tertiary)]"
+                    >
+                      {showWebdavPass ? (
+                        <EyeOff className="h-4 w-4" />
+                      ) : (
+                        <Eye className="h-4 w-4" />
+                      )}
+                    </button>
+                  </div>
+                  <p className="mt-1.5 text-[11px] leading-relaxed text-[var(--lg-text-tertiary)]">
+                    坚果云请在「账户信息 → 安全选项 → 第三方应用管理」中生成专用密码；iOS App 内将自动走原生请求绕过跨域。
+                  </p>
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="webdav-dir"
+                    className="mb-1 block text-[12px] font-medium text-[var(--lg-text-secondary)]"
+                  >
+                    远端同步目录
+                  </label>
+                  <input
+                    id="webdav-dir"
+                    type="text"
+                    autoComplete="off"
+                    spellCheck={false}
+                    value={webdavForm.remoteDir}
+                    onChange={(e) =>
+                      setWebdavForm((prev) => ({
+                        ...prev,
+                        remoteDir: e.target.value,
+                      }))
+                    }
+                    placeholder="/MistakeBook"
+                    className="lg-input px-3 py-2.5 text-[14px]"
+                  />
+                </div>
+              </div>
+            )}
+
+            {activeProvider === 'supabase' && (
+              <div className="space-y-3">
+                <div className="rounded-[20px] border border-[var(--lg-accent-border)] bg-[var(--lg-accent-soft)] px-3.5 py-2.5 text-[12px] leading-relaxed text-[var(--lg-accent)]">
+                  同时兼容海外 <strong>Supabase</strong> 与国内{' '}
+                  <strong>MemFire Cloud</strong>。无需建表，仅需在控制台创建一个 Storage Bucket 并配置读写权限即可存取清单与图片。
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="supabase-url"
+                    className="mb-1 block text-[12px] font-medium text-[var(--lg-text-secondary)]"
+                  >
+                    Project URL
+                  </label>
+                  <input
+                    id="supabase-url"
+                    type="url"
+                    inputMode="url"
+                    autoComplete="off"
+                    spellCheck={false}
+                    value={supabaseForm.url}
+                    onChange={(e) =>
+                      setSupabaseForm((prev) => ({
+                        ...prev,
+                        url: e.target.value,
+                      }))
+                    }
+                    placeholder="https://your-project.supabase.co 或 MemFire 地址"
+                    className="lg-input px-3 py-2.5 text-[14px]"
+                  />
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="supabase-anon-key"
+                    className="mb-1 block text-[12px] font-medium text-[var(--lg-text-secondary)]"
+                  >
+                    Anon Key
+                  </label>
+                  <div className="relative">
+                    <input
+                      id="supabase-anon-key"
+                      type={showSupabaseKey ? 'text' : 'password'}
+                      autoComplete="off"
+                      spellCheck={false}
+                      value={supabaseForm.anonKey}
+                      onChange={(e) =>
+                        setSupabaseForm((prev) => ({
+                          ...prev,
+                          anonKey: e.target.value,
+                        }))
+                      }
+                      placeholder="eyJhbGciOi..."
+                      className="lg-input py-2.5 pl-3 pr-10 text-[14px]"
+                    />
+                    <button
+                      type="button"
+                      aria-label={
+                        showSupabaseKey ? '隐藏 Anon Key' : '显示 Anon Key'
+                      }
+                      onClick={() => {
+                        void haptics.selection();
+                        setShowSupabaseKey((v) => !v);
+                      }}
+                      className="absolute right-2 top-1/2 -translate-y-1/2 rounded-full p-1.5 text-[var(--lg-text-tertiary)] active:bg-[var(--lg-surface-tertiary)]"
+                    >
+                      {showSupabaseKey ? (
+                        <EyeOff className="h-4 w-4" />
+                      ) : (
+                        <Eye className="h-4 w-4" />
+                      )}
+                    </button>
+                  </div>
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="supabase-bucket"
+                    className="mb-1 block text-[12px] font-medium text-[var(--lg-text-secondary)]"
+                  >
+                    Storage Bucket 名称
+                  </label>
+                  <input
+                    id="supabase-bucket"
+                    type="text"
+                    autoComplete="off"
+                    spellCheck={false}
+                    value={supabaseForm.bucket}
+                    onChange={(e) =>
+                      setSupabaseForm((prev) => ({
+                        ...prev,
+                        bucket: e.target.value,
+                      }))
+                    }
+                    placeholder="mistake-book"
+                    className="lg-input px-3 py-2.5 text-[14px]"
+                  />
+                </div>
+              </div>
+            )}
+
+            {/* 同步操作按钮区 */}
+            {activeProvider === 'none' ? (
+              <button
+                type="button"
+                disabled={syncSaving}
+                onClick={handleSaveSync}
+                className="lg-pill-btn min-h-[42px] w-full px-4 text-[14px] font-semibold"
+              >
+                {syncSaving ? (
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                ) : (
+                  <Save className="h-4 w-4 text-[var(--lg-accent)]" />
+                )}
+                <span>保存为仅本地模式</span>
+              </button>
+            ) : (
+              <div className="space-y-2.5 pt-1">
+                <div className="grid grid-cols-2 gap-2.5">
+                  <button
+                    type="button"
+                    disabled={syncSaving || syncTesting || syncing}
+                    onClick={handleTestSync}
+                    className="lg-pill-btn min-h-[42px] px-3 text-[14px] font-medium"
+                  >
+                    {syncTesting ? (
+                      <Loader2 className="h-4 w-4 animate-spin" />
+                    ) : (
+                      <PlugZap className="h-4 w-4 text-[var(--lg-accent)]" />
+                    )}
+                    <span>测试连接</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={syncSaving || syncTesting || syncing}
+                    onClick={handleSyncNow}
+                    className="lg-primary-pill min-h-[42px] px-3 text-[14px] font-semibold"
+                  >
+                    {syncing ? (
+                      <Loader2 className="h-4 w-4 animate-spin" />
+                    ) : (
+                      <RefreshCw className="h-4 w-4" />
+                    )}
+                    <span>{syncing ? '同步中...' : '立即同步'}</span>
+                  </button>
+                </div>
+                <button
+                  type="button"
+                  disabled={syncSaving || syncTesting || syncing}
+                  onClick={handleSaveSync}
+                  className="flex min-h-[36px] w-full items-center justify-center gap-1.5 rounded-full bg-[var(--lg-surface-secondary)] px-3 text-[12px] font-medium text-[var(--lg-text-secondary)] transition active:opacity-75 disabled:opacity-50"
+                >
+                  {syncSaving ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Save className="h-3.5 w-3.5" />
+                  )}
+                  <span>仅保存配置</span>
+                </button>
+              </div>
+            )}
+
+            {/* 上次同步时间 */}
+            <div className="flex items-center justify-between rounded-[16px] bg-[var(--lg-surface-secondary)] px-3.5 py-2.5 text-[12px] text-[var(--lg-text-secondary)]">
+              <span>上次同步时间</span>
+              <span className="font-mono text-[11px] font-semibold text-[var(--lg-text)]">
+                {formatDateTime(lastSyncAt)}
+              </span>
+            </div>
+
+            <NoticeBanner notice={syncNotice} />
+
+            {/* 同步进度日志面板 */}
+            {syncLogs.length > 0 && (
+              <div className="rounded-[20px] border border-white/10 bg-[#0D111A] p-3.5 text-slate-100">
+                <div className="mb-2 flex items-center justify-between">
+                  <span className="text-[11px] font-semibold text-slate-300">
+                    同步进度日志（{syncLogs.length}）
+                  </span>
+                  {!syncing && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        void haptics.impactLight();
+                        setSyncLogs([]);
+                      }}
+                      className="flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] text-slate-400 active:bg-white/10"
+                    >
+                      <Trash2 className="h-3 w-3" />
+                      <span>清空</span>
+                    </button>
+                  )}
+                </div>
+                <div className="no-scrollbar max-h-44 space-y-1 overflow-y-auto font-mono text-[11px] leading-relaxed">
+                  {syncLogs.map((entry, idx) => {
+                    const colorClass =
+                      entry.level === 'success'
+                        ? 'text-emerald-400'
+                        : entry.level === 'warn'
+                          ? 'text-amber-300'
+                          : entry.level === 'error'
+                            ? 'text-rose-400'
+                            : 'text-slate-200';
+                    return (
+                      <div
+                        key={`${entry.time}-${idx}`}
+                        className={`break-all ${colorClass}`}
+                      >
+                        <span className="mr-1.5 text-slate-500">
+                          [{formatLogTime(entry.time)}]
+                        </span>
+                        <span>{entry.message}</span>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      </section>
+
+      {/* ==================== 分组 3：离线 / iCloud 备份 ==================== */}
+      <section className="space-y-2">
+        <div className="flex items-center justify-between px-2">
+          <div className="flex items-center gap-1.5">
+            <HardDrive className="h-3.5 w-3.5 text-[var(--lg-green)]" />
+            <h2 className="lg-section-label">离线与 iCloud 备份</h2>
+          </div>
+          <span className="text-[11px] text-[var(--lg-text-tertiary)]">
+            按时间增量合并
+          </span>
+        </div>
+
+        <div className="lg-inset-group space-y-3.5 p-4">
+          {/* 本地数据与图片体积统计 */}
+          <div className="grid grid-cols-2 gap-2.5">
+            <div className="rounded-[20px] border border-[var(--lg-card-border)] bg-[var(--lg-surface-secondary)] p-3.5">
+              <div className="flex items-center gap-1.5 text-[12px] text-[var(--lg-text-secondary)]">
+                <Database className="h-3.5 w-3.5 text-[var(--lg-accent)]" />
+                <span>本地题目总数</span>
+              </div>
+              <div className="mt-1.5 flex items-baseline gap-1">
+                <span className="text-[22px] font-bold tracking-tight text-[var(--lg-text)]">
+                  {storageStats ? storageStats.activeCount : '—'}
+                </span>
+                <span className="text-[12px] text-[var(--lg-text-secondary)]">题</span>
+              </div>
+              {storageStats && storageStats.deletedCount > 0 && (
+                <p className="mt-0.5 text-[11px] text-[var(--lg-text-tertiary)]">
+                  含 {storageStats.deletedCount} 条软删除记录
+                </p>
+              )}
+            </div>
+
+            <div className="rounded-[20px] border border-[var(--lg-card-border)] bg-[var(--lg-surface-secondary)] p-3.5">
+              <div className="flex items-center gap-1.5 text-[12px] text-[var(--lg-text-secondary)]">
+                <HardDrive className="h-3.5 w-3.5 text-[var(--lg-green)]" />
+                <span>图片占用估算</span>
+              </div>
+              <div className="mt-1.5 flex items-baseline gap-1">
+                <span className="text-[22px] font-bold tracking-tight text-[var(--lg-text)]">
+                  {storageStats ? formatBytes(storageStats.totalBlobBytes) : '—'}
+                </span>
+              </div>
+              <p className="mt-0.5 text-[11px] text-[var(--lg-text-tertiary)]">
+                共 {storageStats ? storageStats.blobCount : 0} 份本地图片
+              </p>
+            </div>
+          </div>
+
+          {/* 导出 / 导入按钮 */}
+          <div className="grid grid-cols-2 gap-2.5">
+            <button
+              type="button"
+              disabled={exporting || importing}
+              onClick={handleExportZip}
+              className="lg-primary-pill min-h-[42px] px-3 text-[13px] font-semibold"
+            >
+              {exporting ? (
+                <Loader2 className="h-4 w-4 animate-spin" />
+              ) : (
+                <Download className="h-4 w-4" />
+              )}
+              <span>{exporting ? '打包中...' : '导出 .zip'}</span>
+            </button>
+
+            <button
+              type="button"
+              disabled={exporting || importing}
+              onClick={handleSelectImportFile}
+              className="lg-pill-btn min-h-[42px] px-3 text-[13px] font-medium"
+            >
+              {importing ? (
+                <Loader2 className="h-4 w-4 animate-spin" />
+              ) : (
+                <Upload className="h-4 w-4 text-[var(--lg-accent)]" />
+              )}
+              <span>{importing ? '恢复中...' : '导入恢复'}</span>
+            </button>
+          </div>
+
+          <p className="text-[11px] leading-relaxed text-[var(--lg-text-tertiary)]">
+            导出的 .zip 备份包可直接存入 iPhone「文件」或 iCloud 云盘长期留档，跨设备导入会自动按修改时间增量合并。
+          </p>
+
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept=".zip,application/zip,application/x-zip-compressed"
+            onChange={handleImportZipChange}
+            className="hidden"
+          />
+
+          <NoticeBanner notice={backupNotice} />
+        </div>
+      </section>
+    </div>
+  );
+}
+
+export default SettingsPage;

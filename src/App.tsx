@@ -1,0 +1,300 @@
+import { useEffect, useState } from 'react';
+import { BookOpen, Camera, Printer, Settings } from 'lucide-react';
+import { CapturePage } from './features/capture/CapturePage';
+import { LibraryPage } from './features/library/LibraryPage';
+import { PrintPage } from './features/print/PrintPage';
+import { SettingsPage } from './features/settings/SettingsPage';
+import { haptics } from './utils/haptics';
+import { useThemeMode } from './utils/theme';
+
+type TabKey = 'capture' | 'library' | 'print' | 'settings';
+
+const TAB_ITEMS: Array<{
+  key: TabKey;
+  label: string;
+  pageTitle: string;
+  subtitle: string;
+  icon: typeof Camera;
+}> = [
+  {
+    key: 'capture',
+    label: '拍题',
+    pageTitle: '拍题录错',
+    subtitle: '整页识别 · 手指擦笔迹 · 多图并行',
+    icon: Camera,
+  },
+  {
+    key: 'library',
+    label: '错题本',
+    pageTitle: '错题本',
+    subtitle: '按学科检索与勾选组卷',
+    icon: BookOpen,
+  },
+  {
+    key: 'print',
+    label: '打印',
+    pageTitle: '排版打印',
+    subtitle: '自由排版与双端打印',
+    icon: Printer,
+  },
+  {
+    key: 'settings',
+    label: '设置',
+    pageTitle: '设置',
+    subtitle: '外观、模型、云同步与离线备份',
+    icon: Settings,
+  },
+];
+
+export function App() {
+  // 初始化并同步浅色/深色/跟随系统主题
+  useThemeMode();
+
+  const [activeTab, setActiveTab] = useState<TabKey>('capture');
+  const [lastNonPrintTab, setLastNonPrintTab] =
+    useState<Exclude<TabKey, 'print'>>('library');
+  const [selectedPrintIds, setSelectedPrintIds] = useState<string[]>([]);
+  const [isScrolled, setIsScrolled] = useState(false);
+
+  const isPrintPreview = activeTab === 'print';
+  const activeTabIndex = Math.max(
+    0,
+    TAB_ITEMS.findIndex((item) => item.key === activeTab),
+  );
+  const currentTabMeta = TAB_ITEMS[activeTabIndex];
+
+  // 监听文档滚动以驱动 iOS 动态收敛大标题（向下滚动后平滑转为顶部居中液态玻璃标题胶囊）
+  useEffect(() => {
+    if (isPrintPreview) {
+      setIsScrolled(false);
+      return;
+    }
+
+    const handleScroll = () => {
+      setIsScrolled(window.scrollY > 34);
+    };
+    handleScroll();
+
+    window.addEventListener('scroll', handleScroll, { passive: true });
+    return () => {
+      window.removeEventListener('scroll', handleScroll);
+    };
+  }, [isPrintPreview, activeTab]);
+
+  // 切换 Tab 时滚回顶部，保持干净的 iOS 大标题入场
+  const switchTab = (nextTab: TabKey) => {
+    if (nextTab === activeTab) {
+      if (!isPrintPreview && window.scrollY > 10) {
+        void haptics.impactLight();
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+      }
+      return;
+    }
+    void haptics.selection();
+    if (activeTab !== 'print') {
+      setLastNonPrintTab(activeTab);
+    }
+    setActiveTab(nextTab);
+    window.scrollTo({ top: 0, behavior: 'auto' });
+  };
+
+  const handleSaved = (ids: string[]) => {
+    if (ids.length > 0) {
+      setSelectedPrintIds((prev) => Array.from(new Set([...prev, ...ids])));
+    }
+    setActiveTab('library');
+    setLastNonPrintTab('library');
+    window.scrollTo({ top: 0, behavior: 'auto' });
+  };
+
+  const handleToggleSelect = (id: string) => {
+    void haptics.selection();
+    setSelectedPrintIds((prev) =>
+      prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id],
+    );
+  };
+
+  const handleGoPrint = (ids: string[]) => {
+    void haptics.impactMedium();
+    setSelectedPrintIds(ids);
+    if (activeTab !== 'print') {
+      setLastNonPrintTab(activeTab);
+    }
+    setActiveTab('print');
+    window.scrollTo({ top: 0, behavior: 'auto' });
+  };
+
+  const handleBackFromPrint = () => {
+    void haptics.impactLight();
+    setActiveTab(lastNonPrintTab);
+    window.scrollTo({ top: 0, behavior: 'auto' });
+  };
+
+  return (
+    <div
+      className={`app-shell lg-canvas mx-auto flex min-h-[100dvh] w-full flex-col ${
+        isPrintPreview ? 'max-w-none print-mode-shell' : 'max-w-md'
+      }`}
+    >
+      {/* 非打印页：顶部与底部安全区渐隐防干扰遮罩（内容从悬浮玻璃下方自然穿过） */}
+      {!isPrintPreview && (
+        <>
+          <div aria-hidden="true" className="lg-fade-top no-print" />
+          <div aria-hidden="true" className="lg-fade-bottom no-print" />
+
+          {/* 顶部悬浮动态收敛导航栏：下滑后中央浮现紧凑液态玻璃标题胶囊 */}
+          <header
+            className="no-print pointer-events-none fixed left-1/2 top-0 z-30 flex w-full max-w-md -translate-x-1/2 items-center justify-between px-4"
+            style={{ paddingTop: 'calc(env(safe-area-inset-top) + 10px)' }}
+          >
+            {/* 左侧视觉平衡占位 */}
+            <div className="w-20 shrink-0" />
+
+            {/* 中央紧凑液态玻璃标题胶囊（向下滚动超过阈值后以弹性动画收敛浮现） */}
+            <button
+              type="button"
+              onClick={() => {
+                void haptics.impactLight();
+                window.scrollTo({ top: 0, behavior: 'smooth' });
+              }}
+              aria-hidden={!isScrolled}
+              tabIndex={isScrolled ? 0 : -1}
+              className={`lg-capsule px-4 py-1.5 transition-all duration-300 ${
+                isScrolled
+                  ? 'pointer-events-auto translate-y-0 scale-100 opacity-100'
+                  : 'pointer-events-none -translate-y-2 scale-90 opacity-0'
+              }`}
+              style={{
+                transitionTimingFunction: 'var(--lg-spring)',
+              }}
+            >
+              <span className="lg-nav-title block whitespace-nowrap">
+                {currentTabMeta.pageTitle}
+              </span>
+            </button>
+
+            {/* 右侧待打印快捷胶囊（已勾选题目时展示） */}
+            <div className="flex w-20 shrink-0 justify-end">
+              {selectedPrintIds.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => switchTab('print')}
+                  className="lg-pill-btn pointer-events-auto h-8 px-2.5 text-[12px] font-semibold text-[var(--lg-accent)]"
+                >
+                  <Printer className="h-3.5 w-3.5" />
+                  <span>{selectedPrintIds.length}</span>
+                </button>
+              )}
+            </div>
+          </header>
+        </>
+      )}
+
+      {/* 主内容区域：Edge-to-Edge 自然文档流滚动（保证多页打印零截断） */}
+      <main
+        className={
+          isPrintPreview
+            ? 'flex-1'
+            : 'flex-1 pb-[calc(6.25rem+env(safe-area-inset-bottom))]'
+        }
+      >
+        {/* iOS 动态收敛大标题头部（非打印页顶部自然排布，随滚动平滑淡出） */}
+        {!isPrintPreview && (
+          <div
+            className="no-print px-5 pb-2 transition-all duration-200"
+            style={{
+              paddingTop: 'calc(env(safe-area-inset-top) + 18px)',
+              opacity: isScrolled ? 0.18 : 1,
+              transform: isScrolled ? 'translateY(-4px) scale(0.985)' : 'translateY(0) scale(1)',
+              transformOrigin: 'left center',
+            }}
+          >
+            <h1 className="lg-large-title">{currentTabMeta.pageTitle}</h1>
+            <p className="mt-0.5 text-[12px] text-[var(--lg-text-secondary)]">
+              {currentTabMeta.subtitle}
+            </p>
+          </div>
+        )}
+
+        {activeTab === 'capture' && (
+          <CapturePage
+            onSaved={handleSaved}
+            onOpenSettings={() => switchTab('settings')}
+          />
+        )}
+        {activeTab === 'library' && (
+          <LibraryPage
+            selectedIds={selectedPrintIds}
+            onToggleSelect={handleToggleSelect}
+            onGoPrint={handleGoPrint}
+          />
+        )}
+        {activeTab === 'print' && (
+          <PrintPage
+            questionIds={selectedPrintIds}
+            onBack={handleBackFromPrint}
+          />
+        )}
+        {activeTab === 'settings' && <SettingsPage />}
+      </main>
+
+      {/* 悬浮液态玻璃胶囊底栏（Floating Liquid Glass Tab Bar + Gliding Glass Lens） */}
+      {!isPrintPreview && (
+        <nav
+          aria-label="主导航"
+          className="no-print fixed left-1/2 z-30 w-[calc(100%-24px)] max-w-[424px] -translate-x-1/2"
+          style={{ bottom: 'calc(12px + env(safe-area-inset-bottom))' }}
+        >
+          <div className="lg-capsule relative p-[5px]">
+            {/* 液态滑动玻璃透镜滑块 */}
+            <span
+              aria-hidden="true"
+              className="lg-tab-lens"
+              style={{
+                width: 'calc((100% - 10px) / 4)',
+                transform: `translateX(${activeTabIndex * 100}%)`,
+              }}
+            />
+
+            <div className="relative z-10 grid h-[52px] grid-cols-4">
+              {TAB_ITEMS.map(({ key, label, icon: Icon }) => {
+                const isActive = activeTab === key;
+                return (
+                  <button
+                    key={key}
+                    type="button"
+                    onClick={() => switchTab(key)}
+                    aria-current={isActive ? 'page' : undefined}
+                    className={`relative flex flex-col items-center justify-center gap-0.5 rounded-full transition-transform duration-200 active:scale-[0.92] ${
+                      isActive
+                        ? 'text-[var(--lg-accent)]'
+                        : 'text-[var(--lg-text-secondary)]'
+                    }`}
+                    style={{ transitionTimingFunction: 'var(--lg-spring)' }}
+                  >
+                    <div className="relative">
+                      <Icon
+                        className="h-[21px] w-[21px] transition-transform duration-200"
+                        strokeWidth={isActive ? 2.25 : 1.75}
+                      />
+                      {key === 'print' && selectedPrintIds.length > 0 && (
+                        <span className="absolute -right-2.5 -top-1.5 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-[var(--lg-accent)] px-1 text-[10px] font-semibold leading-none text-white shadow-sm">
+                          {selectedPrintIds.length > 99 ? '99+' : selectedPrintIds.length}
+                        </span>
+                      )}
+                    </div>
+                    <span className="text-[10px] font-semibold leading-none tracking-[0.01em]">
+                      {label}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        </nav>
+      )}
+    </div>
+  );
+}
+
+export default App;

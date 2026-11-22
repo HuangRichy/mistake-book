@@ -1,0 +1,29 @@
+name: CI Web Build
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  build-web:
+    name: Web 类型检查与构建验证
+    runs-on: ubuntu-latest
+    steps:
+      - name: 拉取代码
+        uses: actions/checkout@v4
+
+      - name: 安装 Node 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: 安装项目依赖
+        run: |
+          if [ -f package-lock.json ]; then
+            npm ci
+          else
+            npm install
+          fi
+
+      - name: 全仓库类型检查与打包
+        run: npm run build

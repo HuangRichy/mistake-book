@@ -1,0 +1,575 @@
+/* ==========================================================================
+   错题本自由排版与双端打印样式（屏幕响应式缩放预览 + @media print 物理还原）
+   ========================================================================== */
+
+/* 屏幕预览工作台（适配浅色/深色主题，始终突出纯净物理白纸） */
+.print-preview-stage {
+  width: 100%;
+  padding: calc(env(safe-area-inset-top) + 76px) 12px calc(env(safe-area-inset-bottom) + 40px);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  overflow-x: hidden;
+  background-color: var(--lg-print-stage-bg, #e6eaf2);
+  min-height: 100dvh;
+  transition: background-color 0.25s ease;
+}
+
+.print-preview-frame {
+  position: relative;
+  margin: 0 auto;
+  flex-shrink: 0;
+}
+
+.print-preview-scaler {
+  transform-origin: top left;
+  will-change: transform;
+}
+
+/* 物理纸张基类（永远保持高对比度洁白纸面与锐利黑色印刷字） */
+.print-sheet {
+  box-sizing: border-box;
+  background: #ffffff;
+  color: #0f172a;
+  font-family:
+    'PingFang SC',
+    'Hiragino Sans GB',
+    'Microsoft YaHei',
+    'Noto Sans SC',
+    -apple-system,
+    BlinkMacSystemFont,
+    sans-serif;
+  box-shadow:
+    0 20px 50px -16px rgba(15, 23, 42, 0.28),
+    0 4px 12px rgba(15, 23, 42, 0.08),
+    0 0 0 0.5px rgba(15, 23, 42, 0.06);
+  border-radius: 6px;
+  word-break: break-word;
+  overflow-wrap: anywhere;
+}
+
+/* 4 种物理纸张规格 */
+.print-sheet.paper-a4 {
+  width: 210mm;
+  min-height: 297mm;
+  padding: 14mm 14mm 16mm;
+}
+
+.print-sheet.paper-b5 {
+  width: 176mm;
+  min-height: 250mm;
+  padding: 12mm 12mm 14mm;
+}
+
+.print-sheet.paper-thermal80 {
+  width: 80mm;
+  min-height: 110mm;
+  padding: 4mm 4mm 6mm;
+  color: #000000;
+}
+
+.print-sheet.paper-thermal58 {
+  width: 58mm;
+  min-height: 90mm;
+  padding: 2.5mm 2.5mm 5mm;
+  color: #000000;
+}
+
+/* 3 档字号 */
+.print-sheet.font-sm {
+  font-size: 9pt;
+  line-height: 1.5;
+}
+
+.print-sheet.font-md {
+  font-size: 10.5pt;
+  line-height: 1.6;
+}
+
+.print-sheet.font-lg {
+  font-size: 12pt;
+  line-height: 1.68;
+}
+
+/* 热敏窄纸字号自适应微调 */
+.print-sheet.paper-thermal80.font-sm {
+  font-size: 8.5pt;
+  line-height: 1.45;
+}
+.print-sheet.paper-thermal80.font-md {
+  font-size: 9.5pt;
+  line-height: 1.5;
+}
+.print-sheet.paper-thermal80.font-lg {
+  font-size: 10.5pt;
+  line-height: 1.55;
+}
+
+.print-sheet.paper-thermal58.font-sm {
+  font-size: 7.5pt;
+  line-height: 1.4;
+}
+.print-sheet.paper-thermal58.font-md {
+  font-size: 8.5pt;
+  line-height: 1.45;
+}
+.print-sheet.paper-thermal58.font-lg {
+  font-size: 9.5pt;
+  line-height: 1.5;
+}
+
+/* 试卷页眉抬头 */
+.print-doc-header {
+  border-bottom: 1.5pt solid #1e293b;
+  padding-bottom: 3.5mm;
+  margin-bottom: 5mm;
+  text-align: center;
+}
+
+.print-doc-title {
+  margin: 0;
+  font-size: 1.45em;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  color: #0f172a;
+}
+
+.print-doc-meta {
+  margin-top: 2mm;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 1.5mm 6mm;
+  font-size: 0.84em;
+  color: #475569;
+}
+
+.paper-thermal80 .print-doc-header,
+.paper-thermal58 .print-doc-header {
+  border-bottom: 1pt dashed #000000;
+  padding-bottom: 2mm;
+  margin-bottom: 3mm;
+}
+
+.paper-thermal58 .print-doc-title {
+  font-size: 1.15em;
+}
+
+.paper-thermal80 .print-doc-title {
+  font-size: 1.25em;
+}
+
+.paper-thermal80 .print-doc-meta,
+.paper-thermal58 .print-doc-meta {
+  gap: 1mm 3mm;
+  color: #000000;
+}
+
+/* 单栏 / 双栏题目容器（教辅作业本点状中缝） */
+.print-questions-flow.layout-single {
+  display: block;
+}
+
+.print-questions-flow.layout-double {
+  column-count: 2;
+  column-gap: 9mm;
+  column-rule: 0.75pt dotted #94a3b8;
+}
+
+/* 单题容器：严格禁止被分页或分栏截断 */
+.print-question-item {
+  position: relative;
+  display: inline-block;
+  width: 100%;
+  box-sizing: border-box;
+  margin-bottom: 4.5mm;
+  padding-bottom: 3mm;
+  border-bottom: 0.5pt dashed #cbd5e1;
+  break-inside: avoid;
+  page-break-inside: avoid;
+  -webkit-column-break-inside: avoid;
+}
+
+.print-question-item:last-child {
+  border-bottom: none;
+  margin-bottom: 0;
+}
+
+.paper-thermal80 .print-question-item,
+.paper-thermal58 .print-question-item {
+  margin-bottom: 3mm;
+  padding-bottom: 2.5mm;
+  border-bottom: 0.75pt dashed #000000;
+}
+
+/* 题号与元信息行 */
+.print-question-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 2mm;
+  margin-bottom: 2mm;
+}
+
+.print-question-title-group {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 1.5mm;
+}
+
+/* 教辅风格蓝色题号徽章（导出 PDF 原色锐利输出） */
+.print-question-index {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 5.5mm;
+  height: 5.2mm;
+  padding: 0 1.4mm;
+  border-radius: 1.4mm;
+  background-color: #2563eb;
+  color: #ffffff;
+  font-weight: 700;
+  font-size: 0.84em;
+  line-height: 1;
+}
+
+.paper-thermal80 .print-question-index,
+.paper-thermal58 .print-question-index {
+  min-width: auto;
+  height: auto;
+  padding: 0;
+  border-radius: 0;
+  background-color: transparent;
+  color: #000000;
+  font-size: 1em;
+}
+
+.print-question-subject {
+  display: inline-block;
+  padding: 0.3mm 1.8mm;
+  border: 0.5pt solid #94a3b8;
+  border-radius: 2px;
+  font-size: 0.78em;
+  line-height: 1.3;
+  color: #334155;
+}
+
+.paper-thermal80 .print-question-subject,
+.paper-thermal58 .print-question-subject {
+  border-color: #000000;
+  color: #000000;
+}
+
+.print-question-tag {
+  font-size: 0.75em;
+  color: #64748b;
+}
+
+/* 题干排版 */
+.print-question-body p {
+  margin: 0 0 1.6mm;
+}
+
+.print-question-body p:last-child {
+  margin-bottom: 0;
+}
+
+.print-question-body ul,
+.print-question-body ol {
+  margin: 1mm 0 1.6mm;
+  padding-left: 5mm;
+}
+
+.print-question-body ul {
+  list-style-type: disc;
+}
+
+.print-question-body ol {
+  list-style-type: decimal;
+}
+
+.print-question-body table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 2mm 0;
+  font-size: 0.92em;
+}
+
+.print-question-body th,
+.print-question-body td {
+  border: 0.5pt solid #64748b;
+  padding: 1mm 1.5mm;
+}
+
+.print-question-body .mistake-fig {
+  margin: 2mm 0;
+  text-align: center;
+  break-inside: avoid;
+  page-break-inside: avoid;
+}
+
+.print-question-body .mistake-fig img,
+.print-crop-image {
+  display: block;
+  margin: 0 auto;
+  max-width: 100%;
+  height: auto;
+  background: transparent !important;
+  padding: 0 !important;
+  border-radius: 0 !important;
+  break-inside: avoid;
+  page-break-inside: avoid;
+}
+
+.print-question-body .katex-display {
+  margin: 2mm 0;
+  overflow-x: hidden;
+}
+
+.paper-thermal58 .print-question-body .katex {
+  font-size: 0.92em;
+}
+
+/* 纯净作答留白区（绝无任何提示文字，支持纯净留白或教辅点状横线） */
+.print-answer-space {
+  width: 100%;
+  box-sizing: border-box;
+  margin-top: 2mm;
+}
+
+.print-answer-space.space-dotted-lines {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-evenly;
+}
+
+.print-answer-dotted-line {
+  width: 100%;
+  border-bottom: 0.6pt dotted #cbd5e1;
+}
+
+/* 紧跟每题下方的解析框 */
+.print-inline-analysis {
+  margin-top: 2.5mm;
+  padding: 2mm 2.5mm;
+  border-left: 2pt solid #475569;
+  background-color: #f8fafc;
+  font-size: 0.9em;
+  break-inside: avoid;
+  page-break-inside: avoid;
+}
+
+.paper-thermal80 .print-inline-analysis,
+.paper-thermal58 .print-inline-analysis {
+  background-color: transparent;
+  border-left: 1.5pt solid #000000;
+  padding: 1.2mm 0 1.2mm 2mm;
+}
+
+.print-analysis-label {
+  font-weight: 700;
+  margin-bottom: 1mm;
+  font-size: 0.92em;
+  color: #1e293b;
+}
+
+.print-note-box {
+  margin-top: 1.5mm;
+  font-size: 0.88em;
+  color: #334155;
+}
+
+/* 卷尾答案解析独立页 */
+.print-answers-section {
+  margin-top: 8mm;
+  padding-top: 4mm;
+  border-top: 1.5pt solid #1e293b;
+  break-before: page;
+  page-break-before: always;
+}
+
+.paper-thermal80 .print-answers-section,
+.paper-thermal58 .print-answers-section {
+  margin-top: 4mm;
+  padding-top: 3mm;
+  border-top: 1.2pt dashed #000000;
+  break-before: auto;
+  page-break-before: auto;
+}
+
+.print-answers-header {
+  text-align: center;
+  margin-bottom: 4mm;
+  padding-bottom: 2mm;
+  border-bottom: 0.75pt solid #94a3b8;
+}
+
+.print-answers-title {
+  margin: 0;
+  font-size: 1.2em;
+  font-weight: 700;
+}
+
+.print-answer-item {
+  display: inline-block;
+  width: 100%;
+  margin-bottom: 3.5mm;
+  padding-bottom: 2.5mm;
+  border-bottom: 0.5pt dashed #cbd5e1;
+  break-inside: avoid;
+  page-break-inside: avoid;
+  -webkit-column-break-inside: avoid;
+}
+
+.print-answer-item:last-child {
+  border-bottom: none;
+}
+
+/* 预览模式下的每题快捷调序浮层（仅屏幕可见） */
+.print-item-quick-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+/* ==========================================================================
+   物理打印媒体查询：彻底隐藏所有非纸张 UI，解除容器截断，100% 物理尺寸分页输出
+   ========================================================================== */
+@media print {
+  * {
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+  }
+
+  html,
+  body {
+    position: static !important;
+    width: auto !important;
+    max-width: none !important;
+    height: auto !important;
+    max-height: none !important;
+    min-height: auto !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    background: #ffffff !important;
+    background-image: none !important;
+    color: #0f172a !important;
+    overflow: visible !important;
+  }
+
+  /* 彻底解除 App 外层容器、Liquid Glass 画布与打印页包裹层的高度/裁切/定位约束 */
+  #root,
+  #root > div,
+  .app-shell,
+  .print-mode-shell,
+  .lg-canvas,
+  #root main,
+  .print-page-root {
+    display: block !important;
+    position: static !important;
+    width: auto !important;
+    max-width: none !important;
+    min-height: auto !important;
+    height: auto !important;
+    max-height: none !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    background: #ffffff !important;
+    background-image: none !important;
+    box-shadow: none !important;
+    overflow: visible !important;
+    transform: none !important;
+  }
+
+  /* 隐藏全部悬浮玻璃栏、渐隐遮罩、参数抽屉及非打印控件 */
+  .no-print,
+  header.no-print,
+  nav.no-print,
+  .lg-fade-top,
+  .lg-fade-bottom,
+  .lg-sheet,
+  .lg-popover,
+  .print-item-quick-actions {
+    display: none !important;
+  }
+
+  .print-preview-stage {
+    display: block !important;
+    position: static !important;
+    width: auto !important;
+    max-width: none !important;
+    min-height: auto !important;
+    height: auto !important;
+    max-height: none !important;
+    padding: 0 !important;
+    margin: 0 !important;
+    background: #ffffff !important;
+    overflow: visible !important;
+  }
+
+  .print-preview-frame {
+    position: static !important;
+    width: auto !important;
+    height: auto !important;
+    max-height: none !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    overflow: visible !important;
+  }
+
+  .print-preview-scaler {
+    position: static !important;
+    transform: none !important;
+    width: auto !important;
+    height: auto !important;
+    max-height: none !important;
+    overflow: visible !important;
+  }
+
+  .print-sheet {
+    position: static !important;
+    box-shadow: none !important;
+    border-radius: 0 !important;
+    margin: 0 !important;
+    min-height: auto !important;
+    height: auto !important;
+    max-height: none !important;
+    overflow: visible !important;
+    background: #ffffff !important;
+  }
+
+  /* 打印时按所选纸张规格恢复 100% 物理宽度，避免 @page 已有页边距时二次叠加 */
+  .print-sheet.paper-a4 {
+    width: 100% !important;
+    max-width: 210mm !important;
+    padding: 0 !important;
+  }
+
+  .print-sheet.paper-b5 {
+    width: 100% !important;
+    max-width: 176mm !important;
+    padding: 0 !important;
+  }
+
+  .print-sheet.paper-thermal80 {
+    width: 100% !important;
+    max-width: 80mm !important;
+    padding: 0 !important;
+  }
+
+  .print-sheet.paper-thermal58 {
+    width: 100% !important;
+    max-width: 58mm !important;
+    padding: 0 !important;
+  }
+
+  .print-question-item,
+  .print-answer-item {
+    break-inside: avoid !important;
+    page-break-inside: avoid !important;
+    -webkit-column-break-inside: avoid !important;
+  }
+}
