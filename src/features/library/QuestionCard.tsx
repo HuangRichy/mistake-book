@@ -1,8 +1,8 @@
-import { useMemo } from 'react';
+import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import { Check, FileText, Image as ImageIcon, NotebookPen, PencilLine } from 'lucide-react';
 import type { MistakeQuestion } from '../../types/schema';
+import { useBlobUrls } from '../../utils/blobUrlPool';
 import { renderMistakeHtml } from '../../utils/markdown';
-import { useBlobUrls } from './useBlobUrls';
 
 const SUBJECT_BADGE_MAP: Record<string, string> = {
   数学: 'bg-blue-500/12 text-blue-600 dark:text-blue-400',
@@ -29,7 +29,7 @@ export interface QuestionCardProps {
   onEdit: (question: MistakeQuestion) => void;
 }
 
-export function QuestionCard({
+export const QuestionCard = memo(function QuestionCard({
   question,
   selected,
   onToggleSelect,
@@ -73,6 +73,34 @@ export function QuestionCard({
       ? blobUrlMap[question.croppedQuestionBlobKey || question.sourceBlobKey]
       : undefined;
 
+  // 仅当图文内容真实超出 max-h-64 时显示底部渐隐遮罩，短题卡片保持清爽
+  const contentContainerRef = useRef<HTMLDivElement | null>(null);
+  const [isContentOverflowing, setIsContentOverflowing] = useState(false);
+
+  useEffect(() => {
+    if (question.renderMode !== 'hybrid') {
+      setIsContentOverflowing(false);
+      return;
+    }
+    const el = contentContainerRef.current;
+    if (!el) return;
+
+    const checkOverflow = () => {
+      setIsContentOverflowing(el.scrollHeight > el.clientHeight + 2);
+    };
+    checkOverflow();
+
+    if (typeof ResizeObserver === 'undefined') {
+      return;
+    }
+    const observer = new ResizeObserver(checkOverflow);
+    observer.observe(el);
+    if (el.firstElementChild) {
+      observer.observe(el.firstElementChild);
+    }
+    return () => observer.disconnect();
+  }, [question.renderMode, renderedHtml]);
+
   const subjectClass =
     SUBJECT_BADGE_MAP[question.subject] ?? SUBJECT_BADGE_MAP['其他'];
 
@@ -80,9 +108,7 @@ export function QuestionCard({
     <article
       onClick={() => onEdit(question)}
       className={`lg-card group relative cursor-pointer p-4 transition-all duration-200 active:scale-[0.992] ${
-        selected
-          ? 'ring-2 ring-[var(--lg-accent)]'
-          : ''
+        selected ? 'ring-2 ring-[var(--lg-accent)]' : ''
       }`}
     >
       {/* 卡片顶部元信息栏 + iOS 圆形勾选框 */}
@@ -161,7 +187,7 @@ export function QuestionCard({
           )}
         </div>
       ) : (
-        <div className="relative max-h-64 overflow-hidden">
+        <div ref={contentContainerRef} className="relative max-h-64 overflow-hidden">
           <div
             className="no-scrollbar overflow-x-auto text-[15px] leading-[1.6] text-[var(--lg-text)] [&_ol]:list-decimal [&_ol]:pl-5 [&_p]:mb-1.5 [&_p:last-child]:mb-0 [&_ul]:list-disc [&_ul]:pl-5"
             dangerouslySetInnerHTML={{
@@ -170,13 +196,15 @@ export function QuestionCard({
                 '<p class="text-xs opacity-50">（空白题干，点击卡片编辑）</p>',
             }}
           />
-          <div
-            aria-hidden="true"
-            className="pointer-events-none absolute inset-x-0 bottom-0 h-6"
-            style={{
-              background: 'linear-gradient(to top, var(--lg-surface) 10%, transparent 100%)',
-            }}
-          />
+          {isContentOverflowing && (
+            <div
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-x-0 bottom-0 h-6"
+              style={{
+                background: 'linear-gradient(to top, var(--lg-surface) 10%, transparent 100%)',
+              }}
+            />
+          )}
         </div>
       )}
 
@@ -212,4 +240,4 @@ export function QuestionCard({
       )}
     </article>
   );
-}
+});

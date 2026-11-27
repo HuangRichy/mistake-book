@@ -10,11 +10,14 @@
   },
   "dependencies": {
     "@capacitor/core": "^8.0.0",
+    "@capacitor/filesystem": "^8.1.5",
     "@capacitor/haptics": "^8.0.2",
+    "@capacitor/share": "^8.0.3",
     "@capgo/capacitor-printer": "^8.0.0",
     "@supabase/supabase-js": "^2.47.10",
     "dexie": "^4.0.10",
     "dexie-react-hooks": "^1.1.7",
+    "dompurify": "^3.5.0",
     "heic-to": "^1.6.7",
     "jszip": "^3.10.1",
     "katex": "^0.16.11",
@@ -26,6 +29,7 @@
   "devDependencies": {
     "@capacitor/cli": "^8.0.0",
     "@capacitor/ios": "^8.0.0",
+    "@types/dompurify": "^3.0.5",
     "@types/katex": "^0.16.7",
     "@types/react": "^18.3.18",
     "@types/react-dom": "^18.3.5",

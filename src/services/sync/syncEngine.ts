@@ -1,10 +1,11 @@
-import { db, getBlob, saveBlob, saveSyncConfig } from '../../db';
+import { db, getBlob, nextUpdatedAt, saveBlob, saveSyncConfig } from '../../db';
 import type {
   MistakeQuestion,
   SyncConfig,
   SyncManifest,
   SyncProvider,
 } from '../../types/schema';
+import { isValidBlobKey } from '../../utils/id';
 import { SupabaseSyncProvider } from './supabaseAdapter';
 import { type ExtendedSyncProvider, WebDavSyncProvider } from './webdavAdapter';
 
@@ -40,8 +41,15 @@ export interface SyncResult {
   missingRemoteBlobs: string[];
 }
 
+// 模块级单飞锁：防止多处触发或切页重入并发同步导致数据竞争
+let activeSyncPromise: Promise<SyncResult> | null = null;
+
+export function isSyncInProgress(): boolean {
+  return activeSyncPromise !== null;
+}
+
 /**
- * 收集题目列表中所有未软删除题目引用的全部图片 blobKey（去重）
+ * 收集题目列表中所有未软删除题目引用的全部合法图片 blobKey（去重）
  */
 export function collectReferencedBlobKeys(
   questions: MistakeQuestion[],
@@ -51,16 +59,19 @@ export function collectReferencedBlobKeys(
     if (q.deleted) {
       continue;
     }
-    if (q.sourceBlobKey && q.sourceBlobKey.trim()) {
-      keys.add(q.sourceBlobKey.trim());
+    const sourceKey = q.sourceBlobKey?.trim();
+    if (sourceKey && isValidBlobKey(sourceKey)) {
+      keys.add(sourceKey);
     }
-    if (q.croppedQuestionBlobKey && q.croppedQuestionBlobKey.trim()) {
-      keys.add(q.croppedQuestionBlobKey.trim());
+    const cropKey = q.croppedQuestionBlobKey?.trim();
+    if (cropKey && isValidBlobKey(cropKey)) {
+      keys.add(cropKey);
     }
     if (Array.isArray(q.figures)) {
       for (const fig of q.figures) {
-        if (fig?.blobKey && fig.blobKey.trim()) {
-          keys.add(fig.blobKey.trim());
+        const figKey = fig?.blobKey?.trim();
+        if (figKey && isValidBlobKey(figKey)) {
+          keys.add(figKey);
         }
       }
     }
@@ -140,7 +151,7 @@ export function mergeQuestionLists(
     }
   }
 
-  // 按创建时间/更新时间保持稳定顺序
+  // 按更新时间保持稳定顺序
   merged.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
 
   return {
@@ -151,6 +162,45 @@ export function mergeQuestionLists(
     pushedToRemote,
     unchangedCount,
   };
+}
+
+/**
+ * 在 Dexie 事务内逐条比对 updatedAt 后落盘远端题目，防止同步期间用户的本地编辑被旧快照覆盖
+ */
+async function applyLocalUpdatesInTransaction(
+  candidates: MistakeQuestion[],
+): Promise<number> {
+  if (candidates.length === 0) {
+    return 0;
+  }
+
+  let applied = 0;
+  await db.transaction('rw', db.questions, async () => {
+    for (const incoming of candidates) {
+      const current = await db.questions.get(incoming.id);
+      if (!current) {
+        await db.questions.put(incoming);
+        applied += 1;
+        continue;
+      }
+
+      const currentTs = Number(current.updatedAt) || 0;
+      const incomingTs = Number(incoming.updatedAt) || 0;
+
+      if (
+        incomingTs > currentTs ||
+        (incomingTs === currentTs && !current.deleted && incoming.deleted)
+      ) {
+        await db.questions.put({
+          ...incoming,
+          updatedAt: incomingTs > currentTs ? incomingTs : nextUpdatedAt(currentTs),
+        });
+        applied += 1;
+      }
+    }
+  });
+
+  return applied;
 }
 
 /**
@@ -169,13 +219,9 @@ export function createSyncProvider(
 }
 
 /**
- * 执行增量双向同步引擎：
- * 1. 拉取远端 manifest.json，按 updatedAt 与本地题目进行 Last-Write-Wins 双向合并（保留软删除标记）
- * 2. 严格增量下载本地缺失的 blobKey
- * 3. 严格增量上传远端缺失的 blobKey（绝不每次全量重传）
- * 4. 落盘本地变更并推送最新 manifest.json
+ * 内部增量同步实现（由模块级单飞锁保护）
  */
-export async function runIncrementalSync(
+async function runIncrementalSyncInternal(
   provider: SyncProvider,
   onProgress?: SyncProgressCallback,
 ): Promise<SyncResult> {
@@ -205,21 +251,16 @@ export async function runIncrementalSync(
   );
 
   const mergeResult = mergeQuestionLists(localQuestions, remoteQuestions);
-  const {
-    merged,
-    toUpdateLocal,
-    addedFromRemote,
-    updatedFromRemote,
-    pushedToRemote,
-  } = mergeResult;
+  let totalAddedFromRemote = mergeResult.addedFromRemote;
+  let totalUpdatedFromRemote = mergeResult.updatedFromRemote;
 
   emit(
     'info',
-    `合并完成：新增拉取 ${addedFromRemote} 题、远端覆盖 ${updatedFromRemote} 题、待推送至云端 ${pushedToRemote} 题。`,
+    `合并完成：新增拉取 ${mergeResult.addedFromRemote} 题、远端覆盖 ${mergeResult.updatedFromRemote} 题、待推送至云端 ${mergeResult.pushedToRemote} 题。`,
   );
 
   // 计算合并后所有有效（未软删除）题目引用的图片集合
-  const referencedKeys = collectReferencedBlobKeys(merged);
+  const referencedKeys = collectReferencedBlobKeys(mergeResult.merged);
   const referencedKeyList = Array.from(referencedKeys);
 
   // 1) 严格增量下载：仅下载本地缺失的 blobKey
@@ -238,7 +279,7 @@ export async function runIncrementalSync(
       const key = missingLocalKeys[i];
       emit('info', `正在下载图片 (${i + 1}/${missingLocalKeys.length})：${key}`);
       const blob = await provider.downloadBlob(key);
-      if (blob) {
+      if (blob && blob.size > 0) {
         await saveBlob(key, blob);
         localBlobKeySet.add(key);
         downloadedBlobs += 1;
@@ -251,10 +292,10 @@ export async function runIncrementalSync(
     emit('info', '本地图片资源完整，无需下载。');
   }
 
-  // 先落盘合并后的本地题目数据
-  if (toUpdateLocal.length > 0) {
-    await db.questions.bulkPut(toUpdateLocal);
-    emit('info', `已向本地数据库写入 ${toUpdateLocal.length} 条题目更新。`);
+  // 在 Dexie 事务内比对 updatedAt 后落盘远端题目
+  if (mergeResult.toUpdateLocal.length > 0) {
+    const applied = await applyLocalUpdatesInTransaction(mergeResult.toUpdateLocal);
+    emit('info', `已向本地数据库事务写入 ${applied} 条题目更新。`);
   }
 
   // 2) 严格增量上传：仅上传远端缺失的 blobKey
@@ -268,7 +309,6 @@ export async function runIncrementalSync(
   let skippedBlobs = 0;
 
   if (remoteBlobSet !== null) {
-    // 拿到远端真实目录列表，精确计算差集
     for (const key of referencedKeyList) {
       if (!localBlobKeySet.has(key)) {
         continue;
@@ -280,7 +320,6 @@ export async function runIncrementalSync(
       }
     }
   } else {
-    // 兜底策略：结合远端既有 manifest 与 HEAD 存在性探测，避免全量重传
     const remoteManifestKeys = collectReferencedBlobKeys(remoteQuestions);
     for (const key of referencedKeyList) {
       if (!localBlobKeySet.has(key)) {
@@ -310,8 +349,8 @@ export async function runIncrementalSync(
     for (let i = 0; i < keysToUpload.length; i += 1) {
       const key = keysToUpload[i];
       const blob = await getBlob(key);
-      if (!blob) {
-        emit('warn', `本地未能读取图片 ${key}，已跳过上传。`);
+      if (!blob || blob.size === 0) {
+        emit('warn', `本地未能读取有效图片 ${key}，已跳过上传。`);
         continue;
       }
       emit('info', `正在上传图片 (${i + 1}/${keysToUpload.length})：${key}`);
@@ -322,16 +361,47 @@ export async function runIncrementalSync(
     emit('info', `远端图片均为最新（跳过 ${skippedBlobs} 张），无需上传。`);
   }
 
-  // 3) 仅在有变更或远端尚无清单时推送最新 manifest.json
-  const syncedAt = Date.now();
-  const shouldPushManifest =
-    !remoteManifest || pushedToRemote > 0 || uploadedBlobs > 0;
+  // 3) 图片传输结束后、推送 manifest.json 前再拉取一次远端清单做二次合并，防止覆盖他端并发修改
+  emit('info', '正在复核远端最新清单以执行二次合并...');
+  const latestRemoteManifest = await provider.pullManifest();
+  const latestRemoteQuestions = latestRemoteManifest?.questions ?? [];
+  const freshLocalQuestions = await db.questions.toArray();
+  const finalMerge = mergeQuestionLists(freshLocalQuestions, latestRemoteQuestions);
+
+  if (finalMerge.toUpdateLocal.length > 0) {
+    // 补充下载二次合并新发现的本地缺失图片
+    const extraNeededKeys = Array.from(
+      collectReferencedBlobKeys(finalMerge.toUpdateLocal),
+    ).filter((key) => !localBlobKeySet.has(key));
+
+    for (const key of extraNeededKeys) {
+      emit('info', `补充下载二次合并新增图片：${key}`);
+      const blob = await provider.downloadBlob(key);
+      if (blob && blob.size > 0) {
+        await saveBlob(key, blob);
+        localBlobKeySet.add(key);
+        downloadedBlobs += 1;
+      } else {
+        missingRemoteBlobs.push(key);
+        emit('warn', `远端未找到图片 ${key}，已跳过。`);
+      }
+    }
+
+    const appliedExtra = await applyLocalUpdatesInTransaction(finalMerge.toUpdateLocal);
+    totalAddedFromRemote += finalMerge.addedFromRemote;
+    totalUpdatedFromRemote += finalMerge.updatedFromRemote;
+    emit('info', `二次合并已向本地补充写入 ${appliedExtra} 条远端新变更。`);
+  }
+
+  // 仅当远端尚无清单或确有本地新变更需要上推时才推送 manifest.json
+  const syncedAt = nextUpdatedAt(latestRemoteManifest?.updatedAt);
+  const shouldPushManifest = !latestRemoteManifest || finalMerge.pushedToRemote > 0;
 
   if (shouldPushManifest) {
     const nextManifest: SyncManifest = {
       version: 1,
       updatedAt: syncedAt,
-      questions: merged,
+      questions: finalMerge.merged,
     };
     emit('info', '正在推送最新 manifest.json 至云端...');
     await provider.pushManifest(nextManifest);
@@ -339,7 +409,7 @@ export async function runIncrementalSync(
     emit('info', '云端清单与本地完全一致，无需重复上传 manifest.json。');
   }
 
-  const activeQuestions = merged.filter((q) => !q.deleted).length;
+  const activeQuestions = finalMerge.merged.filter((q) => !q.deleted).length;
   emit(
     'success',
     `同步完成！当前有效题目 ${activeQuestions} 题（下载图片 ${downloadedBlobs} 张，上传图片 ${uploadedBlobs} 张）。`,
@@ -347,16 +417,40 @@ export async function runIncrementalSync(
 
   return {
     syncedAt,
-    totalQuestions: merged.length,
+    totalQuestions: finalMerge.merged.length,
     activeQuestions,
-    addedFromRemote,
-    updatedFromRemote,
-    pushedToRemote,
+    addedFromRemote: totalAddedFromRemote,
+    updatedFromRemote: totalUpdatedFromRemote,
+    pushedToRemote: finalMerge.pushedToRemote,
     downloadedBlobs,
     uploadedBlobs,
     skippedBlobs,
     missingRemoteBlobs,
   };
+}
+
+/**
+ * 执行增量双向同步引擎（带模块级单飞锁防止并发重入）：
+ * 1. 拉取远端 manifest.json，按 updatedAt 与本地题目进行 Last-Write-Wins 双向合并（保留软删除标记）
+ * 2. 严格增量下载本地缺失的 blobKey 并通过 Dexie 事务落盘
+ * 3. 严格增量上传远端缺失的 blobKey
+ * 4. 推送前二次拉取远端清单合并，仅确有变更时推送 manifest.json
+ */
+export async function runIncrementalSync(
+  provider: SyncProvider,
+  onProgress?: SyncProgressCallback,
+): Promise<SyncResult> {
+  if (activeSyncPromise) {
+    throw new Error('同步正在进行中，请等待当前任务完成后再试');
+  }
+
+  const task = runIncrementalSyncInternal(provider, onProgress);
+  activeSyncPromise = task;
+  try {
+    return await task;
+  } finally {
+    activeSyncPromise = null;
+  }
 }
 
 /**

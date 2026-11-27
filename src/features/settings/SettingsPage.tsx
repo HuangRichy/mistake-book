@@ -1,5 +1,4 @@
-import { useEffect, useRef, useState, type ChangeEvent } from 'react';
-import { useLiveQuery } from 'dexie-react-hooks';
+import { useCallback, useEffect, useRef, useState, type ChangeEvent } from 'react';
 import {
   AlertCircle,
   CheckCircle2,
@@ -23,11 +22,13 @@ import {
 } from 'lucide-react';
 import { LiquidSegmented } from '../../components/LiquidSegmented';
 import {
-  db,
+  gcOrphanBlobs,
+  getStorageStats,
   getSyncConfig,
   getVlmConfig,
   saveSyncConfig,
   saveVlmConfig,
+  type StorageStats,
 } from '../../db';
 import type { SyncConfig, VlmConfig } from '../../types/schema';
 import {
@@ -44,6 +45,29 @@ import { testVlmConnection } from './vlmTester';
 interface StatusNotice {
   type: 'success' | 'error' | 'info';
   text: string;
+}
+
+// 轻量模块级同步运行态：切换底部 Tab 导致 SettingsPage 卸载/重挂时不丢失同步进度与日志
+interface SyncRuntimeState {
+  syncing: boolean;
+  notice: StatusNotice | null;
+  logs: SyncLogEntry[];
+  lastSyncAt?: number;
+}
+
+let syncRuntime: SyncRuntimeState = {
+  syncing: false,
+  notice: null,
+  logs: [],
+  lastSyncAt: undefined,
+};
+const syncRuntimeListeners = new Set<() => void>();
+
+function updateSyncRuntime(
+  updater: (prev: SyncRuntimeState) => SyncRuntimeState,
+): void {
+  syncRuntime = updater(syncRuntime);
+  syncRuntimeListeners.forEach((listener) => listener());
 }
 
 const DEFAULT_OPENAI_BASE_URL = 'https://api.openai.com/v1';
@@ -150,22 +174,47 @@ export function SettingsPage() {
     useState<SyncConfig['activeProvider']>('none');
   const [webdavForm, setWebdavForm] = useState(DEFAULT_WEBDAV_FORM);
   const [supabaseForm, setSupabaseForm] = useState(DEFAULT_SUPABASE_FORM);
-  const [lastSyncAt, setLastSyncAt] = useState<number | undefined>(undefined);
   const [showWebdavPass, setShowWebdavPass] = useState(false);
   const [showSupabaseKey, setShowSupabaseKey] = useState(false);
   const [syncSaving, setSyncSaving] = useState(false);
   const [syncTesting, setSyncTesting] = useState(false);
-  const [syncing, setSyncing] = useState(false);
-  const [syncNotice, setSyncNotice] = useState<StatusNotice | null>(null);
-  const [syncLogs, setSyncLogs] = useState<SyncLogEntry[]>([]);
 
-  // ---------------- 3. 离线 / iCloud 备份状态 ----------------
+  // 订阅模块级同步运行态，确保切换 Tab 回来后进度/日志/结果不丢失
+  const [runtimeSnap, setRuntimeSnap] = useState<SyncRuntimeState>(syncRuntime);
+  useEffect(() => {
+    const listener = () => setRuntimeSnap(syncRuntime);
+    syncRuntimeListeners.add(listener);
+    setRuntimeSnap(syncRuntime);
+    return () => {
+      syncRuntimeListeners.delete(listener);
+    };
+  }, []);
+
+  const { syncing, notice: syncNotice, logs: syncLogs, lastSyncAt } = runtimeSnap;
+
+  // ---------------- 3. 离线 / iCloud 备份与存储统计状态 ----------------
+  const [storageStats, setStorageStats] = useState<StorageStats | null>(null);
+  const [statsLoading, setStatsLoading] = useState(false);
+  const [cleaningBlobs, setCleaningBlobs] = useState(false);
   const [exporting, setExporting] = useState(false);
   const [importing, setImporting] = useState(false);
   const [backupNotice, setBackupNotice] = useState<StatusNotice | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
-  // 从 IndexedDB 初始化已保存的配置
+  // 按需游标统计本地题目数量与图片占用体积（彻底避免监听 db.blobs 全表导致的 O(N²) 卡死）
+  const refreshStorageStats = useCallback(async () => {
+    setStatsLoading(true);
+    try {
+      const next = await getStorageStats();
+      setStorageStats(next);
+    } catch {
+      // 统计失败不阻断页面交互
+    } finally {
+      setStatsLoading(false);
+    }
+  }, []);
+
+  // 从 IndexedDB 初始化已保存的配置并按需加载存储统计
   useEffect(() => {
     let active = true;
     (async () => {
@@ -185,32 +234,32 @@ export function SettingsPage() {
         ...DEFAULT_SUPABASE_FORM,
         ...(loadedSync.supabase ?? {}),
       });
-      setLastSyncAt(loadedSync.lastSyncAt);
+      if (
+        loadedSync.lastSyncAt &&
+        (!syncRuntime.lastSyncAt || loadedSync.lastSyncAt > syncRuntime.lastSyncAt)
+      ) {
+        updateSyncRuntime((prev) => ({
+          ...prev,
+          lastSyncAt: loadedSync.lastSyncAt,
+        }));
+      }
     })();
+
+    void refreshStorageStats();
+
     return () => {
       active = false;
     };
-  }, []);
+  }, [refreshStorageStats]);
 
-  // 响应式监听本地题目数量与图片占用体积估算
-  const storageStats = useLiveQuery(async () => {
-    const [allQuestions, allBlobs] = await Promise.all([
-      db.questions.toArray(),
-      db.blobs.toArray(),
-    ]);
-    const activeCount = allQuestions.filter((q) => !q.deleted).length;
-    const deletedCount = allQuestions.length - activeCount;
-    let totalBlobBytes = 0;
-    for (const record of allBlobs) {
-      totalBlobBytes += record.blob?.size ?? 0;
+  // 同步结束后（包含切 Tab 期间在后台完成的情况）自动刷新一次存储统计
+  const prevSyncingRef = useRef(syncing);
+  useEffect(() => {
+    if (prevSyncingRef.current && !syncing) {
+      void refreshStorageStats();
     }
-    return {
-      activeCount,
-      deletedCount,
-      blobCount: allBlobs.length,
-      totalBlobBytes,
-    };
-  }, []);
+    prevSyncingRef.current = syncing;
+  }, [syncing, refreshStorageStats]);
 
   // 构造当前表单对应的完整 SyncConfig
   const buildCurrentSyncConfig = (): SyncConfig => ({
@@ -286,7 +335,7 @@ export function SettingsPage() {
     }
   };
 
-  // 测试 VLM 连通性（同时自动持久化最新输入）
+  // 测试 VLM 连通性（同时自动持久化最新输入，补齐异常捕获）
   const handleTestVlm = async () => {
     void haptics.impactLight();
     setVlmTesting(true);
@@ -311,6 +360,12 @@ export function SettingsPage() {
         type: res.ok ? 'success' : 'error',
         text: res.message,
       });
+    } catch (err) {
+      void haptics.notifyWarning();
+      setVlmNotice({
+        type: 'error',
+        text: err instanceof Error ? err.message : '测试模型连通性失败，请重试',
+      });
     } finally {
       setVlmTesting(false);
     }
@@ -319,18 +374,24 @@ export function SettingsPage() {
   // 保存同步配置
   const handleSaveSync = async () => {
     setSyncSaving(true);
-    setSyncNotice(null);
+    updateSyncRuntime((prev) => ({ ...prev, notice: null }));
     try {
       const cfg = buildCurrentSyncConfig();
       await saveSyncConfig(cfg);
       void haptics.notifySuccess();
-      setSyncNotice({ type: 'success', text: '云端同步配置已保存。' });
+      updateSyncRuntime((prev) => ({
+        ...prev,
+        notice: { type: 'success', text: '云端同步配置已保存。' },
+      }));
     } catch (err) {
       void haptics.notifyWarning();
-      setSyncNotice({
-        type: 'error',
-        text: err instanceof Error ? err.message : '保存同步配置失败',
-      });
+      updateSyncRuntime((prev) => ({
+        ...prev,
+        notice: {
+          type: 'error',
+          text: err instanceof Error ? err.message : '保存同步配置失败',
+        },
+      }));
     } finally {
       setSyncSaving(false);
     }
@@ -340,17 +401,20 @@ export function SettingsPage() {
   const handleTestSync = async () => {
     void haptics.impactLight();
     setSyncTesting(true);
-    setSyncNotice(null);
+    updateSyncRuntime((prev) => ({ ...prev, notice: null }));
     try {
       const cfg = buildCurrentSyncConfig();
       await saveSyncConfig(cfg);
 
       const provider = createSyncProvider(cfg);
       if (!provider) {
-        setSyncNotice({
-          type: 'info',
-          text: '当前为「仅本地」模式，无需连接云端。',
-        });
+        updateSyncRuntime((prev) => ({
+          ...prev,
+          notice: {
+            type: 'info',
+            text: '当前为「仅本地」模式，无需连接云端。',
+          },
+        }));
         return;
       }
 
@@ -360,52 +424,106 @@ export function SettingsPage() {
       } else {
         void haptics.notifyWarning();
       }
-      setSyncNotice({
-        type: result.ok ? 'success' : 'error',
-        text: result.message,
-      });
+      updateSyncRuntime((prev) => ({
+        ...prev,
+        notice: {
+          type: result.ok ? 'success' : 'error',
+          text: result.message,
+        },
+      }));
     } catch (err) {
       void haptics.notifyWarning();
-      setSyncNotice({
-        type: 'error',
-        text: err instanceof Error ? err.message : '连接测试出现异常',
-      });
+      updateSyncRuntime((prev) => ({
+        ...prev,
+        notice: {
+          type: 'error',
+          text: err instanceof Error ? err.message : '连接测试出现异常',
+        },
+      }));
     } finally {
       setSyncTesting(false);
     }
   };
 
-  // 立即执行增量双向同步
+  // 立即执行增量双向同步（运行态写入模块变量，切换 Tab 不丢进度）
   const handleSyncNow = async () => {
+    if (syncRuntime.syncing) return;
     void haptics.impactMedium();
-    setSyncing(true);
-    setSyncNotice(null);
-    setSyncLogs([]);
+    updateSyncRuntime((prev) => ({
+      ...prev,
+      syncing: true,
+      notice: null,
+      logs: [],
+    }));
 
     const cfg = buildCurrentSyncConfig();
     try {
       await saveSyncConfig(cfg);
 
       const result = await runSyncWithConfig(cfg, (entry) => {
-        setSyncLogs((prev) => [...prev, entry]);
+        updateSyncRuntime((prev) => ({
+          ...prev,
+          logs: [...prev.logs, entry],
+        }));
       });
 
-      setLastSyncAt(result.syncedAt);
       void haptics.notifySuccess();
-      setSyncNotice({
-        type: 'success',
-        text: `同步完成：拉取 ${result.addedFromRemote + result.updatedFromRemote} 题，推送 ${result.pushedToRemote} 题，下载 ${result.downloadedBlobs} 图，上传 ${result.uploadedBlobs} 图。`,
-      });
+      updateSyncRuntime((prev) => ({
+        ...prev,
+        lastSyncAt: result.syncedAt,
+        notice: {
+          type: 'success',
+          text: `同步完成：拉取 ${result.addedFromRemote + result.updatedFromRemote} 题，推送 ${result.pushedToRemote} 题，下载 ${result.downloadedBlobs} 图，上传 ${result.uploadedBlobs} 图。`,
+        },
+      }));
     } catch (err) {
       void haptics.notifyWarning();
       const message = err instanceof Error ? err.message : '同步失败';
-      setSyncLogs((prev) => [
+      updateSyncRuntime((prev) => ({
         ...prev,
-        { time: Date.now(), level: 'error', message: `同步中止：${message}` },
-      ]);
-      setSyncNotice({ type: 'error', text: message });
+        logs: [
+          ...prev.logs,
+          { time: Date.now(), level: 'error', message: `同步中止：${message}` },
+        ],
+        notice: { type: 'error', text: message },
+      }));
     } finally {
-      setSyncing(false);
+      updateSyncRuntime((prev) => ({
+        ...prev,
+        syncing: false,
+      }));
+    }
+  };
+
+  // 清理不再被有效题目引用的冗余图片缓存
+  const handleCleanOrphanBlobs = async () => {
+    if (cleaningBlobs || syncing || importing || exporting) return;
+    void haptics.impactLight();
+    setCleaningBlobs(true);
+    setBackupNotice({ type: 'info', text: '正在扫描并清理冗余图片缓存...' });
+    try {
+      const res = await gcOrphanBlobs();
+      await refreshStorageStats();
+      void haptics.notifySuccess();
+      if (res.deletedCount > 0) {
+        setBackupNotice({
+          type: 'success',
+          text: `已清理 ${res.deletedCount} 份冗余图片缓存，释放约 ${formatBytes(res.freedBytes)} 空间。`,
+        });
+      } else {
+        setBackupNotice({
+          type: 'info',
+          text: '当前本地图片均被有效错题引用，暂无可清理的冗余缓存。',
+        });
+      }
+    } catch (err) {
+      void haptics.notifyWarning();
+      setBackupNotice({
+        type: 'error',
+        text: err instanceof Error ? err.message : '清理冗余图片缓存失败',
+      });
+    } finally {
+      setCleaningBlobs(false);
     }
   };
 
@@ -452,6 +570,7 @@ export function SettingsPage() {
       const res = await importBackupZip(file, (msg) => {
         setBackupNotice({ type: 'info', text: msg });
       });
+      await refreshStorageStats();
       void haptics.notifySuccess();
       setBackupNotice({
         type: 'success',
@@ -688,7 +807,7 @@ export function SettingsPage() {
             value={activeProvider}
             onChange={(next) => {
               setActiveProvider(next);
-              setSyncNotice(null);
+              updateSyncRuntime((prev) => ({ ...prev, notice: null }));
             }}
             options={[
               { value: 'none', label: '仅本地' },
@@ -1021,7 +1140,7 @@ export function SettingsPage() {
                       type="button"
                       onClick={() => {
                         void haptics.impactLight();
-                        setSyncLogs([]);
+                        updateSyncRuntime((prev) => ({ ...prev, logs: [] }));
                       }}
                       className="flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] text-slate-400 active:bg-white/10"
                     >
@@ -1066,9 +1185,18 @@ export function SettingsPage() {
             <HardDrive className="h-3.5 w-3.5 text-[var(--lg-green)]" />
             <h2 className="lg-section-label">离线与 iCloud 备份</h2>
           </div>
-          <span className="text-[11px] text-[var(--lg-text-tertiary)]">
-            按时间增量合并
-          </span>
+          <button
+            type="button"
+            disabled={statsLoading}
+            onClick={() => {
+              void haptics.impactLight();
+              void refreshStorageStats();
+            }}
+            className="inline-flex items-center gap-1 text-[11px] font-medium text-[var(--lg-accent)] active:opacity-70 disabled:opacity-50"
+          >
+            <RefreshCw className={`h-3 w-3 ${statsLoading ? 'animate-spin' : ''}`} />
+            <span>刷新统计</span>
+          </button>
         </div>
 
         <div className="lg-inset-group space-y-3.5 p-4">
@@ -1112,7 +1240,7 @@ export function SettingsPage() {
           <div className="grid grid-cols-2 gap-2.5">
             <button
               type="button"
-              disabled={exporting || importing}
+              disabled={exporting || importing || cleaningBlobs}
               onClick={handleExportZip}
               className="lg-primary-pill min-h-[42px] px-3 text-[13px] font-semibold"
             >
@@ -1126,7 +1254,7 @@ export function SettingsPage() {
 
             <button
               type="button"
-              disabled={exporting || importing}
+              disabled={exporting || importing || cleaningBlobs}
               onClick={handleSelectImportFile}
               className="lg-pill-btn min-h-[42px] px-3 text-[13px] font-medium"
             >
@@ -1138,6 +1266,21 @@ export function SettingsPage() {
               <span>{importing ? '恢复中...' : '导入恢复'}</span>
             </button>
           </div>
+
+          {/* 清理冗余图片缓存按钮 */}
+          <button
+            type="button"
+            disabled={cleaningBlobs || syncing || importing || exporting}
+            onClick={handleCleanOrphanBlobs}
+            className="flex min-h-[38px] w-full items-center justify-center gap-1.5 rounded-full bg-[var(--lg-surface-secondary)] px-3 text-[12px] font-medium text-[var(--lg-text-secondary)] transition active:opacity-75 disabled:opacity-50"
+          >
+            {cleaningBlobs ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            ) : (
+              <Trash2 className="h-3.5 w-3.5" />
+            )}
+            <span>{cleaningBlobs ? '正在清理冗余图片...' : '清理冗余图片缓存'}</span>
+          </button>
 
           <p className="text-[11px] leading-relaxed text-[var(--lg-text-tertiary)]">
             导出的 .zip 备份包可直接存入 iPhone「文件」或 iCloud 云盘长期留档，跨设备导入会自动按修改时间增量合并。

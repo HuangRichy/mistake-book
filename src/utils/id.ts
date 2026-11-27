@@ -81,3 +81,19 @@ export function generateLocalId(prefix: string): string {
 export function createVersionedBlobKey(base: string): string {
   return `${base}_${Date.now().toString(36)}_${safeRandomHex(6)}`;
 }
+
+const BLOB_KEY_PATTERN = /^[A-Za-z0-9._-]+$/;
+
+/**
+ * 全局统一校验 blobKey 合法性：
+ * 仅允许字母、数字、点、下划线、连字符，严禁 ../、斜杠或空字符串，防止路径穿越
+ */
+export function isValidBlobKey(key: unknown): key is string {
+  if (typeof key !== 'string' || !key) {
+    return false;
+  }
+  if (key === '.' || key === '..' || key.includes('..')) {
+    return false;
+  }
+  return BLOB_KEY_PATTERN.test(key);
+}

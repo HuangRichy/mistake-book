@@ -1,8 +1,17 @@
-import { useMemo, useState } from 'react';
+import {
+  useCallback,
+  useDeferredValue,
+  useEffect,
+  useMemo,
+  useState,
+  type Dispatch,
+  type SetStateAction,
+} from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
 import {
   BookOpen,
   CheckSquare,
+  ChevronDown,
   Printer,
   RotateCcw,
   Search,
@@ -18,19 +27,25 @@ import { QuestionEditSheet, SUBJECT_OPTIONS } from './QuestionEditSheet';
 const FILTER_SUBJECTS = ['全部', ...SUBJECT_OPTIONS] as const;
 type SubjectFilter = (typeof FILTER_SUBJECTS)[number];
 
+const PAGE_SIZE = 25;
+
 export interface LibraryPageProps {
   selectedIds: string[];
   onToggleSelect: (id: string) => void;
+  onSetSelectedIds: Dispatch<SetStateAction<string[]>>;
   onGoPrint: (ids: string[]) => void;
 }
 
 export function LibraryPage({
   selectedIds,
   onToggleSelect,
+  onSetSelectedIds,
   onGoPrint,
 }: LibraryPageProps) {
   const [activeSubject, setActiveSubject] = useState<SubjectFilter>('全部');
   const [searchKeyword, setSearchKeyword] = useState('');
+  const deferredSearchKeyword = useDeferredValue(searchKeyword);
+  const [visibleCount, setVisibleCount] = useState(PAGE_SIZE);
   const [editingId, setEditingId] = useState<string | null>(null);
 
   // 使用 useLiveQuery 响应式读取未删除错题，按 createdAt 倒序排列
@@ -57,9 +72,9 @@ export function LibraryPage({
     return counts;
   }, [allQuestions]);
 
-  // 学科 + 关键词复合筛选
+  // 学科 + 延迟防抖关键词复合筛选
   const filteredQuestions = useMemo(() => {
-    const keyword = searchKeyword.trim().toLowerCase();
+    const keyword = deferredSearchKeyword.trim().toLowerCase();
     const coreSubjects = new Set<string>(['数学', '物理', '化学', '英语', '语文']);
 
     return allQuestions.filter((q) => {
@@ -86,7 +101,18 @@ export function LibraryPage({
 
       return haystack.includes(keyword);
     });
-  }, [allQuestions, activeSubject, searchKeyword]);
+  }, [allQuestions, activeSubject, deferredSearchKeyword]);
+
+  // 切换学科或搜索词时重置分页数量，控制首屏 DOM 与图片解码峰值
+  useEffect(() => {
+    setVisibleCount(PAGE_SIZE);
+  }, [activeSubject, deferredSearchKeyword]);
+
+  const visibleQuestions = useMemo(
+    () => filteredQuestions.slice(0, visibleCount),
+    [filteredQuestions, visibleCount],
+  );
+  const remainingCount = Math.max(0, filteredQuestions.length - visibleQuestions.length);
 
   // 仅保留当前仍未删除的有效选中 ID
   const activeIdSet = useMemo(
@@ -99,35 +125,53 @@ export function LibraryPage({
     [selectedIds, activeIdSet],
   );
 
+  // 删除或同步删除题目后，自动清理 selectedPrintIds 中的失效 ID
+  useEffect(() => {
+    if (isLoading || selectedIds.length === 0) return;
+    if (validSelectedIds.length !== selectedIds.length) {
+      onSetSelectedIds(validSelectedIds);
+    }
+  }, [isLoading, selectedIds.length, validSelectedIds, onSetSelectedIds]);
+
   const allFilteredSelected =
     filteredQuestions.length > 0 &&
     filteredQuestions.every((q) => selectedSet.has(q.id));
 
-  // 一键全选 / 取消全选当前筛选结果
+  // 一键全选 / 取消全选当前筛选结果（单次状态更新 + 震动一次）
   const handleToggleSelectFiltered = () => {
     void haptics.selection();
+    const filteredIds = filteredQuestions.map((q) => q.id);
+    const filteredIdSet = new Set(filteredIds);
     if (allFilteredSelected) {
-      for (const q of filteredQuestions) {
-        if (selectedSet.has(q.id)) {
-          onToggleSelect(q.id);
-        }
-      }
+      onSetSelectedIds((prev) => prev.filter((id) => !filteredIdSet.has(id)));
     } else {
-      for (const q of filteredQuestions) {
-        if (!selectedSet.has(q.id)) {
-          onToggleSelect(q.id);
+      onSetSelectedIds((prev) => {
+        const next = new Set(prev);
+        for (const id of filteredIds) {
+          next.add(id);
         }
-      }
+        return Array.from(next);
+      });
     }
   };
 
-  // 清空所有勾选
+  // 清空所有勾选（单次状态更新 + 震动一次）
   const handleClearSelection = () => {
     void haptics.impactLight();
-    for (const id of validSelectedIds) {
-      onToggleSelect(id);
-    }
+    onSetSelectedIds([]);
   };
+
+  const handleEditQuestion = useCallback((q: MistakeQuestion) => {
+    void haptics.impactLight();
+    setEditingId(q.id);
+  }, []);
+
+  const handleDeletedQuestion = useCallback(
+    (deletedId: string) => {
+      onSetSelectedIds((prev) => prev.filter((id) => id !== deletedId));
+    },
+    [onSetSelectedIds],
+  );
 
   const editingQuestion = useMemo(
     () => (editingId ? allQuestions.find((q) => q.id === editingId) ?? null : null),
@@ -292,18 +336,33 @@ export function LibraryPage({
             </button>
           </div>
         ) : (
-          filteredQuestions.map((question) => (
-            <QuestionCard
-              key={question.id}
-              question={question}
-              selected={selectedSet.has(question.id)}
-              onToggleSelect={onToggleSelect}
-              onEdit={(q) => {
-                void haptics.impactLight();
-                setEditingId(q.id);
-              }}
-            />
-          ))
+          <>
+            {visibleQuestions.map((question) => (
+              <QuestionCard
+                key={question.id}
+                question={question}
+                selected={selectedSet.has(question.id)}
+                onToggleSelect={onToggleSelect}
+                onEdit={handleEditQuestion}
+              />
+            ))}
+
+            {remainingCount > 0 && (
+              <div className="flex justify-center pt-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    void haptics.impactLight();
+                    setVisibleCount((prev) => prev + PAGE_SIZE);
+                  }}
+                  className="lg-pill-btn h-10 px-5 text-[13px] font-semibold text-[var(--lg-accent)]"
+                >
+                  <ChevronDown className="h-4 w-4" />
+                  <span>加载更多（剩余 {remainingCount} 题）</span>
+                </button>
+              </div>
+            )}
+          </>
         )}
       </div>
 
@@ -335,16 +394,15 @@ export function LibraryPage({
         </div>
       )}
 
-      {/* iOS 27 悬浮圆角底部编辑抽屉 */}
-      <QuestionEditSheet
-        question={editingQuestion}
-        onClose={() => setEditingId(null)}
-        onDeleted={(deletedId) => {
-          if (selectedSet.has(deletedId)) {
-            onToggleSelect(deletedId);
-          }
-        }}
-      />
+      {/* iOS 27 悬浮圆角底部编辑抽屉（条件挂载 + key 隔离，杜绝状态残留） */}
+      {editingQuestion && (
+        <QuestionEditSheet
+          key={editingQuestion.id}
+          question={editingQuestion}
+          onClose={() => setEditingId(null)}
+          onDeleted={handleDeletedQuestion}
+        />
+      )}
     </div>
   );
 }

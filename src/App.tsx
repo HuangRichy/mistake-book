@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { BookOpen, Camera, Printer, Settings } from 'lucide-react';
 import { CapturePage } from './features/capture/CapturePage';
 import { LibraryPage } from './features/library/LibraryPage';
@@ -107,12 +107,12 @@ export function App() {
     window.scrollTo({ top: 0, behavior: 'auto' });
   };
 
-  const handleToggleSelect = (id: string) => {
+  const handleToggleSelect = useCallback((id: string) => {
     void haptics.selection();
     setSelectedPrintIds((prev) =>
       prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id],
     );
-  };
+  }, []);
 
   const handleGoPrint = (ids: string[]) => {
     void haptics.impactMedium();
@@ -226,6 +226,7 @@ export function App() {
           <LibraryPage
             selectedIds={selectedPrintIds}
             onToggleSelect={handleToggleSelect}
+            onSetSelectedIds={setSelectedPrintIds}
             onGoPrint={handleGoPrint}
           />
         )}

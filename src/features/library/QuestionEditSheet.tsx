@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import type { PointerEvent as ReactPointerEvent } from 'react';
 import {
   Check,
+  Code2,
   Eye,
   FileText,
   Image as ImageIcon,
@@ -12,13 +13,13 @@ import {
   X,
 } from 'lucide-react';
 import { LiquidSegmented } from '../../components/LiquidSegmented';
-import { db, getBlob, saveBlob } from '../../db';
+import { db, getBlob, nextUpdatedAt, saveBlob } from '../../db';
 import type { CleanMode, FigureItem, MistakeQuestion } from '../../types/schema';
+import { useBlobUrls } from '../../utils/blobUrlPool';
 import { haptics } from '../../utils/haptics';
 import { createVersionedBlobKey } from '../../utils/id';
 import { cropAndCleanBBox } from '../../utils/imageProcessor';
 import { renderMistakeHtml } from '../../utils/markdown';
-import { useBlobUrls } from './useBlobUrls';
 
 export const SUBJECT_OPTIONS = ['数学', '物理', '化学', '英语', '语文', '其他'] as const;
 
@@ -31,7 +32,7 @@ const CLEAN_MODE_OPTIONS: ReadonlyArray<{ value: CleanMode; label: string }> = [
 const ANSWER_SPACE_PRESETS = [0, 20, 40, 60, 80];
 
 export interface QuestionEditSheetProps {
-  question: MistakeQuestion | null;
+  question: MistakeQuestion;
   onClose: () => void;
   onDeleted?: (id: string) => void;
 }
@@ -41,19 +42,37 @@ export function QuestionEditSheet({
   onClose,
   onDeleted,
 }: QuestionEditSheetProps) {
-  const [markdownContent, setMarkdownContent] = useState('');
-  const [subject, setSubject] = useState('数学');
-  const [tags, setTags] = useState<string[]>([]);
-  const [tagInput, setTagInput] = useState('');
-  const [userNote, setUserNote] = useState('');
-  const [aiAnalysis, setAiAnalysis] = useState('');
-  const [answerSpaceMm, setAnswerSpaceMm] = useState(30);
-  const [renderMode, setRenderMode] = useState<'hybrid' | 'crop_only'>('hybrid');
-  const [croppedQuestionBlobKey, setCroppedQuestionBlobKey] = useState<string | undefined>(
-    undefined,
+  const initialAnswerSpaceMm =
+    typeof question.answerSpaceMm === 'number'
+      ? Math.min(100, Math.max(0, question.answerSpaceMm))
+      : 30;
+  const initialCropCleanMode: CleanMode = question.cropCleanMode ?? 'remove_red_blue';
+
+  const [markdownContent, setMarkdownContent] = useState(question.markdownContent ?? '');
+  const [subject, setSubject] = useState(question.subject || '其他');
+  const [tags, setTags] = useState<string[]>(
+    Array.isArray(question.tags) ? [...question.tags] : [],
   );
-  const [cropCleanMode, setCropCleanMode] = useState<CleanMode>('remove_red_blue');
-  const [figures, setFigures] = useState<FigureItem[]>([]);
+  const [tagInput, setTagInput] = useState('');
+  const [userNote, setUserNote] = useState(question.userNote ?? '');
+  const [aiAnalysis, setAiAnalysis] = useState(question.aiAnalysis ?? '');
+  const [answerSpaceMm, setAnswerSpaceMm] = useState(initialAnswerSpaceMm);
+  const [renderMode, setRenderMode] = useState<'hybrid' | 'crop_only'>(
+    question.renderMode ?? 'hybrid',
+  );
+  const [croppedQuestionBlobKey, setCroppedQuestionBlobKey] = useState<string | undefined>(
+    question.croppedQuestionBlobKey,
+  );
+  const [cropCleanMode, setCropCleanMode] = useState<CleanMode>(initialCropCleanMode);
+  const [figures, setFigures] = useState<FigureItem[]>(
+    Array.isArray(question.figures) ? question.figures.map((f) => ({ ...f })) : [],
+  );
+
+  // 草稿图片暂存在内存中（点「保存」才写入 IndexedDB，点「取消」不污染原题也不留孤儿图）
+  const draftBlobsRef = useRef<Map<string, { blob: Blob; url: string }>>(new Map());
+  const [draftBlobUrls, setDraftBlobUrls] = useState<Record<string, string>>({});
+
+  const markdownTextareaRef = useRef<HTMLTextAreaElement | null>(null);
 
   const [previewMarkdown, setPreviewMarkdown] = useState(false);
   const [previewAnalysis, setPreviewAnalysis] = useState(false);
@@ -61,6 +80,7 @@ export function QuestionEditSheet({
   const [processingFigId, setProcessingFigId] = useState<string | null>(null);
   const [isSaving, setIsSaving] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [confirmDiscard, setConfirmDiscard] = useState(false);
   const [statusError, setStatusError] = useState<string | null>(null);
 
   // iOS 27 顶部下拉跟手关闭手势状态
@@ -72,69 +92,65 @@ export function QuestionEditSheet({
     startTime: number;
   } | null>(null);
 
-  // 打开或切换编辑目标题目时同步初始状态
-  useEffect(() => {
-    if (!question) return;
-    setMarkdownContent(question.markdownContent ?? '');
-    setSubject(question.subject || '其他');
-    setTags(Array.isArray(question.tags) ? [...question.tags] : []);
-    setTagInput('');
-    setUserNote(question.userNote ?? '');
-    setAiAnalysis(question.aiAnalysis ?? '');
-    setAnswerSpaceMm(
-      typeof question.answerSpaceMm === 'number'
-        ? Math.min(100, Math.max(0, question.answerSpaceMm))
-        : 30,
-    );
-    setRenderMode(question.renderMode ?? 'hybrid');
-    setCroppedQuestionBlobKey(question.croppedQuestionBlobKey);
-    setCropCleanMode('remove_red_blue');
-    setFigures(Array.isArray(question.figures) ? question.figures.map((f) => ({ ...f })) : []);
-    setPreviewMarkdown(false);
-    setPreviewAnalysis(false);
-    setConfirmDelete(false);
-    setStatusError(null);
-    setDragOffsetY(0);
-    setIsDraggingSheet(false);
-    sheetDragRef.current = null;
-  }, [question?.id]);
-
   // 打开抽屉时锁定底层页面滚动
   useEffect(() => {
-    if (!question) return;
     const prevOverflow = document.body.style.overflow;
     document.body.style.overflow = 'hidden';
     return () => {
       document.body.style.overflow = prevOverflow;
     };
-  }, [question]);
+  }, []);
 
-  // 收集当前编辑页需要预览的所有图片 blobKey
-  const previewBlobKeys = useMemo(() => {
+  // 卸载时释放所有未落盘的草稿 ObjectURL
+  useEffect(() => {
+    const draftMap = draftBlobsRef.current;
+    return () => {
+      draftMap.forEach((entry) => {
+        URL.revokeObjectURL(entry.url);
+      });
+      draftMap.clear();
+    };
+  }, []);
+
+  // 注册草稿图片 Blob 及其临时预览 URL
+  const registerDraftBlob = (key: string, blob: Blob) => {
+    const url = URL.createObjectURL(blob);
+    draftBlobsRef.current.set(key, { blob, url });
+    setDraftBlobUrls((prev) => ({ ...prev, [key]: url }));
+  };
+
+  // 收集当前编辑页需要从 IndexedDB 读取的图片 blobKey（排除已在草稿内存池中的 key）
+  const persistedPreviewBlobKeys = useMemo(() => {
     const keys: string[] = [];
-    if (croppedQuestionBlobKey) {
+    if (croppedQuestionBlobKey && !draftBlobUrls[croppedQuestionBlobKey]) {
       keys.push(croppedQuestionBlobKey);
     }
     for (const fig of figures) {
-      if (fig.blobKey) {
+      if (fig.blobKey && !draftBlobUrls[fig.blobKey]) {
         keys.push(fig.blobKey);
       }
     }
     return keys;
-  }, [croppedQuestionBlobKey, figures]);
+  }, [croppedQuestionBlobKey, figures, draftBlobUrls]);
 
-  const blobUrlMap = useBlobUrls(previewBlobKeys);
+  const persistedBlobUrlMap = useBlobUrls(persistedPreviewBlobKeys);
+
+  // 合并已落盘 URL 与草稿预览 URL
+  const resolvedBlobUrlMap = useMemo(
+    () => ({ ...persistedBlobUrlMap, ...draftBlobUrls }),
+    [persistedBlobUrlMap, draftBlobUrls],
+  );
 
   const figureUrlMap = useMemo(() => {
     const map: Record<string, string> = {};
     for (const fig of figures) {
-      const url = blobUrlMap[fig.blobKey];
+      const url = resolvedBlobUrlMap[fig.blobKey];
       if (url) {
         map[fig.id] = url;
       }
     }
     return map;
-  }, [figures, blobUrlMap]);
+  }, [figures, resolvedBlobUrlMap]);
 
   const renderedMarkdownHtml = useMemo(
     () => (previewMarkdown ? renderMistakeHtml(markdownContent, figureUrlMap) : ''),
@@ -146,9 +162,63 @@ export function QuestionEditSheet({
     [previewAnalysis, aiAnalysis, figureUrlMap],
   );
 
-  if (!question) {
-    return null;
-  }
+  // 对比当前草稿与原始题目，判断是否有未保存的改动
+  const isDirty = useMemo(() => {
+    if (markdownContent !== (question.markdownContent ?? '')) return true;
+    if (subject !== (question.subject || '其他')) return true;
+    if (userNote !== (question.userNote ?? '')) return true;
+    if (aiAnalysis !== (question.aiAnalysis ?? '')) return true;
+    if (answerSpaceMm !== initialAnswerSpaceMm) return true;
+    if (renderMode !== (question.renderMode ?? 'hybrid')) return true;
+    if (croppedQuestionBlobKey !== question.croppedQuestionBlobKey) return true;
+    if (cropCleanMode !== initialCropCleanMode) return true;
+    if (tagInput.trim().length > 0) return true;
+
+    const origTags = Array.isArray(question.tags) ? question.tags : [];
+    if (tags.length !== origTags.length || tags.some((t, i) => t !== origTags[i])) {
+      return true;
+    }
+
+    const origFigs = Array.isArray(question.figures) ? question.figures : [];
+    if (figures.length !== origFigs.length) return true;
+    for (let i = 0; i < figures.length; i += 1) {
+      const a = figures[i];
+      const b = origFigs[i];
+      if (a.id !== b.id || a.cleanMode !== b.cleanMode || a.blobKey !== b.blobKey) {
+        return true;
+      }
+    }
+
+    return false;
+  }, [
+    markdownContent,
+    subject,
+    userNote,
+    aiAnalysis,
+    answerSpaceMm,
+    initialAnswerSpaceMm,
+    renderMode,
+    croppedQuestionBlobKey,
+    cropCleanMode,
+    initialCropCleanMode,
+    tagInput,
+    tags,
+    figures,
+    question,
+  ]);
+
+  // 统一关闭请求：存在未保存改动时先弹出放弃确认
+  const requestClose = () => {
+    if (isSaving) return;
+    if (isDirty) {
+      void haptics.notifyWarning();
+      setConfirmDelete(false);
+      setConfirmDiscard(true);
+      return;
+    }
+    void haptics.impactLight();
+    onClose();
+  };
 
   // 顶部手势柄下拉关闭处理
   const handleHandlePointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
@@ -182,17 +252,14 @@ export function QuestionEditSheet({
 
     sheetDragRef.current = null;
     setIsDraggingSheet(false);
+    setDragOffsetY(0);
 
     if (dy > 96 || (dy > 42 && velocity > 0.45)) {
-      void haptics.impactLight();
-      setDragOffsetY(0);
-      onClose();
-    } else {
-      setDragOffsetY(0);
+      requestClose();
     }
   };
 
-  // 生成并持久化整题裁剪图
+  // 生成整题裁剪图（仅写入草稿态，点击「保存修改」时才落库）
   const generateQuestionCrop = async (mode: CleanMode): Promise<string | null> => {
     setStatusError(null);
     setIsGeneratingCrop(true);
@@ -204,18 +271,12 @@ export function QuestionEditSheet({
       }
 
       const croppedBlob = await cropAndCleanBBox(sourceBlob, question.questionBBox, mode);
-      // 每次重新生成都使用全新 blobKey（时间戳 + 随机后缀），禁止覆盖旧 key，保证增量同步能检测到并上传
+      // 每次重新生成都使用全新 blobKey（时间戳 + 随机后缀），保证增量同步能检测到并上传
       const nextKey = createVersionedBlobKey(`crop_${question.id}_${mode}`);
-      await saveBlob(nextKey, croppedBlob);
+      registerDraftBlob(nextKey, croppedBlob);
 
       setCroppedQuestionBlobKey(nextKey);
       setCropCleanMode(mode);
-
-      await db.questions.update(question.id, {
-        croppedQuestionBlobKey: nextKey,
-        renderMode: 'crop_only',
-        updatedAt: Date.now(),
-      });
       return nextKey;
     } catch (err) {
       setStatusError(err instanceof Error ? err.message : '生成整题裁剪图失败');
@@ -225,7 +286,7 @@ export function QuestionEditSheet({
     }
   };
 
-  // 一键切换 hybrid / crop_only
+  // 一键切换 hybrid / crop_only（草稿态，不直接写库）
   const handleSwitchRenderMode = async (nextMode: 'hybrid' | 'crop_only') => {
     if (nextMode === renderMode && (nextMode === 'hybrid' || croppedQuestionBlobKey)) {
       return;
@@ -234,24 +295,20 @@ export function QuestionEditSheet({
 
     if (nextMode === 'hybrid') {
       setRenderMode('hybrid');
-      await db.questions.update(question.id, {
-        renderMode: 'hybrid',
-        updatedAt: Date.now(),
-      });
       return;
     }
 
-    // 切换到 crop_only：检查是否已有有效的整题裁剪图
-    const existingBlob = croppedQuestionBlobKey
-      ? await getBlob(croppedQuestionBlobKey)
-      : undefined;
+    // 切换到 crop_only：检查草稿池或本地库是否已有有效的整题裁剪图
+    const hasDraftBlob = croppedQuestionBlobKey
+      ? draftBlobsRef.current.has(croppedQuestionBlobKey)
+      : false;
+    const existingBlob =
+      !hasDraftBlob && croppedQuestionBlobKey
+        ? await getBlob(croppedQuestionBlobKey)
+        : undefined;
 
-    if (existingBlob && croppedQuestionBlobKey) {
+    if ((hasDraftBlob || existingBlob) && croppedQuestionBlobKey) {
       setRenderMode('crop_only');
-      await db.questions.update(question.id, {
-        renderMode: 'crop_only',
-        updatedAt: Date.now(),
-      });
       return;
     }
 
@@ -261,10 +318,10 @@ export function QuestionEditSheet({
     }
   };
 
-  // 切换单张插图的净化模式并实时重新裁剪保存
+  // 切换单张插图的净化模式（草稿态，点击「保存修改」时才落库）
   const handleChangeFigureCleanMode = async (fig: FigureItem, nextMode: CleanMode) => {
     if (processingFigId) return;
-    if (fig.cleanMode === nextMode && blobUrlMap[fig.blobKey]) return;
+    if (fig.cleanMode === nextMode && resolvedBlobUrlMap[fig.blobKey]) return;
 
     setStatusError(null);
     setProcessingFigId(fig.id);
@@ -276,30 +333,62 @@ export function QuestionEditSheet({
       }
 
       const cleanedBlob = await cropAndCleanBBox(sourceBlob, fig.bbox, nextMode);
-      // 净化模式变更后生成全新 blobKey（时间戳 + 随机后缀），禁止覆盖旧 key，保证增量同步能检测到并上传
       const nextBlobKey = createVersionedBlobKey(`fig_${question.id}_${fig.id}_${nextMode}`);
-      await saveBlob(nextBlobKey, cleanedBlob);
+      registerDraftBlob(nextBlobKey, cleanedBlob);
 
-      const nextFigures = figures.map((item) =>
-        item.id === fig.id
-          ? {
-              ...item,
-              cleanMode: nextMode,
-              blobKey: nextBlobKey,
-            }
-          : item,
+      setFigures((prev) =>
+        prev.map((item) =>
+          item.id === fig.id
+            ? {
+                ...item,
+                cleanMode: nextMode,
+                blobKey: nextBlobKey,
+              }
+            : item,
+        ),
       );
-      setFigures(nextFigures);
-
-      await db.questions.update(question.id, {
-        figures: nextFigures,
-        updatedAt: Date.now(),
-      });
     } catch (err) {
       setStatusError(err instanceof Error ? err.message : '插图净化处理失败');
     } finally {
       setProcessingFigId(null);
     }
+  };
+
+  // 将 {{FIG_X}} 占位符重新插入题干（优先插入到光标处，否则追加到末尾）
+  const handleInsertFigurePlaceholder = (figId: string) => {
+    void haptics.selection();
+    const token = `{{${figId}}}`;
+    const textarea = markdownTextareaRef.current;
+    if (textarea && !previewMarkdown) {
+      const start = textarea.selectionStart ?? markdownContent.length;
+      const end = textarea.selectionEnd ?? start;
+      const before = markdownContent.slice(0, start);
+      const after = markdownContent.slice(end);
+      const prefix = before && !before.endsWith('\n') ? '\n' : '';
+      const suffix = after && !after.startsWith('\n') ? '\n' : '';
+      const nextContent = `${before}${prefix}${token}${suffix}${after}`;
+      setMarkdownContent(nextContent);
+      const nextCursor = (before + prefix + token).length;
+      requestAnimationFrame(() => {
+        textarea.focus();
+        textarea.setSelectionRange(nextCursor, nextCursor);
+      });
+    } else {
+      setMarkdownContent((prev) =>
+        prev.trim() ? `${prev.replace(/\s+$/, '')}\n\n${token}` : token,
+      );
+    }
+  };
+
+  // 移除单张插图并同步清理题干中对应的 {{FIG_X}} 占位符（草稿态，保存后生效）
+  const handleRemoveFigure = (figId: string) => {
+    void haptics.impactLight();
+    setFigures((prev) => prev.filter((item) => item.id !== figId));
+    const escaped = figId.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const placeholderRegex = new RegExp(`\\n?\\{\\{${escaped}\\}\\}\\n?`, 'g');
+    setMarkdownContent((prev) =>
+      prev.replace(placeholderRegex, '\n').replace(/\n{3,}/g, '\n\n').trim(),
+    );
   };
 
   // 新增标签（支持中英文逗号、空格分隔）
@@ -322,7 +411,7 @@ export function QuestionEditSheet({
     setTags((prev) => prev.filter((item) => item !== target));
   };
 
-  // 保存全部编辑字段
+  // 保存全部编辑字段（草稿图片与题目更新在单个事务内落盘）
   const handleSave = async () => {
     setIsSaving(true);
     setStatusError(null);
@@ -337,18 +426,40 @@ export function QuestionEditSheet({
         finalTags = Array.from(new Set([...tags, ...extra]));
       }
 
-      await db.questions.update(question.id, {
-        markdownContent,
-        subject: subject.trim() || '其他',
-        tags: finalTags,
-        userNote: userNote.trim() || undefined,
-        aiAnalysis: aiAnalysis.trim() || undefined,
-        answerSpaceMm,
-        renderMode,
-        croppedQuestionBlobKey,
-        figures,
-        updatedAt: Date.now(),
+      // 仅将最终仍被引用的草稿图片持久化到 blobs 表
+      const blobsToPersist: Array<{ key: string; blob: Blob }> = [];
+      if (croppedQuestionBlobKey) {
+        const draftCrop = draftBlobsRef.current.get(croppedQuestionBlobKey);
+        if (draftCrop) {
+          blobsToPersist.push({ key: croppedQuestionBlobKey, blob: draftCrop.blob });
+        }
+      }
+      for (const fig of figures) {
+        const draftFig = draftBlobsRef.current.get(fig.blobKey);
+        if (draftFig) {
+          blobsToPersist.push({ key: fig.blobKey, blob: draftFig.blob });
+        }
+      }
+
+      await db.transaction('rw', db.questions, db.blobs, async () => {
+        for (const item of blobsToPersist) {
+          await saveBlob(item.key, item.blob);
+        }
+        await db.questions.update(question.id, {
+          markdownContent,
+          subject: subject.trim() || '其他',
+          tags: finalTags,
+          userNote: userNote.trim() || undefined,
+          aiAnalysis: aiAnalysis.trim() || undefined,
+          answerSpaceMm,
+          renderMode,
+          croppedQuestionBlobKey,
+          cropCleanMode,
+          figures,
+          updatedAt: nextUpdatedAt(question.updatedAt),
+        });
       });
+
       void haptics.notifySuccess();
       onClose();
     } catch (err) {
@@ -359,14 +470,14 @@ export function QuestionEditSheet({
     }
   };
 
-  // 软删除错题
+  // 软删除错题（使用 try...finally 彻底消除 isSaving 永久锁死）
   const handleSoftDelete = async () => {
     setIsSaving(true);
     setStatusError(null);
     try {
       await db.questions.update(question.id, {
         deleted: true,
-        updatedAt: Date.now(),
+        updatedAt: nextUpdatedAt(question.updatedAt),
       });
       void haptics.notifyWarning();
       onDeleted?.(question.id);
@@ -374,11 +485,14 @@ export function QuestionEditSheet({
     } catch (err) {
       void haptics.notifyWarning();
       setStatusError(err instanceof Error ? err.message : '删除失败，请重试');
+    } finally {
       setIsSaving(false);
     }
   };
 
-  const cropPreviewUrl = croppedQuestionBlobKey ? blobUrlMap[croppedQuestionBlobKey] : undefined;
+  const cropPreviewUrl = croppedQuestionBlobKey
+    ? resolvedBlobUrlMap[croppedQuestionBlobKey]
+    : undefined;
 
   return (
     <div
@@ -388,8 +502,7 @@ export function QuestionEditSheet({
       aria-label="编辑错题"
       onClick={(e) => {
         if (e.target === e.currentTarget && !isSaving) {
-          void haptics.impactLight();
-          onClose();
+          requestClose();
         }
       }}
     >
@@ -413,16 +526,13 @@ export function QuestionEditSheet({
             <div>
               <h3 className="lg-nav-title">编辑错题</h3>
               <p className="text-[11px] text-[var(--lg-text-secondary)]">
-                下拉顶部可快速收起 · 修改题干、插图净化与留白
+                下拉顶部可快速收起 · 修改需点击保存生效
               </p>
             </div>
             <button
               type="button"
               onPointerDown={(e) => e.stopPropagation()}
-              onClick={() => {
-                void haptics.impactLight();
-                onClose();
-              }}
+              onClick={requestClose}
               disabled={isSaving}
               aria-label="关闭编辑抽屉"
               className="lg-pill-btn h-8 w-8 p-0"
@@ -561,6 +671,7 @@ export function QuestionEditSheet({
               />
             ) : (
               <textarea
+                ref={markdownTextareaRef}
                 id="edit-markdown"
                 rows={5}
                 value={markdownContent}
@@ -571,28 +682,61 @@ export function QuestionEditSheet({
             )}
           </section>
 
-          {/* 4. 插图净化模式切换 */}
+          {/* 4. 插图净化模式切换、占位符插入与移除 */}
           {figures.length > 0 && (
             <section className="space-y-2.5">
               <div className="flex items-center gap-1.5">
                 <Sparkles className="h-3.5 w-3.5 text-[var(--lg-accent)]" />
                 <label className="lg-section-label">
-                  插图净化处理（{figures.length} 张）
+                  插图净化与管理（{figures.length} 张）
                 </label>
               </div>
               <div className="space-y-2.5">
                 {figures.map((fig) => {
-                  const figUrl = blobUrlMap[fig.blobKey];
+                  const figUrl = resolvedBlobUrlMap[fig.blobKey];
                   const isBusy = processingFigId === fig.id;
+                  const placeholder = `{{${fig.id}}}`;
+                  const isReferencedInText = markdownContent.includes(placeholder);
                   return (
                     <div
                       key={fig.id}
                       className="rounded-[20px] border border-[var(--lg-card-border)] bg-[var(--lg-surface)] p-3"
                     >
-                      <div className="mb-2.5 flex items-center justify-between gap-2">
-                        <span className="rounded-lg bg-[var(--lg-surface-secondary)] px-2 py-0.5 font-mono text-[11px] font-semibold text-[var(--lg-text-secondary)]">
-                          {`{{${fig.id}}}`}
-                        </span>
+                      <div className="mb-2 flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-1.5">
+                          <span className="rounded-lg bg-[var(--lg-surface-secondary)] px-2 py-0.5 font-mono text-[11px] font-semibold text-[var(--lg-text-secondary)]">
+                            {placeholder}
+                          </span>
+                          {!isReferencedInText && (
+                            <span className="text-[10px] font-medium text-[var(--lg-orange)]">
+                              未引用
+                            </span>
+                          )}
+                        </div>
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            disabled={Boolean(processingFigId)}
+                            onClick={() => handleInsertFigurePlaceholder(fig.id)}
+                            className="inline-flex items-center gap-1 rounded-full bg-[var(--lg-accent-soft)] px-2.5 py-1 text-[11px] font-semibold text-[var(--lg-accent)] active:opacity-75 disabled:opacity-50"
+                          >
+                            <Code2 className="h-3 w-3" />
+                            <span>{isReferencedInText ? '再次插入' : '插入占位'}</span>
+                          </button>
+                          <button
+                            type="button"
+                            disabled={Boolean(processingFigId)}
+                            onClick={() => handleRemoveFigure(fig.id)}
+                            aria-label={`移除插图 ${fig.id}`}
+                            className="inline-flex items-center gap-1 rounded-full bg-[var(--lg-red-soft)] px-2.5 py-1 text-[11px] font-semibold text-[var(--lg-red)] active:opacity-75 disabled:opacity-50"
+                          >
+                            <Trash2 className="h-3 w-3" />
+                            <span>移除</span>
+                          </button>
+                        </div>
+                      </div>
+
+                      <div className="mb-2.5 flex justify-end">
                         <div className="w-52">
                           <LiquidSegmented<CleanMode>
                             ariaLabel={`${fig.id} 净化模式`}
@@ -606,6 +750,7 @@ export function QuestionEditSheet({
                           />
                         </div>
                       </div>
+
                       <div className="relative flex min-h-[72px] items-center justify-center overflow-hidden rounded-[14px] border border-[var(--lg-card-border)] bg-white p-2">
                         {figUrl ? (
                           <img
@@ -777,12 +922,15 @@ export function QuestionEditSheet({
               />
             )}
           </section>
+        </div>
 
-          {/* 软删除确认提示条 */}
+        {/* 底部固定操作栏与确认条 */}
+        <div className="shrink-0 space-y-2.5 border-t border-[var(--lg-separator)] px-4 py-3">
+          {/* 软删除确认条 */}
           {confirmDelete && (
-            <div className="flex items-center justify-between gap-2 rounded-[20px] border border-[var(--lg-red)]/30 bg-[var(--lg-red-soft)] p-3.5">
+            <div className="flex items-center justify-between gap-2 rounded-[18px] border border-[var(--lg-red)]/30 bg-[var(--lg-red-soft)] p-3">
               <span className="text-[12px] font-semibold text-[var(--lg-red)]">
-                确认移出该错题？（软删除，可在同步记录中追溯）
+                确认移出该错题？（软删除，可同步传播）
               </span>
               <div className="flex shrink-0 gap-1.5">
                 <button
@@ -803,16 +951,42 @@ export function QuestionEditSheet({
               </div>
             </div>
           )}
-        </div>
 
-        {/* 底部固定操作栏 */}
-        <div className="shrink-0 border-t border-[var(--lg-separator)] px-4 py-3">
+          {/* 未保存草稿放弃确认条 */}
+          {confirmDiscard && (
+            <div className="flex items-center justify-between gap-2 rounded-[18px] border border-[var(--lg-orange)]/35 bg-[var(--lg-orange-soft)] p-3">
+              <span className="text-[12px] font-semibold text-[var(--lg-orange)]">
+                有未保存的修改，确定放弃并关闭吗？
+              </span>
+              <div className="flex shrink-0 gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setConfirmDiscard(false)}
+                  className="lg-pill-btn h-8 px-3 text-[12px] font-medium"
+                >
+                  继续编辑
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    void haptics.impactLight();
+                    onClose();
+                  }}
+                  className="h-8 rounded-full bg-[var(--lg-orange)] px-3 text-[12px] font-semibold text-white active:opacity-85"
+                >
+                  放弃修改
+                </button>
+              </div>
+            </div>
+          )}
+
           <div className="flex items-center gap-2">
             <button
               type="button"
               disabled={isSaving}
               onClick={() => {
                 void haptics.impactLight();
+                setConfirmDiscard(false);
                 setConfirmDelete((v) => !v);
               }}
               className="inline-flex h-10 items-center justify-center gap-1 rounded-full bg-[var(--lg-red-soft)] px-3.5 text-[12px] font-semibold text-[var(--lg-red)] transition active:scale-95"
@@ -823,10 +997,7 @@ export function QuestionEditSheet({
             <button
               type="button"
               disabled={isSaving}
-              onClick={() => {
-                void haptics.impactLight();
-                onClose();
-              }}
+              onClick={requestClose}
               className="lg-pill-btn h-10 flex-1 text-[13px] font-semibold"
             >
               取消

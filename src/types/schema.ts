@@ -19,6 +19,7 @@ export interface MistakeQuestion {
   renderMode: 'hybrid' | 'crop_only';
   questionBBox: BBox;
   croppedQuestionBlobKey?: string;
+  cropCleanMode?: CleanMode;
   markdownContent: string;
   figures: FigureItem[];
   subject: string;
@@ -36,6 +37,7 @@ export interface BlobRecord {
   key: string;
   blob: Blob;
   mimeType: string;
+  size?: number;
   updatedAt: number;
 }
 

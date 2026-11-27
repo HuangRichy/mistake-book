@@ -1,7 +1,11 @@
 import { Capacitor, CapacitorHttp, type HttpOptions } from '@capacitor/core';
 import type { SyncConfig, SyncManifest, SyncProvider } from '../../types/schema';
+import { isValidBlobKey } from '../../utils/id';
 
 export type WebDavConfig = NonNullable<SyncConfig['webdav']>;
+
+const PROPFIND_XML_BODY =
+  '<?xml version="1.0" encoding="utf-8"?><d:propfind xmlns:d="DAV:"><d:prop><d:resourcetype/></d:prop></d:propfind>';
 
 // 扩展同步提供方能力（可选的远端 Blob 列表与存在性探测，用于精确增量同步）
 export interface ExtendedSyncProvider extends SyncProvider {
@@ -31,7 +35,7 @@ interface UnifiedHttpResponse {
 function utf8ToBase64(input: string): string {
   const bytes = new TextEncoder().encode(input);
   let binary = '';
-  const chunkSize = 0x8000;
+  const chunkSize = 8192;
   for (let i = 0; i < bytes.length; i += chunkSize) {
     const chunk = bytes.subarray(i, i + chunkSize);
     binary += String.fromCharCode(...chunk);
@@ -46,7 +50,7 @@ async function blobToBase64(blob: Blob): Promise<string> {
   const buffer = await blob.arrayBuffer();
   const bytes = new Uint8Array(buffer);
   let binary = '';
-  const chunkSize = 0x8000;
+  const chunkSize = 8192;
   for (let i = 0; i < bytes.length; i += chunkSize) {
     const chunk = bytes.subarray(i, i + chunkSize);
     binary += String.fromCharCode(...chunk);
@@ -84,7 +88,12 @@ function dataToBlob(raw: unknown, fallbackMimeType: string): Blob {
       return new Blob([], { type: mimeType });
     }
 
-    const binary = atob(cleanBase64);
+    let binary: string;
+    try {
+      binary = atob(cleanBase64);
+    } catch {
+      throw new Error('WebDAV 二进制响应 Base64 解码失败，远端可能返回了非图片内容');
+    }
     const bytes = new Uint8Array(binary.length);
     for (let i = 0; i < binary.length; i++) {
       bytes[i] = binary.charCodeAt(i);
@@ -358,13 +367,15 @@ export class WebDavSyncProvider implements ExtendedSyncProvider {
     }
 
     try {
-      // 先探测根路径认证是否有效
+      // 先探测根路径认证是否有效（附带标准 PROPFIND XML Body）
       const probeRes = await this.sendRequest({
         url: `${this.baseUrl}/`,
         method: 'PROPFIND',
         headers: {
           Depth: '0',
+          'Content-Type': 'application/xml; charset=utf-8',
         },
+        bodyText: PROPFIND_XML_BODY,
         responseType: 'text',
       });
 
@@ -456,6 +467,9 @@ export class WebDavSyncProvider implements ExtendedSyncProvider {
   }
 
   async uploadBlob(key: string, blob: Blob): Promise<void> {
+    if (!isValidBlobKey(key)) {
+      throw new Error(`非法的图片键名（已拦截）：${key}`);
+    }
     await this.ensureRemoteDirectories();
     const blobUrl = this.buildUrl(['blobs', key]);
     const res = await this.sendRequest({
@@ -474,6 +488,9 @@ export class WebDavSyncProvider implements ExtendedSyncProvider {
   }
 
   async downloadBlob(key: string): Promise<Blob | null> {
+    if (!isValidBlobKey(key)) {
+      throw new Error(`非法的图片键名（已拦截）：${key}`);
+    }
     const blobUrl = this.buildUrl(['blobs', key]);
     const res = await this.sendRequest({
       url: blobUrl,
@@ -489,7 +506,11 @@ export class WebDavSyncProvider implements ExtendedSyncProvider {
     }
 
     const fallbackMime = guessMimeType(key);
-    const blob = res.blob ?? new Blob([], { type: fallbackMime });
+    const blob = res.blob;
+    // 强制校验下载体大小，避免将 0 字节损坏响应写入本地缓存导致永久裂图
+    if (!blob || blob.size === 0) {
+      throw new Error(`下载图片 ${key} 返回空数据（0 字节），已拒绝写入本地缓存`);
+    }
     if (!blob.type || blob.type === 'application/octet-stream') {
       return new Blob([blob], { type: fallbackMime });
     }
@@ -497,7 +518,7 @@ export class WebDavSyncProvider implements ExtendedSyncProvider {
   }
 
   /**
-   * 通过 WebDAV PROPFIND (Depth: 1) 列举远端 blobs/ 目录已有文件名，支持严格增量上传
+   * 通过标准 WebDAV PROPFIND (Depth: 1) + DOMParser 列举远端 blobs/ 目录已有文件名，支持严格增量上传
    */
   async listRemoteBlobs(): Promise<Set<string> | null> {
     try {
@@ -507,7 +528,9 @@ export class WebDavSyncProvider implements ExtendedSyncProvider {
         method: 'PROPFIND',
         headers: {
           Depth: '1',
+          'Content-Type': 'application/xml; charset=utf-8',
         },
+        bodyText: PROPFIND_XML_BODY,
         responseType: 'text',
       });
 
@@ -523,12 +546,17 @@ export class WebDavSyncProvider implements ExtendedSyncProvider {
         return new Set<string>();
       }
 
-      const keys = new Set<string>();
-      const hrefRegex = /<(?:[a-zA-Z0-9_-]+:)?href[^>]*>([^<]+)<\/(?:[a-zA-Z0-9_-]+:)?href>/gi;
-      let match: RegExpExecArray | null = null;
+      const parser = new DOMParser();
+      const doc = parser.parseFromString(xmlText, 'application/xml');
+      if (doc.getElementsByTagName('parsererror').length > 0) {
+        return null;
+      }
 
-      while ((match = hrefRegex.exec(xmlText)) !== null) {
-        const rawHref = match[1].trim();
+      const keys = new Set<string>();
+      const hrefElements = doc.getElementsByTagNameNS('*', 'href');
+
+      for (let i = 0; i < hrefElements.length; i += 1) {
+        const rawHref = (hrefElements[i].textContent ?? '').trim();
         // 忽略以斜杠结尾的目录本身
         if (!rawHref || rawHref.endsWith('/')) {
           continue;
@@ -539,10 +567,14 @@ export class WebDavSyncProvider implements ExtendedSyncProvider {
         if (!encodedName || encodedName === 'blobs') {
           continue;
         }
+        let decodedName = encodedName;
         try {
-          keys.add(decodeURIComponent(encodedName));
+          decodedName = decodeURIComponent(encodedName);
         } catch {
-          keys.add(encodedName);
+          // 保留原始名称
+        }
+        if (isValidBlobKey(decodedName)) {
+          keys.add(decodedName);
         }
       }
 
@@ -556,6 +588,9 @@ export class WebDavSyncProvider implements ExtendedSyncProvider {
    * 探测远端指定 blob 是否已存在（当目录列表不可用时作为增量兜底）
    */
   async hasBlob(key: string): Promise<boolean> {
+    if (!isValidBlobKey(key)) {
+      return false;
+    }
     try {
       const blobUrl = this.buildUrl(['blobs', key]);
       const res = await this.sendRequest({

@@ -46,13 +46,22 @@ export class MistakeBookDB extends Dexie {
 export const db = new MistakeBookDB();
 
 /**
- * 保存图片或其他二进制 Blob 到本地 blobs 表
+ * 生成单调递增的更新时间戳，防止同一毫秒内或时钟回拨导致 LWW 合并被覆盖
+ */
+export function nextUpdatedAt(prev?: number): number {
+  const prevTs = Number(prev) || 0;
+  return Math.max(Date.now(), prevTs + 1);
+}
+
+/**
+ * 保存图片或其他二进制 Blob 到本地 blobs 表（同时记录体积避免后续统计读取二进制本体）
  */
 export async function saveBlob(key: string, blob: Blob): Promise<void> {
   await db.blobs.put({
     key,
     blob,
     mimeType: blob.type || 'application/octet-stream',
+    size: blob.size,
     updatedAt: Date.now(),
   });
 }
@@ -63,6 +72,85 @@ export async function saveBlob(key: string, blob: Blob): Promise<void> {
 export async function getBlob(key: string): Promise<Blob | undefined> {
   const record = await db.blobs.get(key);
   return record?.blob;
+}
+
+export interface StorageStats {
+  activeCount: number;
+  deletedCount: number;
+  blobCount: number;
+  totalBlobBytes: number;
+}
+
+/**
+ * 按需通过游标统计本地题目数量与图片占用体积（避免全表 toArray 造成内存峰值）
+ */
+export async function getStorageStats(): Promise<StorageStats> {
+  let activeCount = 0;
+  let deletedCount = 0;
+  await db.questions.each((q) => {
+    if (q.deleted) {
+      deletedCount += 1;
+    } else {
+      activeCount += 1;
+    }
+  });
+
+  let blobCount = 0;
+  let totalBlobBytes = 0;
+  await db.blobs.each((record) => {
+    blobCount += 1;
+    totalBlobBytes +=
+      typeof record.size === 'number' ? record.size : (record.blob?.size ?? 0);
+  });
+
+  return {
+    activeCount,
+    deletedCount,
+    blobCount,
+    totalBlobBytes,
+  };
+}
+
+export interface OrphanBlobGcResult {
+  deletedCount: number;
+  freedBytes: number;
+}
+
+/**
+ * 清理不再被任何有效（未软删除）题目引用的孤儿图片
+ */
+export async function gcOrphanBlobs(): Promise<OrphanBlobGcResult> {
+  const referenced = new Set<string>();
+  await db.questions.each((q) => {
+    if (q.deleted) return;
+    if (q.sourceBlobKey?.trim()) referenced.add(q.sourceBlobKey.trim());
+    if (q.croppedQuestionBlobKey?.trim()) referenced.add(q.croppedQuestionBlobKey.trim());
+    if (Array.isArray(q.figures)) {
+      for (const fig of q.figures) {
+        if (fig?.blobKey?.trim()) referenced.add(fig.blobKey.trim());
+      }
+    }
+  });
+
+  const orphanKeys: string[] = [];
+  let freedBytes = 0;
+
+  await db.blobs.each((record) => {
+    if (!referenced.has(record.key)) {
+      orphanKeys.push(record.key);
+      freedBytes +=
+        typeof record.size === 'number' ? record.size : (record.blob?.size ?? 0);
+    }
+  });
+
+  if (orphanKeys.length > 0) {
+    await db.blobs.bulkDelete(orphanKeys);
+  }
+
+  return {
+    deletedCount: orphanKeys.length,
+    freedBytes,
+  };
 }
 
 /**

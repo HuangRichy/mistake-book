@@ -1,6 +1,10 @@
+import { Capacitor } from '@capacitor/core';
+import { Directory, Filesystem } from '@capacitor/filesystem';
+import { Share } from '@capacitor/share';
 import JSZip from 'jszip';
 import { db, getBlob, saveBlob } from '../../db';
-import type { SyncManifest } from '../../types/schema';
+import type { CleanMode, FigureItem, MistakeQuestion, SyncManifest } from '../../types/schema';
+import { isValidBlobKey } from '../../utils/id';
 import { collectReferencedBlobKeys, mergeQuestionLists } from './syncEngine';
 
 export interface ExportBackupResult {
@@ -19,6 +23,109 @@ export interface ImportBackupResult {
   skippedQuestions: number;
   importedBlobs: number;
   skippedBlobs: number;
+}
+
+const VALID_CLEAN_MODES = new Set<CleanMode>(['original', 'remove_red_blue', 'bw_enhance']);
+
+/**
+ * 校验 BBox 是否为合法的 4 元有限数字数组
+ */
+function isValidBBox(value: unknown): value is [number, number, number, number] {
+  return (
+    Array.isArray(value) &&
+    value.length === 4 &&
+    value.every((n) => typeof n === 'number' && Number.isFinite(n))
+  );
+}
+
+/**
+ * 校验单条插图记录的必填字段与 blobKey 安全性
+ */
+function isValidFigureItem(raw: unknown): raw is FigureItem {
+  if (!raw || typeof raw !== 'object') return false;
+  const fig = raw as Record<string, unknown>;
+  if (typeof fig.id !== 'string' || !fig.id.trim()) return false;
+  if (!isValidBBox(fig.bbox)) return false;
+  if (typeof fig.cleanMode !== 'string' || !VALID_CLEAN_MODES.has(fig.cleanMode as CleanMode)) {
+    return false;
+  }
+  if (!isValidBlobKey(fig.blobKey)) return false;
+  return true;
+}
+
+/**
+ * 导入前严格校验题目必填字段与所有引用的 blobKey，防止畸形数据写库或残留孤儿图片
+ */
+function validateBackupQuestion(raw: unknown, index: number): MistakeQuestion {
+  if (!raw || typeof raw !== 'object') {
+    throw new Error(`备份包第 ${index + 1} 条题目数据不是有效对象`);
+  }
+  const q = raw as Record<string, unknown>;
+
+  if (typeof q.id !== 'string' || !q.id.trim()) {
+    throw new Error(`备份包第 ${index + 1} 条题目缺少合法的 id`);
+  }
+  if (typeof q.sourceBlobKey !== 'string') {
+    throw new Error(`备份包题目 ${q.id} 缺少 sourceBlobKey 字段`);
+  }
+  if (q.sourceBlobKey.trim() && !isValidBlobKey(q.sourceBlobKey.trim())) {
+    throw new Error(`备份包题目 ${q.id} 包含非法原图键名：${q.sourceBlobKey}`);
+  }
+  if (q.renderMode !== 'hybrid' && q.renderMode !== 'crop_only') {
+    throw new Error(`备份包题目 ${q.id} 的 renderMode 无效`);
+  }
+  if (!isValidBBox(q.questionBBox)) {
+    throw new Error(`备份包题目 ${q.id} 的 questionBBox 格式无效`);
+  }
+  if (
+    q.croppedQuestionBlobKey !== undefined &&
+    q.croppedQuestionBlobKey !== null &&
+    (typeof q.croppedQuestionBlobKey !== 'string' ||
+      (q.croppedQuestionBlobKey.trim() !== '' &&
+        !isValidBlobKey(q.croppedQuestionBlobKey.trim())))
+  ) {
+    throw new Error(`备份包题目 ${q.id} 包含非法裁剪图键名`);
+  }
+  if (
+    q.cropCleanMode !== undefined &&
+    (typeof q.cropCleanMode !== 'string' ||
+      !VALID_CLEAN_MODES.has(q.cropCleanMode as CleanMode))
+  ) {
+    throw new Error(`备份包题目 ${q.id} 的 cropCleanMode 无效`);
+  }
+  if (typeof q.markdownContent !== 'string') {
+    throw new Error(`备份包题目 ${q.id} 缺少 markdownContent 文本字段`);
+  }
+  if (!Array.isArray(q.figures) || !q.figures.every(isValidFigureItem)) {
+    throw new Error(`备份包题目 ${q.id} 的 figures 列表存在无效字段或非法图片键名`);
+  }
+  if (typeof q.subject !== 'string') {
+    throw new Error(`备份包题目 ${q.id} 缺少 subject 字段`);
+  }
+  if (!Array.isArray(q.tags) || !q.tags.every((t) => typeof t === 'string')) {
+    throw new Error(`备份包题目 ${q.id} 的 tags 字段格式无效`);
+  }
+  if (typeof q.answerSpaceMm !== 'number' || !Number.isFinite(q.answerSpaceMm)) {
+    throw new Error(`备份包题目 ${q.id} 的 answerSpaceMm 无效`);
+  }
+  if (typeof q.createdAt !== 'number' || !Number.isFinite(q.createdAt)) {
+    throw new Error(`备份包题目 ${q.id} 的 createdAt 时间戳无效`);
+  }
+  if (typeof q.updatedAt !== 'number' || !Number.isFinite(q.updatedAt)) {
+    throw new Error(`备份包题目 ${q.id} 的 updatedAt 时间戳无效`);
+  }
+
+  return raw as MistakeQuestion;
+}
+
+/**
+ * 计算纯 Base64 字符串对应的真实字节大小
+ */
+function estimateBase64Bytes(base64: string): number {
+  const len = base64.length;
+  if (len === 0) return 0;
+  const padding = base64.endsWith('==') ? 2 : base64.endsWith('=') ? 1 : 0;
+  return Math.max(0, Math.floor((len * 3) / 4) - padding);
 }
 
 /**
@@ -87,9 +194,9 @@ function detectBlobMimeType(key: string, bytes: Uint8Array): string {
 }
 
 /**
- * 触发浏览器 / WebView 文件下载（iPhone 上可直接保存到「文件」/ iCloud 云盘）
+ * Web 端回退下载方案：通过隐藏 <a download> 触发浏览器保存
  */
-function triggerBlobDownload(blob: Blob, fileName: string): void {
+function triggerWebBlobDownload(blob: Blob, fileName: string): void {
   const objectUrl = URL.createObjectURL(blob);
   const anchor = document.createElement('a');
   anchor.href = objectUrl;
@@ -100,7 +207,7 @@ function triggerBlobDownload(blob: Blob, fileName: string): void {
   anchor.click();
   document.body.removeChild(anchor);
 
-  // 延迟释放对象 URL，防止 iOS Safari/WKWebView 尚未完成下载流读取
+  // 延迟释放对象 URL，防止浏览器尚未完成下载流读取
   window.setTimeout(() => {
     URL.revokeObjectURL(objectUrl);
   }, 60_000);
@@ -108,7 +215,8 @@ function triggerBlobDownload(blob: Blob, fileName: string): void {
 
 /**
  * 导出离线/iCloud 兜底备份包（.zip）
- * 打包 manifest.json 与所有被有效题目引用的 blobs/<key> 并触发下载
+ * - 原生端（iOS / Android）：写入 Directory.Cache 后调起原生 Share 面板「存储到“文件”」
+ * - Web 端：回退为标准浏览器文件下载
  */
 export async function exportBackupZip(
   onProgress?: (message: string) => void,
@@ -134,6 +242,9 @@ export async function exportBackupZip(
   onProgress?.(`正在打包 ${referencedKeys.length} 份图片资源...`);
   for (let i = 0; i < referencedKeys.length; i += 1) {
     const key = referencedKeys[i];
+    if (!isValidBlobKey(key)) {
+      continue;
+    }
     const blob = await getBlob(key);
     if (!blob) {
       missingLocalBlobs.push(key);
@@ -144,21 +255,41 @@ export async function exportBackupZip(
     blobCount += 1;
   }
 
-  onProgress?.('正在生成 ZIP 压缩包...');
-  const zipBlob = await zip.generateAsync({
-    type: 'blob',
-    mimeType: 'application/zip',
-  });
-
   const fileName = buildBackupFileName();
-  triggerBlobDownload(zipBlob, fileName);
+  let sizeBytes = 0;
+
+  if (Capacitor.isNativePlatform()) {
+    onProgress?.('正在生成 ZIP 并准备系统分享面板...');
+    const base64Data = await zip.generateAsync({ type: 'base64' });
+    sizeBytes = estimateBase64Bytes(base64Data);
+
+    const written = await Filesystem.writeFile({
+      path: fileName,
+      data: base64Data,
+      directory: Directory.Cache,
+    });
+
+    await Share.share({
+      title: fileName,
+      files: [written.uri],
+      dialogTitle: '存储错题本备份包',
+    });
+  } else {
+    onProgress?.('正在生成 ZIP 压缩包...');
+    const zipBlob = await zip.generateAsync({
+      type: 'blob',
+      mimeType: 'application/zip',
+    });
+    sizeBytes = zipBlob.size;
+    triggerWebBlobDownload(zipBlob, fileName);
+  }
 
   const activeQuestions = questions.filter((q) => !q.deleted).length;
   onProgress?.(`导出完成：${fileName}`);
 
   return {
     fileName,
-    sizeBytes: zipBlob.size,
+    sizeBytes,
     totalQuestions: questions.length,
     activeQuestions,
     blobCount,
@@ -168,6 +299,7 @@ export async function exportBackupZip(
 
 /**
  * 从备份包（.zip）按每题 updatedAt 执行 Last-Write-Wins 增量合并导入
+ * 先完成全部必填字段与 blobKey 安全校验，再通过事务落盘，避免畸形包残留孤儿图片
  */
 export async function importBackupZip(
   file: File,
@@ -210,26 +342,34 @@ export async function importBackupZip(
     throw new Error('备份包 manifest.json 缺少有效的题目列表');
   }
 
-  const backupQuestions = parsed.questions;
+  // 在写库前全量校验每道题的必填字段及 blobKey 安全性
+  onProgress?.(`正在校验 ${parsed.questions.length} 条题目数据...`);
+  const backupQuestions: MistakeQuestion[] = parsed.questions.map((item, idx) =>
+    validateBackupQuestion(item, idx),
+  );
+
   const localQuestions = await db.questions.toArray();
   const localBlobKeys = new Set<string>(
     await db.blobs.toCollection().primaryKeys(),
   );
 
   onProgress?.(
-    `备份包共含 ${backupQuestions.length} 条记录，正在按更新时间执行增量合并...`,
+    `校验通过，正在按更新时间执行增量合并...`,
   );
 
   const mergeResult = mergeQuestionLists(localQuestions, backupQuestions);
   const { merged, toUpdateLocal, addedFromRemote, updatedFromRemote } =
     mergeResult;
 
-  // 仅导入合并后未删除题目引用、且本地缺失的图片资源
+  // 预先解压合并后未删除题目引用、且本地缺失的有效图片（未校验通过前绝不写库）
   const neededKeys = Array.from(collectReferencedBlobKeys(merged));
-  let importedBlobs = 0;
+  const pendingBlobs: Array<{ key: string; blob: Blob }> = [];
   let skippedBlobs = 0;
 
   for (const key of neededKeys) {
+    if (!isValidBlobKey(key)) {
+      continue;
+    }
     if (localBlobKeys.has(key)) {
       skippedBlobs += 1;
       continue;
@@ -242,18 +382,26 @@ export async function importBackupZip(
     }
 
     const arrayBuffer = await blobEntry.async('arraybuffer');
+    if (arrayBuffer.byteLength === 0) {
+      continue;
+    }
     const bytes = new Uint8Array(arrayBuffer);
     const mimeType = detectBlobMimeType(key, bytes);
     const blob = new Blob([arrayBuffer], { type: mimeType });
-    await saveBlob(key, blob);
-    localBlobKeys.add(key);
-    importedBlobs += 1;
+    pendingBlobs.push({ key, blob });
   }
 
-  if (toUpdateLocal.length > 0) {
-    await db.questions.bulkPut(toUpdateLocal);
-  }
+  // 在单个 Dexie 事务中原子写入图片与题目，任一步失败自动回滚，杜绝孤儿图
+  await db.transaction('rw', db.questions, db.blobs, async () => {
+    for (const item of pendingBlobs) {
+      await saveBlob(item.key, item.blob);
+    }
+    if (toUpdateLocal.length > 0) {
+      await db.questions.bulkPut(toUpdateLocal);
+    }
+  });
 
+  const importedBlobs = pendingBlobs.length;
   const skippedQuestions = Math.max(
     0,
     backupQuestions.length - addedFromRemote - updatedFromRemote,

@@ -10,6 +10,7 @@ export {
 export {
   collectReferencedBlobKeys,
   createSyncProvider,
+  isSyncInProgress,
   mergeQuestionLists,
   runIncrementalSync,
   runSyncWithConfig,

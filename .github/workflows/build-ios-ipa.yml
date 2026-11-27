@@ -63,7 +63,7 @@ jobs:
             echo "::error::未找到 iOS 原生依赖清单（Package.swift / Podfile）"
             exit 1
           fi
-          for PLUGIN in "@capacitor/haptics" "@capgo/capacitor-printer"; do
+          for PLUGIN in "@capacitor/haptics" "@capgo/capacitor-printer" "@capacitor/filesystem" "@capacitor/share"; do
             if ! grep -q "$PLUGIN" $MANIFESTS; then
               echo "::error::原生插件 $PLUGIN 未被链接到 iOS 工程"
               cat $MANIFESTS
@@ -72,17 +72,30 @@ jobs:
             echo "已链接原生插件：$PLUGIN"
           done
 
-      - name: 写入相机与相册权限声明到 Info.plist
+      - name: 写入中文区域、ATS 与权限声明到 Info.plist
         run: |
           PLIST="ios/App/App/Info.plist"
           set_plist_string() {
             /usr/libexec/PlistBuddy -c "Set :$1 $2" "$PLIST" 2>/dev/null || \
               /usr/libexec/PlistBuddy -c "Add :$1 string $2" "$PLIST"
           }
+          # 强制中文系统弹窗与应用显示名称
+          set_plist_string CFBundleDevelopmentRegion "zh_CN"
+          /usr/libexec/PlistBuddy -c "Delete :CFBundleLocalizations" "$PLIST" 2>/dev/null || true
+          /usr/libexec/PlistBuddy -c "Add :CFBundleLocalizations array" "$PLIST"
+          /usr/libexec/PlistBuddy -c "Add :CFBundleLocalizations:0 string zh_CN" "$PLIST"
+          set_plist_string CFBundleDisplayName "错题本"
+
+          # 允许局域网 HTTP 调试/本地服务访问并补充局域网权限说明
+          /usr/libexec/PlistBuddy -c "Add :NSAppTransportSecurity dict" "$PLIST" 2>/dev/null || true
+          /usr/libexec/PlistBuddy -c "Set :NSAppTransportSecurity:NSAllowsLocalNetworking true" "$PLIST" 2>/dev/null || \
+            /usr/libexec/PlistBuddy -c "Add :NSAppTransportSecurity:NSAllowsLocalNetworking bool true" "$PLIST"
+          set_plist_string NSLocalNetworkUsageDescription "需要访问局域网以连接本地模型接口、WebDAV 或打印设备"
+
+          # 相机与相册权限声明
           set_plist_string NSCameraUsageDescription "需要使用相机拍摄纸质错题与试卷照片"
           set_plist_string NSPhotoLibraryUsageDescription "需要访问相册以导入错题照片并保存备份"
           set_plist_string NSPhotoLibraryAddUsageDescription "需要将错题图片与打印预览保存到相册"
-          /usr/libexec/PlistBuddy -c "Print" "$PLIST"
 
       - name: 执行 xcodebuild archive 编译无签名归档
         run: |

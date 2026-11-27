@@ -21,8 +21,8 @@ import { db } from '../../db';
 import type { MistakeQuestion } from '../../types/schema';
 import { haptics } from '../../utils/haptics';
 import { renderMistakeHtml } from '../../utils/markdown';
+import { useBlobUrls } from '../../utils/blobUrlPool';
 import { executePrint, isNativePrintPlatform } from './printAdapter';
-import { usePrintBlobUrls } from './usePrintBlobUrls';
 import './print.css';
 
 type PaperType = 'a4' | 'b5' | 'thermal58' | 'thermal80';
@@ -212,7 +212,7 @@ export function PrintPage({ questionIds, onBack }: PrintPageProps) {
     return keys;
   }, [printQuestions]);
 
-  const blobUrlMap = usePrintBlobUrls(neededBlobKeys);
+  const blobUrlMap = useBlobUrls(neededBlobKeys);
 
   // 预渲染题干与解析 HTML，避免操作面板交互时重复运行 KaTeX
   const renderedContentMap = useMemo(() => {

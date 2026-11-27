@@ -1,5 +1,6 @@
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import type { SyncConfig, SyncManifest } from '../../types/schema';
+import { isValidBlobKey } from '../../utils/id';
 import type { ExtendedSyncProvider } from './webdavAdapter';
 
 export type SupabaseSyncConfig = NonNullable<SyncConfig['supabase']>;
@@ -8,10 +9,26 @@ const MANIFEST_OBJECT_PATH = 'manifest.json';
 const BLOBS_PREFIX = 'blobs';
 
 /**
- * 规范化 Blob 存储对象路径，避免多余前导斜杠
+ * 校验 Supabase / MemFire 项目 URL 是否为合法的 http/https 地址
  */
-function normalizeBlobKey(key: string): string {
-  return key.replace(/^\/+/, '');
+function isValidHttpUrl(rawUrl: string): boolean {
+  if (!rawUrl) return false;
+  try {
+    const parsed = new URL(rawUrl);
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * 校验并返回合法的 Blob Key，禁止路径穿越与斜杠
+ */
+function assertValidBlobKey(key: string): string {
+  if (!isValidBlobKey(key)) {
+    throw new Error(`非法的图片键名（已拦截）：${key}`);
+  }
+  return key;
 }
 
 /**
@@ -62,7 +79,7 @@ function formatSupabaseError(error: unknown, fallback: string): string {
 export class SupabaseSyncProvider implements ExtendedSyncProvider {
   readonly id = 'supabase';
 
-  private readonly client: SupabaseClient;
+  private client: SupabaseClient | null = null;
   private readonly bucket: string;
   private readonly url: string;
   private readonly anonKey: string;
@@ -71,6 +88,24 @@ export class SupabaseSyncProvider implements ExtendedSyncProvider {
     this.url = config.url.trim().replace(/\/+$/, '');
     this.anonKey = config.anonKey.trim();
     this.bucket = config.bucket.trim();
+  }
+
+  /**
+   * 延迟初始化 Supabase 客户端，构造前先校验 URL 与关键配置，避免无效地址在构造期直接抛错
+   */
+  private getClient(): SupabaseClient {
+    if (this.client) {
+      return this.client;
+    }
+    if (!isValidHttpUrl(this.url)) {
+      throw new Error('Supabase / MemFire Cloud 项目 URL 格式无效，请填写以 http(s):// 开头的完整地址');
+    }
+    if (!this.anonKey) {
+      throw new Error('请先填写 Supabase Anon Key');
+    }
+    if (!this.bucket) {
+      throw new Error('请先填写 Storage Bucket 名称');
+    }
 
     this.client = createClient(this.url, this.anonKey, {
       auth: {
@@ -79,11 +114,15 @@ export class SupabaseSyncProvider implements ExtendedSyncProvider {
         detectSessionInUrl: false,
       },
     });
+    return this.client;
   }
 
   async testConnection(): Promise<{ ok: boolean; message: string }> {
     if (!this.url) {
       return { ok: false, message: '请填写 Supabase / MemFire Cloud 项目 URL' };
+    }
+    if (!isValidHttpUrl(this.url)) {
+      return { ok: false, message: '项目 URL 格式无效，请以 https:// 或 http:// 开头' };
     }
     if (!this.anonKey) {
       return { ok: false, message: '请填写 Anon Key' };
@@ -93,7 +132,8 @@ export class SupabaseSyncProvider implements ExtendedSyncProvider {
     }
 
     try {
-      const { error } = await this.client.storage.from(this.bucket).list('', {
+      const client = this.getClient();
+      const { error } = await client.storage.from(this.bucket).list('', {
         limit: 1,
       });
 
@@ -120,7 +160,8 @@ export class SupabaseSyncProvider implements ExtendedSyncProvider {
   }
 
   async pullManifest(): Promise<SyncManifest | null> {
-    const { data, error } = await this.client.storage
+    const client = this.getClient();
+    const { data, error } = await client.storage
       .from(this.bucket)
       .download(MANIFEST_OBJECT_PATH);
 
@@ -155,11 +196,12 @@ export class SupabaseSyncProvider implements ExtendedSyncProvider {
   }
 
   async pushManifest(manifest: SyncManifest): Promise<void> {
+    const client = this.getClient();
     const payload = new Blob([JSON.stringify(manifest)], {
       type: 'application/json; charset=utf-8',
     });
 
-    const { error } = await this.client.storage
+    const { error } = await client.storage
       .from(this.bucket)
       .upload(MANIFEST_OBJECT_PATH, payload, {
         upsert: true,
@@ -175,8 +217,10 @@ export class SupabaseSyncProvider implements ExtendedSyncProvider {
   }
 
   async uploadBlob(key: string, blob: Blob): Promise<void> {
-    const objectPath = `${BLOBS_PREFIX}/${normalizeBlobKey(key)}`;
-    const { error } = await this.client.storage
+    const safeKey = assertValidBlobKey(key);
+    const client = this.getClient();
+    const objectPath = `${BLOBS_PREFIX}/${safeKey}`;
+    const { error } = await client.storage
       .from(this.bucket)
       .upload(objectPath, blob, {
         upsert: true,
@@ -186,14 +230,16 @@ export class SupabaseSyncProvider implements ExtendedSyncProvider {
 
     if (error) {
       throw new Error(
-        `上传图片 ${key} 失败：${formatSupabaseError(error, '未知错误')}`,
+        `上传图片 ${safeKey} 失败：${formatSupabaseError(error, '未知错误')}`,
       );
     }
   }
 
   async downloadBlob(key: string): Promise<Blob | null> {
-    const objectPath = `${BLOBS_PREFIX}/${normalizeBlobKey(key)}`;
-    const { data, error } = await this.client.storage
+    const safeKey = assertValidBlobKey(key);
+    const client = this.getClient();
+    const objectPath = `${BLOBS_PREFIX}/${safeKey}`;
+    const { data, error } = await client.storage
       .from(this.bucket)
       .download(objectPath);
 
@@ -202,11 +248,17 @@ export class SupabaseSyncProvider implements ExtendedSyncProvider {
         return null;
       }
       throw new Error(
-        `下载图片 ${key} 失败：${formatSupabaseError(error, '未知错误')}`,
+        `下载图片 ${safeKey} 失败：${formatSupabaseError(error, '未知错误')}`,
       );
     }
 
-    return data ?? null;
+    if (!data) {
+      return null;
+    }
+    if (data.size === 0) {
+      throw new Error(`下载图片 ${safeKey} 返回空数据（0 字节），已拒绝写入本地缓存`);
+    }
+    return data;
   }
 
   /**
@@ -214,12 +266,13 @@ export class SupabaseSyncProvider implements ExtendedSyncProvider {
    */
   async listRemoteBlobs(): Promise<Set<string> | null> {
     try {
+      const client = this.getClient();
       const existing = new Set<string>();
       const pageSize = 1000;
       let offset = 0;
 
       while (true) {
-        const { data, error } = await this.client.storage
+        const { data, error } = await client.storage
           .from(this.bucket)
           .list(BLOBS_PREFIX, {
             limit: pageSize,
@@ -238,7 +291,11 @@ export class SupabaseSyncProvider implements ExtendedSyncProvider {
         }
 
         for (const item of data) {
-          if (item.name && item.name !== '.emptyFolderPlaceholder') {
+          if (
+            item.name &&
+            item.name !== '.emptyFolderPlaceholder' &&
+            isValidBlobKey(item.name)
+          ) {
             existing.add(item.name);
           }
         }
