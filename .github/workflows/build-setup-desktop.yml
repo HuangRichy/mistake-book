@@ -12,18 +12,20 @@ on:
       - 'setup-v*.*.*'
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   build-windows:
     name: Build Windows x64 (.exe)
     runs-on: windows-2022
-    timeout-minutes: 25
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+          cache: npm
+          cache-dependency-path: setup/package-lock.json
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
@@ -32,7 +34,7 @@ jobs:
           shared-key: windows-mistakebook-setup
       - name: 安装前端依赖
         working-directory: setup
-        run: npm install --no-audit --no-fund
+        run: npm ci --no-audit --no-fund
       - name: 构建 Windows NSIS 安装包 (.exe)
         shell: bash
         working-directory: setup
@@ -58,12 +60,14 @@ jobs:
   build-macos:
     name: Build macOS Universal (.dmg)
     runs-on: macos-latest
-    timeout-minutes: 25
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+          cache: npm
+          cache-dependency-path: setup/package-lock.json
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-apple-darwin,x86_64-apple-darwin
@@ -74,7 +78,7 @@ jobs:
           shared-key: macos-mistakebook-setup
       - name: 安装前端依赖
         working-directory: setup
-        run: npm install --no-audit --no-fund
+        run: npm ci --no-audit --no-fund
       - name: 构建 macOS Universal 通用镜像 (.dmg)
         shell: bash
         working-directory: setup
@@ -102,12 +106,14 @@ jobs:
     needs: [build-windows, build-macos]
     if: startsWith(github.ref, 'refs/tags/setup-v') || inputs.release
     runs-on: ubuntu-24.04
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
           path: artifacts
-      - name: 上传安装包到 GitHub Release
+      - name: 生成校验清单并发布到 GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
@@ -121,6 +127,12 @@ jobs:
             exit 1
           fi
 
+          (
+            cd release-files
+            sha256sum *.exe *.dmg > SHA256SUMS.txt
+            cat SHA256SUMS.txt
+          )
+
           if [[ "${GITHUB_REF}" == refs/tags/setup-v* ]]; then
             TAG="${GITHUB_REF_NAME}"
           else
@@ -128,11 +140,13 @@ jobs:
             TAG="setup-v${VERSION}"
           fi
 
+          # 禁止静默覆盖已发布的 Release 资产，避免同名标签被意外替换
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" release-files/* --clobber
-          else
-            gh release create "$TAG" release-files/* \
-              --target "${GITHUB_SHA}" \
-              --title "MistakeBook Setup ${TAG}" \
-              --notes "错题本安装助手（Windows x64 & macOS Universal 通用版），MIT 开源协议，支持免费 Apple ID 一键自签名安装。"
+            echo "::error::Release ${TAG} 已存在，为防止覆盖已发布安装包已中止上传；请提升版本号或先手动清理后再发布。"
+            exit 1
           fi
+
+          gh release create "$TAG" release-files/* \
+            --target "${GITHUB_SHA}" \
+            --title "MistakeBook Setup ${TAG}" \
+            --notes "错题本安装助手（Windows x64 & macOS Universal 通用版），MIT 开源协议，附带 SHA256SUMS.txt 完整性校验清单。"

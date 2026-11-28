@@ -9,6 +9,7 @@ export interface AppInfo {
   data_dir: string;
   repo: string;
   bundle_id: string;
+  default_anisette_url: string;
 }
 
 export interface PhoneView {
@@ -17,6 +18,7 @@ export interface PhoneView {
   ios: string;
   connection: string;
   paired: boolean;
+  locked: boolean;
 }
 
 export interface AccountView {
@@ -32,11 +34,24 @@ export interface TrustedNumber {
 }
 
 export interface TwoFactorEvent {
+  nonce: number;
   sms: boolean;
   unknown: boolean;
   hint: string;
   last_error?: string | null;
   numbers?: TrustedNumber[];
+}
+
+export interface CertItemView {
+  serial_number: string;
+  name: string;
+  machine_name: string;
+  expiration_date: string;
+}
+
+export interface CertRevokeEvent {
+  nonce: number;
+  certs: CertItemView[];
 }
 
 export interface ReleaseInfo {
@@ -46,6 +61,7 @@ export interface ReleaseInfo {
   download_url: string;
   size: number;
   published_at: string;
+  sha256?: string | null;
 }
 
 export interface AppSettings {
@@ -61,6 +77,7 @@ export interface DeviceRecord {
   release_tag: string;
   signed_at: number;
   expires_at: number;
+  paid_team?: boolean;
 }
 
 export interface ProgressEvent {
@@ -89,10 +106,19 @@ export const api = {
   signIn: (appleId: string, password: string) =>
     invoke<AccountView>('sign_in', { appleId, password }),
   submit2fa: (
+    nonce: number,
     action: 'submit' | 'resend' | 'devices' | 'sms' | 'cancel',
     code?: string,
     numberId?: number
-  ) => invoke<void>('submit_2fa', { action, code: code ?? null, numberId: numberId ?? null }),
+  ) =>
+    invoke<void>('submit_2fa', {
+      nonce,
+      action,
+      code: code ?? null,
+      numberId: numberId ?? null,
+    }),
+  submitCertRevoke: (nonce: number, serials: string[] | null) =>
+    invoke<void>('submit_cert_revoke', { nonce, serials }),
   signOut: () => invoke<void>('sign_out'),
   latestRelease: () => invoke<ReleaseInfo>('latest_release'),
   getSettings: () => invoke<AppSettings>('get_settings'),
@@ -117,6 +143,9 @@ export const api = {
 
   onTwoFactor: (cb: (event: TwoFactorEvent) => void): Promise<UnlistenFn> =>
     listen<TwoFactorEvent>('twofa-required', (e) => cb(e.payload)),
+
+  onCertRevoke: (cb: (event: CertRevokeEvent) => void): Promise<UnlistenFn> =>
+    listen<CertRevokeEvent>('cert-revoke-required', (e) => cb(e.payload)),
 
   onOpenDevices: (cb: () => void): Promise<UnlistenFn> =>
     listen('open-devices', () => cb()),

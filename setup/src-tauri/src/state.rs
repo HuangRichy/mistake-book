@@ -2,13 +2,24 @@ use isideload::auth::apple_account::TwoFactorCallbackResponse;
 use isideload::sideload::sideloader::Sideloader;
 use isideload::util::callbacks::{ExtensionsBehaviorCallbackBox, MaxCertsCallbackBox};
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
-use std::time::{SystemTime, UNIX_EPOCH};
-use tokio::sync::{Mutex, oneshot};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64};
+use std::sync::{LazyLock, Mutex as StdMutex};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use tokio::sync::{Mutex, RwLock, oneshot};
 
 pub const GITHUB_REPO: &str = "HuangRichy/mistake-book";
 pub const BUNDLE_ID: &str = "com.local.mistakebook";
 pub const KEYRING_SERVICE: &str = "com.huangrichy.mistakebook.setup";
+
+pub const DEFAULT_ANISETTE_V3_URL: &str = isideload::anisette::remote_v3::DEFAULT_ANISETTE_V3_URL;
+pub const DEFAULT_ANISETTE_NODES: &[&str] = &[
+    isideload::anisette::remote_v3::DEFAULT_ANISETTE_V3_URL,
+    "https://ani.sidestore.io",
+    "https://anisette.nabzclan.vip",
+];
+
+static STATE_FILE_LOCK: LazyLock<StdMutex<()>> = LazyLock::new(|| StdMutex::new(()));
 
 pub fn now_unix() -> i64 {
     SystemTime::now()
@@ -17,16 +28,137 @@ pub fn now_unix() -> i64 {
         .unwrap_or(0)
 }
 
+#[cfg(unix)]
+pub fn apply_dir_permissions(path: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700));
+}
+
+#[cfg(not(unix))]
+pub fn apply_dir_permissions(_path: &Path) {}
+
+#[cfg(unix)]
+pub fn apply_file_permissions(path: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
+}
+
+#[cfg(not(unix))]
+pub fn apply_file_permissions(_path: &Path) {}
+
 pub fn data_dir() -> PathBuf {
-    directories::ProjectDirs::from("com.huangrichy", "MistakeBook", "MistakeBook Setup")
+    let dir = directories::ProjectDirs::from("com.huangrichy", "MistakeBook", "Setup")
         .map(|d| d.data_dir().to_path_buf())
-        .unwrap_or_else(|| std::env::temp_dir().join("mistakebook-setup"))
+        .or_else(|| {
+            directories::BaseDirs::new().map(|b| b.data_local_dir().join("MistakeBookSetup"))
+        })
+        .or_else(|| {
+            directories::UserDirs::new().map(|u| u.home_dir().join(".mistakebook-setup"))
+        })
+        .unwrap_or_else(|| {
+            std::env::current_dir()
+                .unwrap_or_else(|_| PathBuf::from("."))
+                .join(".mistakebook-setup-data")
+        });
+    let _ = std::fs::create_dir_all(&dir);
+    apply_dir_permissions(&dir);
+    dir
 }
 
 pub fn ensure_dir(sub: &str) -> PathBuf {
     let dir = data_dir().join(sub);
     let _ = std::fs::create_dir_all(&dir);
+    apply_dir_permissions(&dir);
     dir
+}
+
+pub fn rename_with_retry(from: &Path, to: &Path) -> Result<(), String> {
+    let delays = [100u64, 300, 900];
+    for (idx, delay_ms) in delays.iter().enumerate() {
+        #[cfg(target_os = "windows")]
+        if to.exists() {
+            let _ = std::fs::remove_file(to);
+        }
+        match std::fs::rename(from, to) {
+            Ok(()) => return Ok(()),
+            Err(e) if idx + 1 < delays.len() => {
+                log::warn!("rename {:?} -> {:?} retry {}: {e}", from, to, idx + 1);
+                std::thread::sleep(Duration::from_millis(*delay_ms));
+            }
+            Err(e) => return Err(format!("写入文件失败：{e}")),
+        }
+    }
+    Err("写入文件失败".into())
+}
+
+fn atomic_write_private(path: &Path, data: &[u8]) -> Result<(), String> {
+    let parent = path
+        .parent()
+        .ok_or_else(|| "无法定位本地数据目录".to_string())?;
+    let _ = std::fs::create_dir_all(parent);
+    apply_dir_permissions(parent);
+
+    let file_name = path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("state.json");
+    let tmp = parent.join(format!(".{file_name}.{}.tmp", uuid::Uuid::new_v4()));
+
+    if let Err(e) = std::fs::write(&tmp, data) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(format!("写入临时文件失败：{e}"));
+    }
+    apply_file_permissions(&tmp);
+
+    if let Err(e) = rename_with_retry(&tmp, path) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e);
+    }
+    apply_file_permissions(path);
+    Ok(())
+}
+
+pub fn validate_https_mirror(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(String::new());
+    }
+    let parsed = url::Url::parse(trimmed)
+        .map_err(|_| "GitHub 镜像地址格式无效，请填写完整的 https:// 网址（或留空）。".to_string())?;
+    if parsed.scheme() != "https" {
+        return Err("为防止中间人篡改安装包，GitHub 镜像仅支持 https:// 地址。".into());
+    }
+    if parsed.host_str().is_none() {
+        return Err("GitHub 镜像地址缺少有效域名。".into());
+    }
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err("GitHub 镜像地址不允许包含账号或密码。".into());
+    }
+    Ok(trimmed.to_string())
+}
+
+pub fn validate_anisette_url(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(DEFAULT_ANISETTE_V3_URL.to_string());
+    }
+    let parsed = url::Url::parse(trimmed)
+        .map_err(|_| "Anisette 服务器地址格式无效，请填写完整的 https:// 网址。".to_string())?;
+    if parsed.host_str().is_none() {
+        return Err("Anisette 服务器地址缺少有效主机名。".into());
+    }
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err("Anisette 服务器地址不允许包含账号或密码。".into());
+    }
+    let is_local = matches!(
+        parsed.host_str(),
+        Some("localhost") | Some("127.0.0.1") | Some("[::1]") | Some("::1")
+    );
+    match parsed.scheme() {
+        "https" => Ok(trimmed.trim_end_matches('/').to_string()),
+        "http" if is_local => Ok(trimmed.trim_end_matches('/').to_string()),
+        _ => Err("Anisette 服务器地址必须使用 https://（仅本地 localhost / 127.0.0.1 允许 http://）。".into()),
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -38,7 +170,7 @@ pub struct AppSettings {
 }
 
 fn default_anisette() -> String {
-    isideload::anisette::remote_v3::DEFAULT_ANISETTE_V3_URL.to_string()
+    DEFAULT_ANISETTE_V3_URL.to_string()
 }
 
 impl Default for AppSettings {
@@ -51,17 +183,30 @@ impl Default for AppSettings {
 }
 
 pub fn load_settings() -> AppSettings {
+    let _guard = STATE_FILE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let path = ensure_dir("state").join("settings.json");
-    std::fs::read_to_string(path)
+    let mut settings: AppSettings = std::fs::read_to_string(path)
         .ok()
         .and_then(|s| serde_json::from_str(&s).ok())
-        .unwrap_or_default()
+        .unwrap_or_default();
+    if validate_https_mirror(&settings.github_mirror).is_err() {
+        settings.github_mirror.clear();
+    }
+    if validate_anisette_url(&settings.anisette_url).is_err() {
+        settings.anisette_url = default_anisette();
+    }
+    settings
 }
 
 pub fn save_settings(settings: &AppSettings) -> Result<(), String> {
+    let validated = AppSettings {
+        github_mirror: validate_https_mirror(&settings.github_mirror)?,
+        anisette_url: validate_anisette_url(&settings.anisette_url)?,
+    };
+    let _guard = STATE_FILE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let path = ensure_dir("state").join("settings.json");
-    let data = serde_json::to_vec_pretty(settings).map_err(|e| e.to_string())?;
-    std::fs::write(path, data).map_err(|e| e.to_string())
+    let data = serde_json::to_vec_pretty(&validated).map_err(|e| e.to_string())?;
+    atomic_write_private(&path, &data)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -73,9 +218,11 @@ pub struct DeviceRecord {
     pub release_tag: String,
     pub signed_at: i64,
     pub expires_at: i64,
+    #[serde(default)]
+    pub paid_team: bool,
 }
 
-pub fn load_records() -> Vec<DeviceRecord> {
+fn read_records_unlocked() -> Vec<DeviceRecord> {
     let path = ensure_dir("state").join("devices.json");
     std::fs::read_to_string(path)
         .ok()
@@ -83,39 +230,59 @@ pub fn load_records() -> Vec<DeviceRecord> {
         .unwrap_or_default()
 }
 
+pub fn load_records() -> Vec<DeviceRecord> {
+    let _guard = STATE_FILE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    read_records_unlocked()
+}
+
 pub fn put_record(rec: DeviceRecord) -> Result<(), String> {
-    let mut list = load_records();
+    let _guard = STATE_FILE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut list = read_records_unlocked();
     list.retain(|r| r.udid != rec.udid);
     list.push(rec);
     list.sort_by(|a, b| a.phone_name.cmp(&b.phone_name));
     let path = ensure_dir("state").join("devices.json");
     let data = serde_json::to_vec_pretty(&list).map_err(|e| e.to_string())?;
-    std::fs::write(path, data).map_err(|e| e.to_string())
+    atomic_write_private(&path, &data)
 }
 
 pub fn remove_record(udid: &str) -> Result<(), String> {
-    let mut list = load_records();
+    let _guard = STATE_FILE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut list = read_records_unlocked();
     list.retain(|r| r.udid != udid);
     let path = ensure_dir("state").join("devices.json");
     let data = serde_json::to_vec_pretty(&list).map_err(|e| e.to_string())?;
-    std::fs::write(path, data).map_err(|e| e.to_string())
+    atomic_write_private(&path, &data)
 }
 
 pub struct AuthSession {
     pub apple_id: String,
+    pub paid_team: bool,
     pub sideloader: Sideloader<MaxCertsCallbackBox, ExtensionsBehaviorCallbackBox>,
 }
 
 pub struct AppState {
     pub auth: Mutex<Option<AuthSession>>,
-    pub twofa_tx: Mutex<Option<oneshot::Sender<TwoFactorCallbackResponse>>>,
+    pub signed_in_apple_id: RwLock<Option<String>>,
+    pub signing_in: AtomicBool,
+    pub install_lock: Mutex<()>,
+    pub twofa_tx: Mutex<Option<(u64, oneshot::Sender<TwoFactorCallbackResponse>)>>,
+    pub twofa_nonce: AtomicU64,
+    pub cert_revoke_tx: Mutex<Option<(u64, oneshot::Sender<Option<Vec<String>>>)>>,
+    pub cert_revoke_nonce: AtomicU64,
 }
 
 impl AppState {
     pub fn new() -> Self {
         Self {
             auth: Mutex::new(None),
+            signed_in_apple_id: RwLock::new(None),
+            signing_in: AtomicBool::new(false),
+            install_lock: Mutex::new(()),
             twofa_tx: Mutex::new(None),
+            twofa_nonce: AtomicU64::new(1),
+            cert_revoke_tx: Mutex::new(None),
+            cert_revoke_nonce: AtomicU64::new(1),
         }
     }
 }

@@ -12,17 +12,28 @@ pub fn run() {
 
     let app_state = Arc::new(AppState::new());
 
-    tauri::Builder::default()
+    let app = tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            show_main(app);
+        }))
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(
             tauri_plugin_log::Builder::new()
                 .level(log::LevelFilter::Info)
-                .target(tauri_plugin_log::Target::new(tauri_plugin_log::TargetKind::Folder {
-                    path: ensure_dir("logs"),
-                    file_name: Some("mistakebook-setup".into()),
-                }))
-                .target(tauri_plugin_log::Target::new(tauri_plugin_log::TargetKind::Stdout))
+                .level_for("isideload", log::LevelFilter::Warn)
+                .level_for("reqwest", log::LevelFilter::Warn)
+                .max_file_size(2 * 1024 * 1024)
+                .rotation_strategy(tauri_plugin_log::RotationStrategy::KeepOne)
+                .target(tauri_plugin_log::Target::new(
+                    tauri_plugin_log::TargetKind::Folder {
+                        path: ensure_dir("logs"),
+                        file_name: Some("mistakebook-setup".into()),
+                    },
+                ))
+                .target(tauri_plugin_log::Target::new(
+                    tauri_plugin_log::TargetKind::Stdout,
+                ))
                 .build(),
         )
         .manage(app_state)
@@ -30,13 +41,21 @@ pub fn run() {
             let _window = app.get_webview_window("main").expect("main window");
             #[cfg(target_os = "macos")]
             {
-                use window_vibrancy::{NSVisualEffectMaterial, NSVisualEffectState, apply_vibrancy};
-                let _ = apply_vibrancy(&_window, NSVisualEffectMaterial::Sidebar, Some(NSVisualEffectState::Active), None);
+                use window_vibrancy::{
+                    NSVisualEffectMaterial, NSVisualEffectState, apply_vibrancy,
+                };
+                let _ = apply_vibrancy(
+                    &_window,
+                    NSVisualEffectMaterial::Sidebar,
+                    Some(NSVisualEffectState::Active),
+                    None,
+                );
             }
             #[cfg(target_os = "windows")]
             {
-                let _ = window_vibrancy::apply_mica(&_window, None)
-                    .or_else(|_| window_vibrancy::apply_acrylic(&_window, Some((245, 247, 252, 220))));
+                let _ = window_vibrancy::apply_mica(&_window, None).or_else(|_| {
+                    window_vibrancy::apply_acrylic(&_window, Some((245, 247, 252, 220)))
+                });
             }
             setup_tray(app)?;
             Ok(())
@@ -54,6 +73,7 @@ pub fn run() {
             commands::account,
             commands::sign_in,
             commands::submit_2fa,
+            commands::submit_cert_revoke,
             commands::sign_out,
             commands::latest_release,
             commands::get_settings,
@@ -62,8 +82,21 @@ pub fn run() {
             commands::forget_phone,
             commands::install,
         ])
-        .run(tauri::generate_context!())
-        .expect("MistakeBook Setup failed to start");
+        .build(tauri::generate_context!())
+        .expect("MistakeBook Setup failed to build");
+
+    app.run(|_app_handle, _event| {
+        #[cfg(target_os = "macos")]
+        if let tauri::RunEvent::Reopen {
+            has_visible_windows,
+            ..
+        } = _event
+        {
+            if !has_visible_windows {
+                show_main(_app_handle);
+            }
+        }
+    });
 }
 
 fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
@@ -72,7 +105,12 @@ fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
     let open = MenuItemBuilder::with_id("open", "打开错题本安装助手").build(app)?;
     let devices = MenuItemBuilder::with_id("devices", "查看 7 天续签状态").build(app)?;
     let quit = MenuItemBuilder::with_id("quit", "完全退出").build(app)?;
-    let menu = MenuBuilder::new(app).item(&open).item(&devices).separator().item(&quit).build()?;
+    let menu = MenuBuilder::new(app)
+        .item(&open)
+        .item(&devices)
+        .separator()
+        .item(&quit)
+        .build()?;
     let mut builder = TrayIconBuilder::with_id("main")
         .menu(&menu)
         .tooltip("错题本安装助手 · MistakeBook Setup")

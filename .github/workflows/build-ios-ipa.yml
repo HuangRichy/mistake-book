@@ -140,7 +140,7 @@ jobs:
             CODE_SIGN_IDENTITY="" \
             "${EXTRA_SETTINGS[@]}"
 
-      - name: 打包 MistakeBook-unsigned.ipa
+      - name: 打包 MistakeBook-unsigned.ipa 与 SHA256SUMS.txt
         run: |
           APP_PATH=$(find "$PWD/build/MistakeBook.xcarchive/Products/Applications" -maxdepth 1 -name "*.app" | head -n 1)
           if [ -z "$APP_PATH" ]; then
@@ -152,10 +152,15 @@ jobs:
           cp -R "$APP_PATH" "$PWD/build/ipa/Payload/"
           cd "$PWD/build/ipa"
           zip -r -y "$GITHUB_WORKSPACE/MistakeBook-unsigned.ipa" Payload
+          cd "$GITHUB_WORKSPACE"
+          shasum -a 256 MistakeBook-unsigned.ipa > SHA256SUMS.txt
+          cat SHA256SUMS.txt
 
-      - name: 上传未签名 IPA 产物
+      - name: 上传未签名 IPA 产物与校验清单
         uses: actions/upload-artifact@v4
         with:
           name: MistakeBook-unsigned-ipa
-          path: MistakeBook-unsigned.ipa
+          path: |
+            MistakeBook-unsigned.ipa
+            SHA256SUMS.txt
           if-no-files-found: error

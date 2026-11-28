@@ -6,7 +6,13 @@
   "permissions": [
     "core:default",
     "core:window:allow-start-dragging",
-    "opener:default",
+    {
+      "identifier": "opener:allow-open-url",
+      "allow": [
+        { "url": "https://apps.microsoft.com/detail/9np83lwlpz9k" },
+        { "url": "https://www.apple.com/itunes/download/win64" }
+      ]
+    },
     "dialog:default"
   ]
 }

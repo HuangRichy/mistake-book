@@ -1,7 +1,8 @@
 use crate::release::{self, ReleaseInfo};
 use crate::state::{
-    AppSettings, AppState, AuthSession, BUNDLE_ID, DeviceRecord, GITHUB_REPO, KEYRING_SERVICE,
-    data_dir, load_records, load_settings, now_unix, put_record, remove_record, save_settings,
+    AppSettings, AppState, AuthSession, BUNDLE_ID, DEFAULT_ANISETTE_NODES, DEFAULT_ANISETTE_V3_URL,
+    DeviceRecord, GITHUB_REPO, KEYRING_SERVICE, data_dir, load_records, load_settings, now_unix,
+    put_record, remove_record, save_settings,
 };
 use idevice::amfi::AmfiClient;
 use idevice::lockdown::LockdownClient;
@@ -9,11 +10,15 @@ use idevice::provider::IdeviceProvider;
 use idevice::usbmuxd::{Connection, UsbmuxdAddr, UsbmuxdConnection};
 use idevice::{IdeviceError, IdeviceService};
 use isideload::{
-    anisette::remote_v3::RemoteV3AnisetteProvider,
+    anisette::remote_v3::{ANISETTE_STATE_KEY, RemoteV3AnisetteProvider},
     auth::apple_account::{
         AppleAccount, TrustedNumber, TwoFactorCallbackParams, TwoFactorCallbackResponse,
     },
-    dev::developer_session::DeveloperSession,
+    dev::{
+        certificates::DevelopmentCertificate,
+        developer_session::DeveloperSession,
+        teams::TeamsApi,
+    },
     sideload::{
         SideloaderBuilder, TeamSelection,
         builder::{ExtensionsBehavior, ExtensionsBehaviorSelection, MaxCertsBehavior},
@@ -21,15 +26,26 @@ use isideload::{
     util::{
         callbacks::{ExtensionsBehaviorCallbackBox, MaxCertsCallbackBox},
         keyring_storage::KeyringStorage,
+        storage::SideloadingStorage,
     },
 };
 use rootcause::prelude::report;
 use serde::Serialize;
-use std::path::PathBuf;
+use sha2::{Digest, Sha256};
+use std::io::Read;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 use tauri::{AppHandle, Emitter, State};
 use tokio::sync::oneshot;
+use zeroize::Zeroizing;
+
+const MAX_LOCAL_IPA_BYTES: u64 = 512 * 1024 * 1024;
+const TWOFA_TIMEOUT_SECS: u64 = 300;
+const CERT_PROMPT_TIMEOUT_SECS: u64 = 180;
+const INSTALL_TIMEOUT_SECS: u64 = 600;
+const ANISETTE_PROBE_TIMEOUT_SECS: u64 = 8;
 
 #[derive(Serialize)]
 pub struct ApiError {
@@ -48,6 +64,131 @@ impl ApiError {
 
 type CmdResult<T> = Result<T, ApiError>;
 
+struct SigningInGuard {
+    state: Arc<AppState>,
+}
+
+impl Drop for SigningInGuard {
+    fn drop(&mut self) {
+        self.state.signing_in.store(false, Ordering::SeqCst);
+    }
+}
+
+fn humanize_sideload_error(raw: &str) -> String {
+    let lower = raw.to_ascii_lowercase();
+    if lower.contains("maximum number of installed apps")
+        || lower.contains("3 active")
+        || lower.contains("max installed apps")
+        || lower.contains("free provisioning") && lower.contains("3")
+    {
+        return "免费 Apple ID 最多同时在手机上激活 3 个自签名应用。请先卸载一个旧的自签名应用或更换另一个免费 Apple ID 重试。".into();
+    }
+    if lower.contains("maximum number of registered app ids")
+        || lower.contains("10 app ids")
+        || lower.contains("limit of 10")
+        || lower.contains("7460")
+    {
+        return "免费 Apple ID 每 7 天最多注册 10 个 App ID，本周额度已用完。请等待旧 App ID 到期后重试，或换一个 Apple ID 登录。".into();
+    }
+    if lower.contains("7460") || lower.contains("maximum number of certificates") {
+        return "该 Apple ID 的开发证书数量已达上限（最多 2 个），且未确认撤销旧证书，已取消本次安装。".into();
+    }
+    if lower.contains("bad credentials")
+        || lower.contains("your apple id or password was incorrect")
+        || lower.contains("-20101")
+        || lower.contains("-22406")
+    {
+        return "Apple ID 或密码不正确，请核对后重新输入。".into();
+    }
+    if lower.contains("account has been locked") || lower.contains("-20209") {
+        return "该 Apple ID 已被苹果临时锁定，请前往 iforgot.apple.com 解锁后再登录。".into();
+    }
+    if lower.contains("terms") && (lower.contains("agreement") || lower.contains("accept")) {
+        return "请在网页登录 developer.apple.com 同意最新的 Apple 开发者协议后再试。".into();
+    }
+    if lower.contains("developer mode") {
+        return "iPhone 尚未开启「开发者模式」，请在「设置 → 隐私与安全性 → 开发者模式」中开启并重启手机。".into();
+    }
+    if lower.contains("passwordprotected") || lower.contains("password protected") {
+        return "iPhone 当前处于锁屏状态，请先解锁屏幕后再试。".into();
+    }
+    if lower.contains("timed out") || lower.contains("timeout") {
+        return format!("操作超时，请检查网络连接与数据线连接后重试。（详情：{raw}）");
+    }
+    raw.to_string()
+}
+
+fn validate_local_ipa(path: &Path) -> Result<(), String> {
+    let ext_ok = path
+        .extension()
+        .and_then(|s| s.to_str())
+        .map(|s| s.eq_ignore_ascii_case("ipa"))
+        .unwrap_or(false);
+    if !ext_ok {
+        return Err("仅支持选择 .ipa 格式的 iOS 安装包文件。".into());
+    }
+    let meta = std::fs::metadata(path)
+        .map_err(|_| format!("找不到本地 IPA 文件：{}", path.display()))?;
+    if !meta.is_file() {
+        return Err("所选路径不是普通文件，请重新选择 .ipa 文件。".into());
+    }
+    let len = meta.len();
+    if len == 0 {
+        return Err("所选 .ipa 文件为空，请重新下载后选择。".into());
+    }
+    if len > MAX_LOCAL_IPA_BYTES {
+        return Err("所选 .ipa 文件体积超过 512 MB 安全上限，请确认选择了正确的安装包。".into());
+    }
+    let mut file = std::fs::File::open(path).map_err(|e| format!("无法读取本地 IPA：{e}"))?;
+    let mut magic = [0u8; 4];
+    file.read_exact(&mut magic)
+        .map_err(|_| "本地 IPA 文件损坏或过小。".to_string())?;
+    if magic != [0x50, 0x4B, 0x03, 0x04] {
+        return Err("所选文件不是有效的 IPA/ZIP 压缩包（文件头校验失败）。".into());
+    }
+    Ok(())
+}
+
+async fn select_healthy_anisette(configured: &str) -> String {
+    let mut candidates = Vec::new();
+    let trimmed = configured.trim().trim_end_matches('/');
+    if !trimmed.is_empty() {
+        candidates.push(trimmed.to_string());
+    }
+    for &node in DEFAULT_ANISETTE_NODES {
+        let norm = node.trim_end_matches('/');
+        if !candidates.iter().any(|c| c.eq_ignore_ascii_case(norm)) {
+            candidates.push(norm.to_string());
+        }
+    }
+
+    let client = match reqwest::Client::builder()
+        .user_agent(concat!("MistakeBookSetup/", env!("CARGO_PKG_VERSION")))
+        .connect_timeout(Duration::from_secs(ANISETTE_PROBE_TIMEOUT_SECS))
+        .timeout(Duration::from_secs(ANISETTE_PROBE_TIMEOUT_SECS))
+        .build()
+    {
+        Ok(c) => c,
+        Err(_) => return candidates.into_iter().next().unwrap_or_else(|| DEFAULT_ANISETTE_V3_URL.to_string()),
+    };
+
+    for (idx, url) in candidates.iter().enumerate() {
+        if let Ok(resp) = client.get(url).send().await {
+            if resp.status().is_success() || resp.status().as_u16() == 405 {
+                if idx > 0 {
+                    log::warn!("Primary Anisette node unavailable; falling back to {}", url);
+                }
+                return url.clone();
+            }
+        }
+    }
+
+    candidates
+        .into_iter()
+        .next()
+        .unwrap_or_else(|| DEFAULT_ANISETTE_V3_URL.to_string())
+}
+
 #[derive(Serialize)]
 pub struct AppInfo {
     pub version: String,
@@ -55,6 +196,7 @@ pub struct AppInfo {
     pub data_dir: String,
     pub repo: String,
     pub bundle_id: String,
+    pub default_anisette_url: String,
 }
 
 #[tauri::command]
@@ -65,6 +207,7 @@ pub fn app_info() -> AppInfo {
         data_dir: data_dir().to_string_lossy().to_string(),
         repo: GITHUB_REPO.to_string(),
         bundle_id: BUNDLE_ID.to_string(),
+        default_anisette_url: DEFAULT_ANISETTE_V3_URL.to_string(),
     }
 }
 
@@ -75,15 +218,24 @@ pub struct PhoneView {
     pub ios: String,
     pub connection: String,
     pub paired: bool,
+    pub locked: bool,
 }
 
 fn usbmuxd_missing_msg() -> String {
     if cfg!(target_os = "windows") {
-        "未检测到 Apple 设备驱动服务。请从 Microsoft Store 安装「Apple 设备」(Apple Devices) 或苹果官方 iTunes，安装后重新插拔 iPhone。".into()
+        "未检测到 Apple 设备驱动服务。请从 Microsoft Store 安装「Apple 设备」(Apple Devices) 或苹果官方 iTunes（两者二选一，请勿同时混装以免驱动冲突），安装后重新插拔 iPhone。".into()
     } else if cfg!(target_os = "macos") {
         "无法连接 macOS 的 usbmuxd 服务。请使用支持数据传输的 USB 线连接 iPhone 并解锁屏幕。".into()
     } else {
         "无法连接 usbmuxd 服务。请先启动 usbmuxd 后重试。".into()
+    }
+}
+
+fn connection_priority(conn: &Connection) -> u8 {
+    match conn {
+        Connection::Usb => 0,
+        Connection::Unknown(_) => 1,
+        Connection::Network(_) => 2,
     }
 }
 
@@ -92,10 +244,13 @@ pub async fn phones() -> CmdResult<Vec<PhoneView>> {
     let mut mux = UsbmuxdConnection::default()
         .await
         .map_err(|_| ApiError::usbmuxd(usbmuxd_missing_msg()))?;
-    let devs = mux
+    let mut devs = mux
         .get_devices()
         .await
         .map_err(|e| ApiError::msg(format!("读取设备列表失败：{e}")))?;
+
+    // 优先 USB 连接再按 UDID 去重，避免同一台手机同时有 Wi-Fi 与 USB 时误选不稳定的 Wi-Fi 通道
+    devs.sort_by_key(|d| connection_priority(&d.connection_type));
 
     let mut out = Vec::new();
     let mut seen = std::collections::HashSet::new();
@@ -108,30 +263,44 @@ pub async fn phones() -> CmdResult<Vec<PhoneView>> {
             Connection::Network(_) => "Wi-Fi".to_string(),
             Connection::Unknown(_) => "USB".to_string(),
         };
-        let provider = dev.to_provider(UsbmuxdAddr::from_env_var().unwrap_or_default(), "mistakebook-setup");
+        let provider =
+            dev.to_provider(UsbmuxdAddr::from_env_var().unwrap_or_default(), "mistakebook-setup");
         let mut name = dev.udid.chars().take(12).collect::<String>();
         let mut ios = String::new();
         let mut paired = false;
+        let mut locked = false;
 
-        if let Ok(mut lockdown) = LockdownClient::connect(&provider).await {
-            if let Ok(pairing) = provider.get_pairing_file().await {
-                if lockdown.start_session(&pairing).await.is_ok() {
-                    paired = true;
+        match LockdownClient::connect(&provider).await {
+            Ok(mut lockdown) => {
+                if let Ok(pairing) = provider.get_pairing_file().await {
+                    match lockdown.start_session(&pairing).await {
+                        Ok(_) => {
+                            paired = true;
+                        }
+                        Err(IdeviceError::PasswordProtected) => {
+                            locked = true;
+                        }
+                        Err(_) => {}
+                    }
+                }
+                if let Ok(val) = lockdown.get_value(Some("DeviceName"), None).await {
+                    if let Some(s) = val.as_string() {
+                        name = s.to_string();
+                    }
+                }
+                if let Ok(val) = lockdown.get_value(Some("ProductVersion"), None).await {
+                    if let Some(s) = val.as_string() {
+                        ios = s.to_string();
+                    }
                 }
             }
-            if let Ok(val) = lockdown.get_value(Some("DeviceName"), None).await {
-                if let Some(s) = val.as_string() {
-                    name = s.to_string();
-                }
+            Err(IdeviceError::PasswordProtected) => {
+                locked = true;
             }
-            if let Ok(val) = lockdown.get_value(Some("ProductVersion"), None).await {
-                if let Some(s) = val.as_string() {
-                    ios = s.to_string();
-                }
-            }
+            Err(_) => {}
         }
 
-        out.push(PhoneView { udid: dev.udid, name, ios, connection, paired });
+        out.push(PhoneView { udid: dev.udid, name, ios, connection, paired, locked });
     }
     Ok(out)
 }
@@ -141,10 +310,11 @@ pub async fn pair_phone(udid: String) -> CmdResult<()> {
     let mut mux = UsbmuxdConnection::default()
         .await
         .map_err(|_| ApiError::usbmuxd(usbmuxd_missing_msg()))?;
-    let devs = mux
+    let mut devs = mux
         .get_devices()
         .await
         .map_err(|e| ApiError::msg(format!("读取设备列表失败：{e}")))?;
+    devs.sort_by_key(|d| connection_priority(&d.connection_type));
     let dev = devs
         .into_iter()
         .find(|d| d.udid == udid)
@@ -194,20 +364,35 @@ pub struct AccountView {
 
 #[tauri::command]
 pub async fn account(state: State<'_, Arc<AppState>>) -> CmdResult<AccountView> {
-    let guard = state.auth.lock().await;
+    let apple_id = state.signed_in_apple_id.read().await.clone();
     Ok(AccountView {
-        signed_in: guard.is_some(),
-        apple_id: guard.as_ref().map(|a| a.apple_id.clone()),
+        signed_in: apple_id.is_some(),
+        apple_id,
     })
 }
 
 #[derive(Serialize, Clone)]
 struct TwoFactorEvent {
+    nonce: u64,
     sms: bool,
     unknown: bool,
     hint: String,
     last_error: Option<String>,
     numbers: Vec<TrustedNumber>,
+}
+
+#[derive(Serialize, Clone)]
+struct CertItemView {
+    serial_number: String,
+    name: String,
+    machine_name: String,
+    expiration_date: String,
+}
+
+#[derive(Serialize, Clone)]
+struct CertRevokeEvent {
+    nonce: u64,
+    certs: Vec<CertItemView>,
 }
 
 #[tauri::command]
@@ -217,22 +402,37 @@ pub async fn sign_in(
     apple_id: String,
     password: String,
 ) -> CmdResult<AccountView> {
+    let password = Zeroizing::new(password);
     let email = apple_id.trim().to_string();
+    if email.is_empty() || password.is_empty() {
+        return Err(ApiError::msg("请输入完整的 Apple ID 与密码。"));
+    }
+
+    if state
+        .signing_in
+        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+        .is_err()
+    {
+        return Err(ApiError::msg("正在登录中，请完成当前的验证弹窗或取消后再试。"));
+    }
+    let _signing_guard = SigningInGuard { state: state.inner().clone() };
+
     let settings = load_settings();
+    let active_anisette_url = select_healthy_anisette(&settings.anisette_url).await;
     let storage = KeyringStorage::new(KEYRING_SERVICE.to_string());
     let anisette = RemoteV3AnisetteProvider::new(
-        &settings.anisette_url,
+        &active_anisette_url,
         Box::new(storage),
         "0".to_string(),
     )
     .map_err(|e| ApiError::msg(format!("初始化 Anisette 认证服务失败：{e}")))?;
 
-    let state_arc = state.inner().clone();
-    let app_clone = app.clone();
+    let state_for_2fa = state.inner().clone();
+    let app_for_2fa = app.clone();
 
     let get_2fa = move |params: TwoFactorCallbackParams| {
-        let state_inner = state_arc.clone();
-        let app_inner = app_clone.clone();
+        let state_inner = state_for_2fa.clone();
+        let app_inner = app_for_2fa.clone();
         async move {
             let hint = if params.sms {
                 params
@@ -245,11 +445,13 @@ pub async fn sign_in(
                 "请在其他已登录的苹果设备上查看 6 位双重认证验证码".into()
             };
 
+            let nonce = state_inner.twofa_nonce.fetch_add(1, Ordering::SeqCst);
             let (tx, rx) = oneshot::channel::<TwoFactorCallbackResponse>();
-            *state_inner.twofa_tx.lock().await = Some(tx);
+            *state_inner.twofa_tx.lock().await = Some((nonce, tx));
             let _ = app_inner.emit(
                 "twofa-required",
                 TwoFactorEvent {
+                    nonce,
                     sms: params.sms,
                     unknown: params.unknown,
                     hint,
@@ -258,48 +460,136 @@ pub async fn sign_in(
                 },
             );
 
-            rx.await.map_err(|_| report!("已取消双重认证"))
+            match tokio::time::timeout(Duration::from_secs(TWOFA_TIMEOUT_SECS), rx).await {
+                Ok(Ok(resp)) => Ok(resp),
+                Ok(Err(_)) => Err(report!("已取消双重认证")),
+                Err(_) => {
+                    let mut guard = state_inner.twofa_tx.lock().await;
+                    if matches!(guard.as_ref(), Some((n, _)) if *n == nonce) {
+                        guard.take();
+                    }
+                    Err(report!("等待双重认证验证码超时（5 分钟），请重新登录"))
+                }
+            }
         }
     };
 
     let mut account = AppleAccount::builder(&email)
         .anisette_provider(anisette)
-        .login(&password, get_2fa)
+        .login(password.as_str(), get_2fa)
         .await
-        .map_err(|e| ApiError::msg(format!("Apple 账户登录失败：{e}")))?;
+        .map_err(|e| ApiError::msg(humanize_sideload_error(&format!("Apple 账户登录失败：{e}"))))?;
 
-    let dev_session = DeveloperSession::from_account(&mut account)
+    let mut dev_session = DeveloperSession::from_account(&mut account)
         .await
-        .map_err(|e| ApiError::msg(format!("获取 Apple 开发者会话失败：{e}")))?;
+        .map_err(|e| ApiError::msg(humanize_sideload_error(&format!("获取 Apple 开发者会话失败：{e}"))))?;
+
+    let paid_team = match dev_session.list_teams().await {
+        Ok(teams) => teams
+            .first()
+            .and_then(|t| t.r#type.as_deref())
+            .map(|ty| !ty.is_empty() && !ty.eq_ignore_ascii_case("free"))
+            .unwrap_or(false),
+        Err(_) => false,
+    };
+
+    // 当账户开发证书达上限时弹窗征得用户确认，严禁静默吊销 SideStore/AltStore 等第三方证书
+    let state_for_certs = state.inner().clone();
+    let app_for_certs = app.clone();
+    let max_certs_cb: MaxCertsCallbackBox = Box::new(move |certs: Vec<DevelopmentCertificate>| {
+        let state_inner = state_for_certs.clone();
+        let app_inner = app_for_certs.clone();
+        Box::pin(async move {
+            let views: Vec<CertItemView> = certs
+                .iter()
+                .filter_map(|c| {
+                    let serial = c.serial_number.clone()?;
+                    Some(CertItemView {
+                        serial_number: serial,
+                        name: c
+                            .name
+                            .clone()
+                            .unwrap_or_else(|| "Apple Development".to_string()),
+                        machine_name: c
+                            .machine_name
+                            .clone()
+                            .unwrap_or_else(|| "未知设备".to_string()),
+                        expiration_date: c
+                            .expiration_date
+                            .as_ref()
+                            .map(|d| d.to_xml_format())
+                            .unwrap_or_default(),
+                    })
+                })
+                .collect();
+
+            if views.is_empty() {
+                return Ok(None);
+            }
+
+            let nonce = state_inner.cert_revoke_nonce.fetch_add(1, Ordering::SeqCst);
+            let (tx, rx) = oneshot::channel::<Option<Vec<String>>>();
+            *state_inner.cert_revoke_tx.lock().await = Some((nonce, tx));
+            let _ = app_inner.emit(
+                "cert-revoke-required",
+                CertRevokeEvent { nonce, certs: views },
+            );
+
+            match tokio::time::timeout(Duration::from_secs(CERT_PROMPT_TIMEOUT_SECS), rx).await {
+                Ok(Ok(selected)) => Ok(selected),
+                Ok(Err(_)) => Ok(None),
+                Err(_) => {
+                    let mut guard = state_inner.cert_revoke_tx.lock().await;
+                    if matches!(guard.as_ref(), Some((n, _)) if *n == nonce) {
+                        guard.take();
+                    }
+                    Err(report!("等待证书撤销确认超时，已取消安装"))
+                }
+            }
+        })
+    });
 
     let sideloader = SideloaderBuilder::<MaxCertsCallbackBox, ExtensionsBehaviorCallbackBox>::new(
         dev_session,
         email.clone(),
     )
     .team_selection(TeamSelection::First)
-    .max_certs_behavior(MaxCertsBehavior::Revoke)
+    .max_certs_behavior(MaxCertsBehavior::Prompt(max_certs_cb))
     .extensions_behavior(ExtensionsBehaviorSelection::Fixed(ExtensionsBehavior::ReuseMain))
     .storage(Box::new(KeyringStorage::new(KEYRING_SERVICE.to_string())))
     .machine_name("MistakeBook Setup".to_string())
     .build();
 
-    *state.auth.lock().await = Some(AuthSession { apple_id: email.clone(), sideloader });
+    *state.auth.lock().await = Some(AuthSession {
+        apple_id: email.clone(),
+        paid_team,
+        sideloader,
+    });
+    *state.signed_in_apple_id.write().await = Some(email.clone());
     Ok(AccountView { signed_in: true, apple_id: Some(email) })
 }
 
 #[tauri::command]
 pub async fn submit_2fa(
     state: State<'_, Arc<AppState>>,
+    nonce: u64,
     action: String,
     code: Option<String>,
     number_id: Option<u32>,
 ) -> CmdResult<()> {
-    let tx = state
-        .twofa_tx
-        .lock()
-        .await
-        .take()
-        .ok_or_else(|| ApiError::msg("当前没有等待中的双重认证请求。"))?;
+    let mut guard = state.twofa_tx.lock().await;
+    match guard.as_ref() {
+        Some((expected, _)) if *expected == nonce => {}
+        Some(_) => {
+            return Err(ApiError::msg("该验证码弹窗已过期，请使用最新弹出的验证窗口。"));
+        }
+        None => {
+            return Err(ApiError::msg("当前没有等待中的双重认证请求。"));
+        }
+    }
+    let (_, tx) = guard.take().unwrap();
+    drop(guard);
+
     let resp = match action.as_str() {
         "resend" => TwoFactorCallbackResponse::ResendCode,
         "devices" => TwoFactorCallbackResponse::SendToDevices,
@@ -312,9 +602,49 @@ pub async fn submit_2fa(
 }
 
 #[tauri::command]
+pub async fn submit_cert_revoke(
+    state: State<'_, Arc<AppState>>,
+    nonce: u64,
+    serials: Option<Vec<String>>,
+) -> CmdResult<()> {
+    let mut guard = state.cert_revoke_tx.lock().await;
+    match guard.as_ref() {
+        Some((expected, _)) if *expected == nonce => {}
+        Some(_) => return Err(ApiError::msg("证书确认窗口已过期。")),
+        None => return Err(ApiError::msg("当前没有等待中的证书确认请求。")),
+    }
+    let (_, tx) = guard.take().unwrap();
+    drop(guard);
+    let normalized = serials.filter(|list| !list.is_empty());
+    let _ = tx.send(normalized);
+    Ok(())
+}
+
+#[tauri::command]
 pub async fn sign_out(state: State<'_, Arc<AppState>>) -> CmdResult<()> {
+    let _install_guard = state
+        .install_lock
+        .try_lock()
+        .map_err(|_| ApiError::msg("正在签名安装或续签中，请等待当前任务完成后再切换账户。"))?;
+
+    let removed_email = state.signed_in_apple_id.write().await.take();
     *state.auth.lock().await = None;
-    *state.twofa_tx.lock().await = None;
+    if let Some((_, tx)) = state.twofa_tx.lock().await.take() {
+        let _ = tx.send(TwoFactorCallbackResponse::Abort);
+    }
+    if let Some((_, tx)) = state.cert_revoke_tx.lock().await.take() {
+        let _ = tx.send(None);
+    }
+
+    // 清理系统钥匙串中保存的证书私钥与 Anisette 状态
+    let storage = KeyringStorage::new(KEYRING_SERVICE.to_string());
+    if let Some(email) = removed_email {
+        let mut hasher = Sha256::new();
+        hasher.update(email.as_bytes());
+        let email_hash = hex::encode(hasher.finalize());
+        let _ = storage.delete(&format!("{email_hash}/key"));
+    }
+    let _ = storage.delete(ANISETTE_STATE_KEY);
     Ok(())
 }
 
@@ -329,8 +659,10 @@ pub fn get_settings() -> AppSettings {
 }
 
 #[tauri::command]
-pub fn update_settings(settings: AppSettings) -> CmdResult<()> {
-    save_settings(&settings).map_err(ApiError::msg)
+pub async fn update_settings(settings: AppSettings) -> CmdResult<()> {
+    save_settings(&settings).map_err(ApiError::msg)?;
+    release::invalidate_cache().await;
+    Ok(())
 }
 
 #[tauri::command]
@@ -350,13 +682,24 @@ pub async fn install(
     udid: Option<String>,
     local_ipa: Option<String>,
 ) -> CmdResult<DeviceRecord> {
+    let _install_guard = state
+        .install_lock
+        .try_lock()
+        .map_err(|_| ApiError::msg("已有安装或续签任务正在进行，请等待完成后再试。"))?;
+
+    if state.signed_in_apple_id.read().await.is_none() {
+        return Err(ApiError::msg("请先在第 2 步登录你的 Apple 账户。"));
+    }
+
     let mut mux = UsbmuxdConnection::default()
         .await
         .map_err(|_| ApiError::usbmuxd(usbmuxd_missing_msg()))?;
-    let devs = mux
+    let mut devs = mux
         .get_devices()
         .await
         .map_err(|e| ApiError::msg(format!("读取设备失败：{e}")))?;
+    devs.sort_by_key(|d| connection_priority(&d.connection_type));
+
     let dev = match udid {
         Some(ref u) => devs
             .into_iter()
@@ -368,31 +711,39 @@ pub async fn install(
             .ok_or_else(|| ApiError::msg("未检测到 iPhone，请连接数据线并解锁屏幕。"))?,
     };
     let target_udid = dev.udid.clone();
-    let provider = dev.to_provider(UsbmuxdAddr::from_env_var().unwrap_or_default(), "mistakebook-setup");
-
-    if state.auth.lock().await.is_none() {
-        return Err(ApiError::msg("请先在第 2 步登录你的 Apple 账户。"));
-    }
+    let provider =
+        dev.to_provider(UsbmuxdAddr::from_env_var().unwrap_or_default(), "mistakebook-setup");
 
     let mut phone_name = target_udid.chars().take(12).collect::<String>();
     let mut ios = String::new();
     let mut paired = false;
-    if let Ok(mut lockdown) = LockdownClient::connect(&provider).await {
-        if let Ok(pairing) = provider.get_pairing_file().await {
-            if lockdown.start_session(&pairing).await.is_ok() {
-                paired = true;
+    let mut locked = false;
+    match LockdownClient::connect(&provider).await {
+        Ok(mut lockdown) => {
+            if let Ok(pairing) = provider.get_pairing_file().await {
+                match lockdown.start_session(&pairing).await {
+                    Ok(_) => paired = true,
+                    Err(IdeviceError::PasswordProtected) => locked = true,
+                    Err(_) => {}
+                }
+            }
+            if let Ok(v) = lockdown.get_value(Some("DeviceName"), None).await {
+                if let Some(s) = v.as_string() {
+                    phone_name = s.to_string();
+                }
+            }
+            if let Ok(v) = lockdown.get_value(Some("ProductVersion"), None).await {
+                if let Some(s) = v.as_string() {
+                    ios = s.to_string();
+                }
             }
         }
-        if let Ok(v) = lockdown.get_value(Some("DeviceName"), None).await {
-            if let Some(s) = v.as_string() {
-                phone_name = s.to_string();
-            }
-        }
-        if let Ok(v) = lockdown.get_value(Some("ProductVersion"), None).await {
-            if let Some(s) = v.as_string() {
-                ios = s.to_string();
-            }
-        }
+        Err(IdeviceError::PasswordProtected) => locked = true,
+        Err(_) => {}
+    }
+
+    if locked {
+        return Err(ApiError::msg("iPhone 当前处于锁屏状态，请先解锁屏幕后再点击安装。"));
     }
 
     if !paired {
@@ -413,9 +764,7 @@ pub async fn install(
     let (ipa_path, release_tag) = match local_ipa.filter(|s| !s.trim().is_empty()) {
         Some(p) => {
             let pb = PathBuf::from(&p);
-            if !pb.is_file() {
-                return Err(ApiError::msg(format!("找不到本地 IPA 文件：{p}")));
-            }
+            validate_local_ipa(&pb).map_err(ApiError::msg)?;
             (pb, "local".to_string())
         }
         None => {
@@ -425,7 +774,10 @@ pub async fn install(
         }
     };
 
-    let _ = app.emit("progress", serde_json::json!({ "text": "正在使用个人证书签名并安装「错题本」…", "pct": 45 }));
+    let _ = app.emit(
+        "progress",
+        serde_json::json!({ "text": "正在使用个人证书签名并安装「错题本」…", "pct": 45 }),
+    );
 
     let app_for_cb = app.clone();
     let progress_cb = move |p: f32| {
@@ -437,19 +789,41 @@ pub async fn install(
         std::future::ready(())
     };
 
-    let apple_id = {
-        let mut guard = state.auth.lock().await;
-        let auth = guard
-            .as_mut()
-            .ok_or_else(|| ApiError::msg("请先在第 2 步登录你的 Apple 账户。"))?;
+    // 取出 AuthSession 避免长时间持锁阻塞其他命令；安装完成后无论成功与否均归还
+    let mut auth = state
+        .auth
+        .lock()
+        .await
+        .take()
+        .ok_or_else(|| ApiError::msg("请先在第 2 步登录你的 Apple 账户。"))?;
+
+    let install_res = tokio::time::timeout(
+        Duration::from_secs(INSTALL_TIMEOUT_SECS),
         auth.sideloader
-            .install_app(&provider, ipa_path, false, Some(progress_cb), None)
-            .await
-            .map_err(|e| ApiError::msg(format!("签名或安装失败：{e}")))?;
-        auth.apple_id.clone()
-    };
+            .install_app(&provider, ipa_path, false, Some(progress_cb), None),
+    )
+    .await;
+
+    let apple_id = auth.apple_id.clone();
+    let paid_team = auth.paid_team;
+    *state.auth.lock().await = Some(auth);
+
+    match install_res {
+        Ok(Ok(_)) => {}
+        Ok(Err(e)) => {
+            return Err(ApiError::msg(humanize_sideload_error(&format!(
+                "签名或安装失败：{e}"
+            ))));
+        }
+        Err(_) => {
+            return Err(ApiError::msg(
+                "签名与安装超时（超过 10 分钟），请检查 USB 数据线与网络后重试。",
+            ));
+        }
+    }
 
     let now = now_unix();
+    let valid_days: i64 = if paid_team { 365 } else { 7 };
     let record = DeviceRecord {
         udid: target_udid,
         phone_name,
@@ -457,9 +831,13 @@ pub async fn install(
         apple_id,
         release_tag,
         signed_at: now,
-        expires_at: now + 7 * 86_400,
+        expires_at: now + valid_days * 86_400,
+        paid_team,
     };
     put_record(record.clone()).map_err(ApiError::msg)?;
-    let _ = app.emit("progress", serde_json::json!({ "text": "「错题本」已安装到你的 iPhone！", "pct": 100 }));
+    let _ = app.emit(
+        "progress",
+        serde_json::json!({ "text": "「错题本」已安装到你的 iPhone！", "pct": 100 }),
+    );
     Ok(record)
 }

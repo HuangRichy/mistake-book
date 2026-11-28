@@ -5,6 +5,7 @@ import {
   type AccountView,
   type ApiError,
   type AppInfo,
+  type CertRevokeEvent,
   type DeviceRecord,
   type PhoneView,
   type ProgressEvent,
@@ -36,7 +37,14 @@ export default function SetupScreen({ lang, appInfo, account, onAccountChange }:
   const [authBusy, setAuthBusy] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
   const [twofa, setTwofa] = useState<TwoFactorEvent | null>(null);
+  const [twofaBusy, setTwofaBusy] = useState(false);
+  const [twofaError, setTwofaError] = useState<string | null>(null);
   const [code, setCode] = useState('');
+
+  const [certRevoke, setCertRevoke] = useState<CertRevokeEvent | null>(null);
+  const [selectedCerts, setSelectedCerts] = useState<string[]>([]);
+  const [certBusy, setCertBusy] = useState(false);
+  const [certError, setCertError] = useState<string | null>(null);
 
   const [release, setRelease] = useState<ReleaseInfo | null>(null);
   const [releaseLoading, setReleaseLoading] = useState(true);
@@ -92,6 +100,8 @@ export default function SetupScreen({ lang, appInfo, account, onAccountChange }:
     let cancelled = false;
     let unProg: (() => void) | undefined;
     let un2fa: (() => void) | undefined;
+    let unCert: (() => void) | undefined;
+
     api.onProgress(setProgress).then((fn) => {
       if (cancelled) fn();
       else unProg = fn;
@@ -100,15 +110,30 @@ export default function SetupScreen({ lang, appInfo, account, onAccountChange }:
       .onTwoFactor((ev) => {
         setTwofa(ev);
         setCode('');
+        setTwofaBusy(false);
+        setTwofaError(null);
       })
       .then((fn) => {
         if (cancelled) fn();
         else un2fa = fn;
       });
+    api
+      .onCertRevoke((ev) => {
+        setCertRevoke(ev);
+        setSelectedCerts(ev.certs[0] ? [ev.certs[0].serial_number] : []);
+        setCertBusy(false);
+        setCertError(null);
+      })
+      .then((fn) => {
+        if (cancelled) fn();
+        else unCert = fn;
+      });
+
     return () => {
       cancelled = true;
       unProg?.();
       un2fa?.();
+      unCert?.();
     };
   }, []);
 
@@ -127,19 +152,20 @@ export default function SetupScreen({ lang, appInfo, account, onAccountChange }:
 
   const handleSignIn = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!appleId.trim() || !password) return;
+    if (!appleId.trim() || !password || authBusy) return;
     setAuthBusy(true);
     setAuthError(null);
     try {
       await api.signIn(appleId.trim(), password);
-      setPassword('');
       setTwofa(null);
       await onAccountChange();
     } catch (err) {
       setAuthError(parseError(err).message);
       setTwofa(null);
     } finally {
+      setPassword('');
       setAuthBusy(false);
+      setTwofaBusy(false);
     }
   };
 
@@ -147,19 +173,49 @@ export default function SetupScreen({ lang, appInfo, account, onAccountChange }:
     action: 'submit' | 'resend' | 'devices' | 'sms' | 'cancel',
     numberId?: number
   ) => {
+    if (!twofa || twofaBusy) return;
+    setTwofaBusy(true);
+    setTwofaError(null);
     try {
-      await api.submit2fa(action, code, numberId);
+      await api.submit2fa(twofa.nonce, action, code, numberId);
       if (action === 'submit' || action === 'cancel') {
         setTwofa(null);
       }
     } catch (err) {
-      setAuthError(parseError(err).message);
+      setTwofaError(parseError(err).message);
+    } finally {
+      setTwofaBusy(false);
+    }
+  };
+
+  const handleToggleCert = (serial: string) => {
+    setSelectedCerts((prev) =>
+      prev.includes(serial) ? prev.filter((s) => s !== serial) : [...prev, serial]
+    );
+  };
+
+  const handleCertDecision = async (confirm: boolean) => {
+    if (!certRevoke || certBusy) return;
+    setCertBusy(true);
+    setCertError(null);
+    try {
+      await api.submitCertRevoke(certRevoke.nonce, confirm ? selectedCerts : null);
+      setCertRevoke(null);
+    } catch (err) {
+      setCertError(parseError(err).message);
+    } finally {
+      setCertBusy(false);
     }
   };
 
   const handleSignOut = async () => {
-    await api.signOut();
-    await onAccountChange();
+    setAuthError(null);
+    try {
+      await api.signOut();
+      await onAccountChange();
+    } catch (err) {
+      setAuthError(parseError(err).message);
+    }
   };
 
   const handlePickIpa = async () => {
@@ -179,13 +235,14 @@ export default function SetupScreen({ lang, appInfo, account, onAccountChange }:
       setInstallError(parseError(err));
     } finally {
       setInstalling(false);
+      setCertRevoke(null);
     }
   };
 
   const isWindows = appInfo?.os === 'windows';
   const selectedPhone = phones.find((p) => p.udid === selectedUdid) ?? phones[0] ?? null;
   const canInstall = Boolean(
-    account?.signed_in && selectedPhone?.paired && !installing && !pairingUdid
+    account?.signed_in && selectedPhone?.paired && !selectedPhone?.locked && !installing && !pairingUdid
   );
 
   return (
@@ -204,20 +261,23 @@ export default function SetupScreen({ lang, appInfo, account, onAccountChange }:
             <strong>{t.winDriverTitle}</strong>
             <p style={{ marginTop: 4 }}>{phoneError.message}</p>
             {isWindows && (
-              <div className="row" style={{ marginTop: 10 }}>
-                <button
-                  className="btn btn-primary"
-                  onClick={() => api.openExternal('https://apps.microsoft.com/detail/9np83lwlpz9k')}
-                >
-                  {t.openMsStore}
-                </button>
-                <button
-                  className="btn"
-                  onClick={() => api.openExternal('https://www.apple.com/itunes/download/win64')}
-                >
-                  {t.openItunes}
-                </button>
-              </div>
+              <>
+                <p className="muted" style={{ marginTop: 6 }}>{t.winDriverNote}</p>
+                <div className="row" style={{ marginTop: 10 }}>
+                  <button
+                    className="btn btn-primary"
+                    onClick={() => api.openExternal('https://apps.microsoft.com/detail/9np83lwlpz9k')}
+                  >
+                    {t.openMsStore}
+                  </button>
+                  <button
+                    className="btn"
+                    onClick={() => api.openExternal('https://www.apple.com/itunes/download/win64')}
+                  >
+                    {t.openItunes}
+                  </button>
+                </div>
+              </>
             )}
           </div>
         )}
@@ -245,15 +305,19 @@ export default function SetupScreen({ lang, appInfo, account, onAccountChange }:
               <div className="row">
                 <strong>{p.name}</strong>
                 {p.ios && <span className="badge badge-info">iOS {p.ios}</span>}
-                <span className={`badge ${p.paired ? 'badge-ok' : 'badge-warn'}`}>
-                  {p.paired ? t.pairedBadge : t.unpairedBadge}
-                </span>
+                {p.locked ? (
+                  <span className="badge badge-warn">{t.lockedBadge}</span>
+                ) : (
+                  <span className={`badge ${p.paired ? 'badge-ok' : 'badge-warn'}`}>
+                    {p.paired ? t.pairedBadge : t.unpairedBadge}
+                  </span>
+                )}
               </div>
               <div className="muted mono" style={{ marginTop: 3 }}>
                 {p.connection} · {p.udid}
               </div>
             </div>
-            {!p.paired && (
+            {!p.paired && !p.locked && (
               <button
                 className="btn btn-primary"
                 disabled={pairingUdid === p.udid}
@@ -273,7 +337,7 @@ export default function SetupScreen({ lang, appInfo, account, onAccountChange }:
         <div className="card-head">
           <h2>{t.step2Title}</h2>
           {account?.signed_in && (
-            <button className="btn" onClick={handleSignOut}>
+            <button className="btn" onClick={handleSignOut} disabled={installing}>
               {t.signOutBtn}
             </button>
           )}
@@ -281,16 +345,20 @@ export default function SetupScreen({ lang, appInfo, account, onAccountChange }:
         <p className="muted">{t.step2Desc}</p>
 
         {account?.signed_in ? (
-          <div className="banner banner-ok">
-            <strong>{t.signedInAs}：</strong>
-            <span>{account.apple_id}</span>
-          </div>
+          <>
+            <div className="banner banner-ok">
+              <strong>{t.signedInAs}：</strong>
+              <span>{account.apple_id}</span>
+            </div>
+            {authError && <div className="banner banner-err">{authError}</div>}
+          </>
         ) : (
-          <form onSubmit={handleSignIn}>
+          <form onSubmit={handleSignIn} autoComplete="off">
             <div className="form-grid">
               <input
                 className="input"
                 type="email"
+                autoComplete="off"
                 placeholder={t.appleIdPlaceholder}
                 value={appleId}
                 onChange={(e) => setAppleId(e.target.value)}
@@ -299,6 +367,7 @@ export default function SetupScreen({ lang, appInfo, account, onAccountChange }:
               <input
                 className="input"
                 type="password"
+                autoComplete="off"
                 placeholder={t.passwordPlaceholder}
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
@@ -403,21 +472,34 @@ export default function SetupScreen({ lang, appInfo, account, onAccountChange }:
             <h3>{t.codeTitle}</h3>
             <p className="muted">{twofa.hint}</p>
             {twofa.last_error && <div className="banner banner-err">{twofa.last_error}</div>}
+            {twofaError && <div className="banner banner-err">{twofaError}</div>}
             <input
               className="input"
               style={{ marginTop: 12, textAlign: 'center', fontSize: 18, letterSpacing: '0.25em' }}
               placeholder={t.codePlaceholder}
+              autoComplete="one-time-code"
+              disabled={twofaBusy}
               value={code}
               onChange={(e) => setCode(e.target.value)}
               maxLength={6}
               autoFocus
             />
             <div className="row" style={{ marginTop: 14, justifyContent: 'flex-end' }}>
-              <button className="btn" type="button" onClick={() => handleSubmit2fa('cancel')}>
+              <button
+                className="btn"
+                type="button"
+                disabled={twofaBusy}
+                onClick={() => handleSubmit2fa('cancel')}
+              >
                 {t.cancelBtn}
               </button>
               {twofa.unknown || twofa.sms ? (
-                <button className="btn" type="button" onClick={() => handleSubmit2fa('devices')}>
+                <button
+                  className="btn"
+                  type="button"
+                  disabled={twofaBusy}
+                  onClick={() => handleSubmit2fa('devices')}
+                >
                   {t.sendDevicesBtn}
                 </button>
               ) : null}
@@ -425,19 +507,84 @@ export default function SetupScreen({ lang, appInfo, account, onAccountChange }:
                 <button
                   className="btn"
                   type="button"
+                  disabled={twofaBusy}
                   onClick={() => handleSubmit2fa('sms', twofa.numbers![0].id)}
                 >
                   {t.sendSmsBtn}
                 </button>
               ) : null}
-              <button className="btn" type="button" onClick={() => handleSubmit2fa('resend')}>
+              <button
+                className="btn"
+                type="button"
+                disabled={twofaBusy}
+                onClick={() => handleSubmit2fa('resend')}
+              >
                 {t.resendBtn}
               </button>
-              <button className="btn btn-primary" type="submit" disabled={code.trim().length < 6}>
-                {t.verifyBtn}
+              <button
+                className="btn btn-primary"
+                type="submit"
+                disabled={twofaBusy || code.trim().length < 6}
+              >
+                {twofaBusy ? t.verifyingBtn : t.verifyBtn}
               </button>
             </div>
           </form>
+        </div>
+      )}
+
+      {certRevoke && (
+        <div className="modal-backdrop">
+          <div className="modal">
+            <h3>{t.certModalTitle}</h3>
+            <p className="muted">{t.certModalDesc}</p>
+            {certError && <div className="banner banner-err">{certError}</div>}
+            <div style={{ marginTop: 12, display: 'flex', flexDirection: 'column', gap: 8 }}>
+              {certRevoke.certs.map((cert) => {
+                const checked = selectedCerts.includes(cert.serial_number);
+                return (
+                  <label
+                    key={cert.serial_number}
+                    className={`phone-item ${checked ? 'selected' : ''}`}
+                    style={{ marginTop: 0 }}
+                  >
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        disabled={certBusy}
+                        onChange={() => handleToggleCert(cert.serial_number)}
+                      />
+                      <div>
+                        <strong>{cert.machine_name}</strong>
+                        <div className="muted mono" style={{ marginTop: 2 }}>
+                          {cert.name} · {cert.serial_number}
+                        </div>
+                      </div>
+                    </div>
+                  </label>
+                );
+              })}
+            </div>
+            <div className="row" style={{ marginTop: 14, justifyContent: 'flex-end' }}>
+              <button
+                className="btn"
+                type="button"
+                disabled={certBusy}
+                onClick={() => handleCertDecision(false)}
+              >
+                {t.cancelBtn}
+              </button>
+              <button
+                className="btn btn-primary"
+                type="button"
+                disabled={certBusy || selectedCerts.length === 0}
+                onClick={() => handleCertDecision(true)}
+              >
+                {certBusy ? t.certConfirmingBtn : t.certConfirmBtn}
+              </button>
+            </div>
+          </div>
         </div>
       )}
     </div>
