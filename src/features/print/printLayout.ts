@@ -273,17 +273,22 @@ function packSectionIntoSheets(
       }
     }
 
-    // 情况 3：首页空栏（含刚切到首页右栏）时，若单题大于首页可用栏高但可放入普通页，直接顺延至普通页而不硬塞首页
+    // 情况 3：首页空栏（含刚切到首页右栏）时，若单题大于首页可用栏高但可放入普通页：
+    // 仅当首页已有题（如双栏左栏已有题）时顺延至第 2 页；若首页完全为空则留在首页并标记 isOversized 避免产出 0 题空首页
     if (usedHeightPx === 0 && currentSheet.showHeader && itemHeight > colCapacityPx) {
-      sheets.push(currentSheet);
-      currentSheet = {
-        kind,
-        showHeader: false,
-        columns: createEmptyColumns(),
-      };
-      colIdx = 0;
-      usedHeightPx = 0;
-      colCapacityPx = normalCap;
+      if (hasAnyItem(currentSheet)) {
+        sheets.push(currentSheet);
+        currentSheet = {
+          kind,
+          showHeader: false,
+          columns: createEmptyColumns(),
+        };
+        colIdx = 0;
+        usedHeightPx = 0;
+        colCapacityPx = normalCap;
+      } else {
+        currentSheet.isOversized = true;
+      }
     }
 
     currentSheet.columns[colIdx].push(i);

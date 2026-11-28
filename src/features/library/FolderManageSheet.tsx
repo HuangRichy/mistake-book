@@ -254,7 +254,10 @@ export function FolderManageSheet({
                               type="text"
                               disabled={busy}
                               value={editName}
-                              onChange={(e) => setEditName(e.target.value)}
+                              onChange={(e) => {
+                                setEditName(e.target.value);
+                                if (error) setError(null);
+                              }}
                               onKeyDown={(e) => {
                                 if (e.key === 'Enter') {
                                   e.preventDefault();

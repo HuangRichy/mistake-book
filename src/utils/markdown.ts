@@ -343,15 +343,14 @@ export function renderMistakeHtml(
   // 先收集所有文本节点，再执行 DOM 替换（避免边遍历边改动导致 TreeWalker 漏扫）
   const walker = document.createTreeWalker(template.content, NodeFilter.SHOW_TEXT);
   const matchedTextNodes: Text[] = [];
-  let currentNode = walker.nextNode();
-  while (currentNode) {
+  for (let currentNode = walker.nextNode(); currentNode; currentNode = walker.nextNode()) {
     const textNode = currentNode as Text;
+    if (textNode.parentElement?.closest('code, pre, textarea')) continue;
     const text = textNode.nodeValue ?? '';
     combinedTokenRegex.lastIndex = 0;
     if (text && combinedTokenRegex.test(text)) {
       matchedTextNodes.push(textNode);
     }
-    currentNode = walker.nextNode();
   }
 
   let insertedAnyBlock = false;
