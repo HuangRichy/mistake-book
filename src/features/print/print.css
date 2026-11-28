@@ -92,6 +92,12 @@
   height: 297mm;
 }
 
+.print-sheet-page.paper-a4.is-oversized {
+  height: auto !important;
+  min-height: 297mm;
+  overflow: visible !important;
+}
+
 .print-sheet.paper-b5 {
   width: 176mm;
   padding: 10mm;
@@ -101,18 +107,24 @@
   height: 250mm;
 }
 
-/* 热敏卷纸：保持连续单栏流式输出 */
+.print-sheet-page.paper-b5.is-oversized {
+  height: auto !important;
+  min-height: 250mm;
+  overflow: visible !important;
+}
+
+/* 热敏卷纸：保持连续单栏流式输出，边距与 Swift printableRect（左右 3mm / 上下 4mm）严格对齐 */
 .print-sheet.paper-thermal80 {
   width: 80mm;
   min-height: 110mm;
-  padding: 3mm 3mm 5mm;
+  padding: 4mm 3mm;
   color: #000000;
 }
 
 .print-sheet.paper-thermal58 {
   width: 58mm;
   min-height: 90mm;
-  padding: 2mm 2mm 4mm;
+  padding: 4mm 3mm;
   color: #000000;
 }
 
@@ -513,6 +525,16 @@
   gap: 4px;
 }
 
+/* 深色模式下移除打印纸张内插图多余白边与底衬阴影（纸张本身恒为纯白） */
+:root[data-theme='dark'] .print-sheet .mistake-fig img,
+:root.dark .print-sheet .mistake-fig img {
+  background: transparent !important;
+  background-color: transparent !important;
+  padding: 0 !important;
+  border-radius: 0 !important;
+  box-shadow: none !important;
+}
+
 /* ==========================================================================
    物理打印媒体查询：彻底隐藏所有非纸张 UI，解除容器截断，100% 物理尺寸显式分页输出
    ========================================================================== */
@@ -524,8 +546,12 @@
     -webkit-backdrop-filter: none !important;
   }
 
+  :root,
+  :root[data-theme='dark'],
+  :root.dark,
   html,
   body {
+    color-scheme: light !important;
     position: static !important;
     width: auto !important;
     max-width: none !important;
@@ -538,6 +564,15 @@
     background-image: none !important;
     color: #0f172a !important;
     overflow: visible !important;
+  }
+
+  :root[data-theme='dark'] .mistake-fig img,
+  :root.dark .mistake-fig img {
+    background: transparent !important;
+    background-color: transparent !important;
+    padding: 0 !important;
+    border-radius: 0 !important;
+    box-shadow: none !important;
   }
 
   /* 彻底解除 App 外层容器、Liquid Glass 画布与打印页包裹层的高度/裁切/定位约束 */
@@ -623,10 +658,14 @@
     background: #ffffff !important;
   }
 
-  /* 显式分页纸张：@page 已设物理页边距，纸张容器置 padding:0 与有效内容区精确 1:1 对齐 */
+  /* 显式分页纸张：宽度 100% 适配有效可打印区（Web 端由 @page 控制边距，iOS 原生导出由 Swift printableRect 唯一控制边距） */
   .print-sheet-page {
     display: flex !important;
     flex-direction: column !important;
+    width: 100% !important;
+    max-width: 100% !important;
+    box-sizing: border-box !important;
+    padding: 0 !important;
     overflow: visible !important;
     page-break-after: always !important;
     break-after: page !important;
@@ -637,35 +676,48 @@
     break-after: auto !important;
   }
 
-  /* A4 打印内容区 186mm × 273mm（留 1mm 防子像素溢出产生空白页） */
+  /* A4 / B5 普通页高度留 1mm 防子像素溢出产生空白页 */
   .print-sheet-page.paper-a4 {
-    width: 186mm !important;
-    max-width: 100% !important;
     height: 272mm !important;
-    padding: 0 !important;
   }
 
-  /* B5 打印内容区 156mm × 230mm（留 1mm 防子像素溢出产生空白页） */
   .print-sheet-page.paper-b5 {
-    width: 156mm !important;
-    max-width: 100% !important;
     height: 229mm !important;
-    padding: 0 !important;
   }
 
-  .print-sheet.paper-thermal80 {
-    width: 100% !important;
-    max-width: 74mm !important;
-    min-height: auto !important;
+  /* 超高单题页：取消固定页高与裁剪，放开题内留白与解析的自然分页，避免压盖页脚或截断 */
+  .print-sheet-page.is-oversized {
     height: auto !important;
-    padding: 0 !important;
+    min-height: 0 !important;
+    overflow: visible !important;
   }
 
+  .print-sheet-page.is-oversized .print-question-item,
+  .print-sheet-page.is-oversized .print-answer-item,
+  .print-sheet-page.is-oversized .print-answer-space,
+  .print-sheet-page.is-oversized .print-inline-analysis {
+    break-inside: auto !important;
+    page-break-inside: auto !important;
+  }
+
+  /* 热敏卷纸：100% 填满可打印宽度，高度随内容自适应 */
+  .print-sheet.paper-thermal80,
   .print-sheet.paper-thermal58 {
     width: 100% !important;
-    max-width: 54mm !important;
+    max-width: 100% !important;
+    box-sizing: border-box !important;
     min-height: auto !important;
     height: auto !important;
+    padding: 0 !important;
+  }
+
+  /* iOS 原生矢量 PDF 导出态：配合临时 @page { margin: 0 !important }，确保页面容器零额外边距 */
+  .native-pdf-export .print-sheet-page,
+  .native-pdf-export .print-sheet {
+    width: 100% !important;
+    max-width: 100% !important;
+    box-sizing: border-box !important;
+    margin: 0 !important;
     padding: 0 !important;
   }
 

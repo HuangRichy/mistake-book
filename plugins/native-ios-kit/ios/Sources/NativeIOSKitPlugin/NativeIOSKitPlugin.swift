@@ -184,6 +184,7 @@ public class NativeIOSKitPlugin: CAPPlugin, CAPBridgedPlugin {
     @objc public func exportPdf(_ call: CAPPluginCall) {
         let rawFilename = call.getString("filename") ?? "mistake-book"
         let paperSize = call.getString("paperSize") ?? "a4"
+        let requestedContentHeightMm = call.getDouble("contentHeightMm")
 
         Task { @MainActor [weak self] in
             guard let self = self,
@@ -192,7 +193,10 @@ public class NativeIOSKitPlugin: CAPPlugin, CAPBridgedPlugin {
                 return
             }
 
-            let geometry = Self.resolvePaperGeometry(for: paperSize)
+            let geometry = Self.resolvePaperGeometry(
+                for: paperSize,
+                contentHeightMm: requestedContentHeightMm
+            )
             let formatter = webView.viewPrintFormatter()
             formatter.perPageContentInsets = .zero
 
@@ -234,14 +238,10 @@ public class NativeIOSKitPlugin: CAPPlugin, CAPBridgedPlugin {
                 return
             }
 
-            let activityVC = UIActivityViewController(
-                activityItems: [fileURL],
-                applicationActivities: nil
-            )
-
             var presenter = self.bridge?.viewController
             while let presented = presenter?.presentedViewController {
                 if presented is UIActivityViewController {
+                    try? FileManager.default.removeItem(at: fileURL)
                     call.reject("当前正在分享文件，请先关闭分享面板后再试")
                     return
                 }
@@ -249,8 +249,17 @@ public class NativeIOSKitPlugin: CAPPlugin, CAPBridgedPlugin {
             }
 
             guard let presentingVC = presenter else {
+                try? FileManager.default.removeItem(at: fileURL)
                 call.reject("未找到可用的顶层视图控制器以弹出分享面板")
                 return
+            }
+
+            let activityVC = UIActivityViewController(
+                activityItems: [fileURL],
+                applicationActivities: nil
+            )
+            activityVC.completionWithItemsHandler = { _, _, _, _ in
+                try? FileManager.default.removeItem(at: fileURL)
             }
 
             if let popover = activityVC.popoverPresentationController, let sourceView = presentingVC.view {
@@ -274,28 +283,47 @@ public class NativeIOSKitPlugin: CAPPlugin, CAPBridgedPlugin {
         }
     }
 
-    private static func resolvePaperGeometry(for paperSize: String) -> (paperRect: CGRect, printableRect: CGRect) {
-        // 1 mm = 72 / 25.4 pt
+    private static func resolvePaperGeometry(
+        for paperSize: String,
+        contentHeightMm: Double?
+    ) -> (paperRect: CGRect, printableRect: CGRect) {
+        // 1 mm = 72 / 25.4 pt；由 printableRect 唯一控制原生矢量 PDF 物理页边距
+        let ptPerMm: CGFloat = 72.0 / 25.4
+
         switch paperSize.lowercased() {
         case "b5":
-            // B5: 176mm × 250mm (498.9 × 708.7 pt)，页边距统一 10mm (28.35 pt)
-            let paper = CGRect(x: 0, y: 0, width: 498.9, height: 708.7)
-            let margin: CGFloat = 28.35
+            // B5: 176mm × 250mm，四周页边距统一 10mm
+            let paper = CGRect(x: 0, y: 0, width: 176.0 * ptPerMm, height: 250.0 * ptPerMm)
+            let margin = 10.0 * ptPerMm
             return (paper, paper.insetBy(dx: margin, dy: margin))
-        case "thermal80":
-            // 80mm 热敏纸: 226.8 × 841.8 pt，页边距 3mm (8.5 pt)
-            let paper = CGRect(x: 0, y: 0, width: 226.8, height: 841.8)
-            let margin: CGFloat = 8.5
-            return (paper, paper.insetBy(dx: margin, dy: margin))
-        case "thermal58":
-            // 58mm 热敏纸: 164.4 × 841.8 pt，页边距 2mm (5.67 pt)
-            let paper = CGRect(x: 0, y: 0, width: 164.4, height: 841.8)
-            let margin: CGFloat = 5.67
-            return (paper, paper.insetBy(dx: margin, dy: margin))
+        case "thermal80", "thermal58":
+            // 热敏卷纸（80mm / 58mm）：左右 3mm / 上下 4mm，按前端实测内容高度动态生成单页长图
+            let widthMm: CGFloat = paperSize.lowercased() == "thermal58" ? 58.0 : 80.0
+            let marginXMm: CGFloat = 3.0
+            let marginYMm: CGFloat = 4.0
+            let minPaperHeightMm: CGFloat = 60.0
+            let maxPaperHeightMm: CGFloat = 2000.0
+
+            let rawTotalHeightMm: CGFloat
+            if let measured = contentHeightMm, measured.isFinite, measured > 0 {
+                // 预留 3mm 底部安全余量，避免 WebKit 子像素取整溢出到多余第二页
+                rawTotalHeightMm = CGFloat(measured) + marginYMm * 2.0 + 3.0
+            } else {
+                rawTotalHeightMm = 297.0
+            }
+
+            let clampedHeightMm = min(maxPaperHeightMm, max(minPaperHeightMm, rawTotalHeightMm))
+            let paper = CGRect(
+                x: 0,
+                y: 0,
+                width: widthMm * ptPerMm,
+                height: clampedHeightMm * ptPerMm
+            )
+            return (paper, paper.insetBy(dx: marginXMm * ptPerMm, dy: marginYMm * ptPerMm))
         default:
-            // A4: 210mm × 297mm (595.2 × 841.8 pt)，页边距统一 12mm (34.02 pt)
-            let paper = CGRect(x: 0, y: 0, width: 595.2, height: 841.8)
-            let margin: CGFloat = 34.02
+            // A4: 210mm × 297mm，四周页边距统一 12mm
+            let paper = CGRect(x: 0, y: 0, width: 210.0 * ptPerMm, height: 297.0 * ptPerMm)
+            let margin = 12.0 * ptPerMm
             return (paper, paper.insetBy(dx: margin, dy: margin))
         }
     }

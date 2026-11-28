@@ -63,7 +63,7 @@ export const PAPER_SPECS: Record<PaperType, PaperSpec> = {
     contentHeightMm: 0,
     colGapMm: 0,
     pageSizeCss: '80mm auto',
-    pageMarginCss: '3mm',
+    pageMarginCss: '4mm 3mm',
     isThermal: true,
     cssClass: 'paper-thermal80',
   },
@@ -73,12 +73,12 @@ export const PAPER_SPECS: Record<PaperType, PaperSpec> = {
     subLabel: '58mm',
     widthMm: 58,
     heightMm: 0,
-    marginMm: 2,
-    contentWidthMm: 54,
+    marginMm: 3,
+    contentWidthMm: 52,
     contentHeightMm: 0,
     colGapMm: 0,
     pageSizeCss: '58mm auto',
-    pageMarginCss: '2mm',
+    pageMarginCss: '4mm 3mm',
     isThermal: true,
     cssClass: 'paper-thermal58',
   },
@@ -182,11 +182,15 @@ export interface PrintPageSheet {
   kind: 'questions' | 'answers';
   showHeader: boolean;
   columns: number[][];
+  /** 当单题真实高度超过整个普通页单栏可用高度时标记为 true，取消固定页高与裁剪防止压盖页脚或截断 */
+  isOversized?: boolean;
 }
 
 /**
  * 贪心装箱分页器：
- * 双栏模式下先顺序填满左栏，再填满右栏，满页自动开启下一页，彻底避免 CSS column-count 跨页乱序与截断
+ * - 双栏模式下先顺序填满左栏，再填满右栏，满页自动开启下一页，彻底避免 CSS column-count 跨页乱序与截断；
+ * - 若单题高度大于首页可用栏高但小于普通页可用栏高，在首页空栏时不硬塞首页，直接顺延至普通页；
+ * - 若单题真实高度超过整个普通页单栏可用高度，将该题单独置于一页并标记 isOversized: true。
  */
 function packSectionIntoSheets(
   kind: 'questions' | 'answers',
@@ -199,6 +203,11 @@ function packSectionIntoSheets(
 
   const createEmptyColumns = (): number[][] =>
     columnCount === 2 ? [[], []] : [[]];
+  const hasAnyItem = (sheet: PrintPageSheet): boolean =>
+    sheet.columns.some((col) => col.length > 0);
+
+  const firstCap = Math.max(80, firstPageBodyHeightPx);
+  const normalCap = Math.max(80, normalPageBodyHeightPx);
 
   const sheets: PrintPageSheet[] = [];
   let currentSheet: PrintPageSheet = {
@@ -208,12 +217,45 @@ function packSectionIntoSheets(
   };
   let colIdx = 0;
   let usedHeightPx = 0;
-  let colCapacityPx = Math.max(80, firstPageBodyHeightPx);
+  let colCapacityPx = firstCap;
 
   for (let i = 0; i < itemHeightsPx.length; i += 1) {
     const itemHeight = Math.max(1, itemHeightsPx[i]);
 
-    // 当前栏已有内容且放入该题会超出栏高时，先切右栏（双栏模式），右栏满则开启下一页
+    // 情况 1：单题真实高度超过整个普通页单栏可用高度 -> 单独置于一页并标记 isOversized: true
+    if (itemHeight > normalCap) {
+      const isBlankFirstPage =
+        sheets.length === 0 && currentSheet.showHeader && !hasAnyItem(currentSheet);
+      if (isBlankFirstPage) {
+        currentSheet.columns[0].push(i);
+        currentSheet.isOversized = true;
+        sheets.push(currentSheet);
+      } else {
+        if (hasAnyItem(currentSheet)) {
+          sheets.push(currentSheet);
+        }
+        const oversizedColumns = createEmptyColumns();
+        oversizedColumns[0].push(i);
+        sheets.push({
+          kind,
+          showHeader: false,
+          columns: oversizedColumns,
+          isOversized: true,
+        });
+      }
+
+      currentSheet = {
+        kind,
+        showHeader: false,
+        columns: createEmptyColumns(),
+      };
+      colIdx = 0;
+      usedHeightPx = 0;
+      colCapacityPx = normalCap;
+      continue;
+    }
+
+    // 情况 2：当前栏已有内容且放入该题会超出栏高 -> 先切右栏（双栏模式），右栏满则开启新普通页
     if (usedHeightPx > 0 && usedHeightPx + itemHeight > colCapacityPx) {
       if (colIdx + 1 < columnCount) {
         colIdx += 1;
@@ -227,15 +269,30 @@ function packSectionIntoSheets(
         };
         colIdx = 0;
         usedHeightPx = 0;
-        colCapacityPx = Math.max(80, normalPageBodyHeightPx);
+        colCapacityPx = normalCap;
       }
+    }
+
+    // 情况 3：首页空栏（含刚切到首页右栏）时，若单题大于首页可用栏高但可放入普通页，直接顺延至普通页而不硬塞首页
+    if (usedHeightPx === 0 && currentSheet.showHeader && itemHeight > colCapacityPx) {
+      sheets.push(currentSheet);
+      currentSheet = {
+        kind,
+        showHeader: false,
+        columns: createEmptyColumns(),
+      };
+      colIdx = 0;
+      usedHeightPx = 0;
+      colCapacityPx = normalCap;
     }
 
     currentSheet.columns[colIdx].push(i);
     usedHeightPx += itemHeight;
   }
 
-  sheets.push(currentSheet);
+  if (hasAnyItem(currentSheet)) {
+    sheets.push(currentSheet);
+  }
   return sheets;
 }
 
@@ -302,14 +359,17 @@ export function serializePrintSheets(sheets: PrintPageSheet[]): string {
   return sheets
     .map(
       (s) =>
-        `${s.kind}:${s.showHeader ? 1 : 0}:${s.columns.map((col) => col.join(',')).join('|')}`,
+        `${s.kind}:${s.showHeader ? 1 : 0}:${s.isOversized ? 1 : 0}:${s.columns
+          .map((col) => col.join(','))
+          .join('|')}`,
     )
     .join(';');
 }
 
 /**
- * 检测并等比缩放超出栏宽的 KaTeX 公式（含块级 .katex-display 与行内 .katex），
- * 防止双栏窄列或热敏纸下长公式右侧被裁切
+ * 检测并等比缩放超出栏宽的 KaTeX 公式（含块级 .katex-display 与行内 .katex）：
+ * - 块级公式基于原有 2mm 上下间距扣除缩放产生的垂直空白，并加 overflow: hidden 防止越界；
+ * - 行内超宽公式缩放后同步设置负 marginRight 抵消幽灵宽度，防止后续文字穿破双栏中缝。
  */
 export function fitOverflowingKatex(rootEl: HTMLElement | null): void {
   if (!rootEl) return;
@@ -322,6 +382,15 @@ export function fitOverflowingKatex(rootEl: HTMLElement | null): void {
     el.style.marginTop = '';
     el.style.marginBottom = '';
     el.style.width = '';
+    el.style.overflow = '';
+    el.style.textAlign = '';
+    const innerKatex = el.querySelector<HTMLElement>('.katex');
+    if (innerKatex) {
+      innerKatex.style.transform = '';
+      innerKatex.style.transformOrigin = '';
+      innerKatex.style.display = '';
+      innerKatex.style.width = '';
+    }
   });
 
   const inlineBlocks = rootEl.querySelectorAll<HTMLElement>('.print-question-body .katex');
@@ -330,6 +399,7 @@ export function fitOverflowingKatex(rootEl: HTMLElement | null): void {
     el.style.transform = '';
     el.style.transformOrigin = '';
     el.style.display = '';
+    el.style.marginRight = '';
   });
 
   // 1) 块级公式：测量内部 .katex 真实宽度与容器可用宽度
@@ -348,20 +418,31 @@ export function fitOverflowingKatex(rootEl: HTMLElement | null): void {
     if (contentWidth > availableWidth + 1) {
       const scale = Math.max(0.42, (availableWidth - 2) / contentWidth);
       const origHeight = el.offsetHeight;
-      el.style.width = `${contentWidth}px`;
-      el.style.transformOrigin = 'left center';
-      el.style.transform = `scale(${scale})`;
+      el.style.overflow = 'hidden';
+
+      if (innerKatex) {
+        el.style.textAlign = 'left';
+        innerKatex.style.display = 'inline-block';
+        innerKatex.style.width = `${contentWidth}px`;
+        innerKatex.style.transformOrigin = 'left center';
+        innerKatex.style.transform = `scale(${scale})`;
+      } else {
+        el.style.width = `${contentWidth}px`;
+        el.style.transformOrigin = 'left center';
+        el.style.transform = `scale(${scale})`;
+      }
+
       if (origHeight > 0) {
         const halfShrinkPx = Math.floor((origHeight * (1 - scale)) / 2);
         if (halfShrinkPx > 0) {
-          el.style.marginTop = `-${halfShrinkPx}px`;
-          el.style.marginBottom = `-${halfShrinkPx}px`;
+          el.style.marginTop = `calc(2mm - ${halfShrinkPx}px)`;
+          el.style.marginBottom = `calc(2mm - ${halfShrinkPx}px)`;
         }
       }
     }
   });
 
-  // 2) 行内超长公式：仅当单个行内公式宽度超过整栏宽度时等比缩放
+  // 2) 行内超长公式：仅当单个行内公式宽度超过整栏宽度时等比缩放，并用负 marginRight 抵消幽灵宽度
   inlineBlocks.forEach((el) => {
     if (el.closest('.katex-display')) return;
     const body = el.closest<HTMLElement>('.print-question-body');
@@ -372,9 +453,11 @@ export function fitOverflowingKatex(rootEl: HTMLElement | null): void {
     const contentWidth = el.scrollWidth;
     if (contentWidth > availableWidth + 1) {
       const scale = Math.max(0.45, (availableWidth - 2) / contentWidth);
+      const ghostWidthPx = contentWidth * (1 - scale);
       el.style.display = 'inline-block';
       el.style.transformOrigin = 'left center';
       el.style.transform = `scale(${scale})`;
+      el.style.marginRight = `-${ghostWidthPx.toFixed(2)}px`;
     }
   });
 }

@@ -95,15 +95,19 @@ export function App() {
 
   // 切换 Tab 时滚回顶部，保持干净的 iOS 大标题入场
   const switchTab = useCallback(
-    (nextTab: TabKey) => {
+    (nextTab: TabKey, options?: { skipHaptics?: boolean }) => {
       if (nextTab === activeTab) {
         if (!isPrintPreview && window.scrollY > 10) {
-          void haptics.impactLight();
+          if (!options?.skipHaptics) {
+            void haptics.impactLight();
+          }
           window.scrollTo({ top: 0, behavior: 'smooth' });
         }
         return;
       }
-      void haptics.selection();
+      if (!options?.skipHaptics) {
+        void haptics.selection();
+      }
       if (activeTab !== 'print') {
         setLastNonPrintTab(activeTab);
       }
@@ -115,8 +119,12 @@ export function App() {
 
   const switchTabRef = useRef(switchTab);
   switchTabRef.current = switchTab;
+  const activeTabIndexRef = useRef(activeTabIndex);
+  activeTabIndexRef.current = activeTabIndex;
+  const shouldHideNativeTabBarRef = useRef(shouldHideNativeTabBar);
+  shouldHideNativeTabBarRef.current = shouldHideNativeTabBar;
 
-  // iOS 原生端：监听真·原生液态玻璃底栏点击事件驱动页面切换
+  // iOS 原生端：监听真·原生液态玻璃底栏点击事件驱动页面切换（跳过 JS 侧震动，避免与 Swift 双重震动）
   useEffect(() => {
     if (!isNativeIOS) return;
 
@@ -126,7 +134,7 @@ export function App() {
     void NativeIOSKit.addListener('tabSelected', ({ index }) => {
       const target = TAB_ITEMS[index];
       if (target) {
-        switchTabRef.current(target.key);
+        switchTabRef.current(target.key, { skipHaptics: true });
       }
     })
       .then((handle) => {
@@ -147,16 +155,18 @@ export function App() {
     };
   }, [isNativeIOS]);
 
-  // iOS 原生端：根据打印页、全屏抽屉/画板状态与 @media print 同步显隐原生底栏与选中态
+  // iOS 原生端：仅在显隐状态变化时调用 showTabBar/hideTabBar，切 Tab 仅走 setActiveTab 保留原生弹簧滑移动画
   useEffect(() => {
     if (!isNativeIOS) return;
 
     if (shouldHideNativeTabBar) {
       void NativeIOSKit.hideTabBar().catch(() => undefined);
     } else {
-      void NativeIOSKit.showTabBar({ activeIndex: activeTabIndex }).catch(() => undefined);
+      void NativeIOSKit.showTabBar({ activeIndex: activeTabIndexRef.current }).catch(
+        () => undefined,
+      );
     }
-  }, [isNativeIOS, shouldHideNativeTabBar, activeTabIndex]);
+  }, [isNativeIOS, shouldHideNativeTabBar]);
 
   useEffect(() => {
     if (!isNativeIOS || shouldHideNativeTabBar) return;
@@ -170,8 +180,10 @@ export function App() {
       void NativeIOSKit.hideTabBar().catch(() => undefined);
     };
     const handleAfterPrint = () => {
-      if (!shouldHideNativeTabBar) {
-        void NativeIOSKit.showTabBar({ activeIndex: activeTabIndex }).catch(() => undefined);
+      if (!shouldHideNativeTabBarRef.current) {
+        void NativeIOSKit.showTabBar({ activeIndex: activeTabIndexRef.current }).catch(
+          () => undefined,
+        );
       }
     };
 
@@ -181,7 +193,7 @@ export function App() {
       window.removeEventListener('beforeprint', handleBeforePrint);
       window.removeEventListener('afterprint', handleAfterPrint);
     };
-  }, [isNativeIOS, shouldHideNativeTabBar, activeTabIndex]);
+  }, [isNativeIOS]);
 
   const handleSaved = (ids: string[]) => {
     if (ids.length > 0) {

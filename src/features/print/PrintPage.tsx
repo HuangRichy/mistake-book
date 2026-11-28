@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
 import {
+  AlertTriangle,
   ArrowDown,
   ArrowLeft,
   ArrowUp,
@@ -215,6 +216,8 @@ export function PrintPage({ questionIds, onBack }: PrintPageProps) {
   }, [printQuestions]);
 
   const blobUrlMap = useBlobUrls(neededBlobKeys);
+  const blobUrlMapRef = useRef(blobUrlMap);
+  blobUrlMapRef.current = blobUrlMap;
 
   // 预渲染题干与解析 HTML，避免操作面板交互时重复运行 KaTeX
   const renderedContentMap = useMemo(() => {
@@ -315,6 +318,7 @@ export function PrintPage({ questionIds, onBack }: PrintPageProps) {
   const measureRef = useRef<HTMLDivElement | null>(null);
   const previewStackRef = useRef<HTMLDivElement | null>(null);
   const [measureVersion, setMeasureVersion] = useState(0);
+  const [oversizedTipDismissed, setOversizedTipDismissed] = useState(false);
   const bumpMeasureVersion = useCallback(() => {
     setMeasureVersion((v) => v + 1);
   }, []);
@@ -354,16 +358,25 @@ export function PrintPage({ questionIds, onBack }: PrintPageProps) {
   const [paginatedSheets, setPaginatedSheets] = useState<PrintPageSheet[]>([]);
   const lastSheetsSigRef = useRef<string>('');
 
-  // 当 KaTeX 字体就绪或测量沙箱尺寸变化（如图片解码完成后）时自动重测分页
+  // 当 KaTeX 字体就绪或动态加载新字形（loadingdone）时自动重测分页
   useEffect(() => {
     let cancelled = false;
-    if (typeof document !== 'undefined' && document.fonts?.ready) {
-      void document.fonts.ready.then(() => {
-        if (!cancelled) bumpMeasureVersion();
-      });
+    const fontSet = typeof document !== 'undefined' ? document.fonts : undefined;
+    const handleFontsDone = () => {
+      if (!cancelled) bumpMeasureVersion();
+    };
+
+    if (fontSet?.ready) {
+      void fontSet.ready.then(handleFontsDone);
+    }
+    if (fontSet && typeof fontSet.addEventListener === 'function') {
+      fontSet.addEventListener('loadingdone', handleFontsDone);
     }
     return () => {
       cancelled = true;
+      if (fontSet && typeof fontSet.removeEventListener === 'function') {
+        fontSet.removeEventListener('loadingdone', handleFontsDone);
+      }
     };
   }, [bumpMeasureVersion]);
 
@@ -491,6 +504,20 @@ export function PrintPage({ questionIds, onBack }: PrintPageProps) {
     questionsWithAnswers.length,
   ]);
 
+  const oversizedPageCount = useMemo(
+    () =>
+      paperSpec.isThermal
+        ? 0
+        : effectiveSheets.filter((sheet) => sheet.isOversized).length,
+    [paperSpec.isThermal, effectiveSheets],
+  );
+
+  useEffect(() => {
+    if (oversizedPageCount === 0) {
+      setOversizedTipDismissed(false);
+    }
+  }, [oversizedPageCount]);
+
   // 渲染完成后对实际纸张中的超长 KaTeX 公式应用等比缩放
   useLayoutEffect(() => {
     fitOverflowingKatex(previewStackRef.current);
@@ -559,6 +586,53 @@ export function PrintPage({ questionIds, onBack }: PrintPageProps) {
     return Math.min(1, available / stackSize.width);
   }, [stageWidth, stackSize.width]);
 
+  // 导出/打印前等待 useBlobUrls 将本地存在的全部图片 ObjectURL 挂载进 DOM，防止图片空白
+  const waitForBlobsMounted = useCallback(async () => {
+    const uniqueKeys = Array.from(new Set(neededBlobKeys.filter(Boolean)));
+    if (uniqueKeys.length === 0) return;
+
+    const records = await db.blobs.bulkGet(uniqueKeys).catch(() => []);
+    const existingKeys: string[] = [];
+    for (const item of records) {
+      if (item && item.blob instanceof Blob) {
+        existingKeys.push(item.key);
+      }
+    }
+    if (existingKeys.length === 0) return;
+
+    const deadline = Date.now() + 3000;
+    while (Date.now() < deadline) {
+      const currentMap = blobUrlMapRef.current;
+      if (existingKeys.every((key) => Boolean(currentMap[key]))) {
+        break;
+      }
+      await new Promise<void>((resolve) => {
+        window.requestAnimationFrame(() => resolve());
+      });
+    }
+    // 再等一帧确保 React 提交最新 <img src={blob:...}>
+    await new Promise<void>((resolve) => {
+      window.requestAnimationFrame(() => resolve());
+    });
+  }, [neededBlobKeys]);
+
+  // 实测热敏卷纸真实内容物理高度（mm），供 iOS 原生 PDF 动态生成无切段单页长图
+  const measureThermalContentHeightMm = useCallback((): number | undefined => {
+    if (!paperSpec.isThermal) return undefined;
+    const el = previewStackRef.current;
+    if (!el) return undefined;
+    const widthPx = el.offsetWidth;
+    if (widthPx <= 0 || paperSpec.widthMm <= 0) return undefined;
+
+    const pxPerMm = widthPx / paperSpec.widthMm;
+    const style = window.getComputedStyle(el);
+    const padTop = parseFloat(style.paddingTop) || 0;
+    const padBottom = parseFloat(style.paddingBottom) || 0;
+    const contentHeightPx = Math.max(0, el.scrollHeight - padTop - padBottom);
+    if (contentHeightPx <= 0) return undefined;
+    return Math.ceil(contentHeightPx / pxPerMm);
+  }, [paperSpec]);
+
   // 执行双端打印
   const handlePrint = async () => {
     if (printQuestions.length === 0 || isPrinting || isExportingPdf) return;
@@ -568,8 +642,11 @@ export function PrintPage({ questionIds, onBack }: PrintPageProps) {
     setPdfNotice(null);
     setIsPrinting(true);
     try {
-      fitOverflowingKatex(previewStackRef.current);
-      await executePrint(docTitle);
+      await waitForBlobsMounted();
+      await executePrint({
+        title: docTitle,
+        onBeforeCapture: () => fitOverflowingKatex(previewStackRef.current),
+      });
     } catch (err) {
       void haptics.notifyWarning();
       setPrintError(err instanceof Error ? err.message : '唤起打印服务失败，请重试');
@@ -587,10 +664,14 @@ export function PrintPage({ questionIds, onBack }: PrintPageProps) {
     setPdfNotice(null);
     setIsExportingPdf(true);
     try {
-      fitOverflowingKatex(previewStackRef.current);
+      await waitForBlobsMounted();
       const res = await exportMistakePdf({
         title: docTitle,
         paperSize: paperType,
+        onBeforeCapture: () => fitOverflowingKatex(previewStackRef.current),
+        measureContentHeightMm: paperSpec.isThermal
+          ? measureThermalContentHeightMm
+          : undefined,
       });
       if (res.message) {
         setPdfNotice(res.message);
@@ -737,6 +818,7 @@ export function PrintPage({ questionIds, onBack }: PrintPageProps) {
                 <div className="print-analysis-label">参考解析：</div>
                 <div
                   className="print-question-body"
+                  onLoadCapture={options.isMeasuring ? bumpMeasureVersion : undefined}
                   dangerouslySetInnerHTML={{
                     __html: rendered?.analysisHtml ?? '',
                   }}
@@ -775,6 +857,7 @@ export function PrintPage({ questionIds, onBack }: PrintPageProps) {
         {q.aiAnalysis && q.aiAnalysis.trim() && (
           <div
             className="print-question-body"
+            onLoadCapture={options.isMeasuring ? bumpMeasureVersion : undefined}
             dangerouslySetInnerHTML={{
               __html: rendered?.analysisHtml ?? '',
             }}
@@ -1299,6 +1382,26 @@ export function PrintPage({ questionIds, onBack }: PrintPageProps) {
           </div>
         )}
 
+        {oversizedPageCount > 0 && !oversizedTipDismissed && (
+          <div className="no-print mb-3 flex w-full max-w-md items-start justify-between gap-2 rounded-2xl border border-[var(--lg-orange)]/30 bg-[var(--lg-orange-soft)] px-3.5 py-2.5 text-[12px] text-[var(--lg-orange)]">
+            <div className="flex min-w-0 items-start gap-2">
+              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+              <span className="leading-relaxed">
+                有 {oversizedPageCount} 页包含超高单题，已自动放宽页高防截断与压盖页脚；建议适当调小该题留白
+                {effectiveColumns === 'double' ? '或切换单栏排版' : ''}。
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setOversizedTipDismissed(true)}
+              aria-label="忽略超高题目提示"
+              className="shrink-0 rounded-full p-1"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        )}
+
         {/* 屏幕预览缩放与页数信息胶囊（打印时自动隐藏） */}
         {printQuestions.length > 0 && (
           <div className="no-print lg-capsule mb-3 flex items-center gap-2 px-3.5 py-1 text-[11px] font-medium text-[var(--lg-text-secondary)]">
@@ -1395,7 +1498,9 @@ export function PrintPage({ questionIds, onBack }: PrintPageProps) {
                   {effectiveSheets.map((sheet, sheetIdx) => (
                     <section
                       key={`${sheet.kind}-${sheetIdx}`}
-                      className={`print-sheet print-sheet-page ${paperSpec.cssClass} font-${fontSize}`}
+                      className={`print-sheet print-sheet-page ${paperSpec.cssClass} font-${fontSize}${
+                        sheet.isOversized ? ' is-oversized' : ''
+                      }`}
                     >
                       {sheet.showHeader &&
                         (sheet.kind === 'questions'

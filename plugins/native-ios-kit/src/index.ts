@@ -17,6 +17,7 @@ interface TabSelectedEvent {
 interface ExportPdfOptions {
   filename: string;
   paperSize: NativePdfPaperSize;
+  contentHeightMm?: number;
 }
 
 interface ExportPdfResult {

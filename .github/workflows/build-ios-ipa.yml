@@ -72,6 +72,22 @@ jobs:
             echo "已链接原生插件：$PLUGIN"
           done
 
+          CAP_CONFIG="ios/App/App/capacitor.config.json"
+          if [ ! -f "$CAP_CONFIG" ]; then
+            echo "::error::未找到生成的 $CAP_CONFIG，无法校验原生插件注册表"
+            exit 1
+          fi
+          node -e '
+            const fs = require("fs");
+            const cfg = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+            const list = Array.isArray(cfg.packageClassList) ? cfg.packageClassList : [];
+            if (!list.includes("NativeIOSKitPlugin")) {
+              console.error("::error::capacitor.config.json 的 packageClassList 缺少 NativeIOSKitPlugin，当前列表:", JSON.stringify(list));
+              process.exit(1);
+            }
+            console.log("已确认 packageClassList 注册 NativeIOSKitPlugin:", JSON.stringify(list));
+          ' "$CAP_CONFIG"
+
       - name: 写入中文区域、ATS 与权限声明到 Info.plist
         run: |
           PLIST="ios/App/App/Info.plist"
