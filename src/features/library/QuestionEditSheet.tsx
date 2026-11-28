@@ -18,6 +18,7 @@ import { LiquidSegmented } from '../../components/LiquidSegmented';
 import { db, FOLDER_COLOR_PRESETS, getBlob, nextUpdatedAt, saveBlob } from '../../db';
 import type { CleanMode, FigureItem, FolderItem, MistakeQuestion } from '../../types/schema';
 import { useBlobUrls } from '../../utils/blobUrlPool';
+import { useBackHandler } from '../../utils/androidBack';
 import { haptics } from '../../utils/haptics';
 import { createVersionedBlobKey } from '../../utils/id';
 import { cropAndCleanBBox } from '../../utils/imageProcessor';
@@ -256,6 +257,21 @@ export function QuestionEditSheet({
     void haptics.impactLight();
     onClose();
   };
+
+  // Android 硬件返回键：优先收起二次确认条，再走统一关闭逻辑
+  useBackHandler(true, () => {
+    if (isSaving) return true;
+    if (confirmDiscard) {
+      setConfirmDiscard(false);
+      return true;
+    }
+    if (confirmDelete) {
+      setConfirmDelete(false);
+      return true;
+    }
+    requestClose();
+    return true;
+  });
 
   // 顶部手势柄下拉关闭处理
   const handleHandlePointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {

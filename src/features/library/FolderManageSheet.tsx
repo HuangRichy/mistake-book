@@ -17,6 +17,7 @@ import {
   updateFolder,
 } from '../../db';
 import type { FolderItem } from '../../types/schema';
+import { useBackHandler } from '../../utils/androidBack';
 import { haptics } from '../../utils/haptics';
 import { useHideNativeTabBar } from '../../utils/nativeTabBar';
 
@@ -45,6 +46,14 @@ export function FolderManageSheet({
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  useBackHandler(true, () => {
+    if (!busy) {
+      void haptics.impactLight();
+      onClose();
+    }
+    return true;
+  });
 
   useEffect(() => {
     const prevOverflow = document.body.style.overflow;
@@ -404,6 +413,14 @@ export function BatchMoveFolderSheet({
   const [newName, setNewName] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  useBackHandler(true, () => {
+    if (!busy) {
+      void haptics.impactLight();
+      onClose();
+    }
+    return true;
+  });
 
   useEffect(() => {
     const prevOverflow = document.body.style.overflow;

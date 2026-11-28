@@ -13,6 +13,14 @@ const config: CapacitorConfig = {
       // 仅在 webdavAdapter.ts 内部显式调用 CapacitorHttp.request 绕过 WebDAV CORS 限制
       enabled: false,
     },
+    SystemBars: {
+      // Capacitor 8 内置 Android Edge-to-Edge 安全区避让：
+      // WebView >= 140 结合 viewport-fit=cover 透传 env(safe-area-inset-*)，
+      // 旧版 WebView 自动回退原生 padding，防止状态栏和底部手势条遮挡页头或悬浮底栏
+      insetsHandling: 'css',
+      initialViewportFitValueHint: 'cover',
+      style: 'DEFAULT',
+    },
   },
   ...(capServerUrl
     ? {

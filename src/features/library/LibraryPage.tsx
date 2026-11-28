@@ -273,37 +273,62 @@ export function LibraryPage({
     <div className={`flex min-h-full flex-col ${hasFloatingBar ? 'pb-24' : 'pb-4'}`}>
       {/* 顶部液态玻璃搜索胶囊 + 来源文件夹胶囊条 + 学科药丸 */}
       <div className="space-y-2.5 px-4 pt-1">
-        {/* 液态玻璃搜索胶囊 */}
-        <div className="lg-capsule relative flex h-11 items-center px-3.5">
-          <Search className="h-4 w-4 shrink-0 text-[var(--lg-text-tertiary)]" />
-          <input
-            type="search"
-            value={searchKeyword}
-            onChange={(e) => setSearchKeyword(e.target.value)}
-            placeholder="搜索题干、公式、来源、标签、笔记..."
-            aria-label="搜索错题"
-            className="h-full w-full bg-transparent pl-2.5 pr-7 text-[14px] text-[var(--lg-text)] placeholder:text-[var(--lg-text-tertiary)] focus:outline-none"
-          />
-          {searchKeyword && (
-            <button
-              type="button"
-              onClick={() => {
-                void haptics.impactLight();
-                setSearchKeyword('');
-              }}
-              aria-label="清空搜索词"
-              className="absolute right-2.5 flex h-6 w-6 items-center justify-center rounded-full bg-[var(--lg-surface-tertiary)] text-[var(--lg-text-secondary)] active:scale-90"
-            >
-              <X className="h-3.5 w-3.5" />
-            </button>
-          )}
+        {/* 液态玻璃搜索胶囊 + 右上角极轻量快速打印图标按钮 */}
+        <div className="flex items-center gap-2">
+          <div className="lg-capsule relative flex h-11 min-w-0 flex-1 items-center px-3.5">
+            <Search className="h-4 w-4 shrink-0 text-[var(--lg-text-tertiary)]" />
+            <input
+              type="search"
+              value={searchKeyword}
+              onChange={(e) => setSearchKeyword(e.target.value)}
+              placeholder="搜索题干、公式、来源、标签、笔记..."
+              aria-label="搜索错题"
+              className="h-full w-full bg-transparent pl-2.5 pr-7 text-[14px] text-[var(--lg-text)] placeholder:text-[var(--lg-text-tertiary)] focus:outline-none"
+            />
+            {searchKeyword && (
+              <button
+                type="button"
+                onClick={() => {
+                  void haptics.impactLight();
+                  setSearchKeyword('');
+                }}
+                aria-label="清空搜索词"
+                className="absolute right-2.5 flex h-6 w-6 items-center justify-center rounded-full bg-[var(--lg-surface-tertiary)] text-[var(--lg-text-secondary)] active:scale-90"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            )}
+          </div>
+
+          <button
+            type="button"
+            onClick={() => onGoPrint(validSelectedIds)}
+            title={
+              validSelectedIds.length > 0
+                ? `去排版打印已选 ${validSelectedIds.length} 题`
+                : '快速打印最近错题'
+            }
+            aria-label={
+              validSelectedIds.length > 0
+                ? `去排版打印已选 ${validSelectedIds.length} 题`
+                : '快速打印最近错题'
+            }
+            className="lg-pill-btn relative flex h-11 w-11 shrink-0 items-center justify-center text-[var(--lg-accent)] active:scale-95"
+          >
+            <Printer className="h-[18px] w-[18px]" />
+            {validSelectedIds.length > 0 && (
+              <span className="absolute -right-0.5 -top-0.5 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-[var(--lg-accent)] px-1 text-[9px] font-bold leading-none text-white shadow-sm">
+                {validSelectedIds.length > 99 ? '99+' : validSelectedIds.length}
+              </span>
+            )}
+          </button>
         </div>
 
         {/* 横向来源文件夹胶囊条 */}
         <div
           role="tablist"
           aria-label="按来源文件夹筛选"
-          className="no-scrollbar -mx-4 flex items-center gap-2 overflow-x-auto px-4 py-0.5"
+          className="no-scrollbar -mx-4 -my-1.5 flex items-center gap-2 overflow-x-auto px-4 py-2"
         >
           <button
             type="button"
@@ -418,7 +443,7 @@ export function LibraryPage({
         <div
           role="tablist"
           aria-label="按学科筛选"
-          className="no-scrollbar -mx-4 flex gap-2 overflow-x-auto px-4 py-0.5"
+          className="no-scrollbar -mx-4 -my-1.5 flex gap-2 overflow-x-auto px-4 py-2"
         >
           {FILTER_SUBJECTS.map((subj) => {
             const isActive = activeSubject === subj;
@@ -622,7 +647,7 @@ export function LibraryPage({
               className="lg-primary-pill h-10 min-w-0 flex-1 whitespace-nowrap px-3 text-[12px] font-semibold"
             >
               <Printer className="h-4 w-4 shrink-0" />
-              <span className="truncate">打印 ({validSelectedIds.length} 题)</span>
+              <span className="truncate">去排版打印 ({validSelectedIds.length})</span>
             </button>
           </div>
         </div>

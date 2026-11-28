@@ -1,6 +1,5 @@
 import Foundation
 import UIKit
-import SwiftUI
 import WebKit
 import Capacitor
 
@@ -19,12 +18,10 @@ public class NativeIOSKitPlugin: CAPPlugin, CAPBridgedPlugin {
         CAPPluginMethod(name: "exportPdf", returnType: CAPPluginReturnPromise)
     ]
 
-    private let tabBarModel = NativeTabBarModel()
-    private var containerView: PassThroughTabContainerView?
-    private var hostingController: UIHostingController<NativeLiquidGlassTabBarView>?
+    @MainActor private var tabBarCoordinator: NativeTabBarCoordinator?
     private var accessibilityObservers: [NSObjectProtocol] = []
-    private var lastReportedReduceTransparency: Bool?
-    private var lastReportedIncreaseContrast: Bool?
+    @MainActor private var lastReportedReduceTransparency: Bool?
+    @MainActor private var lastReportedIncreaseContrast: Bool?
 
     public override func load() {
         super.load()
@@ -35,14 +32,20 @@ public class NativeIOSKitPlugin: CAPPlugin, CAPBridgedPlugin {
             object: nil,
             queue: .main
         ) { [weak self] _ in
-            self?.emitSystemGlassPreferencesIfNeeded()
+            guard let plugin = self else { return }
+            Task { @MainActor in
+                plugin.emitSystemGlassPreferencesIfNeeded()
+            }
         }
         let darkerColorsObserver = center.addObserver(
             forName: UIAccessibility.darkerSystemColorsStatusDidChangeNotification,
             object: nil,
             queue: .main
         ) { [weak self] _ in
-            self?.emitSystemGlassPreferencesIfNeeded()
+            guard let plugin = self else { return }
+            Task { @MainActor in
+                plugin.emitSystemGlassPreferencesIfNeeded()
+            }
         }
         accessibilityObservers = [reduceTransparencyObserver, darkerColorsObserver]
     }
@@ -55,6 +58,7 @@ public class NativeIOSKitPlugin: CAPPlugin, CAPBridgedPlugin {
         accessibilityObservers.removeAll()
     }
 
+    @MainActor
     private func emitSystemGlassPreferencesIfNeeded() {
         let reduceTransparency = UIAccessibility.isReduceTransparencyEnabled
         let increaseContrast = UIAccessibility.isDarkerSystemColorsEnabled
@@ -85,184 +89,56 @@ public class NativeIOSKitPlugin: CAPPlugin, CAPBridgedPlugin {
         }
     }
 
-    // MARK: - Native iOS 26/27 Liquid Glass Tab Bar
+    // MARK: - Native System UITabBarController (iOS 26/27 Liquid Glass)
 
     @objc public func showTabBar(_ call: CAPPluginCall) {
         let requestedIndex = call.getInt("activeIndex")
-        let requestedGlassStyle = call.getString("glassStyle")
 
         Task { @MainActor [weak self] in
-            guard let self = self else {
-                call.resolve()
-                return
-            }
-            let targetIndex = requestedIndex ?? self.tabBarModel.activeIndex
-            let clampedIndex = max(0, min(3, targetIndex))
-            self.tabBarModel.activeIndex = clampedIndex
-            if let styleRaw = requestedGlassStyle {
-                self.tabBarModel.glassStyle = NativeGlassStyle(rawInput: styleRaw)
-            }
-            self.ensureTabBarMounted()
-
-            guard let container = self.containerView,
-                  let tabView = self.hostingController?.view else {
+            guard let self = self,
+                  let parentVC = self.bridge?.viewController else {
                 call.resolve()
                 return
             }
 
-            if let parentView = container.superview {
-                parentView.bringSubviewToFront(container)
-            }
-
-            let wasHidden = container.isHidden || container.alpha < 0.05
-            container.isHidden = false
-            container.isUserInteractionEnabled = true
-
-            if wasHidden {
-                container.alpha = 0
-                tabView.transform = CGAffineTransform(translationX: 0, y: 20).scaledBy(x: 0.96, y: 0.96)
-                UIView.animate(
-                    withDuration: 0.32,
-                    delay: 0,
-                    usingSpringWithDamping: 0.82,
-                    initialSpringVelocity: 0.4,
-                    options: [.beginFromCurrentState, .allowUserInteraction]
-                ) {
-                    container.alpha = 1
-                    tabView.transform = .identity
-                }
-            } else {
-                container.alpha = 1
-                tabView.transform = .identity
-            }
+            let coordinator = self.ensureTabBarCoordinator()
+            coordinator.show(in: parentVC, activeIndex: requestedIndex)
             call.resolve()
         }
     }
 
     @objc public func hideTabBar(_ call: CAPPluginCall) {
         Task { @MainActor [weak self] in
-            guard let self = self,
-                  let container = self.containerView,
-                  let tabView = self.hostingController?.view else {
-                call.resolve()
-                return
-            }
-
-            container.isUserInteractionEnabled = false
-            UIView.animate(
-                withDuration: 0.22,
-                delay: 0,
-                options: [.beginFromCurrentState, .curveEaseInOut]
-            ) {
-                container.alpha = 0
-                tabView.transform = CGAffineTransform(translationX: 0, y: 20).scaledBy(x: 0.96, y: 0.96)
-            } completion: { _ in
-                if container.alpha <= 0.01 {
-                    container.isHidden = true
-                }
-            }
+            self?.tabBarCoordinator?.hide()
             call.resolve()
         }
     }
 
     @objc public func setActiveTab(_ call: CAPPluginCall) {
         let requestedIndex = call.getInt("index") ?? 0
-        let clampedIndex = max(0, min(3, requestedIndex))
 
         Task { @MainActor [weak self] in
-            guard let self = self else {
-                call.resolve()
-                return
-            }
-            if self.tabBarModel.activeIndex != clampedIndex {
-                withAnimation(.spring(response: 0.34, dampingFraction: 0.78)) {
-                    self.tabBarModel.activeIndex = clampedIndex
-                }
-            }
+            self?.tabBarCoordinator?.setActiveTab(index: requestedIndex)
             call.resolve()
         }
     }
 
     @objc public func setGlassStyle(_ call: CAPPluginCall) {
-        let rawStyle = call.getString("style") ?? call.getString("glassStyle")
-        let nextStyle = NativeGlassStyle(rawInput: rawStyle)
-
-        Task { @MainActor [weak self] in
-            guard let self = self else {
-                call.resolve()
-                return
-            }
-            if self.tabBarModel.glassStyle != nextStyle {
-                withAnimation(.easeInOut(duration: 0.22)) {
-                    self.tabBarModel.glassStyle = nextStyle
-                }
-            }
-            call.resolve()
-        }
+        // 原生 UITabBarController 完全交由 iOS 系统「显示与亮度 → 液态玻璃（透明/着色）」与辅助功能渲染，
+        // 此接口保留为安全空实现以兼容网页层调用。
+        call.resolve()
     }
 
     @MainActor
-    private func ensureTabBarMounted() {
-        guard let parentVC = self.bridge?.viewController,
-              let parentView = parentVC.view else {
-            return
+    private func ensureTabBarCoordinator() -> NativeTabBarCoordinator {
+        if let existing = tabBarCoordinator {
+            return existing
         }
-
-        if let existing = containerView {
-            if existing.superview !== parentView {
-                existing.removeFromSuperview()
-                parentView.addSubview(existing)
-                NSLayoutConstraint.activate([
-                    existing.topAnchor.constraint(equalTo: parentView.topAnchor),
-                    existing.bottomAnchor.constraint(equalTo: parentView.bottomAnchor),
-                    existing.leadingAnchor.constraint(equalTo: parentView.leadingAnchor),
-                    existing.trailingAnchor.constraint(equalTo: parentView.trailingAnchor)
-                ])
-            }
-            return
-        }
-
-        let container = PassThroughTabContainerView()
-        container.translatesAutoresizingMaskIntoConstraints = false
-        container.backgroundColor = .clear
-        container.isOpaque = false
-
-        let rootView = NativeLiquidGlassTabBarView(model: tabBarModel) { [weak self] selectedIndex in
+        let coordinator = NativeTabBarCoordinator { [weak self] selectedIndex in
             self?.notifyListeners("tabSelected", data: ["index": selectedIndex])
         }
-        let host = UIHostingController(rootView: rootView)
-        if #available(iOS 16.4, *) {
-            host.safeAreaRegions = []
-        }
-        host.view.translatesAutoresizingMaskIntoConstraints = false
-        host.view.backgroundColor = .clear
-        host.view.isOpaque = false
-
-        parentVC.addChild(host)
-        container.addSubview(host.view)
-        container.interactiveTargetView = host.view
-        parentView.addSubview(container)
-
-        let preferredWidth = host.view.widthAnchor.constraint(equalToConstant: 424)
-        preferredWidth.priority = .defaultHigh
-
-        NSLayoutConstraint.activate([
-            container.topAnchor.constraint(equalTo: parentView.topAnchor),
-            container.bottomAnchor.constraint(equalTo: parentView.bottomAnchor),
-            container.leadingAnchor.constraint(equalTo: parentView.leadingAnchor),
-            container.trailingAnchor.constraint(equalTo: parentView.trailingAnchor),
-
-            host.view.centerXAnchor.constraint(equalTo: container.centerXAnchor),
-            host.view.leadingAnchor.constraint(greaterThanOrEqualTo: container.leadingAnchor, constant: 12),
-            host.view.trailingAnchor.constraint(lessThanOrEqualTo: container.trailingAnchor, constant: -12),
-            preferredWidth,
-            host.view.heightAnchor.constraint(equalToConstant: 62),
-            host.view.bottomAnchor.constraint(equalTo: container.safeAreaLayoutGuide.bottomAnchor, constant: -10)
-        ])
-
-        host.didMove(toParent: parentVC)
-        self.containerView = container
-        self.hostingController = host
+        tabBarCoordinator = coordinator
+        return coordinator
     }
 
     // MARK: - Lossless Multi-Page Vector PDF Export
@@ -429,23 +305,268 @@ public class NativeIOSKitPlugin: CAPPlugin, CAPBridgedPlugin {
     }
 }
 
-// MARK: - 透传容器：仅拦截底部胶囊区域点击，其余区域 100% 穿透给 WKWebView
+// MARK: - 系统真·原生 UITabBarController 协调器（零自定义外观干预，保留系统液态玻璃与拖动折射）
 
-private final class PassThroughTabContainerView: UIView {
-    weak var interactiveTargetView: UIView?
+private struct NativeTabDescriptor {
+    let index: Int
+    let title: String
+    let systemImage: String
+}
+
+private let nativeTabDescriptors: [NativeTabDescriptor] = [
+    NativeTabDescriptor(index: 0, title: "拍题", systemImage: "camera"),
+    NativeTabDescriptor(index: 1, title: "错题本", systemImage: "book"),
+    NativeTabDescriptor(index: 2, title: "设置", systemImage: "gearshape")
+]
+
+@MainActor
+private final class NativeTabBarCoordinator: NSObject, UITabBarControllerDelegate {
+    private let onSelect: (Int) -> Void
+    private var tabBarOverlayView: PassThroughTabOverlayView?
+    private var tabBarController: UITabBarController?
+    private var isProgrammaticSelection = false
+    private var isVisible = false
+    private var visibilityTransitionToken = 0
+
+    init(onSelect: @escaping (Int) -> Void) {
+        self.onSelect = onSelect
+        super.init()
+    }
+
+    func show(in parentVC: UIViewController, activeIndex: Int?) {
+        ensureMounted(in: parentVC)
+
+        guard let overlay = tabBarOverlayView,
+              let tabVC = tabBarController else {
+            return
+        }
+
+        if let targetIndex = activeIndex {
+            applySelectedIndex(targetIndex, on: tabVC)
+        }
+
+        if let superview = overlay.superview {
+            superview.bringSubviewToFront(overlay)
+        }
+
+        visibilityTransitionToken += 1
+        let wasHidden = !isVisible || overlay.isHidden || overlay.alpha < 0.05
+        isVisible = true
+
+        overlay.isHidden = false
+        overlay.isUserInteractionEnabled = true
+
+        if wasHidden {
+            overlay.alpha = 0
+            UIView.animate(
+                withDuration: 0.28,
+                delay: 0,
+                options: [.beginFromCurrentState, .curveEaseOut, .allowUserInteraction]
+            ) {
+                overlay.alpha = 1
+            }
+        } else {
+            overlay.alpha = 1
+        }
+    }
+
+    func hide() {
+        guard let overlay = tabBarOverlayView else {
+            return
+        }
+
+        visibilityTransitionToken += 1
+        let token = visibilityTransitionToken
+        isVisible = false
+
+        // 立刻禁用穿透拦截，避免淡出期间挡住打印页或底部抽屉触控
+        overlay.isUserInteractionEnabled = false
+
+        UIView.animate(
+            withDuration: 0.2,
+            delay: 0,
+            options: [.beginFromCurrentState, .curveEaseInOut]
+        ) {
+            overlay.alpha = 0
+        } completion: { [weak self] _ in
+            guard let self = self,
+                  self.visibilityTransitionToken == token,
+                  !self.isVisible else {
+                return
+            }
+            overlay.isHidden = true
+        }
+    }
+
+    func setActiveTab(index: Int) {
+        guard let tabVC = tabBarController else {
+            return
+        }
+        applySelectedIndex(index, on: tabVC)
+    }
+
+    // MARK: - UITabBarControllerDelegate
+
+    func tabBarController(_ tabBarController: UITabBarController, didSelect viewController: UIViewController) {
+        guard !isProgrammaticSelection else {
+            return
+        }
+        let selectedIndex = tabBarController.selectedIndex
+        guard selectedIndex >= 0 && selectedIndex < nativeTabDescriptors.count else {
+            return
+        }
+        onSelect(selectedIndex)
+    }
+
+    // MARK: - Private Mounting & State Sync
+
+    private func applySelectedIndex(_ requestedIndex: Int, on tabVC: UITabBarController) {
+        let clampedIndex = max(0, min(nativeTabDescriptors.count - 1, requestedIndex))
+        guard tabVC.selectedIndex != clampedIndex else {
+            return
+        }
+        isProgrammaticSelection = true
+        tabVC.selectedIndex = clampedIndex
+        isProgrammaticSelection = false
+    }
+
+    private func ensureMounted(in parentVC: UIViewController) {
+        guard let parentView = parentVC.view else {
+            return
+        }
+
+        if let existingOverlay = tabBarOverlayView, let existingTabVC = tabBarController {
+            if existingTabVC.parent !== parentVC {
+                existingTabVC.willMove(toParent: nil)
+                existingTabVC.removeFromParent()
+                parentVC.addChild(existingTabVC)
+                existingTabVC.didMove(toParent: parentVC)
+            }
+            if existingOverlay.superview !== parentView {
+                existingOverlay.removeFromSuperview()
+                parentView.addSubview(existingOverlay)
+                NSLayoutConstraint.activate([
+                    existingOverlay.topAnchor.constraint(equalTo: parentView.topAnchor),
+                    existingOverlay.bottomAnchor.constraint(equalTo: parentView.bottomAnchor),
+                    existingOverlay.leadingAnchor.constraint(equalTo: parentView.leadingAnchor),
+                    existingOverlay.trailingAnchor.constraint(equalTo: parentView.trailingAnchor)
+                ])
+            }
+            return
+        }
+
+        // 构建系统原生 UITabBarController，绝不设置不透明背景或覆写 UITabBarAppearance，
+        // 完全交由 iOS 26/27 原生渲染悬浮液态玻璃胶囊、拖动放大透镜与系统辅助功能适配。
+        let tabVC = UITabBarController()
+        tabVC.delegate = self
+        tabVC.view.translatesAutoresizingMaskIntoConstraints = false
+        tabVC.view.backgroundColor = .clear
+        tabVC.view.isOpaque = false
+
+        let placeholders: [UIViewController] = nativeTabDescriptors.map { item in
+            let placeholderVC = TransparentTabPlaceholderViewController()
+            placeholderVC.tabBarItem = UITabBarItem(
+                title: item.title,
+                image: UIImage(systemName: item.systemImage),
+                tag: item.index
+            )
+            return placeholderVC
+        }
+        tabVC.viewControllers = placeholders
+
+        // 确保除系统 tabBar 外的内部过渡容器完全透明且不拦截事件
+        for subview in tabVC.view.subviews where subview !== tabVC.tabBar {
+            subview.backgroundColor = .clear
+            subview.isOpaque = false
+            subview.isUserInteractionEnabled = false
+        }
+
+        let overlay = PassThroughTabOverlayView()
+        overlay.translatesAutoresizingMaskIntoConstraints = false
+        overlay.backgroundColor = .clear
+        overlay.isOpaque = false
+        overlay.targetTabBar = tabVC.tabBar
+        overlay.isHidden = true
+        overlay.alpha = 0
+        overlay.isUserInteractionEnabled = false
+
+        parentVC.addChild(tabVC)
+        overlay.addSubview(tabVC.view)
+        parentView.addSubview(overlay)
+
+        NSLayoutConstraint.activate([
+            overlay.topAnchor.constraint(equalTo: parentView.topAnchor),
+            overlay.bottomAnchor.constraint(equalTo: parentView.bottomAnchor),
+            overlay.leadingAnchor.constraint(equalTo: parentView.leadingAnchor),
+            overlay.trailingAnchor.constraint(equalTo: parentView.trailingAnchor),
+
+            tabVC.view.topAnchor.constraint(equalTo: overlay.topAnchor),
+            tabVC.view.bottomAnchor.constraint(equalTo: overlay.bottomAnchor),
+            tabVC.view.leadingAnchor.constraint(equalTo: overlay.leadingAnchor),
+            tabVC.view.trailingAnchor.constraint(equalTo: overlay.trailingAnchor)
+        ])
+
+        tabVC.didMove(toParent: parentVC)
+
+        self.tabBarController = tabVC
+        self.tabBarOverlayView = overlay
+    }
+}
+
+// MARK: - 透明占位子视图控制器（不遮挡也不截获底层 WKWebView 任何事件）
+
+private final class TransparentTabPlaceholderViewController: UIViewController {
+    override func loadView() {
+        let passThroughView = TransparentEmptyView()
+        passThroughView.backgroundColor = .clear
+        passThroughView.isOpaque = false
+        passThroughView.isUserInteractionEnabled = false
+        self.view = passThroughView
+    }
+}
+
+private final class TransparentEmptyView: UIView {
+    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        return nil
+    }
+}
+
+// MARK: - 透传容器：仅在系统 UITabBar 及其隆起气泡命中区内响应，其余区域 100% 穿透给 WKWebView
+
+private final class PassThroughTabOverlayView: UIView {
+    weak var targetTabBar: UITabBar?
 
     override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
         guard !isHidden, alpha > 0.01, isUserInteractionEnabled else {
             return nil
         }
-        guard let target = interactiveTargetView, !target.isHidden else {
+        guard let tabBar = targetTabBar, !tabBar.isHidden, tabBar.alpha > 0.01 else {
             return nil
         }
-        let converted = convert(point, to: target)
-        guard target.bounds.contains(converted) else {
+
+        let pointInTabBar = convert(point, to: tabBar)
+        // 为 iOS 26/27 按住拖动时隆起放大的液态气泡预留上方与两侧命中区
+        let expandedBounds = tabBar.bounds.insetBy(dx: -12, dy: -20)
+        guard expandedBounds.contains(pointInTabBar) else {
             return nil
         }
-        return target.hitTest(converted, with: event)
+
+        if let hitView = tabBar.hitTest(pointInTabBar, with: event) {
+            return hitView
+        }
+
+        // 若系统悬浮液态气泡子视图在动画期间超出 tabBar.bounds，仍允许精确命中该子视图
+        for subview in tabBar.subviews.reversed() {
+            guard !subview.isHidden, subview.alpha > 0.01, subview.isUserInteractionEnabled else {
+                continue
+            }
+            let pointInSubview = convert(point, to: subview)
+            if let hitView = subview.hitTest(pointInSubview, with: event) {
+                return hitView
+            }
+        }
+
+        return nil
     }
 }
 
@@ -467,164 +588,5 @@ private final class VectorPDFPrintPageRenderer: UIPrintPageRenderer {
 
     override var printableRect: CGRect {
         return customPrintableRect
-    }
-}
-
-// MARK: - SwiftUI 真·原生 iOS 26/27 液态玻璃底栏
-
-private enum NativeGlassStyle: String {
-    case clear
-    case regular
-
-    init(rawInput: String?) {
-        switch rawInput?.lowercased() {
-        case "regular":
-            self = .regular
-        default:
-            self = .clear
-        }
-    }
-}
-
-private final class NativeTabBarModel: ObservableObject {
-    @Published var activeIndex: Int = 0
-    @Published var glassStyle: NativeGlassStyle = .clear
-}
-
-private struct NativeTabItem: Identifiable {
-    let id: Int
-    let title: String
-    let systemImage: String
-}
-
-private let nativeTabItems: [NativeTabItem] = [
-    NativeTabItem(id: 0, title: "拍题", systemImage: "camera"),
-    NativeTabItem(id: 1, title: "错题本", systemImage: "book"),
-    NativeTabItem(id: 2, title: "打印", systemImage: "printer"),
-    NativeTabItem(id: 3, title: "设置", systemImage: "gearshape")
-]
-
-private struct NativeLiquidGlassTabBarView: View {
-    @ObservedObject var model: NativeTabBarModel
-    let onSelect: (Int) -> Void
-
-    @Namespace private var tabLensNamespace
-    @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
-
-    var body: some View {
-        #if compiler(>=6.2)
-        if #available(iOS 26.0, *) {
-            // 系统会自动联动 iOS 26.1+ 透明/着色与辅助功能（降低透明度/增强对比度）
-            GlassEffectContainer(spacing: 8) {
-                if model.glassStyle == .regular {
-                    tabButtonsRow(useNativeLiquidGlass: true)
-                        .padding(5)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .glassEffect(.regular.interactive(), in: .capsule)
-                } else {
-                    tabButtonsRow(useNativeLiquidGlass: true)
-                        .padding(5)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .glassEffect(.clear.interactive(), in: .capsule)
-                }
-            }
-        } else {
-            fallbackTabBar
-        }
-        #else
-        fallbackTabBar
-        #endif
-    }
-
-    private var fallbackTabBar: some View {
-        tabButtonsRow(useNativeLiquidGlass: false)
-            .padding(5)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background {
-                if reduceTransparency {
-                    Capsule()
-                        .fill(
-                            colorScheme == .dark
-                                ? Color(red: 0.11, green: 0.13, blue: 0.18)
-                                : Color.white.opacity(0.98)
-                        )
-                } else if model.glassStyle == .regular {
-                    Capsule().fill(.thinMaterial)
-                } else {
-                    Capsule().fill(.ultraThinMaterial)
-                }
-            }
-            .overlay(
-                Capsule()
-                    .strokeBorder(
-                        reduceTransparency
-                            ? (colorScheme == .dark
-                                ? Color.white.opacity(0.26)
-                                : Color.black.opacity(0.16))
-                            : (colorScheme == .dark
-                                ? Color.white.opacity(model.glassStyle == .clear ? 0.24 : 0.18)
-                                : Color.white.opacity(model.glassStyle == .clear ? 0.85 : 0.75)),
-                        lineWidth: reduceTransparency ? 1.0 : 0.75
-                    )
-            )
-            .shadow(
-                color: Color.black.opacity(colorScheme == .dark ? 0.42 : 0.10),
-                radius: 18,
-                x: 0,
-                y: 8
-            )
-    }
-
-    private func tabButtonsRow(useNativeLiquidGlass: Bool) -> some View {
-        HStack(spacing: 2) {
-            ForEach(nativeTabItems) { item in
-                let isSelected = model.activeIndex == item.id
-                Button {
-                    let generator = UISelectionFeedbackGenerator()
-                    generator.selectionChanged()
-                    withAnimation(.spring(response: 0.34, dampingFraction: 0.78)) {
-                        model.activeIndex = item.id
-                    }
-                    onSelect(item.id)
-                } label: {
-                    VStack(spacing: 2) {
-                        Image(systemName: item.systemImage)
-                            .font(.system(size: 18, weight: isSelected ? .semibold : .regular))
-                        Text(item.title)
-                            .font(.system(size: 10, weight: .semibold))
-                            .lineLimit(1)
-                    }
-                    .foregroundStyle(isSelected ? Color.accentColor : Color.secondary)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .contentShape(Capsule())
-                    .background {
-                        if isSelected {
-                            Capsule()
-                                .fill(
-                                    reduceTransparency
-                                        ? Color.accentColor.opacity(colorScheme == .dark ? 0.26 : 0.16)
-                                        : (useNativeLiquidGlass
-                                            ? (colorScheme == .dark
-                                                ? Color.white.opacity(model.glassStyle == .clear ? 0.16 : 0.14)
-                                                : Color.accentColor.opacity(model.glassStyle == .clear ? 0.14 : 0.13))
-                                            : (colorScheme == .dark
-                                                ? Color.white.opacity(0.16)
-                                                : Color.white.opacity(0.84)))
-                                )
-                                .overlay(
-                                    Capsule()
-                                        .strokeBorder(
-                                            Color.white.opacity(colorScheme == .dark ? 0.26 : 0.74),
-                                            lineWidth: 0.5
-                                        )
-                                )
-                                .matchedGeometryEffect(id: "activeTabLens", in: tabLensNamespace)
-                        }
-                    }
-                }
-                .buttonStyle(.plain)
-            }
-        }
     }
 }

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type ChangeEvent } from 'react';
 import {
   AlertCircle,
+  BrainCircuit,
   CheckCircle2,
   Cloud,
   Database,
@@ -25,14 +26,16 @@ import {
 import { LiquidSegmented } from '../../components/LiquidSegmented';
 import {
   gcOrphanBlobs,
+  getAnalysisModelConfig,
   getStorageStats,
   getSyncConfig,
   getVlmConfig,
+  saveAnalysisModelConfig,
   saveSyncConfig,
   saveVlmConfig,
   type StorageStats,
 } from '../../db';
-import type { SyncConfig, VlmConfig } from '../../types/schema';
+import type { AnalysisModelConfig, SyncConfig, VlmConfig } from '../../types/schema';
 import {
   createSyncProvider,
   exportBackupZip,
@@ -177,6 +180,20 @@ export function SettingsPage() {
   const [vlmTesting, setVlmTesting] = useState(false);
   const [vlmNotice, setVlmNotice] = useState<StatusNotice | null>(null);
 
+  // ---------------- 1.5 AI 错题详解模型配置状态 ----------------
+  const [analysisConfig, setAnalysisConfig] = useState<AnalysisModelConfig>({
+    mode: 'reuse_vlm',
+    provider: 'openai',
+    baseUrl: '',
+    apiKey: '',
+    model: '',
+    includeImages: true,
+  });
+  const [showAnalysisKey, setShowAnalysisKey] = useState(false);
+  const [analysisSaving, setAnalysisSaving] = useState(false);
+  const [analysisTesting, setAnalysisTesting] = useState(false);
+  const [analysisNotice, setAnalysisNotice] = useState<StatusNotice | null>(null);
+
   // ---------------- 2. 云端同步配置状态 ----------------
   const [activeProvider, setActiveProvider] =
     useState<SyncConfig['activeProvider']>('none');
@@ -226,13 +243,15 @@ export function SettingsPage() {
   useEffect(() => {
     let active = true;
     (async () => {
-      const [loadedVlm, loadedSync] = await Promise.all([
+      const [loadedVlm, loadedAnalysis, loadedSync] = await Promise.all([
         getVlmConfig(),
+        getAnalysisModelConfig(),
         getSyncConfig(),
       ]);
       if (!active) return;
 
       setVlmConfig(loadedVlm);
+      setAnalysisConfig(loadedAnalysis);
       setActiveProvider(loadedSync.activeProvider);
       setWebdavForm({
         ...DEFAULT_WEBDAV_FORM,
@@ -376,6 +395,167 @@ export function SettingsPage() {
       });
     } finally {
       setVlmTesting(false);
+    }
+  };
+
+  // 切换 AI 详解模型模式（复用识图模型 / 专用大语言模型）
+  const handleAnalysisModeChange = async (nextMode: AnalysisModelConfig['mode']) => {
+    setAnalysisNotice(null);
+    const nextConfig: AnalysisModelConfig = {
+      ...analysisConfig,
+      mode: nextMode,
+      baseUrl:
+        nextMode === 'custom' && !analysisConfig.baseUrl.trim()
+          ? analysisConfig.provider === 'gemini'
+            ? DEFAULT_GEMINI_BASE_URL
+            : DEFAULT_OPENAI_BASE_URL
+          : analysisConfig.baseUrl,
+    };
+    setAnalysisConfig(nextConfig);
+
+    // 切回「复用识图模型」时直接持久化，避免用户漏点保存
+    if (nextMode === 'reuse_vlm') {
+      try {
+        await saveAnalysisModelConfig({
+          ...nextConfig,
+          baseUrl: nextConfig.baseUrl.trim(),
+          apiKey: nextConfig.apiKey.trim(),
+          model: nextConfig.model.trim(),
+        });
+        setAnalysisNotice({
+          type: 'success',
+          text: '已切换为复用 AI 视觉模型生成错题详解。',
+        });
+      } catch (err) {
+        setAnalysisNotice({
+          type: 'error',
+          text: err instanceof Error ? err.message : '保存详解模型模式失败',
+        });
+      }
+    }
+  };
+
+  // 切换详解模型附带图片开关
+  const handleToggleAnalysisIncludeImages = async (nextVal: boolean) => {
+    void haptics.selection();
+    const nextConfig: AnalysisModelConfig = {
+      ...analysisConfig,
+      includeImages: nextVal,
+    };
+    setAnalysisConfig(nextConfig);
+    if (nextConfig.mode === 'reuse_vlm') {
+      try {
+        await saveAnalysisModelConfig({
+          ...nextConfig,
+          baseUrl: nextConfig.baseUrl.trim(),
+          apiKey: nextConfig.apiKey.trim(),
+          model: nextConfig.model.trim(),
+        });
+        setAnalysisNotice({
+          type: 'info',
+          text: nextVal
+            ? '已开启：生成详解时将附带题目图片或插图。'
+            : '已关闭：生成详解时仅发送题干文字，节省 Token。',
+        });
+      } catch (err) {
+        setAnalysisNotice({
+          type: 'error',
+          text: err instanceof Error ? err.message : '保存配置失败',
+        });
+      }
+    }
+  };
+
+  // 切换专用详解模型供应商
+  const handleAnalysisProviderChange = (nextProvider: AnalysisModelConfig['provider']) => {
+    setAnalysisNotice(null);
+    setAnalysisConfig((prev) => {
+      if (prev.provider === nextProvider) return prev;
+      const isDefaultOrEmptyBase =
+        !prev.baseUrl.trim() ||
+        prev.baseUrl === DEFAULT_OPENAI_BASE_URL ||
+        prev.baseUrl === DEFAULT_GEMINI_BASE_URL;
+
+      return {
+        ...prev,
+        provider: nextProvider,
+        baseUrl: isDefaultOrEmptyBase
+          ? nextProvider === 'gemini'
+            ? DEFAULT_GEMINI_BASE_URL
+            : DEFAULT_OPENAI_BASE_URL
+          : prev.baseUrl,
+      };
+    });
+  };
+
+  // 保存专用 AI 详解模型配置
+  const handleSaveAnalysis = async () => {
+    setAnalysisSaving(true);
+    setAnalysisNotice(null);
+    try {
+      const normalized: AnalysisModelConfig = {
+        mode: analysisConfig.mode,
+        provider: analysisConfig.provider,
+        baseUrl: analysisConfig.baseUrl.trim(),
+        apiKey: analysisConfig.apiKey.trim(),
+        model: analysisConfig.model.trim(),
+        includeImages: analysisConfig.includeImages,
+      };
+      await saveAnalysisModelConfig(normalized);
+      setAnalysisConfig(normalized);
+      void haptics.notifySuccess();
+      setAnalysisNotice({ type: 'success', text: 'AI 错题详解模型配置已保存到本地。' });
+    } catch (err) {
+      void haptics.notifyWarning();
+      setAnalysisNotice({
+        type: 'error',
+        text: err instanceof Error ? err.message : '保存详解模型配置失败',
+      });
+    } finally {
+      setAnalysisSaving(false);
+    }
+  };
+
+  // 测试专用 AI 详解模型连通性（复用 vlmTester）
+  const handleTestAnalysis = async () => {
+    void haptics.impactLight();
+    setAnalysisTesting(true);
+    setAnalysisNotice(null);
+    try {
+      const normalized: AnalysisModelConfig = {
+        mode: analysisConfig.mode,
+        provider: analysisConfig.provider,
+        baseUrl: analysisConfig.baseUrl.trim(),
+        apiKey: analysisConfig.apiKey.trim(),
+        model: analysisConfig.model.trim(),
+        includeImages: analysisConfig.includeImages,
+      };
+      await saveAnalysisModelConfig(normalized);
+      setAnalysisConfig(normalized);
+
+      const res = await testVlmConnection({
+        provider: normalized.provider,
+        baseUrl: normalized.baseUrl,
+        apiKey: normalized.apiKey,
+        model: normalized.model,
+      });
+      if (res.ok) {
+        void haptics.notifySuccess();
+      } else {
+        void haptics.notifyWarning();
+      }
+      setAnalysisNotice({
+        type: res.ok ? 'success' : 'error',
+        text: res.message,
+      });
+    } catch (err) {
+      void haptics.notifyWarning();
+      setAnalysisNotice({
+        type: 'error',
+        text: err instanceof Error ? err.message : '测试详解模型连通性失败，请重试',
+      });
+    } finally {
+      setAnalysisTesting(false);
     }
   };
 
@@ -834,6 +1014,260 @@ export function SettingsPage() {
 
             <NoticeBanner notice={vlmNotice} />
           </div>
+        </div>
+      </section>
+
+      {/* ==================== 分组 1.5：AI 错题详解模型（打印解析） ==================== */}
+      <section className="space-y-2">
+        <div className="flex items-center justify-between px-2">
+          <div className="flex items-center gap-1.5">
+            <BrainCircuit className="h-3.5 w-3.5 text-[var(--lg-accent)]" />
+            <h2 className="lg-section-label">AI 错题详解模型（打印解析）</h2>
+          </div>
+          <span className="text-[11px] text-[var(--lg-text-tertiary)]">
+            推理 / 文本 / 多模态
+          </span>
+        </div>
+
+        <div className="lg-inset-group space-y-3.5 p-4">
+          {/* 复用识图模型 vs 专用大语言模型 */}
+          <LiquidSegmented<AnalysisModelConfig['mode']>
+            ariaLabel="AI 错题详解模型来源"
+            size="sm"
+            value={analysisConfig.mode}
+            onChange={(next) => void handleAnalysisModeChange(next)}
+            options={[
+              { value: 'reuse_vlm', label: '复用识图模型' },
+              { value: 'custom', label: '专用大语言模型' },
+            ]}
+          />
+
+          {analysisConfig.mode === 'reuse_vlm' ? (
+            <div className="space-y-3">
+              {/* 展示当前复用的识图模型信息 */}
+              <div className="rounded-[20px] border border-[var(--lg-card-border)] bg-[var(--lg-surface-secondary)] px-3.5 py-3 text-[12px] leading-relaxed">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[var(--lg-text-secondary)]">当前复用模型</span>
+                  <span className="truncate font-mono text-[12px] font-semibold text-[var(--lg-text)]">
+                    {vlmConfig.model.trim() || '尚未设置模型名称'}
+                  </span>
+                </div>
+                <div className="mt-1.5 flex items-center justify-between gap-2 text-[11px] text-[var(--lg-text-tertiary)]">
+                  <span>
+                    协议：{vlmConfig.provider === 'gemini' ? 'Gemini Native' : 'OpenAI Compatible'}
+                  </span>
+                  <span
+                    className={
+                      vlmConfig.apiKey.trim()
+                        ? 'font-medium text-[var(--lg-green)]'
+                        : 'font-medium text-[var(--lg-orange)]'
+                    }
+                  >
+                    {vlmConfig.apiKey.trim() ? 'API Key 已配置' : '请先在上方填写 API Key'}
+                  </span>
+                </div>
+              </div>
+
+              {/* 附带题目图片开关 */}
+              <div className="flex items-center justify-between gap-3 rounded-[20px] border border-[var(--lg-card-border)] bg-[var(--lg-surface-secondary)] px-3.5 py-3">
+                <div className="min-w-0">
+                  <div className="text-[13px] font-medium text-[var(--lg-text)]">
+                    生成详解时附带题目图片
+                  </div>
+                  <p className="mt-0.5 text-[11px] leading-relaxed text-[var(--lg-text-tertiary)]">
+                    开启后将附带原题裁剪图或插图以辅助理解几何/图表题（自动保存）
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={analysisConfig.includeImages}
+                  aria-label="生成详解时附带题目图片"
+                  onClick={() =>
+                    void handleToggleAnalysisIncludeImages(!analysisConfig.includeImages)
+                  }
+                  className={`relative inline-flex h-7 w-12 shrink-0 items-center rounded-full transition-colors duration-200 ${
+                    analysisConfig.includeImages
+                      ? 'bg-[var(--lg-accent)]'
+                      : 'bg-[var(--lg-surface-tertiary)]'
+                  }`}
+                >
+                  <span
+                    className={`inline-block h-5 w-5 transform rounded-full bg-white shadow transition-transform duration-200 ${
+                      analysisConfig.includeImages ? 'translate-x-6' : 'translate-x-1'
+                    }`}
+                  />
+                </button>
+              </div>
+            </div>
+          ) : (
+            <div className="space-y-3">
+              {/* 专用模型供应商切换 */}
+              <LiquidSegmented<AnalysisModelConfig['provider']>
+                ariaLabel="AI 详解模型供应商"
+                size="sm"
+                value={analysisConfig.provider}
+                onChange={handleAnalysisProviderChange}
+                options={[
+                  { value: 'openai', label: 'OpenAI Compatible' },
+                  { value: 'gemini', label: 'Gemini Native' },
+                ]}
+              />
+
+              <div>
+                <label
+                  htmlFor="analysis-base-url"
+                  className="mb-1 block text-[12px] font-medium text-[var(--lg-text-secondary)]"
+                >
+                  Base URL
+                </label>
+                <input
+                  id="analysis-base-url"
+                  type="url"
+                  inputMode="url"
+                  autoComplete="off"
+                  spellCheck={false}
+                  value={analysisConfig.baseUrl}
+                  onChange={(e) =>
+                    setAnalysisConfig((prev) => ({ ...prev, baseUrl: e.target.value }))
+                  }
+                  placeholder={
+                    analysisConfig.provider === 'gemini'
+                      ? DEFAULT_GEMINI_BASE_URL
+                      : 'https://api.deepseek.com/v1 或 OpenAI 兼容地址'
+                  }
+                  className="lg-input px-3 py-2.5 text-[14px]"
+                />
+              </div>
+
+              <div>
+                <label
+                  htmlFor="analysis-api-key"
+                  className="mb-1 block text-[12px] font-medium text-[var(--lg-text-secondary)]"
+                >
+                  API Key
+                </label>
+                <div className="relative">
+                  <input
+                    id="analysis-api-key"
+                    type={showAnalysisKey ? 'text' : 'password'}
+                    autoComplete="off"
+                    spellCheck={false}
+                    value={analysisConfig.apiKey}
+                    onChange={(e) =>
+                      setAnalysisConfig((prev) => ({ ...prev, apiKey: e.target.value }))
+                    }
+                    placeholder={
+                      analysisConfig.provider === 'gemini' ? 'AIzaSy...' : 'sk-...'
+                    }
+                    className="lg-input py-2.5 pl-3 pr-10 text-[14px]"
+                  />
+                  <button
+                    type="button"
+                    aria-label={showAnalysisKey ? '隐藏详解模型 API Key' : '显示详解模型 API Key'}
+                    onClick={() => {
+                      void haptics.selection();
+                      setShowAnalysisKey((v) => !v);
+                    }}
+                    className="absolute right-2 top-1/2 -translate-y-1/2 rounded-full p-1.5 text-[var(--lg-text-tertiary)] active:bg-[var(--lg-surface-tertiary)]"
+                  >
+                    {showAnalysisKey ? (
+                      <EyeOff className="h-4 w-4" />
+                    ) : (
+                      <Eye className="h-4 w-4" />
+                    )}
+                  </button>
+                </div>
+              </div>
+
+              <div>
+                <label
+                  htmlFor="analysis-model"
+                  className="mb-1 block text-[12px] font-medium text-[var(--lg-text-secondary)]"
+                >
+                  Model Name
+                </label>
+                <input
+                  id="analysis-model"
+                  type="text"
+                  autoComplete="off"
+                  spellCheck={false}
+                  value={analysisConfig.model}
+                  onChange={(e) =>
+                    setAnalysisConfig((prev) => ({ ...prev, model: e.target.value }))
+                  }
+                  placeholder="如 deepseek-reasoner、qwen3-max、gemini-2.5-pro"
+                  className="lg-input px-3 py-2.5 text-[14px]"
+                />
+                <p className="mt-1 text-[11px] leading-relaxed text-[var(--lg-text-tertiary)]">
+                  推荐填写理科推理或旗舰模型，如 deepseek-reasoner、qwen3-max、gemini-2.5-pro 等。
+                </p>
+              </div>
+
+              {/* 附带图片开关（仅多模态模型开启） */}
+              <div className="flex items-center justify-between gap-3 rounded-[20px] border border-[var(--lg-card-border)] bg-[var(--lg-surface-secondary)] px-3.5 py-3">
+                <div className="min-w-0">
+                  <div className="text-[13px] font-medium text-[var(--lg-text)]">
+                    附带图片（仅多模态模型开启）
+                  </div>
+                  <p className="mt-0.5 text-[11px] leading-relaxed text-[var(--lg-text-tertiary)]">
+                    纯文本大模型（如 DeepSeek-R1）请保持关闭；多模态模型可开启以解析插图与仅裁剪题
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={analysisConfig.includeImages}
+                  aria-label="附带图片（仅多模态模型开启）"
+                  onClick={() =>
+                    void handleToggleAnalysisIncludeImages(!analysisConfig.includeImages)
+                  }
+                  className={`relative inline-flex h-7 w-12 shrink-0 items-center rounded-full transition-colors duration-200 ${
+                    analysisConfig.includeImages
+                      ? 'bg-[var(--lg-accent)]'
+                      : 'bg-[var(--lg-surface-tertiary)]'
+                  }`}
+                >
+                  <span
+                    className={`inline-block h-5 w-5 transform rounded-full bg-white shadow transition-transform duration-200 ${
+                      analysisConfig.includeImages ? 'translate-x-6' : 'translate-x-1'
+                    }`}
+                  />
+                </button>
+              </div>
+
+              <div className="grid grid-cols-2 gap-2.5 pt-1">
+                <button
+                  type="button"
+                  disabled={analysisSaving || analysisTesting}
+                  onClick={handleSaveAnalysis}
+                  className="lg-primary-pill min-h-[42px] px-3 text-[14px] font-semibold"
+                >
+                  {analysisSaving ? (
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                  ) : (
+                    <Save className="h-4 w-4" />
+                  )}
+                  <span>保存配置</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={analysisSaving || analysisTesting}
+                  onClick={handleTestAnalysis}
+                  className="lg-pill-btn min-h-[42px] px-3 text-[14px] font-medium"
+                >
+                  {analysisTesting ? (
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                  ) : (
+                    <PlugZap className="h-4 w-4 text-[var(--lg-accent)]" />
+                  )}
+                  <span>测试连通</span>
+                </button>
+              </div>
+            </div>
+          )}
+
+          <NoticeBanner notice={analysisNotice} />
         </div>
       </section>
 

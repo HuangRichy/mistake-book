@@ -2,10 +2,11 @@
    错题本自由排版与双端打印样式（显式双栏分页 + 屏幕等比预览 + @media print 物理还原）
    ========================================================================== */
 
-/* 屏幕预览工作台（适配浅色/深色主题，始终突出纯净物理白纸） */
+/* 屏幕预览工作台（适配浅色/深色主题，始终突出纯净物理白纸，左右各留 14px 呼吸边距） */
 .print-preview-stage {
   width: 100%;
-  padding: calc(env(safe-area-inset-top) + 76px) 12px calc(env(safe-area-inset-bottom) + 40px);
+  box-sizing: border-box;
+  padding: calc(env(safe-area-inset-top) + 76px) 14px calc(env(safe-area-inset-bottom) + 40px);
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -17,8 +18,10 @@
 
 .print-preview-frame {
   position: relative;
-  margin: 0 auto;
+  margin-left: auto;
+  margin-right: auto;
   flex-shrink: 0;
+  overflow: visible;
 }
 
 /* 移除 will-change: transform 以降低 WKWebView 多页缩放时的显存占用 */
@@ -26,11 +29,41 @@
   transform-origin: top left;
 }
 
-/* 多页纸张垂直堆叠容器（屏幕下页间 16px 阴影间隔） */
+/* 多页纸张垂直堆叠容器（屏幕下严格水平居中，页间 16px 阴影间隔） */
 .print-pages-stack {
   display: flex;
   flex-direction: column;
+  align-items: center;
+  width: 100%;
   gap: 16px;
+}
+
+/* 排版参数抽屉防横拖与纵向滚动锁死 */
+.print-params-backdrop {
+  touch-action: none;
+  overscroll-behavior: none;
+}
+
+.print-params-sheet {
+  touch-action: pan-y;
+  overscroll-behavior: contain;
+  overflow-x: hidden;
+  max-width: min(28rem, calc(100vw - 24px));
+}
+
+.print-params-scroll {
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  touch-action: pan-y;
+  -webkit-overflow-scrolling: touch;
+}
+
+.print-params-scroll input[type='date'] {
+  min-width: 0;
+  width: 100%;
+  max-width: 100%;
+  box-sizing: border-box;
 }
 
 /* 离屏等宽高度测量沙箱（不可见、不占位、不打印） */
@@ -51,6 +84,8 @@
 /* 物理纸张基类（永远保持高对比度洁白纸面与锐利黑色印刷字） */
 .print-sheet {
   box-sizing: border-box;
+  margin-left: auto;
+  margin-right: auto;
   background: #ffffff;
   color: #0f172a;
   font-family:
@@ -128,47 +163,129 @@
   color: #000000;
 }
 
-/* 3 档字号 */
-.print-sheet.font-sm {
-  font-size: 9pt;
-  line-height: 1.5;
-}
-
-.print-sheet.font-md {
-  font-size: 10.5pt;
-  line-height: 1.6;
-}
-
-.print-sheet.font-lg {
-  font-size: 12pt;
-  line-height: 1.68;
-}
-
-/* 热敏窄纸字号自适应微调 */
-.print-sheet.paper-thermal80.font-sm {
-  font-size: 8.5pt;
-  line-height: 1.45;
-}
-.print-sheet.paper-thermal80.font-md {
-  font-size: 9.5pt;
-  line-height: 1.5;
-}
-.print-sheet.paper-thermal80.font-lg {
-  font-size: 10.5pt;
-  line-height: 1.55;
-}
-
-.print-sheet.paper-thermal58.font-sm {
+/* 5 档大跨度字号系统（A4 / B5）：Mini(7.5pt) / 小(8.5pt) / 标准(9.5pt) / 大(11pt) / Max(12.5pt) */
+.print-sheet.font-mini {
   font-size: 7.5pt;
-  line-height: 1.4;
+  line-height: 1.38;
 }
-.print-sheet.paper-thermal58.font-md {
+
+.print-sheet.font-mini .print-question-body .katex {
+  font-size: 0.96em;
+}
+
+.print-sheet.font-mini .print-question-item {
+  margin-bottom: 3.2mm;
+  padding-bottom: 2.2mm;
+}
+
+.print-sheet.font-small {
   font-size: 8.5pt;
-  line-height: 1.45;
+  line-height: 1.46;
 }
-.print-sheet.paper-thermal58.font-lg {
+
+.print-sheet.font-small .print-question-body .katex {
+  font-size: 1em;
+}
+
+.print-sheet.font-normal {
   font-size: 9.5pt;
-  line-height: 1.5;
+  line-height: 1.56;
+}
+
+.print-sheet.font-normal .print-question-body .katex {
+  font-size: 1.04em;
+}
+
+.print-sheet.font-large {
+  font-size: 11pt;
+  line-height: 1.64;
+}
+
+.print-sheet.font-large .print-question-body .katex {
+  font-size: 1.08em;
+}
+
+.print-sheet.font-max {
+  font-size: 12.5pt;
+  line-height: 1.72;
+}
+
+.print-sheet.font-max .print-question-body .katex {
+  font-size: 1.12em;
+}
+
+/* 热敏 80mm 窄纸 5 档字号自适应微调（保留大跨度梯度与清晰度） */
+.print-sheet.paper-thermal80.font-mini {
+  font-size: 7pt;
+  line-height: 1.34;
+}
+.print-sheet.paper-thermal80.font-mini .print-question-body .katex {
+  font-size: 0.94em;
+}
+.print-sheet.paper-thermal80.font-small {
+  font-size: 8pt;
+  line-height: 1.42;
+}
+.print-sheet.paper-thermal80.font-small .print-question-body .katex {
+  font-size: 0.98em;
+}
+.print-sheet.paper-thermal80.font-normal {
+  font-size: 9pt;
+  line-height: 1.48;
+}
+.print-sheet.paper-thermal80.font-normal .print-question-body .katex {
+  font-size: 1.02em;
+}
+.print-sheet.paper-thermal80.font-large {
+  font-size: 10.2pt;
+  line-height: 1.56;
+}
+.print-sheet.paper-thermal80.font-large .print-question-body .katex {
+  font-size: 1.06em;
+}
+.print-sheet.paper-thermal80.font-max {
+  font-size: 11.5pt;
+  line-height: 1.62;
+}
+.print-sheet.paper-thermal80.font-max .print-question-body .katex {
+  font-size: 1.1em;
+}
+
+/* 热敏 58mm 超窄纸 5 档字号自适应微调 */
+.print-sheet.paper-thermal58.font-mini {
+  font-size: 6.5pt;
+  line-height: 1.32;
+}
+.print-sheet.paper-thermal58.font-mini .print-question-body .katex {
+  font-size: 0.88em;
+}
+.print-sheet.paper-thermal58.font-small {
+  font-size: 7.5pt;
+  line-height: 1.38;
+}
+.print-sheet.paper-thermal58.font-small .print-question-body .katex {
+  font-size: 0.92em;
+}
+.print-sheet.paper-thermal58.font-normal {
+  font-size: 8.5pt;
+  line-height: 1.44;
+}
+.print-sheet.paper-thermal58.font-normal .print-question-body .katex {
+  font-size: 0.96em;
+}
+.print-sheet.paper-thermal58.font-large {
+  font-size: 9.5pt;
+  line-height: 1.52;
+}
+.print-sheet.paper-thermal58.font-large .print-question-body .katex {
+  font-size: 1em;
+}
+.print-sheet.paper-thermal58.font-max {
+  font-size: 10.8pt;
+  line-height: 1.58;
+}
+.print-sheet.paper-thermal58.font-max .print-question-body .katex {
+  font-size: 1.04em;
 }
 
 /* 试卷页眉抬头 */
@@ -406,10 +523,6 @@
 .print-question-body .katex-display {
   margin: 2mm 0;
   overflow: visible;
-}
-
-.paper-thermal58 .print-question-body .katex {
-  font-size: 0.92em;
 }
 
 /* 纯净作答留白区（固定 8.5mm 物理行距点状横线，始终保留完整物理留白高度） */

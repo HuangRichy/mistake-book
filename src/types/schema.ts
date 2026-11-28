@@ -60,6 +60,16 @@ export interface VlmConfig {
   model: string;
 }
 
+// AI 错题详解模型配置（支持复用 VLM 或独立配置专用大语言模型）
+export interface AnalysisModelConfig {
+  mode: 'reuse_vlm' | 'custom';
+  provider: 'openai' | 'gemini';
+  baseUrl: string;
+  apiKey: string;
+  model: string;
+  includeImages: boolean; // 是否附带原题/插图（专用纯文本大模型如 DeepSeek-R1 可关闭，多模态模型可开启）
+}
+
 // 云端同步配置
 export interface SyncConfig {
   activeProvider: 'none' | 'webdav' | 'supabase';

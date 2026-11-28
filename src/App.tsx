@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { App as CapacitorApp } from '@capacitor/app';
+import { Capacitor } from '@capacitor/core';
 import { BookOpen, Camera, Printer, Settings } from 'lucide-react';
 import { isNativeIOSPlatform, NativeIOSKit } from 'native-ios-kit';
 import { CapturePage } from './features/capture/CapturePage';
@@ -6,14 +8,16 @@ import { useHasCapturePages } from './features/capture/captureStore';
 import { LibraryPage } from './features/library/LibraryPage';
 import { PrintPage } from './features/print/PrintPage';
 import { SettingsPage } from './features/settings/SettingsPage';
+import { dispatchBackPress } from './utils/androidBack';
 import { haptics } from './utils/haptics';
 import { useIsNativeTabBarSuppressed } from './utils/nativeTabBar';
 import { useGlassPreferences, useThemeMode } from './utils/theme';
 
 type TabKey = 'capture' | 'library' | 'print' | 'settings';
+type NavTabKey = Exclude<TabKey, 'print'>;
 
-const TAB_ITEMS: Array<{
-  key: TabKey;
+const NAV_TABS: Array<{
+  key: NavTabKey;
   label: string;
   pageTitle: string;
   subtitle: string;
@@ -34,13 +38,6 @@ const TAB_ITEMS: Array<{
     icon: BookOpen,
   },
   {
-    key: 'print',
-    label: '打印',
-    pageTitle: '排版打印',
-    subtitle: '自由排版与双端打印',
-    icon: Printer,
-  },
-  {
     key: 'settings',
     label: '设置',
     pageTitle: '设置',
@@ -55,22 +52,19 @@ export function App() {
   const { glassStyle } = useGlassPreferences();
 
   const [activeTab, setActiveTab] = useState<TabKey>('capture');
-  const [lastNonPrintTab, setLastNonPrintTab] =
-    useState<Exclude<TabKey, 'print'>>('library');
   const [selectedPrintIds, setSelectedPrintIds] = useState<string[]>([]);
   const [isScrolled, setIsScrolled] = useState(false);
   const [isAtTop, setIsAtTop] = useState(true);
+  const [exitToastVisible, setExitToastVisible] = useState(false);
   const hasCapturePages = useHasCapturePages();
   const isOverlayOpen = useIsNativeTabBarSuppressed();
   const isNativeIOS = isNativeIOSPlatform();
 
   const isPrintPreview = activeTab === 'print';
   const showFloatingTitle = isScrolled && !(activeTab === 'capture' && hasCapturePages);
-  const activeTabIndex = Math.max(
-    0,
-    TAB_ITEMS.findIndex((item) => item.key === activeTab),
-  );
-  const currentTabMeta = TAB_ITEMS[activeTabIndex];
+  const foundNavIndex = NAV_TABS.findIndex((item) => item.key === activeTab);
+  const activeTabIndex = foundNavIndex >= 0 ? foundNavIndex : 1;
+  const currentTabMeta = NAV_TABS[activeTabIndex];
   const shouldHideNativeTabBar = isPrintPreview || isOverlayOpen;
 
   // 监听文档滚动以驱动顶部渐隐遮罩与 iOS 动态收敛大标题
@@ -109,9 +103,6 @@ export function App() {
       if (!options?.skipHaptics) {
         void haptics.selection();
       }
-      if (activeTab !== 'print') {
-        setLastNonPrintTab(activeTab);
-      }
       setActiveTab(nextTab);
       window.scrollTo({ top: 0, behavior: 'auto' });
     },
@@ -120,6 +111,8 @@ export function App() {
 
   const switchTabRef = useRef(switchTab);
   switchTabRef.current = switchTab;
+  const activeTabRef = useRef(activeTab);
+  activeTabRef.current = activeTab;
   const activeTabIndexRef = useRef(activeTabIndex);
   activeTabIndexRef.current = activeTabIndex;
   const shouldHideNativeTabBarRef = useRef(shouldHideNativeTabBar);
@@ -128,6 +121,75 @@ export function App() {
   glassStyleRef.current = glassStyle;
   // 记录已同步至原生底栏的最近 Tab 索引，防止 JS ↔ Swift 重复往返调用
   const lastSyncedNativeTabRef = useRef<number | null>(null);
+  const lastBackPressAtRef = useRef<number>(0);
+  const exitToastTimerRef = useRef<number | null>(null);
+
+  // Android 原生端：硬件/手势返回键逐层拦截（弹窗/抽屉 -> print 回 library -> 非首页回 capture -> 首页 2 秒双击退出）
+  useEffect(() => {
+    if (!Capacitor.isNativePlatform() || Capacitor.getPlatform() !== 'android') {
+      return;
+    }
+
+    let disposed = false;
+    let removeListener: (() => Promise<void>) | null = null;
+
+    void CapacitorApp.addListener('backButton', () => {
+      if (dispatchBackPress()) {
+        return;
+      }
+
+      const currentTab = activeTabRef.current;
+      if (currentTab === 'print') {
+        void haptics.impactLight();
+        setActiveTab('library');
+        window.scrollTo({ top: 0, behavior: 'auto' });
+        return;
+      }
+
+      if (currentTab === 'library' || currentTab === 'settings') {
+        switchTabRef.current('capture');
+        return;
+      }
+
+      const now = Date.now();
+      if (now - lastBackPressAtRef.current <= 2000) {
+        lastBackPressAtRef.current = 0;
+        setExitToastVisible(false);
+        void CapacitorApp.exitApp();
+        return;
+      }
+
+      lastBackPressAtRef.current = now;
+      void haptics.impactLight();
+      setExitToastVisible(true);
+      if (exitToastTimerRef.current !== null) {
+        window.clearTimeout(exitToastTimerRef.current);
+      }
+      exitToastTimerRef.current = window.setTimeout(() => {
+        setExitToastVisible(false);
+        exitToastTimerRef.current = null;
+      }, 2000);
+    })
+      .then((handle) => {
+        if (disposed) {
+          void handle.remove();
+        } else {
+          removeListener = () => handle.remove();
+        }
+      })
+      .catch(() => undefined);
+
+    return () => {
+      disposed = true;
+      if (exitToastTimerRef.current !== null) {
+        window.clearTimeout(exitToastTimerRef.current);
+        exitToastTimerRef.current = null;
+      }
+      if (removeListener) {
+        void removeListener().catch(() => undefined);
+      }
+    };
+  }, []);
 
   // iOS 原生端：监听真·原生液态玻璃底栏点击事件驱动页面切换（跳过 JS 侧震动，避免与 Swift 双重震动）
   useEffect(() => {
@@ -138,7 +200,7 @@ export function App() {
 
     void NativeIOSKit.addListener('tabSelected', ({ index }) => {
       if (typeof index !== 'number') return;
-      const target = TAB_ITEMS[index];
+      const target = NAV_TABS[index];
       if (target) {
         lastSyncedNativeTabRef.current = index;
         switchTabRef.current(target.key, { skipHaptics: true });
@@ -221,7 +283,6 @@ export function App() {
       setSelectedPrintIds((prev) => Array.from(new Set([...prev, ...ids])));
     }
     setActiveTab('library');
-    setLastNonPrintTab('library');
     window.scrollTo({ top: 0, behavior: 'auto' });
   };
 
@@ -235,16 +296,13 @@ export function App() {
   const handleGoPrint = (ids: string[]) => {
     void haptics.impactMedium();
     setSelectedPrintIds(ids);
-    if (activeTab !== 'print') {
-      setLastNonPrintTab(activeTab);
-    }
     setActiveTab('print');
     window.scrollTo({ top: 0, behavior: 'auto' });
   };
 
   const handleBackFromPrint = () => {
     void haptics.impactLight();
-    setActiveTab(lastNonPrintTab);
+    setActiveTab('library');
     window.scrollTo({ top: 0, behavior: 'auto' });
   };
 
@@ -372,18 +430,18 @@ export function App() {
           style={{ bottom: 'calc(12px + env(safe-area-inset-bottom))' }}
         >
           <div className="lg-capsule relative p-[5px]">
-            {/* 液态滑动玻璃透镜滑块 */}
+            {/* 液态滑动玻璃透镜滑块（3-Tab 等分宽度与偏移） */}
             <span
               aria-hidden="true"
               className="lg-tab-lens"
               style={{
-                width: 'calc((100% - 10px) / 4)',
+                width: 'calc((100% - 10px) / 3)',
                 transform: `translateX(${activeTabIndex * 100}%)`,
               }}
             />
 
-            <div className="relative z-10 grid h-[52px] grid-cols-4">
-              {TAB_ITEMS.map(({ key, label, icon: Icon }) => {
+            <div className="relative z-10 grid h-[52px] grid-cols-3">
+              {NAV_TABS.map(({ key, label, icon: Icon }) => {
                 const isActive = activeTab === key;
                 return (
                   <button
@@ -398,17 +456,10 @@ export function App() {
                     }`}
                     style={{ transitionTimingFunction: 'var(--lg-spring)' }}
                   >
-                    <div className="relative">
-                      <Icon
-                        className="h-[21px] w-[21px] transition-transform duration-200"
-                        strokeWidth={isActive ? 2.25 : 1.75}
-                      />
-                      {key === 'print' && selectedPrintIds.length > 0 && (
-                        <span className="absolute -right-2.5 -top-1.5 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-[var(--lg-accent)] px-1 text-[10px] font-semibold leading-none text-white shadow-sm">
-                          {selectedPrintIds.length > 99 ? '99+' : selectedPrintIds.length}
-                        </span>
-                      )}
-                    </div>
+                    <Icon
+                      className="h-[21px] w-[21px] transition-transform duration-200"
+                      strokeWidth={isActive ? 2.25 : 1.75}
+                    />
                     <span className="text-[10px] font-semibold leading-none tracking-[0.01em]">
                       {label}
                     </span>
@@ -418,6 +469,20 @@ export function App() {
             </div>
           </div>
         </nav>
+      )}
+
+      {/* Android 首页再按一次退出轻量提示 */}
+      {exitToastVisible && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="no-print pointer-events-none fixed left-1/2 z-50 -translate-x-1/2"
+          style={{ bottom: 'calc(84px + env(safe-area-inset-bottom))' }}
+        >
+          <div className="lg-capsule px-4 py-2 text-[13px] font-medium text-[var(--lg-text)]">
+            再按一次退出应用
+          </div>
+        </div>
       )}
     </div>
   );

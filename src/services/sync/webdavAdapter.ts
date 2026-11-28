@@ -154,6 +154,17 @@ function parseDirSegments(remoteDir: string): string[] {
 }
 
 /**
+ * 判断错误是否为 Android 原生 HttpURLConnection 不支持 WebDAV 扩展方法（PROPFIND / MKCOL）所致
+ */
+function isAndroidUnsupportedMethodError(err: unknown): boolean {
+  if (!Capacitor.isNativePlatform() || Capacitor.getPlatform() !== 'android') {
+    return false;
+  }
+  const msg = err instanceof Error ? err.message : String(err);
+  return /ProtocolException|Invalid method|MKCOL|PROPFIND/i.test(msg);
+}
+
+/**
  * 适配坚果云等 WebDAV 服务的同步提供方
  * - 原生环境（iOS / Android）显式走 CapacitorHttp.request 绕过 WebView CORS
  * - 浏览器环境降级使用原生 fetch
@@ -195,16 +206,17 @@ export class WebDavSyncProvider implements ExtendedSyncProvider {
 
     if (Capacitor.isNativePlatform()) {
       /*
-       * 以下行为已逐行核对 @capacitor/ios 8.x 源码：
-       * - CapacitorUrlRequest.setRequestBody：仅当请求头存在 Content-Type 时才会写入 httpBody，
-       *   缺失时将静默发送空 Body（坚果云会生成 0 字节文件）→ 必须在发起请求前确定 Content-Type。
-       * - CapacitorUrlRequest.getRequestData：dataType === 'file' 时执行 Data(base64Encoded:)，
-       *   原生层把 Base64 解码为真实二进制字节后作为 httpBody 发送，而非 Base64 文本。
-       *   注意 Data(base64Encoded:) 不容忍换行 / 空白，解码失败会返回 nil（同样导致空 Body）。
-       * - HttpRequestHandler.buildResponse：responseType 为 'blob' / 'arraybuffer' 时
-       *   返回 data.base64EncodedString()（纯 Base64，无 data: 前缀、无换行），由 dataToBlob 还原。
-       * - HttpRequestHandler.request：iOS 超时取 (connectTimeout ?? readTimeout) / 1000 作为
-       *   URLRequest.timeoutInterval，readTimeout 在 iOS 上不会单独生效。
+       * 以下行为已逐行核对 @capacitor/ios 8.x 与 @capacitor/android 8.x 源码：
+       * - iOS CapacitorUrlRequest.setRequestBody / Android CapacitorHttpUrlConnection.setRequestBody：
+       *   仅当请求头存在 Content-Type 时才会写入请求体，缺失时将静默发送空 Body → 必须在发起请求前确定 Content-Type。
+       * - 二进制上传（dataType === 'file'）：
+       *   iOS 执行 Data(base64Encoded:)，Android (API 26+) 执行 java.util.Base64.getDecoder().decode()，
+       *   两端均将纯无换行 Base64 解码为真实二进制字节写入请求流，而非发送 Base64 文本。
+       * - 二进制下载（responseType === 'blob'）：
+       *   iOS 返回无换行 Base64，Android HttpRequestHandler.readStreamAsBase64 使用 Base64.DEFAULT（含 \n 换行），
+       *   均由 dataToBlob() 清理空白后还原为真实图片 Blob。
+       * - 平台差异：Android 底层 HttpURLConnection 仅允许标准 HTTP 方法，PROPFIND / MKCOL 可能抛出 ProtocolException，
+       *   已在 mkcol / testConnection / listRemoteBlobs 中做 Android 专属安全降级。
        */
       const isBinaryTransfer = Boolean(req.bodyBlob) || req.responseType === 'blob';
       let bodyData: string | undefined;
@@ -290,7 +302,7 @@ export class WebDavSyncProvider implements ExtendedSyncProvider {
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       throw new Error(
-        `网络请求失败（若在浏览器直连坚果云等 WebDAV，可能受 CORS 跨域策略拦截；在 iOS 客户端内可正常使用）：${msg}`,
+        `网络请求失败（若在浏览器直连坚果云等 WebDAV，可能受 CORS 跨域策略拦截；在移动端 App 内可正常使用）：${msg}`,
       );
     }
 
@@ -317,18 +329,27 @@ export class WebDavSyncProvider implements ExtendedSyncProvider {
   }
 
   /**
-   * 创建单个远端目录，已存在（405 / 301 / 302）视作成功
+   * 创建单个远端目录，已存在（405 / 301 / 302）视作成功；
+   * Android 原生 HttpURLConnection 不支持 MKCOL 时安全跳过，由后续 PUT 校验远端目录是否存在
    */
-  private async mkcol(url: string): Promise<void> {
-    const res = await this.sendRequest({
-      url,
-      method: 'MKCOL',
-      responseType: 'text',
-    });
+  private async mkcol(url: string): Promise<boolean> {
+    let res: UnifiedHttpResponse;
+    try {
+      res = await this.sendRequest({
+        url,
+        method: 'MKCOL',
+        responseType: 'text',
+      });
+    } catch (err) {
+      if (isAndroidUnsupportedMethodError(err)) {
+        return false;
+      }
+      throw err;
+    }
 
     // WebDAV 规范：201 表示新建成功；405/301/302/200/204 通常表示目录已存在
     if ([200, 201, 204, 301, 302, 405].includes(res.status)) {
-      return;
+      return true;
     }
     if (res.status === 401 || res.status === 403) {
       throw new Error(`WebDAV 认证或权限失败（HTTP ${res.status}），请检查账号与应用密码`);
@@ -337,25 +358,30 @@ export class WebDavSyncProvider implements ExtendedSyncProvider {
   }
 
   /**
-   * 逐级确保远端根目录及 blobs/ 子目录存在
+   * 逐级确保远端根目录及 blobs/ 子目录存在，返回是否由客户端自动确认/创建成功
    */
-  private async ensureRemoteDirectories(force = false): Promise<void> {
+  private async ensureRemoteDirectories(force = false): Promise<boolean> {
     if (this.dirsEnsured && !force) {
-      return;
+      return true;
     }
 
     // 逐级创建 remoteDir 的每一层目录
     let currentUrl = this.baseUrl;
     for (const seg of this.dirSegments) {
       currentUrl = `${currentUrl}/${encodeURIComponent(seg)}`;
-      await this.mkcol(`${currentUrl}/`);
+      const supported = await this.mkcol(`${currentUrl}/`);
+      if (!supported) {
+        this.dirsEnsured = true;
+        return false;
+      }
     }
 
     // 创建 blobs 子目录
     const blobsDirUrl = this.buildUrl(['blobs'], true);
-    await this.mkcol(blobsDirUrl);
+    const blobsSupported = await this.mkcol(blobsDirUrl);
 
     this.dirsEnsured = true;
+    return blobsSupported;
   }
 
   async testConnection(): Promise<{ ok: boolean; message: string }> {
@@ -367,17 +393,29 @@ export class WebDavSyncProvider implements ExtendedSyncProvider {
     }
 
     try {
-      // 先探测根路径认证是否有效（附带标准 PROPFIND XML Body）
-      const probeRes = await this.sendRequest({
-        url: `${this.baseUrl}/`,
-        method: 'PROPFIND',
-        headers: {
-          Depth: '0',
-          'Content-Type': 'application/xml; charset=utf-8',
-        },
-        bodyText: PROPFIND_XML_BODY,
-        responseType: 'text',
-      });
+      // 先探测根路径认证是否有效（Android HttpURLConnection 不支持 PROPFIND 时自动降级为 OPTIONS/HEAD）
+      let probeRes: UnifiedHttpResponse;
+      try {
+        probeRes = await this.sendRequest({
+          url: `${this.baseUrl}/`,
+          method: 'PROPFIND',
+          headers: {
+            Depth: '0',
+            'Content-Type': 'application/xml; charset=utf-8',
+          },
+          bodyText: PROPFIND_XML_BODY,
+          responseType: 'text',
+        });
+      } catch (err) {
+        if (!isAndroidUnsupportedMethodError(err)) {
+          throw err;
+        }
+        probeRes = await this.sendRequest({
+          url: `${this.baseUrl}/`,
+          method: 'OPTIONS',
+          responseType: 'text',
+        });
+      }
 
       if (probeRes.status === 401 || probeRes.status === 403) {
         return {
@@ -394,10 +432,16 @@ export class WebDavSyncProvider implements ExtendedSyncProvider {
       }
 
       // 自动验证并创建目标同步目录及 blobs/ 子目录
-      await this.ensureRemoteDirectories(true);
+      const dirsCreatedOrVerified = await this.ensureRemoteDirectories(true);
 
       const dirLabel =
         this.dirSegments.length > 0 ? `/${this.dirSegments.join('/')}` : '/';
+      if (!dirsCreatedOrVerified) {
+        return {
+          ok: true,
+          message: `认证连接成功（请确认远端网盘已存在 ${dirLabel} 及 blobs/ 目录）`,
+        };
+      }
       return {
         ok: true,
         message: `连接成功，已就绪远端目录 ${dirLabel} 及 blobs/ 子目录`,
@@ -462,6 +506,11 @@ export class WebDavSyncProvider implements ExtendedSyncProvider {
       responseType: 'text',
     });
 
+    if (res.status === 404 || res.status === 409) {
+      throw new Error(
+        `上传清单 manifest.json 失败（HTTP ${res.status}），请确认远端目录已提前创建`,
+      );
+    }
     if (res.status < 200 || res.status >= 300) {
       throw new Error(`上传清单 manifest.json 失败（HTTP ${res.status}）`);
     }
@@ -483,6 +532,11 @@ export class WebDavSyncProvider implements ExtendedSyncProvider {
       responseType: 'text',
     });
 
+    if (res.status === 404 || res.status === 409) {
+      throw new Error(
+        `上传图片 ${key} 失败（HTTP ${res.status}），请确认远端目录及 blobs/ 子目录已提前创建`,
+      );
+    }
     if (res.status < 200 || res.status >= 300) {
       throw new Error(`上传图片 ${key} 失败（HTTP ${res.status}）`);
     }

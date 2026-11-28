@@ -2,6 +2,7 @@ import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import type { PointerEvent as ReactPointerEvent } from 'react';
 import { Check, Eraser, Loader2, RotateCcw, Undo2, X } from 'lucide-react';
 import { LiquidSegmented } from '../../components/LiquidSegmented';
+import { useBackHandler } from '../../utils/androidBack';
 import { haptics } from '../../utils/haptics';
 import { canvasToBlob } from '../../utils/imageProcessor';
 import { useHideNativeTabBar } from '../../utils/nativeTabBar';
@@ -247,6 +248,14 @@ export function MaskEraserModal({
       dialog.removeEventListener('cancel', handleCancel);
     };
   }, [onClose]);
+
+  useBackHandler(open, () => {
+    if (!applying) {
+      void haptics.impactLight();
+      onClose();
+    }
+    return true;
+  });
 
   // 打开弹窗时异步加载基准底图与初始图并渲染到原始分辨率 Canvas
   useEffect(() => {

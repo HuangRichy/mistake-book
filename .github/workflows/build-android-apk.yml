@@ -1,0 +1,245 @@
+name: Build Android APK
+
+on:
+  workflow_dispatch:
+    inputs:
+      server_url:
+        description: '可选：开发调试期挂载的线上 Web 地址（留空则打包内置本地静态资源）'
+        required: false
+        default: ''
+        type: string
+  push:
+    tags:
+      - 'v*'
+
+jobs:
+  build-android-apk:
+    name: 编译 Android APK
+    runs-on: ubuntu-latest
+    steps:
+      - name: 拉取代码
+        uses: actions/checkout@v4
+
+      - name: 安装 Node 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      # 经核查 @capacitor/android 8.x 源码与模板（AGP 8.13.0 / Gradle 8.14.3 / compileSdk 36），编译要求 JDK 21
+      - name: 安装 JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+
+      - name: 缓存 Gradle 依赖与 Wrapper
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-android-${{ runner.os }}-${{ hashFiles('package-lock.json', 'package.json') }}
+          restore-keys: |
+            gradle-android-${{ runner.os }}-
+
+      - name: 安装项目依赖
+        run: |
+          if [ -f package-lock.json ]; then
+            npm ci
+          else
+            npm install
+          fi
+
+      - name: 构建 Web 静态产物
+        run: npm run build
+
+      - name: 初始化并同步 Capacitor Android 工程
+        env:
+          CAP_SERVER_URL: ${{ inputs.server_url }}
+        run: |
+          if [ ! -d "android" ]; then
+            npx cap add android
+          fi
+          npx cap sync android
+          npx cap ls android
+
+      - name: 设置应用名称为「错题本」并补齐 AndroidManifest 权限与明文流量配置
+        run: |
+          node -e '
+            const fs = require("fs");
+
+            // 1. 更新 strings.xml 中的应用名称与主 Activity 标题
+            const stringsPath = "android/app/src/main/res/values/strings.xml";
+            let stringsXml = fs.readFileSync(stringsPath, "utf8");
+            stringsXml = stringsXml.replace(
+              /<string name="app_name">[\s\S]*?<\/string>/,
+              "<string name=\"app_name\">错题本</string>"
+            );
+            stringsXml = stringsXml.replace(
+              /<string name="title_activity_main">[\s\S]*?<\/string>/,
+              "<string name=\"title_activity_main\">错题本</string>"
+            );
+            fs.writeFileSync(stringsPath, stringsXml, "utf8");
+
+            // 2. 更新 AndroidManifest.xml：补齐相机、新旧版本相册读取权限及局域网明文流量支持
+            const manifestPath = "android/app/src/main/AndroidManifest.xml";
+            let manifestXml = fs.readFileSync(manifestPath, "utf8");
+
+            if (!manifestXml.includes("android:usesCleartextTraffic")) {
+              manifestXml = manifestXml.replace(
+                "<application",
+                "<application\n        android:usesCleartextTraffic=\"true\""
+              );
+            }
+
+            const entries = [
+              {
+                check: "android.permission.CAMERA",
+                tag: "    <uses-permission android:name=\"android.permission.CAMERA\" />",
+              },
+              {
+                check: "android.hardware.camera",
+                tag: "    <uses-feature android:name=\"android.hardware.camera\" android:required=\"false\" />",
+              },
+              {
+                check: "android.permission.READ_MEDIA_IMAGES",
+                tag: "    <uses-permission android:name=\"android.permission.READ_MEDIA_IMAGES\" />",
+              },
+              {
+                check: "android.permission.READ_EXTERNAL_STORAGE",
+                tag: "    <uses-permission android:name=\"android.permission.READ_EXTERNAL_STORAGE\" android:maxSdkVersion=\"32\" />",
+              },
+            ];
+
+            const toInsert = entries
+              .filter((item) => !manifestXml.includes(item.check))
+              .map((item) => item.tag)
+              .join("\n");
+
+            if (toInsert) {
+              manifestXml = manifestXml.replace("</manifest>", `${toInsert}\n</manifest>`);
+            }
+
+            fs.writeFileSync(manifestPath, manifestXml, "utf8");
+            console.log("已更新 strings.xml 与 AndroidManifest.xml");
+          '
+
+      - name: 校验原生插件已正确链接到 Android 工程
+        run: |
+          node -e '
+            const fs = require("fs");
+            const settingsPath = "android/capacitor.settings.gradle";
+            const pluginsJsonPath = "android/app/src/main/assets/capacitor.plugins.json";
+
+            if (!fs.existsSync(settingsPath)) {
+              console.error("::error::未找到生成的", settingsPath);
+              process.exit(1);
+            }
+            if (!fs.existsSync(pluginsJsonPath)) {
+              console.error("::error::未找到生成的", pluginsJsonPath);
+              process.exit(1);
+            }
+
+            const settingsContent = fs.readFileSync(settingsPath, "utf8");
+            const pluginsList = JSON.parse(fs.readFileSync(pluginsJsonPath, "utf8"));
+            const linkedPkgs = new Set(pluginsList.map((item) => item.pkg));
+
+            const requiredPlugins = [
+              { pkg: "@capacitor/app", gradle: ":capacitor-app" },
+              { pkg: "@capacitor/haptics", gradle: ":capacitor-haptics" },
+              { pkg: "@capacitor/filesystem", gradle: ":capacitor-filesystem" },
+              { pkg: "@capacitor/share", gradle: ":capacitor-share" },
+              { pkg: "@capgo/capacitor-printer", gradle: ":capgo-capacitor-printer" },
+            ];
+
+            for (const plugin of requiredPlugins) {
+              if (!settingsContent.includes(plugin.gradle)) {
+                console.error(`::error::capacitor.settings.gradle 缺少插件模块 ${plugin.gradle} (${plugin.pkg})`);
+                console.error(settingsContent);
+                process.exit(1);
+              }
+              if (!linkedPkgs.has(plugin.pkg)) {
+                console.error(`::error::capacitor.plugins.json 缺少插件注册 ${plugin.pkg}`);
+                console.error(JSON.stringify(pluginsList, null, 2));
+                process.exit(1);
+              }
+              console.log(`已校验 Android 插件链接：${plugin.pkg} (${plugin.gradle})`);
+            }
+
+            if (settingsContent.includes("native-ios-kit") || linkedPkgs.has("native-ios-kit")) {
+              console.error("::error::纯 iOS 插件 native-ios-kit 被误链接进 Android 工程");
+              process.exit(1);
+            }
+          '
+
+      - name: 编译 Android APK（双模式：已配签名 Secrets 出正式 Release 包，未配置出可直接安装 Debug 包）
+        id: build-apk
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          chmod +x android/gradlew
+
+          if [ -n "$ANDROID_KEYSTORE_BASE64" ] && [ -n "$ANDROID_KEYSTORE_PASSWORD" ] && [ -n "$ANDROID_KEY_ALIAS" ] && [ -n "$ANDROID_KEY_PASSWORD" ]; then
+            echo "检测到完整签名 Secrets，切换至 Release 正式签名构建模式"
+            printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d '\r\n' | base64 -d > android/app/release.keystore
+
+            node -e '
+              const fs = require("fs");
+              const gradlePath = "android/app/build.gradle";
+              let gradle = fs.readFileSync(gradlePath, "utf8");
+
+              const signingBlock = `
+                  signingConfigs {
+                      release {
+                          storeFile file("release.keystore")
+                          storePassword System.getenv("ANDROID_KEYSTORE_PASSWORD")
+                          keyAlias System.getenv("ANDROID_KEY_ALIAS")
+                          keyPassword System.getenv("ANDROID_KEY_PASSWORD")
+                      }
+                  }
+              `;
+
+              gradle = gradle.replace(
+                /(buildTypes\s*\{\s*release\s*\{)/,
+                "$1\n            signingConfig signingConfigs.release"
+              );
+              if (!gradle.includes("signingConfigs")) {
+                gradle = gradle.replace("    buildTypes {", `${signingBlock}\n    buildTypes {`);
+              }
+              fs.writeFileSync(gradlePath, gradle, "utf8");
+            '
+
+            (cd android && ./gradlew assembleRelease --no-daemon)
+            rm -f android/app/release.keystore
+
+            APK_SRC="android/app/build/outputs/apk/release/app-release.apk"
+            APK_OUT="MistakeBook-android-release.apk"
+            ARTIFACT_NAME="MistakeBook-android-release-apk"
+          else
+            echo "未配置完整签名 Secrets，切换至零配置可直接安装 Debug 构建模式"
+            (cd android && ./gradlew assembleDebug --no-daemon)
+
+            APK_SRC="android/app/build/outputs/apk/debug/app-debug.apk"
+            APK_OUT="MistakeBook-android-debug.apk"
+            ARTIFACT_NAME="MistakeBook-android-debug-apk"
+          fi
+
+          if [ ! -f "$APK_SRC" ]; then
+            echo "::error::未找到生成的 APK 文件：$APK_SRC"
+            exit 1
+          fi
+
+          cp "$APK_SRC" "$APK_OUT"
+          echo "apk_path=$APK_OUT" >> "$GITHUB_OUTPUT"
+          echo "artifact_name=$ARTIFACT_NAME" >> "$GITHUB_OUTPUT"
+          ls -lh "$APK_OUT"
+
+      - name: 上传 Android APK 产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.build-apk.outputs.artifact_name }}
+          path: ${{ steps.build-apk.outputs.apk_path }}
+          if-no-files-found: error

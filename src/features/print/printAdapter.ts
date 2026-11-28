@@ -19,7 +19,7 @@ export interface ExportMistakePdfOptions {
 }
 
 export interface ExportMistakePdfResult {
-  mode: 'native' | 'web_fallback';
+  mode: 'native' | 'android_print' | 'web_fallback';
   fileName?: string;
   pageCount?: number;
   message?: string;
@@ -30,6 +30,13 @@ export interface ExportMistakePdfResult {
  */
 export function isNativePrintPlatform(): boolean {
   return Capacitor.isNativePlatform();
+}
+
+/**
+ * 判断当前是否运行在 Android 原生容器中
+ */
+export function isNativeAndroidPlatform(): boolean {
+  return Capacitor.isNativePlatform() && Capacitor.getPlatform() === 'android';
 }
 
 function nextAnimationFrame(): Promise<void> {
@@ -96,7 +103,8 @@ export async function executePrint(
   await nextAnimationFrame();
 
   try {
-    if (Capacitor.isNativePlatform()) {
+    // 原生环境（iOS / Android）一律通过原生打印插件唤起系统打印服务，严禁在 Android WebView 退回 window.print()
+    if (Capacitor.isNativePlatform() || Capacitor.getPlatform() === 'android') {
       await Printer.printWebView({ name: safeTitle });
       return;
     }
@@ -127,7 +135,9 @@ export async function executePrint(
  * 一键导出无损多页矢量 PDF：
  * - iOS 原生端：临时加 .native-pdf-export 与 @page { margin: 0 !important }（由 Swift printableRect 唯一控制边距），
  *   等待字体与图片解码就绪、回滚顶部并重算热敏纸实测高度，导出结束在 finally 中完整还原 DOM 与滚动位置；
- * - Web / 非 iOS 端：回退调用浏览器打印面板并提示用户选择「另存为 PDF」。
+ * - Android 原生端：直接通过 @capgo/capacitor-printer 唤起安卓系统原生打印服务（内置「另存为 PDF」），
+ *   绝不退回无响应的 window.print()；
+ * - Web 浏览器端：回退调用浏览器打印面板并提示用户选择「另存为 PDF」。
  */
 export async function exportMistakePdf(
   options: ExportMistakePdfOptions,
@@ -172,6 +182,25 @@ export async function exportMistakePdf(
     } finally {
       rootEl.classList.remove('native-pdf-export');
       overrideStyle.remove();
+      window.scrollTo(savedScrollX, savedScrollY);
+    }
+  }
+
+  if (isNativeAndroidPlatform()) {
+    await waitForPrintAssetsReady(options.onBeforeCapture);
+
+    const savedScrollX = window.scrollX;
+    const savedScrollY = window.scrollY;
+    window.scrollTo(0, 0);
+    await nextAnimationFrame();
+
+    try {
+      await Printer.printWebView({ name: safeTitle });
+      return {
+        mode: 'android_print',
+        message: '请在系统打印面板顶部选择“另存为 PDF”',
+      };
+    } finally {
       window.scrollTo(savedScrollX, savedScrollY);
     }
   }

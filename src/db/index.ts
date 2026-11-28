@@ -1,5 +1,6 @@
 import Dexie, { type Table } from 'dexie';
 import type {
+  AnalysisModelConfig,
   BlobRecord,
   FolderItem,
   MistakeQuestion,
@@ -16,6 +17,7 @@ interface MetaRecord {
 }
 
 const META_KEY_VLM_CONFIG = 'vlm_config';
+const META_KEY_ANALYSIS_MODEL_CONFIG = 'analysis_model_config';
 const META_KEY_SYNC_CONFIG = 'sync_config';
 
 const DEFAULT_VLM_CONFIG: VlmConfig = {
@@ -23,6 +25,15 @@ const DEFAULT_VLM_CONFIG: VlmConfig = {
   baseUrl: 'https://api.openai.com/v1',
   apiKey: '',
   model: 'gpt-4o',
+};
+
+const DEFAULT_ANALYSIS_MODEL_CONFIG: AnalysisModelConfig = {
+  mode: 'reuse_vlm',
+  provider: 'openai',
+  baseUrl: '',
+  apiKey: '',
+  model: '',
+  includeImages: true,
 };
 
 const DEFAULT_SYNC_CONFIG: SyncConfig = {
@@ -370,6 +381,73 @@ export async function saveVlmConfig(cfg: VlmConfig): Promise<void> {
     value: cfg,
     updatedAt: Date.now(),
   });
+}
+
+// 解析当前生效的 AI 错题详解模型配置（合并复用模式与独立模式后的统一结构）
+export interface EffectiveAnalysisConfig extends VlmConfig {
+  mode: AnalysisModelConfig['mode'];
+  includeImages: boolean;
+}
+
+/**
+ * 读取 AI 错题详解模型配置（若未设置则返回默认配置）
+ */
+export async function getAnalysisModelConfig(): Promise<AnalysisModelConfig> {
+  const record = await db.meta.get(META_KEY_ANALYSIS_MODEL_CONFIG);
+  if (!record || !record.value || typeof record.value !== 'object') {
+    return { ...DEFAULT_ANALYSIS_MODEL_CONFIG };
+  }
+  const raw = record.value as Partial<AnalysisModelConfig>;
+  return {
+    mode: raw.mode === 'custom' ? 'custom' : 'reuse_vlm',
+    provider: raw.provider === 'gemini' ? 'gemini' : 'openai',
+    baseUrl: typeof raw.baseUrl === 'string' ? raw.baseUrl : '',
+    apiKey: typeof raw.apiKey === 'string' ? raw.apiKey : '',
+    model: typeof raw.model === 'string' ? raw.model : '',
+    includeImages:
+      typeof raw.includeImages === 'boolean'
+        ? raw.includeImages
+        : DEFAULT_ANALYSIS_MODEL_CONFIG.includeImages,
+  };
+}
+
+/**
+ * 保存 AI 错题详解模型配置
+ */
+export async function saveAnalysisModelConfig(cfg: AnalysisModelConfig): Promise<void> {
+  await db.meta.put({
+    key: META_KEY_ANALYSIS_MODEL_CONFIG,
+    value: cfg,
+    updatedAt: Date.now(),
+  });
+}
+
+/**
+ * 解析当前生效的 AI 错题详解调用配置：
+ * - mode === 'reuse_vlm' 时自动复用当前 VLM 视觉模型配置
+ * - mode === 'custom' 时返回独立配置的大语言模型
+ */
+export async function resolveEffectiveAnalysisConfig(): Promise<EffectiveAnalysisConfig> {
+  const analysisCfg = await getAnalysisModelConfig();
+  if (analysisCfg.mode === 'reuse_vlm') {
+    const vlmCfg = await getVlmConfig();
+    return {
+      provider: vlmCfg.provider,
+      baseUrl: vlmCfg.baseUrl,
+      apiKey: vlmCfg.apiKey,
+      model: vlmCfg.model,
+      mode: 'reuse_vlm',
+      includeImages: analysisCfg.includeImages,
+    };
+  }
+  return {
+    provider: analysisCfg.provider,
+    baseUrl: analysisCfg.baseUrl,
+    apiKey: analysisCfg.apiKey,
+    model: analysisCfg.model,
+    mode: 'custom',
+    includeImages: analysisCfg.includeImages,
+  };
 }
 
 /**

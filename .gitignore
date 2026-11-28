@@ -1,5 +1,6 @@
 node_modules/
 dist/
+android/
 *.tsbuildinfo
 .DS_Store
 .env

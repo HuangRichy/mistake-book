@@ -121,7 +121,7 @@ export async function testVlmConnection(
         body: JSON.stringify({
           model,
           messages: [{ role: 'user', content: 'Reply OK' }],
-          max_tokens: 32,
+          max_tokens: 64,
         }),
         signal: controller.signal,
       });

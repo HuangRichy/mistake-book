@@ -1,9 +1,26 @@
 export type PaperType = 'a4' | 'b5' | 'thermal58' | 'thermal80';
 export type ColumnLayout = 'single' | 'double';
-export type FontSizeLevel = 'sm' | 'md' | 'lg';
+export type FontSizeLevel = 'mini' | 'small' | 'normal' | 'large' | 'max';
 export type SpaceMode = 'per_question' | 'global';
 export type SpaceStyle = 'blank' | 'dotted';
 export type AnalysisPosition = 'hidden' | 'inline' | 'end';
+
+/** CSS 标准物理换算系数：96 CSS px = 25.4 mm */
+export const CSS_PX_PER_MM = 96 / 25.4;
+
+/** 将物理毫米尺寸转换为 CSS 像素宽度/高度 */
+export function mmToPx(mm: number): number {
+  return mm * CSS_PX_PER_MM;
+}
+
+/** 5 档大跨度打印字号选项（用于排版参数分段器展示） */
+export const FONT_SIZE_OPTIONS = [
+  { value: 'mini' as const, label: 'Mini', subLabel: '7.5pt' },
+  { value: 'small' as const, label: '小', subLabel: '8.5pt' },
+  { value: 'normal' as const, label: '标准', subLabel: '9.5pt' },
+  { value: 'large' as const, label: '大', subLabel: '11pt' },
+  { value: 'max' as const, label: 'Max', subLabel: '12.5pt' },
+] as const;
 
 export interface PaperSpec {
   id: PaperType;
@@ -101,7 +118,7 @@ const PRINT_SETTINGS_STORAGE_KEY = 'mistake_book_print_settings_v1';
 const DEFAULT_PRINT_SETTINGS: PersistedPrintSettings = {
   paperType: 'a4',
   columnLayout: 'single',
-  fontSize: 'md',
+  fontSize: 'normal',
   spaceMode: 'per_question',
   spaceStyle: 'dotted',
   globalSpaceMm: 30,
@@ -110,11 +127,35 @@ const DEFAULT_PRINT_SETTINGS: PersistedPrintSettings = {
   docTitle: '错题巩固练习卷',
 };
 
+/**
+ * 兼容旧版 localStorage 中 3 档字号（sm/md/lg）与新版 5 档字号
+ */
+function normalizeFontSizeLevel(raw: unknown): FontSizeLevel {
+  switch (raw) {
+    case 'mini':
+    case 'small':
+    case 'normal':
+    case 'large':
+    case 'max':
+      return raw;
+    case 'sm':
+      return 'small';
+    case 'md':
+      return 'normal';
+    case 'lg':
+      return 'large';
+    default:
+      return DEFAULT_PRINT_SETTINGS.fontSize;
+  }
+}
+
 export function loadPrintSettings(): PersistedPrintSettings {
   try {
     const raw = window.localStorage.getItem(PRINT_SETTINGS_STORAGE_KEY);
     if (!raw) return { ...DEFAULT_PRINT_SETTINGS };
-    const parsed = JSON.parse(raw) as Partial<PersistedPrintSettings>;
+    const parsed = JSON.parse(raw) as Partial<PersistedPrintSettings> & {
+      fontSize?: unknown;
+    };
     const paperType: PaperType =
       parsed.paperType && parsed.paperType in PAPER_SPECS
         ? parsed.paperType
@@ -123,10 +164,7 @@ export function loadPrintSettings(): PersistedPrintSettings {
       parsed.columnLayout === 'double' && !PAPER_SPECS[paperType].isThermal
         ? 'double'
         : 'single';
-    const fontSize: FontSizeLevel =
-      parsed.fontSize === 'sm' || parsed.fontSize === 'md' || parsed.fontSize === 'lg'
-        ? parsed.fontSize
-        : DEFAULT_PRINT_SETTINGS.fontSize;
+    const fontSize: FontSizeLevel = normalizeFontSizeLevel(parsed.fontSize);
     const spaceMode: SpaceMode =
       parsed.spaceMode === 'global' || parsed.spaceMode === 'per_question'
         ? parsed.spaceMode

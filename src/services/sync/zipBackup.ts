@@ -405,10 +405,21 @@ export async function exportBackupZip(
         dialogTitle: '存储错题本备份包',
       });
     } finally {
-      await Filesystem.deleteFile({
-        path: fileName,
-        directory: Directory.Cache,
-      }).catch(() => undefined);
+      const cleanup = () => {
+        void Filesystem.deleteFile({
+          path: fileName,
+          directory: Directory.Cache,
+        }).catch(() => undefined);
+      };
+      // Android 分享面板返回后，目标 App 可能仍在异步读取 FileProvider 临时文件，延迟清理避免读空
+      if (Capacitor.getPlatform() === 'android') {
+        window.setTimeout(cleanup, 30_000);
+      } else {
+        await Filesystem.deleteFile({
+          path: fileName,
+          directory: Directory.Cache,
+        }).catch(() => undefined);
+      }
     }
   } else {
     onProgress?.('正在生成 ZIP 压缩包...');

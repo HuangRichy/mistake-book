@@ -24,6 +24,7 @@ import {
 } from 'lucide-react';
 import { createFolder, db, FOLDER_COLOR_PRESETS } from '../../db';
 import type { FolderItem } from '../../types/schema';
+import { useBackHandler } from '../../utils/androidBack';
 import { haptics } from '../../utils/haptics';
 import { useHideNativeTabBar } from '../../utils/nativeTabBar';
 import { BBoxEditor } from './BBoxEditor';
@@ -78,6 +79,15 @@ export function CapturePage({ onSaved, onOpenSettings }: CapturePageProps) {
   } = useCaptureStore();
 
   useHideNativeTabBar(apiKeyDialog.open);
+  useBackHandler(apiKeyDialog.open, () => {
+    const dialog = apiKeyDialogRef.current;
+    if (dialog?.open) {
+      dialog.close('back');
+    } else {
+      closeApiKeyDialog();
+    }
+    return true;
+  });
 
   const [copiedRaw, setCopiedRaw] = useState(false);
   const [creatingFolder, setCreatingFolder] = useState(false);
@@ -851,7 +861,7 @@ export function CapturePage({ onSaved, onOpenSettings }: CapturePageProps) {
                     </button>
                   </div>
 
-                  <div className="no-scrollbar flex items-center gap-1.5 overflow-x-auto py-0.5">
+                  <div className="no-scrollbar -mx-3 -my-2 flex items-center gap-2 overflow-x-auto px-3 py-2.5">
                     <button
                       type="button"
                       disabled={saving}
@@ -860,7 +870,11 @@ export function CapturePage({ onSaved, onOpenSettings }: CapturePageProps) {
                         void haptics.selection();
                         setCaptureTargetFolderId(undefined);
                       }}
-                      className="lg-chip shrink-0 px-3 py-1 text-[12px] font-semibold"
+                      className={`lg-chip shrink-0 appearance-none px-3 py-1.5 text-[12px] font-semibold outline-none focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--lg-accent)]/40 ${
+                        !selectedFolder
+                          ? '!border-transparent !shadow-[0_2px_8px_rgba(0,122,255,0.22)]'
+                          : '!shadow-none'
+                      }`}
                     >
                       未分类
                     </button>
@@ -876,7 +890,11 @@ export function CapturePage({ onSaved, onOpenSettings }: CapturePageProps) {
                             void haptics.selection();
                             setCaptureTargetFolderId(folder.id);
                           }}
-                          className="lg-chip shrink-0 px-3 py-1 text-[12px] font-semibold"
+                          className={`lg-chip shrink-0 appearance-none px-3 py-1.5 text-[12px] font-semibold outline-none focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--lg-accent)]/40 ${
+                            active
+                              ? '!border-transparent !shadow-[0_2px_8px_rgba(0,122,255,0.22)]'
+                              : '!shadow-none'
+                          }`}
                         >
                           <span
                             className="h-2 w-2 shrink-0 rounded-full"

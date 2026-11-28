@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState, useSyncExternalStore } from 'react';
+import { Capacitor, SystemBars, SystemBarsStyle } from '@capacitor/core';
 import {
   isNativeIOSPlatform,
   NativeIOSKit,
@@ -57,6 +58,12 @@ function applyThemeMode(mode: ThemeMode): ResolvedTheme {
     if (meta) {
       meta.setAttribute('content', resolved === 'dark' ? '#05070B' : '#F2F4F8');
     }
+  }
+  // Android 端同步系统状态栏与手势条图标明暗，避免应用内手动切主题后图标与背景同色
+  if (Capacitor.isNativePlatform() && Capacitor.getPlatform() === 'android') {
+    void SystemBars.setStyle({
+      style: resolved === 'dark' ? SystemBarsStyle.Dark : SystemBarsStyle.Light,
+    }).catch(() => undefined);
   }
   return resolved;
 }
