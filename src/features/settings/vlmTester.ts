@@ -170,7 +170,11 @@ export async function testVlmConnection(
       latencyMs,
     };
   } catch (err) {
-    if (err instanceof DOMException && err.name === 'AbortError') {
+    const isAborted =
+      controller.signal.aborted ||
+      (err instanceof DOMException && err.name === 'AbortError') ||
+      (err instanceof Error && err.name === 'AbortError');
+    if (isAborted) {
       return {
         ok: false,
         message: '连接超时（超过 15 秒），请检查网络或 Base URL 地址',

@@ -75,15 +75,31 @@ export function QuestionEditSheet({
   );
 
   // 读取未删除来源文件夹供草稿切换
-  const activeFolders =
-    useLiveQuery(
-      async () => {
-        const list = await db.folders.orderBy('createdAt').toArray();
-        return list.filter((f) => f.deleted !== true);
-      },
-      [],
-      undefined as FolderItem[] | undefined,
-    ) ?? [];
+  const foldersQuery = useLiveQuery(
+    async () => {
+      const list = await db.folders.orderBy('createdAt').toArray();
+      return list.filter((f) => f.deleted !== true);
+    },
+    [],
+    undefined as FolderItem[] | undefined,
+  );
+  const activeFolders = foldersQuery ?? [];
+  const activeFolderIdSet = useMemo(
+    () => new Set(activeFolders.map((f) => f.id)),
+    [activeFolders],
+  );
+
+  // 若题目引用了远端已被软删除的失效 folderId，自动回退显示「未分类」且不写回脏引用
+  const initialEffectiveFolderId =
+    foldersQuery !== undefined && initialFolderId && !activeFolderIdSet.has(initialFolderId)
+      ? ''
+      : initialFolderId;
+
+  useEffect(() => {
+    if (foldersQuery !== undefined && folderId && !activeFolderIdSet.has(folderId)) {
+      setFolderId('');
+    }
+  }, [foldersQuery, folderId, activeFolderIdSet]);
 
   // 草稿图片暂存在内存中（点「保存」才写入 IndexedDB，点「取消」不污染原题也不留孤儿图）
   const draftBlobsRef = useRef<Map<string, { blob: Blob; url: string }>>(new Map());
@@ -183,7 +199,7 @@ export function QuestionEditSheet({
   const isDirty = useMemo(() => {
     if (markdownContent !== (question.markdownContent ?? '')) return true;
     if (subject !== (question.subject || '其他')) return true;
-    if (folderId !== initialFolderId) return true;
+    if (folderId !== initialEffectiveFolderId) return true;
     if (userNote !== (question.userNote ?? '')) return true;
     if (aiAnalysis !== (question.aiAnalysis ?? '')) return true;
     if (answerSpaceMm !== initialAnswerSpaceMm) return true;
@@ -212,7 +228,7 @@ export function QuestionEditSheet({
     markdownContent,
     subject,
     folderId,
-    initialFolderId,
+    initialEffectiveFolderId,
     userNote,
     aiAnalysis,
     answerSpaceMm,
@@ -461,14 +477,22 @@ export function QuestionEditSheet({
         }
       }
 
-      await db.transaction('rw', db.questions, db.blobs, async () => {
+      await db.transaction('rw', [db.questions, db.blobs, db.folders], async () => {
+        const trimmedFolderId = folderId.trim();
+        let resolvedFolderId: string | undefined;
+        if (trimmedFolderId) {
+          const targetFolder = await db.folders.get(trimmedFolderId);
+          if (targetFolder && targetFolder.deleted !== true) {
+            resolvedFolderId = targetFolder.id;
+          }
+        }
         for (const item of blobsToPersist) {
           await saveBlob(item.key, item.blob);
         }
         await db.questions.update(question.id, {
           markdownContent,
           subject: subject.trim() || '其他',
-          folderId: folderId.trim() || undefined,
+          folderId: resolvedFolderId,
           tags: finalTags,
           userNote: userNote.trim() || undefined,
           aiAnalysis: aiAnalysis.trim() || undefined,

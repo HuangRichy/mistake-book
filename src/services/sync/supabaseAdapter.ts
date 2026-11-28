@@ -192,6 +192,7 @@ export class SupabaseSyncProvider implements ExtendedSyncProvider {
       version: 1,
       updatedAt: typeof parsed.updatedAt === 'number' ? parsed.updatedAt : Date.now(),
       questions: parsed.questions,
+      ...(Array.isArray(parsed.folders) ? { folders: parsed.folders } : {}),
     };
   }
 

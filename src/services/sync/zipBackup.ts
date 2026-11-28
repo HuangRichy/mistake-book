@@ -152,6 +152,15 @@ function validateBackupQuestion(raw: unknown, index: number): MistakeQuestion {
   if (q.folderId !== undefined && q.folderId !== null && typeof q.folderId !== 'string') {
     throw new Error(`备份包题目 ${q.id} 的 folderId 字段无效`);
   }
+  if (q.deleted !== undefined && typeof q.deleted !== 'boolean') {
+    throw new Error(`备份包题目 ${q.id} 的 deleted 字段无效`);
+  }
+  if (q.userNote !== undefined && q.userNote !== null && typeof q.userNote !== 'string') {
+    throw new Error(`备份包题目 ${q.id} 的 userNote 字段无效`);
+  }
+  if (q.aiAnalysis !== undefined && q.aiAnalysis !== null && typeof q.aiAnalysis !== 'string') {
+    throw new Error(`备份包题目 ${q.id} 的 aiAnalysis 字段无效`);
+  }
   if (!Array.isArray(q.tags) || !q.tags.every((t) => typeof t === 'string')) {
     throw new Error(`备份包题目 ${q.id} 的 tags 字段格式无效`);
   }
@@ -165,23 +174,56 @@ function validateBackupQuestion(raw: unknown, index: number): MistakeQuestion {
     throw new Error(`备份包题目 ${q.id} 的 updatedAt 时间戳无效`);
   }
 
-  const normalized = { ...(raw as MistakeQuestion) };
+  const normalized: MistakeQuestion = {
+    ...(raw as MistakeQuestion),
+    id: q.id.trim(),
+  };
+
   if (typeof q.folderId === 'string' && q.folderId.trim()) {
     normalized.folderId = q.folderId.trim();
   } else {
     delete normalized.folderId;
   }
+
+  if (typeof q.userNote === 'string' && q.userNote.trim()) {
+    normalized.userNote = q.userNote;
+  } else {
+    delete normalized.userNote;
+  }
+
+  if (typeof q.aiAnalysis === 'string' && q.aiAnalysis.trim()) {
+    normalized.aiAnalysis = q.aiAnalysis;
+  } else {
+    delete normalized.aiAnalysis;
+  }
+
+  if (q.deleted === true) {
+    normalized.deleted = true;
+  } else {
+    delete normalized.deleted;
+  }
+
   return normalized;
 }
 
+// 原生端分片写入 Base64 的单块原始字节数：严格取 3 的整数倍（3MB），避免中间分片产生 `=` 填充符破坏 ZIP 结构
+const NATIVE_ZIP_CHUNK_BYTES = 3 * 1024 * 1024;
+
 /**
- * 计算纯 Base64 字符串对应的真实字节大小
+ * 将 Uint8Array 安全分块编码为纯 Base64（避免超长 apply 参数栈溢出）
  */
-function estimateBase64Bytes(base64: string): number {
-  const len = base64.length;
-  if (len === 0) return 0;
-  const padding = base64.endsWith('==') ? 2 : base64.endsWith('=') ? 1 : 0;
-  return Math.max(0, Math.floor((len * 3) / 4) - padding);
+function uint8ArrayToBase64(bytes: Uint8Array): string {
+  const subChunkSize = 8192;
+  const parts: string[] = [];
+  for (let i = 0; i < bytes.length; i += subChunkSize) {
+    const slice = bytes.subarray(i, Math.min(i + subChunkSize, bytes.length));
+    let binary = '';
+    for (let j = 0; j < slice.length; j += 1) {
+      binary += String.fromCharCode(slice[j]);
+    }
+    parts.push(binary);
+  }
+  return btoa(parts.join(''));
 }
 
 /**
@@ -319,21 +361,55 @@ export async function exportBackupZip(
   let sizeBytes = 0;
 
   if (Capacitor.isNativePlatform()) {
-    onProgress?.('正在生成 ZIP 并准备系统分享面板...');
-    const base64Data = await zip.generateAsync({ type: 'base64' });
-    sizeBytes = estimateBase64Bytes(base64Data);
+    onProgress?.('正在生成 ZIP 并写入临时缓存...');
+    const zipBytes = await zip.generateAsync({ type: 'uint8array' });
+    sizeBytes = zipBytes.byteLength;
 
-    const written = await Filesystem.writeFile({
-      path: fileName,
-      data: base64Data,
-      directory: Directory.Cache,
-    });
+    try {
+      let fileUri = '';
+      if (zipBytes.byteLength === 0) {
+        const written = await Filesystem.writeFile({
+          path: fileName,
+          data: '',
+          directory: Directory.Cache,
+        });
+        fileUri = written.uri;
+      } else {
+        for (let offset = 0; offset < zipBytes.byteLength; offset += NATIVE_ZIP_CHUNK_BYTES) {
+          const chunk = zipBytes.subarray(
+            offset,
+            Math.min(offset + NATIVE_ZIP_CHUNK_BYTES, zipBytes.byteLength),
+          );
+          const base64Chunk = uint8ArrayToBase64(chunk);
+          if (offset === 0) {
+            const written = await Filesystem.writeFile({
+              path: fileName,
+              data: base64Chunk,
+              directory: Directory.Cache,
+            });
+            fileUri = written.uri;
+          } else {
+            await Filesystem.appendFile({
+              path: fileName,
+              data: base64Chunk,
+              directory: Directory.Cache,
+            });
+          }
+        }
+      }
 
-    await Share.share({
-      title: fileName,
-      files: [written.uri],
-      dialogTitle: '存储错题本备份包',
-    });
+      onProgress?.('正在调起系统分享面板...');
+      await Share.share({
+        title: fileName,
+        files: [fileUri],
+        dialogTitle: '存储错题本备份包',
+      });
+    } finally {
+      await Filesystem.deleteFile({
+        path: fileName,
+        directory: Directory.Cache,
+      }).catch(() => undefined);
+    }
   } else {
     onProgress?.('正在生成 ZIP 压缩包...');
     const zipBlob = await zip.generateAsync({

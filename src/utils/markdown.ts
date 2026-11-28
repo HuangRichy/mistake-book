@@ -4,20 +4,13 @@ import 'katex/dist/katex.min.css';
 import 'katex/contrib/mhchem';
 import { marked } from 'marked';
 
-// HTML 属性安全转义
-function escapeHtmlAttr(value: string): string {
-  return value
-    .replace(/&/g, '&amp;')
-    .replace(/"/g, '&quot;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;');
-}
-
-// 仅允许安全协议的插图 URL（blob: / data:image/ / http(s)://）
+// 仅允许安全协议与常见位图 Data URL（明确拒绝 data:image/svg+xml）
 function isAllowedFigureUrl(url: string): boolean {
   const trimmed = url.trim();
   if (!trimmed) return false;
-  return /^(?:blob:|data:image\/|https?:\/\/)/i.test(trimmed);
+  return /^(?:blob:|data:image\/(?:png|jpeg|jpg|webp|gif)(?:[;,]|$)|https?:\/\/)/i.test(
+    trimmed,
+  );
 }
 
 // 保护块级与行内数学公式，避免被 marked 解析器破坏（同时绕开代码块）
@@ -43,7 +36,7 @@ function extractAndRenderMath(
       throwOnError: false,
       trust: false,
     });
-    blockMathMap.set(token, `<div class="mistake-math-block">${rendered}</div>`);
+    blockMathMap.set(token, rendered);
     result += token;
   };
 
@@ -204,62 +197,107 @@ function extractAndRenderMath(
   return { protectedText: result, blockMathMap, inlineMathMap };
 }
 
-// 构建插图 figure 标签 HTML（仅允许安全协议；缺图时渲染文字占位块而非空 img）
-function buildFigureHtml(figId: string, figureUrlMap: Record<string, string>): string {
+// 通过真实 DOM API 构建插图 <figure> 节点（零字符串拼接，彻底免疫属性注入）
+function createFigureElement(
+  figId: string,
+  figureUrlMap: Record<string, string>,
+): HTMLElement {
+  const figure = document.createElement('figure');
   const rawUrl = figureUrlMap[figId] ?? '';
-  const safeAlt = escapeHtmlAttr(figId);
+
   if (!isAllowedFigureUrl(rawUrl)) {
-    return `<figure class="mistake-fig mistake-fig-missing"><div class="mistake-fig-placeholder">[插图 ${safeAlt} 暂不可用]</div></figure>`;
+    figure.className = 'mistake-fig mistake-fig-missing';
+    const placeholder = document.createElement('div');
+    placeholder.className = 'mistake-fig-placeholder';
+    placeholder.textContent = `[插图 ${figId} 暂不可用]`;
+    figure.appendChild(placeholder);
+    return figure;
   }
-  const safeUrl = escapeHtmlAttr(rawUrl.trim());
-  return `<figure class="mistake-fig"><img src="${safeUrl}" alt="${safeAlt}" /></figure>`;
+
+  figure.className = 'mistake-fig';
+  const img = document.createElement('img');
+  img.setAttribute('src', rawUrl.trim());
+  img.setAttribute('alt', figId);
+  figure.appendChild(img);
+  return figure;
+}
+
+function createHtmlFragment(html: string): DocumentFragment {
+  const tpl = document.createElement('template');
+  tpl.innerHTML = html;
+  return tpl.content;
+}
+
+function isBlockInsertedElement(node: Node): node is HTMLElement {
+  return (
+    node.nodeType === Node.ELEMENT_NODE &&
+    ((node as HTMLElement).classList.contains('mistake-fig') ||
+      (node as HTMLElement).classList.contains('mistake-math-block'))
+  );
+}
+
+function isBreakOrWhitespaceNode(node: Node): boolean {
+  if (node.nodeType === Node.TEXT_NODE) {
+    return (node.nodeValue ?? '').trim().length === 0;
+  }
+  return node.nodeType === Node.ELEMENT_NODE && (node as HTMLElement).tagName === 'BR';
 }
 
 /**
- * 将包含块级占位符（块级公式或 {{FIG_X}}）的 <p> 拆分为合法的同级节点，
+ * 将位于 <p> 内的块级节点（.mistake-fig / .mistake-math-block）以 DOM 节点拆分的方式提升为同级节点，
  * 避免 <p> 内非法嵌套 <div> / <figure> 导致浏览器强行闭合产生空段落
  */
-function hoistBlockTokensOutOfParagraphs(
-  html: string,
-  blockTokenRegex: RegExp,
-  renderToken: (token: string) => string,
-): string {
-  return html.replace(/<p>([\s\S]*?)<\/p>/g, (fullMatch, inner: string) => {
-    if (!blockTokenRegex.test(inner)) {
-      blockTokenRegex.lastIndex = 0;
-      return fullMatch;
-    }
-    blockTokenRegex.lastIndex = 0;
+function hoistBlockNodesOutOfParagraphs(root: DocumentFragment): void {
+  const paragraphs = Array.from(root.querySelectorAll('p'));
+  for (const p of paragraphs) {
+    const children = Array.from(p.childNodes);
+    const hasDirectBlock = children.some(isBlockInsertedElement);
+    if (!hasDirectBlock) continue;
 
-    const splitRegex = new RegExp(
-      `(?:<br\\s*\\/?>\\s*)*(${blockTokenRegex.source})(?:\\s*<br\\s*\\/?>)*`,
-      'g',
-    );
+    const replacement = document.createDocumentFragment();
+    let inlineBuffer: Node[] = [];
 
-    const parts: string[] = [];
-    let lastIdx = 0;
-    let match: RegExpExecArray | null = null;
-
-    while ((match = splitRegex.exec(inner)) !== null) {
-      const before = inner.slice(lastIdx, match.index).trim();
-      if (before) {
-        parts.push(`<p>${before}</p>`);
+    const flushInlineBuffer = () => {
+      // 剥离块级元素前后多余的 <br> 与纯空白文本节点
+      while (inlineBuffer.length > 0 && isBreakOrWhitespaceNode(inlineBuffer[0])) {
+        inlineBuffer.shift();
       }
-      parts.push(renderToken(match[1]));
-      lastIdx = match.index + match[0].length;
-    }
+      while (
+        inlineBuffer.length > 0 &&
+        isBreakOrWhitespaceNode(inlineBuffer[inlineBuffer.length - 1])
+      ) {
+        inlineBuffer.pop();
+      }
+      if (inlineBuffer.length === 0) return;
 
-    const after = inner.slice(lastIdx).trim();
-    if (after) {
-      parts.push(`<p>${after}</p>`);
-    }
+      const nextP = document.createElement('p');
+      for (const item of inlineBuffer) {
+        nextP.appendChild(item);
+      }
+      replacement.appendChild(nextP);
+      inlineBuffer = [];
+    };
 
-    return parts.join('');
-  });
+    for (const child of children) {
+      if (isBlockInsertedElement(child)) {
+        flushInlineBuffer();
+        replacement.appendChild(child);
+      } else {
+        inlineBuffer.push(child);
+      }
+    }
+    flushInlineBuffer();
+
+    p.replaceWith(replacement);
+  }
 }
 
 /**
- * 将包含 LaTeX 公式（含 mhchem 化学式）与 {{FIG_X}} 占位符的 Markdown 渲染为安全 HTML
+ * 将包含 LaTeX 公式（含 mhchem 化学式）与 {{FIG_X}} 占位符的 Markdown 渲染为安全 HTML：
+ * 1. 先提取并渲染 KaTeX 公式为带随机 nonce 的占位符；
+ * 2. 经 marked 转 HTML 后由 DOMPurify 净化；
+ * 3. 写入 <template> 后通过 TreeWalker(NodeFilter.SHOW_TEXT) 仅在纯文本节点中替换 DOM 节点，
+ *    绝不触碰任何 HTML 标签属性值，彻底根治后置替换导致的属性逃逸 XSS。
  */
 export function renderMistakeHtml(
   markdown: string,
@@ -284,37 +322,84 @@ export function renderMistakeHtml(
     gfm: true,
   });
 
-  // 第三步：在还原 KaTeX 占位符与 {{FIG_X}} 之前执行 DOMPurify 清洗，彻底封堵存储型 XSS
-  let html = DOMPurify.sanitize(rawHtml, {
+  // 第三步：在还原任何占位符前执行 DOMPurify 清洗，封堵存储型 XSS
+  const sanitizedHtml = DOMPurify.sanitize(rawHtml, {
     FORBID_TAGS: ['style', 'script', 'iframe', 'object', 'embed', 'form'],
   });
 
-  // 第四步：将 {{FIG_X}} 与块级公式占位符从 <p> 中提升出来并替换为对应块级节点
-  const figTokenRegex = /\{\{[A-Za-z0-9_-]+\}\}/g;
-  html = hoistBlockTokensOutOfParagraphs(html, figTokenRegex, (token) => {
-    const figId = token.slice(2, -2);
-    return buildFigureHtml(figId, figureUrlMap);
-  });
-  html = html.replace(/\{\{([A-Za-z0-9_-]+)\}\}/g, (_match, figId: string) =>
-    buildFigureHtml(figId, figureUrlMap),
-  );
+  // 第四步：仅在 <template> 的纯文本节点（SHOW_TEXT）中查找并替换为 KaTeX / {{FIG_X}} DOM 节点
+  const template = document.createElement('template');
+  template.innerHTML = sanitizedHtml;
 
+  const tokenParts = ['\\{\\{[A-Za-z0-9_-]+\\}\\}'];
   if (blockMathMap.size > 0) {
-    const blockMathRegex = new RegExp(`MKB${nonce}BLK\\d+E`, 'g');
-    html = hoistBlockTokensOutOfParagraphs(
-      html,
-      blockMathRegex,
-      (token) => blockMathMap.get(token) ?? token,
-    );
-    blockMathMap.forEach((renderedHtml, token) => {
-      html = html.split(token).join(renderedHtml);
-    });
+    tokenParts.push(`MKB${nonce}BLK\\d+E`);
+  }
+  if (inlineMathMap.size > 0) {
+    tokenParts.push(`MKB${nonce}INL\\d+E`);
+  }
+  const combinedTokenRegex = new RegExp(`(${tokenParts.join('|')})`, 'g');
+
+  // 先收集所有文本节点，再执行 DOM 替换（避免边遍历边改动导致 TreeWalker 漏扫）
+  const walker = document.createTreeWalker(template.content, NodeFilter.SHOW_TEXT);
+  const matchedTextNodes: Text[] = [];
+  let currentNode = walker.nextNode();
+  while (currentNode) {
+    const textNode = currentNode as Text;
+    const text = textNode.nodeValue ?? '';
+    combinedTokenRegex.lastIndex = 0;
+    if (text && combinedTokenRegex.test(text)) {
+      matchedTextNodes.push(textNode);
+    }
+    currentNode = walker.nextNode();
   }
 
-  // 第五步：还原所有行内 KaTeX 公式节点
-  inlineMathMap.forEach((renderedHtml, token) => {
-    html = html.split(token).join(renderedHtml);
-  });
+  let insertedAnyBlock = false;
 
-  return html;
+  for (const textNode of matchedTextNodes) {
+    const text = textNode.nodeValue ?? '';
+    combinedTokenRegex.lastIndex = 0;
+
+    const fragment = document.createDocumentFragment();
+    let lastIndex = 0;
+    let match: RegExpExecArray | null = null;
+
+    while ((match = combinedTokenRegex.exec(text)) !== null) {
+      if (match.index > lastIndex) {
+        fragment.appendChild(document.createTextNode(text.slice(lastIndex, match.index)));
+      }
+
+      const token = match[1];
+      if (token.startsWith('{{') && token.endsWith('}}')) {
+        const figId = token.slice(2, -2);
+        fragment.appendChild(createFigureElement(figId, figureUrlMap));
+        insertedAnyBlock = true;
+      } else if (blockMathMap.has(token)) {
+        const blockDiv = document.createElement('div');
+        blockDiv.className = 'mistake-math-block';
+        blockDiv.appendChild(createHtmlFragment(blockMathMap.get(token)!));
+        fragment.appendChild(blockDiv);
+        insertedAnyBlock = true;
+      } else if (inlineMathMap.has(token)) {
+        fragment.appendChild(createHtmlFragment(inlineMathMap.get(token)!));
+      } else {
+        fragment.appendChild(document.createTextNode(token));
+      }
+
+      lastIndex = match.index + match[0].length;
+    }
+
+    if (lastIndex < text.length) {
+      fragment.appendChild(document.createTextNode(text.slice(lastIndex)));
+    }
+
+    textNode.replaceWith(fragment);
+  }
+
+  // 第五步：将块级公式与插图从 <p> 中以 DOM 节点拆分的方式提升到同级
+  if (insertedAnyBlock) {
+    hoistBlockNodesOutOfParagraphs(template.content);
+  }
+
+  return template.innerHTML;
 }

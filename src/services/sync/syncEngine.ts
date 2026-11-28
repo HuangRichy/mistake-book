@@ -466,6 +466,7 @@ async function runIncrementalSyncInternal(
   }
 
   let uploadedBlobs = 0;
+  const uploadedKeySet = new Set<string>();
   if (keysToUpload.length > 0) {
     emit(
       'info',
@@ -481,6 +482,8 @@ async function runIncrementalSyncInternal(
       emit('info', `正在上传图片 (${i + 1}/${keysToUpload.length})：${key}`);
       await provider.uploadBlob(key, blob);
       uploadedBlobs += 1;
+      uploadedKeySet.add(key);
+      remoteBlobSet?.add(key);
     }
   } else {
     emit('info', `远端图片均为最新（跳过 ${skippedBlobs} 张），无需上传。`);
@@ -527,6 +530,51 @@ async function runIncrementalSyncInternal(
       'info',
       `二次合并已向本地补充写入 ${appliedQuestions} 条题目与 ${appliedFolders} 个文件夹新变更。`,
     );
+  }
+
+  // 若二次合并纳入了同步期间本地新拍的题目，推送清单前再比对并补传缺失的本地图片
+  const finalReferencedKeys = Array.from(collectReferencedBlobKeys(finalMerge.merged));
+  const latestRemoteManifestKeys = collectReferencedBlobKeys(latestRemoteQuestions);
+  const extraKeysToUpload: string[] = [];
+
+  for (const key of finalReferencedKeys) {
+    if (uploadedKeySet.has(key)) {
+      continue;
+    }
+    if (remoteBlobSet !== null) {
+      if (remoteBlobSet.has(key)) continue;
+    } else if (latestRemoteManifestKeys.has(key)) {
+      continue;
+    }
+
+    // 仅补传第一轮未处理的或同步期间本地新写入的图片
+    if (!referencedKeys.has(key)) {
+      if (remoteBlobSet === null && extendedProvider.hasBlob) {
+        const exists = await extendedProvider.hasBlob(key);
+        if (exists) continue;
+      }
+      extraKeysToUpload.push(key);
+    }
+  }
+
+  if (extraKeysToUpload.length > 0) {
+    emit(
+      'info',
+      `检测到同步期间本地新增 ${extraKeysToUpload.length} 张图片，推送清单前先补传...`,
+    );
+    for (let i = 0; i < extraKeysToUpload.length; i += 1) {
+      const key = extraKeysToUpload[i];
+      const blob = await getBlob(key);
+      if (!blob || blob.size === 0) {
+        emit('warn', `本地未能读取新增图片 ${key}，已跳过补传。`);
+        continue;
+      }
+      emit('info', `正在补传图片 (${i + 1}/${extraKeysToUpload.length})：${key}`);
+      await provider.uploadBlob(key, blob);
+      uploadedBlobs += 1;
+      uploadedKeySet.add(key);
+      remoteBlobSet?.add(key);
+    }
   }
 
   // 仅当远端尚无清单、或确有题目/文件夹本地新变更需要上推时才推送 manifest.json

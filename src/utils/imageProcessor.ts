@@ -503,6 +503,33 @@ async function acquireDecodedSource(
   }
 }
 
+/**
+ * 主动淘汰指定 sourceBlob（或全部）的解码 LRU 缓存并释放底层 ImageBitmap/ObjectURL 显存；
+ * 若条目仍在被并发裁剪任务占用，则仅标记 evicted，待最后一个调用方 release 后自动清理。
+ */
+export function evictDecodedSource(sourceBlob?: Blob): void {
+  if (sourceBlob) {
+    const entry = sourceDecodeCache.get(sourceBlob);
+    if (!entry) return;
+    sourceDecodeCache.delete(sourceBlob);
+    entry.evicted = true;
+    if (entry.inUse === 0 && entry.decoded) {
+      entry.decoded.cleanup();
+      entry.decoded = null;
+    }
+    return;
+  }
+
+  for (const [key, entry] of sourceDecodeCache.entries()) {
+    sourceDecodeCache.delete(key);
+    entry.evicted = true;
+    if (entry.inUse === 0 && entry.decoded) {
+      entry.decoded.cleanup();
+      entry.decoded = null;
+    }
+  }
+}
+
 function dataUrlToBlob(dataUrl: string): Blob {
   const commaIdx = dataUrl.indexOf(',');
   if (commaIdx === -1) {

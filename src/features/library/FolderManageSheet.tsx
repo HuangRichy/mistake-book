@@ -10,6 +10,7 @@ import {
 } from 'lucide-react';
 import {
   createFolder,
+  createFolderAndMoveQuestions,
   FOLDER_COLOR_PRESETS,
   moveQuestionsToFolder,
   softDeleteFolder,
@@ -54,6 +55,7 @@ export function FolderManageSheet({
   }, []);
 
   const handleCreate = async () => {
+    if (busy) return;
     const trimmed = newName.trim();
     if (!trimmed) {
       setError('请输入来源文件夹名称');
@@ -74,6 +76,7 @@ export function FolderManageSheet({
   };
 
   const handleStartEdit = (folder: FolderItem) => {
+    if (busy) return;
     void haptics.impactLight();
     setConfirmDeleteId(null);
     setError(null);
@@ -83,6 +86,7 @@ export function FolderManageSheet({
   };
 
   const handleSaveEdit = async (id: string) => {
+    if (busy) return;
     const trimmed = editName.trim();
     if (!trimmed) {
       setError('文件夹名称不能为空');
@@ -103,6 +107,7 @@ export function FolderManageSheet({
   };
 
   const handleConfirmDelete = async (id: string) => {
+    if (busy) return;
     setBusy(true);
     setError(null);
     try {
@@ -173,6 +178,7 @@ export function FolderManageSheet({
             <div className="flex items-center gap-2">
               <input
                 type="text"
+                disabled={busy}
                 value={newName}
                 onChange={(e) => {
                   setNewName(e.target.value);
@@ -186,7 +192,7 @@ export function FolderManageSheet({
                 }}
                 placeholder="如：高三一模、解三角形讲义"
                 maxLength={32}
-                className="lg-input h-9 min-w-0 flex-1 px-3 text-[13px]"
+                className="lg-input h-9 min-w-0 flex-1 px-3 text-[13px] disabled:opacity-60"
               />
               <button
                 type="button"
@@ -204,12 +210,13 @@ export function FolderManageSheet({
                   <button
                     key={color}
                     type="button"
+                    disabled={busy}
                     aria-label={`颜色 ${color}`}
                     onClick={() => {
                       void haptics.selection();
                       setNewColor(color);
                     }}
-                    className={`h-5 w-5 rounded-full transition-transform ${
+                    className={`h-5 w-5 rounded-full transition-transform disabled:opacity-40 ${
                       newColor === color
                         ? 'scale-125 ring-2 ring-[var(--lg-text)]/40 ring-offset-1'
                         : 'opacity-75'
@@ -245,6 +252,7 @@ export function FolderManageSheet({
                           <div className="flex items-center gap-1.5">
                             <input
                               type="text"
+                              disabled={busy}
                               value={editName}
                               onChange={(e) => setEditName(e.target.value)}
                               onKeyDown={(e) => {
@@ -254,7 +262,7 @@ export function FolderManageSheet({
                                 }
                               }}
                               maxLength={32}
-                              className="lg-input h-8 min-w-0 flex-1 px-2.5 text-[13px]"
+                              className="lg-input h-8 min-w-0 flex-1 px-2.5 text-[13px] disabled:opacity-60"
                             />
                             <button
                               type="button"
@@ -279,12 +287,13 @@ export function FolderManageSheet({
                               <button
                                 key={color}
                                 type="button"
+                                disabled={busy}
                                 aria-label={`选择颜色 ${color}`}
                                 onClick={() => {
                                   void haptics.selection();
                                   setEditColor(color);
                                 }}
-                                className={`h-4 w-4 rounded-full transition-transform ${
+                                className={`h-4 w-4 rounded-full transition-transform disabled:opacity-40 ${
                                   editColor === color
                                     ? 'scale-125 ring-2 ring-[var(--lg-text)]/40 ring-offset-1'
                                     : 'opacity-75'
@@ -337,7 +346,7 @@ export function FolderManageSheet({
                                 );
                               }}
                               aria-label={`删除 ${folder.name}`}
-                              className="inline-flex h-8 items-center justify-center rounded-full bg-[var(--lg-red-soft)] px-2.5 text-[11px] font-semibold text-[var(--lg-red)] active:scale-95"
+                              className="inline-flex h-8 items-center justify-center rounded-full bg-[var(--lg-red-soft)] px-2.5 text-[11px] font-semibold text-[var(--lg-red)] active:scale-95 disabled:opacity-40"
                             >
                               <Trash2 className="h-3 w-3" />
                             </button>
@@ -354,7 +363,7 @@ export function FolderManageSheet({
                             type="button"
                             disabled={busy}
                             onClick={() => void handleConfirmDelete(folder.id)}
-                            className="h-7 shrink-0 whitespace-nowrap rounded-full bg-[var(--lg-red)] px-3 text-[11px] font-semibold text-white active:opacity-85"
+                            className="h-7 shrink-0 whitespace-nowrap rounded-full bg-[var(--lg-red)] px-3 text-[11px] font-semibold text-white active:opacity-85 disabled:opacity-50"
                           >
                             确认删除
                           </button>
@@ -376,7 +385,7 @@ export interface BatchMoveFolderSheetProps {
   selectedIds: string[];
   folders: FolderItem[];
   onClose: () => void;
-  onMoved: (targetName: string) => void;
+  onMoved: (targetName: string, movedCount: number) => void;
 }
 
 /**
@@ -406,9 +415,9 @@ export function BatchMoveFolderSheet({
     setBusy(true);
     setError(null);
     try {
-      await moveQuestionsToFolder(selectedIds, folderId);
+      const movedCount = await moveQuestionsToFolder(selectedIds, folderId);
       void haptics.notifySuccess();
-      onMoved(targetName);
+      onMoved(targetName, movedCount);
       onClose();
     } catch (err) {
       void haptics.notifyWarning();
@@ -419,6 +428,7 @@ export function BatchMoveFolderSheet({
   };
 
   const handleCreateAndMove = async () => {
+    if (busy || selectedIds.length === 0) return;
     const trimmed = newName.trim();
     if (!trimmed) {
       setError('请输入新文件夹名称');
@@ -427,10 +437,13 @@ export function BatchMoveFolderSheet({
     setBusy(true);
     setError(null);
     try {
-      const created = await createFolder(trimmed, FOLDER_COLOR_PRESETS[0]);
-      await moveQuestionsToFolder(selectedIds, created.id);
+      const { folder: created, movedCount } = await createFolderAndMoveQuestions(
+        trimmed,
+        FOLDER_COLOR_PRESETS[0],
+        selectedIds,
+      );
       void haptics.notifySuccess();
-      onMoved(created.name);
+      onMoved(created.name, movedCount);
       onClose();
     } catch (err) {
       void haptics.notifyWarning();
@@ -487,6 +500,7 @@ export function BatchMoveFolderSheet({
           <div className="flex items-center gap-2">
             <input
               type="text"
+              disabled={busy}
               value={newName}
               onChange={(e) => {
                 setNewName(e.target.value);
@@ -500,7 +514,7 @@ export function BatchMoveFolderSheet({
               }}
               placeholder="新建文件夹并移入，如：高三一模"
               maxLength={32}
-              className="lg-input h-9 min-w-0 flex-1 px-3 text-[13px]"
+              className="lg-input h-9 min-w-0 flex-1 px-3 text-[13px] disabled:opacity-60"
             />
             <button
               type="button"

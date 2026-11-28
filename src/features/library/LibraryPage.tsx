@@ -646,8 +646,13 @@ export function LibraryPage({
           selectedIds={validSelectedIds}
           folders={activeFolders}
           onClose={() => setBatchMoveOpen(false)}
-          onMoved={(targetName) => {
-            setArchiveNotice(`已将 ${validSelectedIds.length} 道错题移至「${targetName}」`);
+          onMoved={(targetName, movedCount) => {
+            onSetSelectedIds([]);
+            setArchiveNotice(
+              movedCount > 0
+                ? `已将 ${movedCount} 道错题移至「${targetName}」`
+                : `所选错题已在「${targetName}」中`,
+            );
           }}
         />
       )}

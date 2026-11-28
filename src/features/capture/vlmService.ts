@@ -121,46 +121,69 @@ const LATEX_N_COMMAND_PATTERN =
   /^(?:eq\b|e\b|u\b|abla\b|otin\b|ot\b|atural\b|eg\b|ewline\b|less\b|gtr\b|mid\b|parallel\b|sim\b|cong\b|subset|supset|vdash\b|rightarrow\b|leftarrow\b|leftrightarrow\b|Rightarrow\b|Leftarrow\b|exists\b|i\b|warrow\b|earrow\b|oindent\b|olimits\b|onumber\b|ormalsize\b|shortmid\b|shortparallel\b|triangleleft|triangleright)/;
 
 /**
- * 剥离推理模型输出的 <think>...</think> 思考过程标签（含未闭合尾部思考块）
+ * 紧跟在 $$ 后的单字母 \n 短命令（如 $$\ne / $$\nu / $$\ni 极易与「独立公式块开头的换行 + 变量 e/u/i」冲突）
+ */
+const LATEX_N_SHORT_COMMAND_PATTERN = /^(?:e\b|u\b|i\b)/;
+
+/**
+ * \f / \t / \b / \r 显式 LaTeX 命令白名单（数学区外仅对明确命令修复，避免误伤普通文本中的制表符或回车）
+ */
+const LATEX_F_COMMAND_PATTERN = /^(?:rac\b|orall\b|lat\b|rown\b|box\b)/;
+const LATEX_T_COMMAND_PATTERN =
+  /^(?:imes\b|ext(?:bf|it|rm|tt|sf|sc|normal)?\b|heta\b|an(?:h)?\b|o\b|au\b|riangle(?:down|left|right)?\b|op\b|ilde\b|frac\b|herefore\b|hick(?:approx|sim)\b|iny\b|binom\b)/;
+const LATEX_B_COMMAND_PATTERN =
+  /^(?:eta\b|egin\b|ar\b|inom\b|mod\b|ot\b|ullet\b|oldsymbol\b|ig(?:g|l|r|m|gl|gr|gm|circ|cup|cap|oplus|otimes|vee|wedge|sqcup|uplus)?\b|oxed\b|acksim\b|ecause\b|owtie\b|f\b|m\b)/;
+const LATEX_R_COMMAND_PATTERN =
+  /^(?:ight(?:arrow|leftharpoons|harpoon(?:up|down)|rightarrows|squigarrow)?\b|ho\b|angle\b|ceil\b|floor\b|m\b|ef\b|oot\b|hd\b|brace\b|brack\b|estriction\b)/;
+
+/**
+ * 剥离推理模型输出的 <think>...</think> 思考过程标签（含孤立 </think> 截断与未闭合尾部思考块）
  */
 function stripReasoningThinkTags(rawText: string): string {
-  return rawText
-    .replace(/<think\b[^>]*>[\s\S]*?<\/think>/gi, '')
-    .replace(/<think\b[^>]*>[\s\S]*$/gi, '')
-    .trim();
+  let cleaned = rawText.replace(/<think\b[^>]*>[\s\S]*?<\/think>/gi, '');
+  // 若模型省略开头 <think> 仅输出了孤立 </think>，截取最后一个 </think> 之后的正文
+  const lastCloseTagIdx = cleaned.toLowerCase().lastIndexOf('</think>');
+  if (lastCloseTagIdx !== -1) {
+    cleaned = cleaned.slice(lastCloseTagIdx + '</think>'.length);
+  }
+  return cleaned.replace(/<think\b[^>]*>[\s\S]*$/gi, '').trim();
 }
 
 /**
- * 剥离推理标签与 Markdown 代码块围栏（如 ```json ... ```），并提取最外层 JSON 片段
+ * 剥离推理标签后，优先执行引号感知的配对花括号/方括号扫描提取最外层 JSON 片段，
+ * 避免题干 markdown_content 内部包含 ``` 代码块时被非贪婪正则提前截断。
  */
 function extractJsonCandidate(rawText: string): string {
   const trimmed = stripReasoningThinkTags(rawText);
   if (!trimmed) return '';
 
-  // 1. 优先匹配完整的 Markdown 代码块围栏
-  const fencedMatch = trimmed.match(/```(?:json|JSON)?\s*\r?\n?([\s\S]*?)```/);
-  let working = fencedMatch ? fencedMatch[1].trim() : trimmed;
-
-  // 2. 处理未闭合的代码块开头围栏
-  if (working.startsWith('```')) {
-    working = working.replace(/^```(?:json|JSON)?\s*\r?\n?/, '').replace(/```\s*$/, '').trim();
-  }
-
-  // 3. 若外层仍夹杂说明文字，则通过引号感知扫描提取最外层 { ... } 或 [ ... ]
-  const firstObj = working.indexOf('{');
-  const firstArr = working.indexOf('[');
   let startIdx = -1;
-  if (firstObj !== -1 && firstArr !== -1) {
-    startIdx = Math.min(firstObj, firstArr);
+  if (trimmed[0] === '{' || trimmed[0] === '[') {
+    startIdx = 0;
   } else {
-    startIdx = Math.max(firstObj, firstArr);
+    // 若外层由 ```json 围栏包裹且围栏前没有 JSON 对象起点，则直接定位到围栏后的首个 { 或 [
+    const fenceOpenMatch = /```(?:json|JSON)?\s*(?=[\[{])/.exec(trimmed);
+    const firstObj = trimmed.indexOf('{');
+    if (fenceOpenMatch && (firstObj === -1 || fenceOpenMatch.index < firstObj)) {
+      startIdx = fenceOpenMatch.index + fenceOpenMatch[0].length;
+    } else {
+      const firstArr = trimmed.indexOf('[');
+      if (firstObj !== -1 && firstArr !== -1) {
+        startIdx = Math.min(firstObj, firstArr);
+      } else {
+        startIdx = Math.max(firstObj, firstArr);
+      }
+    }
   }
 
   if (startIdx === -1) {
-    return working;
+    return trimmed
+      .replace(/^```(?:json|JSON)?\s*\r?\n?/, '')
+      .replace(/\s*```\s*$/, '')
+      .trim();
   }
 
-  const openChar = working[startIdx];
+  const openChar = trimmed[startIdx];
   const closeChar = openChar === '{' ? '}' : ']';
 
   let depth = 0;
@@ -168,8 +191,8 @@ function extractJsonCandidate(rawText: string): string {
   let escaped = false;
   let endIdx = -1;
 
-  for (let i = startIdx; i < working.length; i++) {
-    const ch = working[i];
+  for (let i = startIdx; i < trimmed.length; i++) {
+    const ch = trimmed[i];
     if (inString) {
       if (escaped) {
         escaped = false;
@@ -195,27 +218,30 @@ function extractJsonCandidate(rawText: string): string {
   }
 
   if (endIdx !== -1) {
-    return working.slice(startIdx, endIdx + 1).trim();
+    return trimmed.slice(startIdx, endIdx + 1).trim();
   }
 
   // 若括号未完全闭合，截取到最后一个对应闭合符
-  const lastClose = working.lastIndexOf(closeChar);
+  const lastClose = trimmed.lastIndexOf(closeChar);
   if (lastClose > startIdx) {
-    return working.slice(startIdx, lastClose + 1).trim();
+    return trimmed.slice(startIdx, lastClose + 1).trim();
   }
 
-  return working.slice(startIdx).trim();
+  return trimmed.slice(startIdx).replace(/\s*```\s*$/, '').trim();
 }
 
 /**
  * 修复 JSON 字符串中未正确双转义的 LaTeX 单反斜杠（如 \frac、\sqrt、\ce、\times、\beta、\right 等）
- * 以及字符串内裸换行符与对象/数组尾逗号，同时严格保护已正确双转义的 \\ 序列；
- * LATEX_N_COMMAND_PATTERN 修复严格限制在 $...$ / $$...$$ 数学公式内部，避免误杀合法换行。
+ * 以及字符串内裸换行符与对象/数组尾逗号，同时严格保护已正确双转义的 \\ / \\$ 序列：
+ * - 遇到 \$ 或 \\$（奇数个实际反斜杠修饰的转义美元符）不翻转数学区状态；
+ * - 对 $$ 紧跟 \n 免修单字母短命令（如 \ne/\nu/\ni），避免误伤独立公式块换行；
+ * - \t / \b / \f / \r 仅在数学区内部或命中明确 LaTeX 命令白名单时才双写修复。
  */
 function repairJsonTextForLatex(input: string): string {
   let out = '';
   let inString = false;
   let mathMode: null | '$' | '$$' = null;
+  let justOpenedDisplayMath = false;
   let i = 0;
   const len = input.length;
 
@@ -226,6 +252,7 @@ function repairJsonTextForLatex(input: string): string {
       if (ch === '"') {
         inString = true;
         mathMode = null;
+        justOpenedDisplayMath = false;
       }
       out += ch;
       i += 1;
@@ -236,6 +263,7 @@ function repairJsonTextForLatex(input: string): string {
     if (ch === '"') {
       inString = false;
       mathMode = null;
+      justOpenedDisplayMath = false;
       out += ch;
       i += 1;
       continue;
@@ -246,13 +274,18 @@ function repairJsonTextForLatex(input: string): string {
       if (input[i + 1] === '$') {
         if (mathMode === '$$') {
           mathMode = null;
+          justOpenedDisplayMath = false;
         } else if (mathMode === null) {
           mathMode = '$$';
+          justOpenedDisplayMath = true;
+        } else {
+          justOpenedDisplayMath = false;
         }
         out += '$$';
         i += 2;
         continue;
       }
+      justOpenedDisplayMath = false;
       if (mathMode === '$') {
         mathMode = null;
       } else if (mathMode === null) {
@@ -265,16 +298,19 @@ function repairJsonTextForLatex(input: string): string {
 
     // 修复字符串内部未转义的真实控制字符
     if (ch === '\n') {
+      justOpenedDisplayMath = false;
       out += '\\n';
       i += 1;
       continue;
     }
     if (ch === '\r') {
+      justOpenedDisplayMath = false;
       out += '\\r';
       i += 1;
       continue;
     }
     if (ch === '\t') {
+      justOpenedDisplayMath = false;
       out += '\\t';
       i += 1;
       continue;
@@ -282,6 +318,7 @@ function repairJsonTextForLatex(input: string): string {
 
     if (ch === '\\') {
       if (i + 1 >= len) {
+        justOpenedDisplayMath = false;
         out += '\\\\';
         i += 1;
         continue;
@@ -289,8 +326,42 @@ function repairJsonTextForLatex(input: string): string {
 
       const next = input[i + 1];
 
-      // 已经正确转义的双反斜杠、引号、斜杠：原样保留，绝不二次转义
-      if (next === '\\' || next === '"' || next === '/') {
+      // 连续反斜杠紧跟 $：按反斜杠奇偶性区分转义美元符（\\$ -> \$，不翻转数学区）与 LaTeX 换行后的真 $（\\\\$）
+      if (next === '\\') {
+        let bsCount = 0;
+        while (i + bsCount < len && input[i + bsCount] === '\\') {
+          bsCount += 1;
+        }
+        if (bsCount % 2 === 0 && input[i + bsCount] === '$') {
+          justOpenedDisplayMath = false;
+          if ((bsCount / 2) % 2 === 1) {
+            // 解析后为奇数个反斜杠修饰 $（如 \\$ -> \$），原样透传且绝不翻转 mathMode
+            out += input.slice(i, i + bsCount) + '$';
+            i += bsCount + 1;
+          } else {
+            // 解析后为偶数个反斜杠（如 \\\\$ -> \\$），透传反斜杠并交由下一轮处理 $
+            out += input.slice(i, i + bsCount);
+            i += bsCount;
+          }
+          continue;
+        }
+        justOpenedDisplayMath = false;
+        out += '\\\\';
+        i += 2;
+        continue;
+      }
+
+      // 单反斜杠转义美元符 \$：属于非法 JSON 转义，修为 \\$ 且不翻转 mathMode
+      if (next === '$') {
+        justOpenedDisplayMath = false;
+        out += '\\\\$';
+        i += 2;
+        continue;
+      }
+
+      // 已经正确转义的引号、斜杠：原样保留，绝不二次转义
+      if (next === '"' || next === '/') {
+        justOpenedDisplayMath = false;
         out += '\\' + next;
         i += 2;
         continue;
@@ -298,6 +369,7 @@ function repairJsonTextForLatex(input: string): string {
 
       // 合法的 \uXXXX Unicode 转义
       if (next === 'u') {
+        justOpenedDisplayMath = false;
         const hex = input.slice(i + 2, i + 6);
         if (/^[0-9a-fA-F]{4}$/.test(hex)) {
           out += '\\u' + hex;
@@ -310,10 +382,16 @@ function repairJsonTextForLatex(input: string): string {
         continue;
       }
 
-      // 易与 LaTeX 冲突的合法 JSON 转义：\f(\frac), \t(\times/\text/\theta), \b(\beta/\begin), \r(\right/\rho)
+      // 易与 LaTeX 冲突的合法 JSON 转义：\f/\t/\b/\r 仅限定在数学区或明确白名单命令内修复
       if (next === 'f' || next === 't' || next === 'b' || next === 'r') {
-        const afterNext = i + 2 < len ? input[i + 2] : '';
-        if (/[A-Za-z]/.test(afterNext)) {
+        justOpenedDisplayMath = false;
+        const restAfter = input.slice(i + 2, i + 28);
+        const isWhitelisted =
+          (next === 'f' && LATEX_F_COMMAND_PATTERN.test(restAfter)) ||
+          (next === 't' && LATEX_T_COMMAND_PATTERN.test(restAfter)) ||
+          (next === 'b' && LATEX_B_COMMAND_PATTERN.test(restAfter)) ||
+          (next === 'r' && LATEX_R_COMMAND_PATTERN.test(restAfter));
+        if ((mathMode !== null && /[A-Za-z]/.test(restAfter[0] ?? '')) || isWhitelisted) {
           out += '\\\\' + next;
         } else {
           out += '\\' + next;
@@ -322,10 +400,17 @@ function repairJsonTextForLatex(input: string): string {
         continue;
       }
 
-      // 严格仅在 $...$ / $$...$$ 公式内部才把 \neq / \nabla / \notin 等修复为 \\n，公式外保留合法换行 \n
+      // 仅在 $...$ / $$...$$ 公式内部修复 \neq / \nabla / \notin 等，且对 $$ 紧跟 \n 免修单字母短命令
       if (next === 'n') {
         const restAfterN = input.slice(i + 2, i + 24);
-        if (mathMode !== null && LATEX_N_COMMAND_PATTERN.test(restAfterN)) {
+        const exemptAfterDisplayOpen =
+          justOpenedDisplayMath && LATEX_N_SHORT_COMMAND_PATTERN.test(restAfterN);
+        justOpenedDisplayMath = false;
+        if (
+          mathMode !== null &&
+          !exemptAfterDisplayOpen &&
+          LATEX_N_COMMAND_PATTERN.test(restAfterN)
+        ) {
           out += '\\\\n';
         } else {
           out += '\\n';
@@ -335,11 +420,13 @@ function repairJsonTextForLatex(input: string): string {
       }
 
       // 其余所有单反斜杠转义（\sqrt、\ce、\alpha、\left、\cdot、\{、\} 等）均属于非法 JSON 转义，自动双写修复
+      justOpenedDisplayMath = false;
       out += '\\\\' + next;
       i += 2;
       continue;
     }
 
+    justOpenedDisplayMath = false;
     out += ch;
     i += 1;
   }
@@ -396,6 +483,9 @@ function stripTrailingCommasOutsideStrings(jsonText: string): string {
 }
 
 const MIN_VALID_BBOX_EDGE = 15;
+const PIXEL_COORD_THRESHOLD = 1050;
+
+type BBoxCoordMode = 'unit' | 'norm1000' | 'pixel';
 
 export interface ImageDimensions {
   width: number;
@@ -409,15 +499,66 @@ const NEGATIVE_MARK_EVIDENCE_PATTERN =
   /^(?:无|没有|未见|未发现|无明显|不存在|无任何)(?:人工)?(?:错题)?(?:标记|圈画|批改|记号)?$|^none$|^null$|^n\/a$/i;
 
 /**
- * 严格解析 BBox 数组，并自动适配不同模型的坐标系：
- * - 0–1 小数归一化坐标：自动乘以 1000
- * - > 1000 像素绝对坐标：按原图宽高 (width, height) 归一化到 0–1000
+ * 对整份响应的所有原始 bbox 统一扫描并判定坐标系（0–1 小数 / 0–1000 归一化 / >1050 像素绝对坐标），
+ * 避免同一页内不同题框/插图框落入两套坐标系或因 1005 轻微越界被误判为像素坐标。
+ */
+function detectResponseCoordMode(
+  rawList: unknown[],
+  imageSize?: ImageDimensions,
+  isSingleCrop = false,
+): BBoxCoordMode {
+  let globalMax = -1;
+
+  const inspectRawBBox = (raw: unknown) => {
+    if (!Array.isArray(raw) || raw.length < 4) return;
+    const nums = raw.slice(0, 4).map((item) => Number(item));
+    if (nums.some((n) => !Number.isFinite(n))) return;
+    for (const n of nums) {
+      const abs = Math.abs(n);
+      if (abs > globalMax) {
+        globalMax = abs;
+      }
+    }
+  };
+
+  for (const item of rawList) {
+    if (!item || typeof item !== 'object') continue;
+    const obj = item as Record<string, unknown>;
+    if (!isSingleCrop) {
+      inspectRawBBox(obj.question_bbox ?? obj.questionBBox ?? obj.bbox);
+    }
+    if (Array.isArray(obj.figures)) {
+      for (const fig of obj.figures) {
+        if (fig && typeof fig === 'object') {
+          inspectRawBBox((fig as Record<string, unknown>).bbox);
+        }
+      }
+    }
+  }
+
+  if (globalMax > 0 && globalMax <= 1) {
+    return 'unit';
+  }
+  if (
+    globalMax > PIXEL_COORD_THRESHOLD &&
+    imageSize &&
+    imageSize.width > 0 &&
+    imageSize.height > 0
+  ) {
+    return 'pixel';
+  }
+  return 'norm1000';
+}
+
+/**
+ * 严格解析 BBox 数组，按整份响应统一判定的坐标系归一化到 0–1000；
  * 返回 null 表示格式非法或宽/高 < minEdge（过滤异常极小框）
  */
 function parseStrictBBox(
   raw: unknown,
   minEdge = MIN_VALID_BBOX_EDGE,
   imageSize?: ImageDimensions,
+  coordMode: BBoxCoordMode = 'norm1000',
 ): BBox | null {
   if (!Array.isArray(raw) || raw.length < 4) {
     return null;
@@ -428,16 +569,15 @@ function parseStrictBBox(
   }
 
   let [ry1, rx1, ry2, rx2] = nums;
-  const maxCoord = Math.max(Math.abs(ry1), Math.abs(rx1), Math.abs(ry2), Math.abs(rx2));
 
-  if (maxCoord > 0 && maxCoord <= 1) {
+  if (coordMode === 'unit') {
     // 适配 0–1 小数坐标系
     ry1 *= 1000;
     rx1 *= 1000;
     ry2 *= 1000;
     rx2 *= 1000;
   } else if (
-    maxCoord > 1000 &&
+    coordMode === 'pixel' &&
     imageSize &&
     imageSize.width > 0 &&
     imageSize.height > 0
@@ -479,7 +619,7 @@ function hasMeaningfulMarkdownContent(markdown: string): boolean {
  */
 function normalizeRecognizedQuestion(
   item: unknown,
-  options?: { isSingleCrop?: boolean; imageSize?: ImageDimensions },
+  options?: { isSingleCrop?: boolean; imageSize?: ImageDimensions; coordMode?: BBoxCoordMode },
 ): VlmRecognizedQuestion | null {
   if (!item || typeof item !== 'object') {
     return null;
@@ -487,6 +627,7 @@ function normalizeRecognizedQuestion(
   const obj = item as Record<string, unknown>;
   const isSingleCrop = Boolean(options?.isSingleCrop);
   const imageSize = options?.imageSize;
+  const coordMode = options?.coordMode ?? 'norm1000';
 
   // 兼容解析可选的举证字段 mark_evidence
   const rawEvidence = obj.mark_evidence ?? obj.markEvidence ?? obj.evidence;
@@ -501,7 +642,7 @@ function normalizeRecognizedQuestion(
   }
 
   const rawBBox = obj.question_bbox ?? obj.questionBBox ?? obj.bbox;
-  const strictQuestionBBox = parseStrictBBox(rawBBox, MIN_VALID_BBOX_EDGE, imageSize);
+  const strictQuestionBBox = parseStrictBBox(rawBBox, MIN_VALID_BBOX_EDGE, imageSize, coordMode);
 
   // 整页识别中，缺失或宽/高 < 15 的异常题框直接过滤
   if (!isSingleCrop && !strictQuestionBBox) {
@@ -531,7 +672,7 @@ function normalizeRecognizedQuestion(
   rawFigures.forEach((fig, figIdx) => {
     if (!fig || typeof fig !== 'object') return;
     const fObj = fig as Record<string, unknown>;
-    const figBBox = parseStrictBBox(fObj.bbox, MIN_VALID_BBOX_EDGE, imageSize);
+    const figBBox = parseStrictBBox(fObj.bbox, MIN_VALID_BBOX_EDGE, imageSize, coordMode);
     if (!figBBox) return;
 
     let figId =
@@ -570,10 +711,10 @@ function normalizeRecognizedQuestion(
 
 /**
  * 容错解析视觉大模型返回的 JSON：
- * 1. 自动剥离推理模型 <think>...</think> 标签、Markdown 代码块围栏与前后闲聊文字；
+ * 1. 自动剥离推理模型 <think>...</think>（含孤立 </think>）标签与前后闲聊文字，并引号感知提取最外层 JSON；
  * 2. 修复 LaTeX 单反斜杠（\frac、\sqrt、\ce、\times 等）导致的 JSON.parse 崩溃或控制字符吞字；
  * 3. 修复字符串内裸换行符与尾逗号；
- * 4. 校验并归一化返回结构（支持 0–1 小数与 >1000 像素坐标自动归一化）。
+ * 4. 整份响应统一判定坐标系（0–1 小数 / 0–1000 / >1050 像素坐标）并归一化返回结构。
  */
 function safeParseVlmJson(
   rawText: string,
@@ -654,9 +795,12 @@ function safeParseVlmJson(
     };
   }
 
+  const coordMode = detectResponseCoordMode(rawList, options?.imageSize, Boolean(options?.isSingleCrop));
+  const normalizeOpts = { ...options, coordMode };
+
   const questions: VlmRecognizedQuestion[] = [];
   rawList.forEach((item) => {
-    const normalized = normalizeRecognizedQuestion(item, options);
+    const normalized = normalizeRecognizedQuestion(item, normalizeOpts);
     if (normalized) {
       questions.push(normalized);
     }

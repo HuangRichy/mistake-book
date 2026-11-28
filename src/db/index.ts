@@ -78,7 +78,21 @@ export function nextUpdatedAt(prev?: number): number {
 }
 
 /**
- * 创建新的来源文件夹
+ * 校验未软删除文件夹中是否存在同名文件夹
+ */
+async function assertUniqueFolderName(name: string, excludeId?: string): Promise<void> {
+  const target = name.trim();
+  const allFolders = await db.folders.toArray();
+  const duplicate = allFolders.find(
+    (f) => f.deleted !== true && f.id !== excludeId && f.name.trim() === target,
+  );
+  if (duplicate) {
+    throw new Error(`已存在同名文件夹「${target}」`);
+  }
+}
+
+/**
+ * 创建新的来源文件夹（校验未删除同名冲突）
  */
 export async function createFolder(
   name: string,
@@ -88,54 +102,68 @@ export async function createFolder(
   if (!trimmed) {
     throw new Error('文件夹名称不能为空');
   }
-  const now = Date.now();
-  const folder: FolderItem = {
-    id: generateLocalId('fld'),
-    name: trimmed,
-    color,
-    createdAt: now,
-    updatedAt: now,
-  };
-  await db.folders.put(folder);
-  return folder;
+  return db.transaction('rw', db.folders, async () => {
+    await assertUniqueFolderName(trimmed);
+    const now = Date.now();
+    const folder: FolderItem = {
+      id: generateLocalId('fld'),
+      name: trimmed,
+      color,
+      createdAt: now,
+      updatedAt: now,
+    };
+    await db.folders.put(folder);
+    return folder;
+  });
 }
 
 /**
- * 重命名或修改来源文件夹颜色
+ * 重命名或修改来源文件夹颜色（校验未删除同名冲突）
  */
 export async function updateFolder(
   id: string,
   patch: { name?: string; color?: string },
 ): Promise<void> {
-  const existing = await db.folders.get(id);
-  if (!existing || existing.deleted) return;
-  const nextName = patch.name !== undefined ? patch.name.trim() : existing.name;
-  if (!nextName) {
-    throw new Error('文件夹名称不能为空');
-  }
-  await db.folders.update(id, {
-    name: nextName,
-    color: patch.color !== undefined ? patch.color : existing.color,
-    updatedAt: nextUpdatedAt(existing.updatedAt),
+  const trimmedId = id.trim();
+  if (!trimmedId) return;
+  await db.transaction('rw', db.folders, async () => {
+    const existing = await db.folders.get(trimmedId);
+    if (!existing || existing.deleted) return;
+    const nextName = patch.name !== undefined ? patch.name.trim() : existing.name;
+    if (!nextName) {
+      throw new Error('文件夹名称不能为空');
+    }
+    if (nextName !== existing.name.trim()) {
+      await assertUniqueFolderName(nextName, trimmedId);
+    }
+    await db.folders.update(trimmedId, {
+      name: nextName,
+      color: patch.color !== undefined ? patch.color : existing.color,
+      updatedAt: nextUpdatedAt(existing.updatedAt),
+    });
   });
 }
 
 /**
- * 软删除来源文件夹：在单个 Dexie 事务内将其标记删除，并把原属该文件夹的题目 folderId 置空（绝不误删题目）
+ * 软删除来源文件夹：在单个 Dexie 事务内将其标记删除，并把原属该文件夹的有效题目 folderId 置空（跳过已删墓碑题，绝不误删题目）
  */
 export async function softDeleteFolder(id: string): Promise<number> {
+  const trimmedId = id.trim();
+  if (!trimmedId) return 0;
+
   let affectedQuestions = 0;
   await db.transaction('rw', [db.folders, db.questions], async () => {
-    const existing = await db.folders.get(id);
+    const existing = await db.folders.get(trimmedId);
     if (existing) {
-      await db.folders.update(id, {
+      await db.folders.update(trimmedId, {
         deleted: true,
         updatedAt: nextUpdatedAt(existing.updatedAt),
       });
     }
 
-    const linkedQuestions = await db.questions.where('folderId').equals(id).toArray();
+    const linkedQuestions = await db.questions.where('folderId').equals(trimmedId).toArray();
     for (const q of linkedQuestions) {
+      if (q.deleted) continue;
       await db.questions.update(q.id, {
         folderId: undefined,
         updatedAt: nextUpdatedAt(q.updatedAt),
@@ -147,25 +175,72 @@ export async function softDeleteFolder(id: string): Promise<number> {
 }
 
 /**
- * 批量将选中的题目移动至指定来源文件夹（folderId 为空即归入「未分类」）
+ * 批量将选中的有效题目移动至指定来源文件夹（folderId 为空即归入「未分类」），返回实际移动题数
  */
 export async function moveQuestionsToFolder(
   questionIds: string[],
   folderId: string | undefined,
-): Promise<void> {
-  if (questionIds.length === 0) return;
+): Promise<number> {
+  if (questionIds.length === 0) return 0;
   const normalizedFolderId = folderId?.trim() || undefined;
+  let movedCount = 0;
+
   await db.transaction('rw', db.questions, async () => {
     for (const id of questionIds) {
       const q = await db.questions.get(id);
       if (!q || q.deleted) continue;
-      if (q.folderId === normalizedFolderId) continue;
+      const currentFolderId = q.folderId?.trim() || undefined;
+      if (currentFolderId === normalizedFolderId) continue;
       await db.questions.update(id, {
         folderId: normalizedFolderId,
         updatedAt: nextUpdatedAt(q.updatedAt),
       });
+      movedCount += 1;
     }
   });
+  return movedCount;
+}
+
+/**
+ * 在单个 Dexie 读写事务内新建来源文件夹并将选中题目原子移入
+ */
+export async function createFolderAndMoveQuestions(
+  name: string,
+  color: string,
+  questionIds: string[],
+): Promise<{ folder: FolderItem; movedCount: number }> {
+  const trimmed = name.trim();
+  if (!trimmed) {
+    throw new Error('文件夹名称不能为空');
+  }
+
+  let createdFolder!: FolderItem;
+  let movedCount = 0;
+
+  await db.transaction('rw', [db.folders, db.questions], async () => {
+    await assertUniqueFolderName(trimmed);
+    const now = Date.now();
+    createdFolder = {
+      id: generateLocalId('fld'),
+      name: trimmed,
+      color,
+      createdAt: now,
+      updatedAt: now,
+    };
+    await db.folders.put(createdFolder);
+
+    for (const id of questionIds) {
+      const q = await db.questions.get(id);
+      if (!q || q.deleted) continue;
+      await db.questions.update(id, {
+        folderId: createdFolder.id,
+        updatedAt: nextUpdatedAt(q.updatedAt),
+      });
+      movedCount += 1;
+    }
+  });
+
+  return { folder: createdFolder, movedCount };
 }
 
 /**
@@ -232,38 +307,42 @@ export interface OrphanBlobGcResult {
 }
 
 /**
- * 清理不再被任何有效（未软删除）题目引用的孤儿图片
+ * 在单个 Dexie 读写事务中清理不再被任何有效（未软删除）题目引用的孤儿图片，防止与拍题并发落库误删新图
  */
 export async function gcOrphanBlobs(): Promise<OrphanBlobGcResult> {
-  const referenced = new Set<string>();
-  await db.questions.each((q) => {
-    if (q.deleted) return;
-    if (q.sourceBlobKey?.trim()) referenced.add(q.sourceBlobKey.trim());
-    if (q.croppedQuestionBlobKey?.trim()) referenced.add(q.croppedQuestionBlobKey.trim());
-    if (Array.isArray(q.figures)) {
-      for (const fig of q.figures) {
-        if (fig?.blobKey?.trim()) referenced.add(fig.blobKey.trim());
-      }
-    }
-  });
-
-  const orphanKeys: string[] = [];
+  let deletedCount = 0;
   let freedBytes = 0;
 
-  await db.blobs.each((record) => {
-    if (!referenced.has(record.key)) {
-      orphanKeys.push(record.key);
-      freedBytes +=
-        typeof record.size === 'number' ? record.size : (record.blob?.size ?? 0);
+  await db.transaction('rw', [db.questions, db.blobs], async () => {
+    const referenced = new Set<string>();
+    await db.questions.each((q) => {
+      if (q.deleted) return;
+      if (q.sourceBlobKey?.trim()) referenced.add(q.sourceBlobKey.trim());
+      if (q.croppedQuestionBlobKey?.trim()) referenced.add(q.croppedQuestionBlobKey.trim());
+      if (Array.isArray(q.figures)) {
+        for (const fig of q.figures) {
+          if (fig?.blobKey?.trim()) referenced.add(fig.blobKey.trim());
+        }
+      }
+    });
+
+    const orphanKeys: string[] = [];
+    await db.blobs.each((record) => {
+      if (!referenced.has(record.key)) {
+        orphanKeys.push(record.key);
+        freedBytes +=
+          typeof record.size === 'number' ? record.size : (record.blob?.size ?? 0);
+      }
+    });
+
+    if (orphanKeys.length > 0) {
+      await db.blobs.bulkDelete(orphanKeys);
+      deletedCount = orphanKeys.length;
     }
   });
 
-  if (orphanKeys.length > 0) {
-    await db.blobs.bulkDelete(orphanKeys);
-  }
-
   return {
-    deletedCount: orphanKeys.length,
+    deletedCount,
     freedBytes,
   };
 }

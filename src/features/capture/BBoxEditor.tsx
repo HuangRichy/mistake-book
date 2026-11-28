@@ -20,6 +20,7 @@ export interface BBoxEditorProps {
   imageHeight: number;
   questions: DraftQuestion[];
   selectedQuestionId: string | null;
+  disabled?: boolean;
   onSelectQuestion: (tempId: string) => void;
   onUpdateQuestionBBox: (tempId: string, bbox: BBox) => void;
   onDeleteQuestion: (tempId: string) => void;
@@ -108,6 +109,7 @@ export function BBoxEditor({
   imageHeight,
   questions,
   selectedQuestionId,
+  disabled = false,
   onSelectQuestion,
   onUpdateQuestionBBox,
   onDeleteQuestion,
@@ -157,12 +159,18 @@ export function BBoxEditor({
   const selectedQuestion =
     selectedQuestionIndex >= 0 ? questions[selectedQuestionIndex] : null;
 
-  // 若题目清空，自动退出补画插图模式
+  // 若题目清空或进入禁用态，自动退出补画模式并中断未完成拖拽
   useEffect(() => {
-    if (drawMode === 'figure' && questions.length === 0) {
+    if (disabled) {
+      setDrawMode('none');
+      dragRef.current = null;
+      setDraftEdit(null);
+      setDrawingBBox(null);
+      setMagnifier(null);
+    } else if (drawMode === 'figure' && questions.length === 0) {
       setDrawMode('none');
     }
-  }, [drawMode, questions.length]);
+  }, [disabled, drawMode, questions.length]);
 
   // 将屏幕坐标转换为 0-1000 归一化图片坐标
   const clientToNorm = (clientX: number, clientY: number): { nx: number; ny: number } => {
@@ -309,7 +317,7 @@ export function BBoxEditor({
     labelPrefix: string,
     figureId?: string,
   ) => {
-    if (drawMode !== 'none' || dragRef.current !== null) return;
+    if (disabled || drawMode !== 'none' || dragRef.current !== null) return;
     e.stopPropagation();
     e.preventDefault();
     e.currentTarget.setPointerCapture(e.pointerId);
@@ -354,7 +362,7 @@ export function BBoxEditor({
     labelPrefix: string,
     figureId?: string,
   ) => {
-    if (drawMode !== 'none' || dragRef.current !== null) return;
+    if (disabled || drawMode !== 'none' || dragRef.current !== null) return;
     e.stopPropagation();
     e.currentTarget.setPointerCapture(e.pointerId);
 
@@ -380,7 +388,7 @@ export function BBoxEditor({
 
   // 手动补画新框开始（单指锁定）
   const handleOverlayPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
-    if (drawMode === 'none' || dragRef.current !== null) return;
+    if (disabled || drawMode === 'none' || dragRef.current !== null) return;
     e.preventDefault();
     e.currentTarget.setPointerCapture(e.pointerId);
 
@@ -536,37 +544,57 @@ export function BBoxEditor({
       e.currentTarget.releasePointerCapture(e.pointerId);
     }
 
-    if (session.action === 'draw') {
-      const { nx, ny } = clientToNorm(e.clientX, e.clientY);
-      const y1 = Math.min(session.startNormY, ny);
-      const x1 = Math.min(session.startNormX, nx);
-      const y2 = Math.max(session.startNormY, ny);
-      const x2 = Math.max(session.startNormX, nx);
+    if (!disabled) {
+      if (session.action === 'draw') {
+        const { nx, ny } = clientToNorm(e.clientX, e.clientY);
+        const y1 = Math.min(session.startNormY, ny);
+        const x1 = Math.min(session.startNormX, nx);
+        const y2 = Math.max(session.startNormY, ny);
+        const x2 = Math.max(session.startNormX, nx);
 
-      if (y2 - y1 >= MIN_BBOX_SIZE && x2 - x1 >= MIN_BBOX_SIZE) {
-        const finalBBox = normalizeBBox([y1, x1, y2, x2], MIN_BBOX_SIZE);
-        if (session.kind === 'question') {
-          onAddManualQuestion(finalBBox);
-        } else if (session.questionTempId) {
-          onAddFigure(session.questionTempId, finalBBox);
+        if (y2 - y1 >= MIN_BBOX_SIZE && x2 - x1 >= MIN_BBOX_SIZE) {
+          const finalBBox = normalizeBBox([y1, x1, y2, x2], MIN_BBOX_SIZE);
+          if (session.kind === 'question') {
+            onAddManualQuestion(finalBBox);
+          } else if (session.questionTempId) {
+            onAddFigure(session.questionTempId, finalBBox);
+          }
+          void haptics.notifySuccess();
+          setDrawMode('none');
         }
-        void haptics.notifySuccess();
-        setDrawMode('none');
+        setDrawingBBox(null);
+      } else if (session.hasMoved && session.currentBBox && session.questionTempId) {
+        if (session.kind === 'question') {
+          onUpdateQuestionBBox(session.questionTempId, session.currentBBox);
+        } else if (session.figureId) {
+          onUpdateFigureBBox(session.questionTempId, session.figureId, session.currentBBox);
+        }
+        if (session.action === 'resize') {
+          void haptics.selection();
+        }
       }
+    } else {
       setDrawingBBox(null);
-    } else if (session.hasMoved && session.currentBBox && session.questionTempId) {
-      if (session.kind === 'question') {
-        onUpdateQuestionBBox(session.questionTempId, session.currentBBox);
-      } else if (session.figureId) {
-        onUpdateFigureBBox(session.questionTempId, session.figureId, session.currentBBox);
-      }
-      if (session.action === 'resize') {
-        void haptics.selection();
-      }
     }
 
     dragRef.current = null;
     setDraftEdit(null);
+    setMagnifier(null);
+  };
+
+  // 系统手势/来电/浏览器中断指针：仅清理拖拽与预览状态，绝不将半成品框体提交给父组件
+  const handlePointerCancel = (e: ReactPointerEvent<HTMLElement>) => {
+    const session = dragRef.current;
+    if (!session || session.pointerId !== e.pointerId) return;
+    e.stopPropagation();
+
+    if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    }
+
+    dragRef.current = null;
+    setDraftEdit(null);
+    setDrawingBBox(null);
     setMagnifier(null);
   };
 
@@ -638,11 +666,12 @@ export function BBoxEditor({
         <div className="flex items-center gap-1.5">
           <button
             type="button"
+            disabled={disabled}
             onClick={() => {
               void haptics.selection();
               setDrawMode((prev) => (prev === 'question' ? 'none' : 'question'));
             }}
-            className={`inline-flex h-7 items-center gap-1 rounded-full px-2.5 text-[11px] font-semibold transition-all active:scale-95 ${
+            className={`inline-flex h-7 items-center gap-1 rounded-full px-2.5 text-[11px] font-semibold transition-all active:scale-95 disabled:opacity-40 ${
               drawMode === 'question'
                 ? 'bg-[var(--lg-accent)] text-white shadow-sm'
                 : 'bg-[var(--lg-accent-soft)] text-[var(--lg-accent)]'
@@ -654,7 +683,7 @@ export function BBoxEditor({
 
           <button
             type="button"
-            disabled={questions.length === 0}
+            disabled={disabled || questions.length === 0}
             onClick={() => {
               void haptics.selection();
               setDrawMode((prev) => (prev === 'figure' ? 'none' : 'figure'));
@@ -702,7 +731,7 @@ export function BBoxEditor({
           onPointerDown={handleOverlayPointerDown}
           onPointerMove={handlePointerMove}
           onPointerUp={handlePointerEnd}
-          onPointerCancel={handlePointerEnd}
+          onPointerCancel={handlePointerCancel}
           className={`relative w-full select-none ${
             drawMode !== 'none' ? 'cursor-crosshair touch-none' : 'touch-pan-y'
           }`}
@@ -742,7 +771,7 @@ export function BBoxEditor({
                 }
                 onPointerMove={handlePointerMove}
                 onPointerUp={handlePointerEnd}
-                onPointerCancel={handlePointerEnd}
+                onPointerCancel={handlePointerCancel}
                 className={`absolute touch-none select-none border-2 border-solid transition-shadow ${zIndexClass} ${
                   drawMode !== 'none' ? 'pointer-events-none' : ''
                 } ${
@@ -766,7 +795,7 @@ export function BBoxEditor({
                 </div>
 
                 {/* 右上角题框删除按钮（贴顶/贴右自动内翻） */}
-                {drawMode === 'none' && (
+                {drawMode === 'none' && !disabled && (
                   <button
                     type="button"
                     aria-label={`删除第 ${qIdx + 1} 题选框`}
@@ -786,6 +815,7 @@ export function BBoxEditor({
 
                 {/* 四角拖拽手柄：32px × 32px 热区 */}
                 {drawMode === 'none' &&
+                  !disabled &&
                   CORNERS.map(({ key, posClass, cursorClass }) => (
                     <button
                       key={key}
@@ -803,7 +833,7 @@ export function BBoxEditor({
                       }
                       onPointerMove={handlePointerMove}
                       onPointerUp={handlePointerEnd}
-                      onPointerCancel={handlePointerEnd}
+                      onPointerCancel={handlePointerCancel}
                       className={`absolute ${posClass} ${cursorClass} z-10 flex h-8 w-8 -translate-x-1/2 -translate-y-1/2 touch-none items-center justify-center`}
                     >
                       <span
@@ -849,7 +879,7 @@ export function BBoxEditor({
                   }
                   onPointerMove={handlePointerMove}
                   onPointerUp={handlePointerEnd}
-                  onPointerCancel={handlePointerEnd}
+                  onPointerCancel={handlePointerCancel}
                   className={`absolute touch-none select-none border-2 border-dashed border-[#FF9500] bg-[#FF9500]/15 ${zIndexClass} ${
                     drawMode !== 'none' ? 'pointer-events-none' : ''
                   } ${isFocusedFig ? 'shadow-[0_0_0_2px_rgba(255,149,0,0.35)]' : ''}`}
@@ -860,7 +890,7 @@ export function BBoxEditor({
                     }`}
                   >
                     <span className="pointer-events-none">{fig.id}</span>
-                    {drawMode === 'none' && (
+                    {drawMode === 'none' && !disabled && (
                       <button
                         type="button"
                         aria-label={`删除插图 ${fig.id}`}
@@ -878,6 +908,7 @@ export function BBoxEditor({
                   </div>
 
                   {drawMode === 'none' &&
+                    !disabled &&
                     CORNERS.map(({ key, posClass, cursorClass }) => (
                       <button
                         key={key}
@@ -896,7 +927,7 @@ export function BBoxEditor({
                         }
                         onPointerMove={handlePointerMove}
                         onPointerUp={handlePointerEnd}
-                        onPointerCancel={handlePointerEnd}
+                        onPointerCancel={handlePointerCancel}
                         className={`absolute ${posClass} ${cursorClass} z-10 flex h-8 w-8 -translate-x-1/2 -translate-y-1/2 touch-none items-center justify-center`}
                       >
                         <span className="h-3 w-3 rounded-full border-2 border-[#FF9500] bg-white shadow" />
@@ -942,11 +973,12 @@ export function BBoxEditor({
 
               <button
                 type="button"
+                disabled={disabled}
                 onClick={() => {
                   void haptics.impactLight();
                   onDeleteQuestion(selectedQuestion.tempId);
                 }}
-                className="inline-flex items-center gap-1 rounded-full px-2 py-1 text-[11px] font-semibold text-[var(--lg-red)] active:bg-[var(--lg-red-soft)]"
+                className="inline-flex items-center gap-1 rounded-full px-2 py-1 text-[11px] font-semibold text-[var(--lg-red)] active:bg-[var(--lg-red-soft)] disabled:opacity-40"
               >
                 <Trash2 className="h-3.5 w-3.5" />
                 删除
@@ -956,6 +988,7 @@ export function BBoxEditor({
             <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
+                disabled={disabled}
                 onClick={() => {
                   void haptics.selection();
                   onSetRenderMode(
@@ -977,7 +1010,7 @@ export function BBoxEditor({
 
               <button
                 type="button"
-                disabled={Boolean(selectedQuestion.recognizing)}
+                disabled={disabled || Boolean(selectedQuestion.recognizing)}
                 onClick={() => {
                   void haptics.impactMedium();
                   onReRecognizeQuestion(selectedQuestion.tempId);

@@ -103,6 +103,7 @@ export function MaskEraserModal({
   // 轻量矢量笔画指令栈（< 50KB，支持无限步撤销，彻底替代 246MB 位图 ImageData 栈）
   const strokesRef = useRef<StrokeCommand[]>([]);
   const bgModeRef = useRef<'initial' | 'base'>('initial');
+  const sessionIdRef = useRef(0);
   const drawingRef = useRef<{
     pointerId: number;
     stroke: StrokeCommand;
@@ -128,6 +129,25 @@ export function MaskEraserModal({
     y: number;
     diameter: number;
   } | null>(null);
+
+  // 立即中断当前按住中的笔画并释放指针捕获，防止多指边画边点撤销/重置/完成产生幽灵笔画
+  const cancelActiveStroke = useCallback(() => {
+    const active = drawingRef.current;
+    if (active) {
+      const canvas = canvasRef.current;
+      if (canvas) {
+        try {
+          if (canvas.hasPointerCapture(active.pointerId)) {
+            canvas.releasePointerCapture(active.pointerId);
+          }
+        } catch {
+          // 忽略已失效的 pointerId
+        }
+      }
+      drawingRef.current = null;
+    }
+    setCursorOverlay(null);
+  }, []);
 
   // 按底图 + 矢量笔画栈全量重绘 Canvas（用于初始化、撤销与重置）
   const redrawCanvas = useCallback(
@@ -158,8 +178,9 @@ export function MaskEraserModal({
     [],
   );
 
-  // 控制原生 <dialog> 打开与关闭，并在关闭时释放矢量栈与 Canvas 显存
+  // 控制原生 <dialog> 打开与关闭，并在关闭时递增 sessionId 与释放矢量栈/Canvas 显存
   useEffect(() => {
+    sessionIdRef.current += 1;
     const dialog = dialogRef.current;
     if (!dialog) return;
 
@@ -171,21 +192,21 @@ export function MaskEraserModal({
       if (dialog.open) {
         dialog.close();
       }
+      cancelActiveStroke();
       strokesRef.current = [];
       bgModeRef.current = 'initial';
       initialImgRef.current = null;
       baseImgRef.current = null;
-      drawingRef.current = null;
+      setApplying(false);
       setUndoCount(0);
       setSaveError(null);
-      setCursorOverlay(null);
       const canvas = canvasRef.current;
       if (canvas) {
         canvas.width = 0;
         canvas.height = 0;
       }
     }
-  }, [open]);
+  }, [open, cancelActiveStroke]);
 
   // 监测工作区容器尺寸，用于锁死 Canvas 等比展示宽高，防止非等比拉伸导致圆笔变椭圆与光标偏移
   useEffect(() => {
@@ -425,8 +446,9 @@ export function MaskEraserModal({
     }
   };
 
-  // 无限步撤销：弹出最后一条矢量笔画并按底图 + 剩余笔画重绘
+  // 无限步撤销：中断按住中的笔画后弹出最后一条矢量笔画并按底图 + 剩余笔画重绘
   const handleUndo = () => {
+    cancelActiveStroke();
     const stack = strokesRef.current;
     if (stack.length === 0) return;
 
@@ -447,8 +469,9 @@ export function MaskEraserModal({
     }
   };
 
-  // 重置为自动净化基准原图（清空笔画栈并重绘基准底图）
+  // 重置为自动净化基准原图（中断按住中的笔画、清空笔画栈并重绘基准底图）
   const handleResetToBase = () => {
+    cancelActiveStroke();
     if (!baseImgRef.current) return;
 
     void haptics.impactLight();
@@ -461,8 +484,9 @@ export function MaskEraserModal({
     setResetToBase(true);
   };
 
-  // 完成并应用涂抹结果（复用 imageProcessor.ts 的 canvasToBlob）
+  // 完成并应用涂抹结果（复用 imageProcessor.ts 的 canvasToBlob，并通过 sessionId 防止关闭/重开后的过期回调回写）
   const handleApply = async () => {
+    cancelActiveStroke();
     if (applying || loading) return;
 
     if (resetToBase) {
@@ -483,18 +507,23 @@ export function MaskEraserModal({
       return;
     }
 
+    const currentSessionId = sessionIdRef.current;
     setApplying(true);
     setSaveError(null);
     try {
       const pngBlob = await canvasToBlob(canvas, 'image/png');
+      if (sessionIdRef.current !== currentSessionId) return;
       void haptics.notifySuccess();
       onApply(pngBlob);
       onClose();
     } catch (err) {
+      if (sessionIdRef.current !== currentSessionId) return;
       void haptics.notifyWarning();
       setSaveError(err instanceof Error ? err.message : '保存擦除结果失败，请重试');
     } finally {
-      setApplying(false);
+      if (sessionIdRef.current === currentSessionId) {
+        setApplying(false);
+      }
     }
   };
 

@@ -38,6 +38,7 @@ export interface QuestionReviewCardProps {
   question: DraftQuestion;
   sourceBlob: Blob;
   isSelected: boolean;
+  disabled?: boolean;
   onSelect: () => void;
   onChange: (updater: (prev: DraftQuestion) => DraftQuestion) => void;
   onDelete: () => void;
@@ -72,6 +73,7 @@ export function QuestionReviewCard({
   question,
   sourceBlob,
   isSelected,
+  disabled = false,
   onSelect,
   onChange,
   onDelete,
@@ -444,19 +446,22 @@ export function QuestionReviewCard({
                 ariaLabel={`第 ${index + 1} 题呈现模式`}
                 size="xs"
                 value={question.renderMode}
-                onChange={(mode) =>
-                  onChange((prev) => ({ ...prev, renderMode: mode }))
-                }
+                onChange={(mode) => {
+                  if (disabled) return;
+                  onChange((prev) => ({ ...prev, renderMode: mode }));
+                }}
                 options={[
                   {
                     value: 'hybrid',
                     label: '图文',
                     icon: <FileText className="h-3 w-3" />,
+                    disabled,
                   },
                   {
                     value: 'crop_only',
                     label: '裁剪',
                     icon: <Crop className="h-3 w-3" />,
+                    disabled,
                   },
                 ]}
               />
@@ -464,13 +469,15 @@ export function QuestionReviewCard({
 
             <button
               type="button"
+              disabled={disabled}
               aria-label={`删除第 ${index + 1} 题`}
               onClick={(e) => {
                 e.stopPropagation();
+                if (disabled) return;
                 void haptics.impactLight();
                 onDelete();
               }}
-              className="flex h-7 w-7 items-center justify-center rounded-full text-[var(--lg-text-tertiary)] active:bg-[var(--lg-red-soft)] active:text-[var(--lg-red)]"
+              className="flex h-7 w-7 items-center justify-center rounded-full text-[var(--lg-text-tertiary)] active:bg-[var(--lg-red-soft)] active:text-[var(--lg-red)] disabled:opacity-40"
             >
               <Trash2 className="h-4 w-4" />
             </button>
@@ -511,23 +518,25 @@ export function QuestionReviewCard({
                       ariaLabel="原题裁剪净化方式"
                       size="xs"
                       value={question.cropCleanMode}
-                      onChange={(mode) =>
+                      onChange={(mode) => {
+                        if (disabled) return;
                         onChange((prev) => ({
                           ...prev,
                           cropCleanMode: mode,
                           customCropBlob: undefined,
-                        }))
-                      }
+                        }));
+                      }}
                       options={CLEAN_MODE_OPTIONS.map((opt) => ({
                         value: opt.value,
                         label: opt.shortLabel,
+                        disabled,
                       }))}
                     />
                   </div>
 
                   <button
                     type="button"
-                    disabled={preparingEraserKey !== null}
+                    disabled={disabled || preparingEraserKey !== null}
                     onClick={(e) => {
                       e.stopPropagation();
                       void handleOpenCropEraser();
@@ -572,7 +581,7 @@ export function QuestionReviewCard({
                 </span>
                 <button
                   type="button"
-                  disabled={Boolean(question.recognizing)}
+                  disabled={disabled || Boolean(question.recognizing)}
                   onClick={(e) => {
                     e.stopPropagation();
                     void haptics.impactMedium();
@@ -610,7 +619,7 @@ export function QuestionReviewCard({
                     </p>
                     <button
                       type="button"
-                      disabled={Boolean(question.recognizing)}
+                      disabled={disabled || Boolean(question.recognizing)}
                       onClick={(e) => {
                         e.stopPropagation();
                         void haptics.impactMedium();
@@ -672,11 +681,12 @@ export function QuestionReviewCard({
                               {!hasToken && (
                                 <button
                                   type="button"
+                                  disabled={disabled}
                                   onClick={(e) => {
                                     e.stopPropagation();
                                     handleInsertPlaceholder(fig.id);
                                   }}
-                                  className="rounded-full bg-[var(--lg-accent-soft)] px-2 py-0.5 text-[11px] font-semibold text-[var(--lg-accent)] active:opacity-75"
+                                  className="rounded-full bg-[var(--lg-accent-soft)] px-2 py-0.5 text-[11px] font-semibold text-[var(--lg-accent)] active:opacity-75 disabled:opacity-40"
                                 >
                                   + 插入到题干
                                 </button>
@@ -686,7 +696,7 @@ export function QuestionReviewCard({
                             <div className="flex items-center gap-1">
                               <button
                                 type="button"
-                                disabled={preparingEraserKey !== null}
+                                disabled={disabled || preparingEraserKey !== null}
                                 onClick={(e) => {
                                   e.stopPropagation();
                                   void handleOpenFigureEraser(fig.id);
@@ -703,13 +713,14 @@ export function QuestionReviewCard({
 
                               <button
                                 type="button"
+                                disabled={disabled}
                                 aria-label={`移除插图 ${fig.id}`}
                                 onClick={(e) => {
                                   e.stopPropagation();
                                   void haptics.impactLight();
                                   onDeleteFigure(fig.id);
                                 }}
-                                className="rounded-full p-1 text-[var(--lg-text-tertiary)] active:bg-[var(--lg-red-soft)] active:text-[var(--lg-red)]"
+                                className="rounded-full p-1 text-[var(--lg-text-tertiary)] active:bg-[var(--lg-red-soft)] active:text-[var(--lg-red)] disabled:opacity-40"
                               >
                                 <X className="h-3.5 w-3.5" />
                               </button>
@@ -734,10 +745,14 @@ export function QuestionReviewCard({
                                 ariaLabel={`${fig.id} 净化模式`}
                                 size="xs"
                                 value={fig.cleanMode}
-                                onChange={(mode) => handleSetFigureCleanMode(fig.id, mode)}
+                                onChange={(mode) => {
+                                  if (disabled) return;
+                                  handleSetFigureCleanMode(fig.id, mode);
+                                }}
                                 options={CLEAN_MODE_OPTIONS.map((opt) => ({
                                   value: opt.value,
                                   label: opt.shortLabel,
+                                  disabled,
                                 }))}
                               />
                             </div>
@@ -820,12 +835,13 @@ export function QuestionReviewCard({
                         <button
                           key={subj}
                           type="button"
+                          disabled={disabled}
                           data-active={active}
                           onClick={() => {
                             void haptics.selection();
                             onChange((prev) => ({ ...prev, subject: subj }));
                           }}
-                          className="lg-chip px-2.5 py-1 text-[11px] font-semibold"
+                          className="lg-chip px-2.5 py-1 text-[11px] font-semibold disabled:opacity-50"
                         >
                           {subj}
                         </button>
@@ -847,9 +863,10 @@ export function QuestionReviewCard({
                           {tag}
                           <button
                             type="button"
+                            disabled={disabled}
                             aria-label={`删除标签 ${tag}`}
                             onClick={() => handleRemoveTag(tag)}
-                            className="rounded-full p-0.5 active:bg-white/20"
+                            className="rounded-full p-0.5 active:bg-white/20 disabled:opacity-40"
                           >
                             <X className="h-3 w-3" />
                           </button>
@@ -860,6 +877,7 @@ export function QuestionReviewCard({
                   <div className="flex gap-1.5">
                     <input
                       type="text"
+                      disabled={disabled}
                       value={tagInput}
                       onChange={(e) => setTagInput(e.target.value)}
                       onKeyDown={(e) => {
@@ -869,10 +887,11 @@ export function QuestionReviewCard({
                         }
                       }}
                       placeholder="输入知识点后点击添加"
-                      className="lg-input min-w-0 flex-1 px-2.5 py-1.5 text-[12px]"
+                      className="lg-input min-w-0 flex-1 px-2.5 py-1.5 text-[12px] disabled:opacity-60"
                     />
                     <button
                       type="button"
+                      disabled={disabled}
                       onClick={handleAddTag}
                       className="lg-pill-btn shrink-0 px-3 py-1.5 text-[12px] font-semibold"
                     >
@@ -894,7 +913,7 @@ export function QuestionReviewCard({
                       </label>
                       <button
                         type="button"
-                        disabled={Boolean(question.recognizing)}
+                        disabled={disabled || Boolean(question.recognizing)}
                         onClick={() => {
                           void haptics.impactMedium();
                           onReRecognize();
@@ -907,6 +926,7 @@ export function QuestionReviewCard({
                     </div>
                     <textarea
                       id={`md-editor-${question.tempId}`}
+                      disabled={disabled}
                       rows={5}
                       value={question.markdownContent}
                       onChange={(e) =>
@@ -916,7 +936,7 @@ export function QuestionReviewCard({
                         }))
                       }
                       placeholder="在此微调识别出的题干与 LaTeX 公式..."
-                      className="lg-input p-2.5 font-mono text-[12px] leading-relaxed"
+                      className="lg-input p-2.5 font-mono text-[12px] leading-relaxed disabled:opacity-60"
                     />
                   </div>
                 )}

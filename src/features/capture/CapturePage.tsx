@@ -25,6 +25,7 @@ import {
 import { createFolder, db, FOLDER_COLOR_PRESETS } from '../../db';
 import type { FolderItem } from '../../types/schema';
 import { haptics } from '../../utils/haptics';
+import { useHideNativeTabBar } from '../../utils/nativeTabBar';
 import { BBoxEditor } from './BBoxEditor';
 import { CaptureEmptyState } from './CaptureEmptyState';
 import { CaptureInlineSaveButton, CaptureSaveBar } from './CaptureSaveBar';
@@ -74,6 +75,8 @@ export function CapturePage({ onSaved, onOpenSettings }: CapturePageProps) {
     saveNotice,
   } = useCaptureStore();
 
+  useHideNativeTabBar(apiKeyDialog.open);
+
   const [copiedRaw, setCopiedRaw] = useState(false);
   const [creatingFolder, setCreatingFolder] = useState(false);
   const [newFolderName, setNewFolderName] = useState('');
@@ -110,6 +113,7 @@ export function CapturePage({ onSaved, onOpenSettings }: CapturePageProps) {
   }, [folders, targetFolderId, selectedFolder]);
 
   const handleQuickCreateFolder = async () => {
+    if (saving) return;
     const trimmed = newFolderName.trim();
     if (!trimmed) {
       setFolderError('请输入来源文件夹名称');
@@ -602,14 +606,16 @@ export function CapturePage({ onSaved, onOpenSettings }: CapturePageProps) {
                   <div className="flex flex-wrap gap-2">
                     <button
                       type="button"
+                      disabled={saving}
                       onClick={() => void retryCapturePage(activePage.id, false)}
-                      className="inline-flex h-8 items-center gap-1 rounded-full bg-[var(--lg-red)] px-3.5 text-[12px] font-semibold text-white active:opacity-85"
+                      className="inline-flex h-8 items-center gap-1 rounded-full bg-[var(--lg-red)] px-3.5 text-[12px] font-semibold text-white active:opacity-85 disabled:opacity-50"
                     >
                       <RefreshCw className="h-3.5 w-3.5" />
                       重试解码
                     </button>
                     <button
                       type="button"
+                      disabled={saving}
                       onClick={() => removeCapturePage(activePage.id)}
                       className="lg-pill-btn h-8 px-3.5 text-[12px] font-medium text-[var(--lg-red)]"
                     >
@@ -668,6 +674,7 @@ export function CapturePage({ onSaved, onOpenSettings }: CapturePageProps) {
                     </div>
                     <button
                       type="button"
+                      disabled={saving}
                       onClick={() => cancelCapturePageRecognition(activePage.id)}
                       className="lg-pill-btn h-8 shrink-0 px-3 text-[12px] font-semibold"
                     >
@@ -689,8 +696,9 @@ export function CapturePage({ onSaved, onOpenSettings }: CapturePageProps) {
                         <div className="flex flex-wrap gap-2">
                           <button
                             type="button"
+                            disabled={saving}
                             onClick={() => void retryCapturePage(activePage.id, true)}
-                            className="inline-flex h-8 items-center gap-1 rounded-full bg-[var(--lg-red)] px-3 text-[12px] font-semibold text-white active:opacity-85"
+                            className="inline-flex h-8 items-center gap-1 rounded-full bg-[var(--lg-red)] px-3 text-[12px] font-semibold text-white active:opacity-85 disabled:opacity-50"
                           >
                             <Sparkles className="h-3.5 w-3.5" />
                             重试 AI 识别
@@ -777,6 +785,7 @@ export function CapturePage({ onSaved, onOpenSettings }: CapturePageProps) {
                 imageHeight={activePage.normalizedImage.height}
                 questions={activePage.questions}
                 selectedQuestionId={activePage.selectedQuestionId}
+                disabled={saving}
                 onSelectQuestion={(tempId) => selectQuestionInPage(activePage.id, tempId)}
                 onUpdateQuestionBBox={(tempId, bbox) =>
                   updateQuestionBBoxInPage(activePage.id, tempId, bbox)
@@ -886,6 +895,7 @@ export function CapturePage({ onSaved, onOpenSettings }: CapturePageProps) {
                       <div className="flex items-center gap-1.5">
                         <input
                           type="text"
+                          disabled={saving}
                           value={newFolderName}
                           onChange={(e) => {
                             setNewFolderName(e.target.value);
@@ -899,10 +909,11 @@ export function CapturePage({ onSaved, onOpenSettings }: CapturePageProps) {
                           }}
                           placeholder="如：高三一模、解三角形讲义"
                           maxLength={32}
-                          className="lg-input h-8 min-w-0 flex-1 px-2.5 text-[12px]"
+                          className="lg-input h-8 min-w-0 flex-1 px-2.5 text-[12px] disabled:opacity-60"
                         />
                         <button
                           type="button"
+                          disabled={saving}
                           onClick={() => void handleQuickCreateFolder()}
                           className="lg-primary-pill h-8 shrink-0 whitespace-nowrap px-3 text-[12px] font-semibold"
                         >
@@ -918,12 +929,13 @@ export function CapturePage({ onSaved, onOpenSettings }: CapturePageProps) {
                             <button
                               key={color}
                               type="button"
+                              disabled={saving}
                               aria-label={`选择颜色 ${color}`}
                               onClick={() => {
                                 void haptics.selection();
                                 setNewFolderColor(color);
                               }}
-                              className={`h-4 w-4 rounded-full transition-transform ${
+                              className={`h-4 w-4 rounded-full transition-transform disabled:opacity-40 ${
                                 newFolderColor === color
                                   ? 'scale-125 ring-2 ring-[var(--lg-text)]/40 ring-offset-1'
                                   : 'opacity-75'
@@ -971,6 +983,7 @@ export function CapturePage({ onSaved, onOpenSettings }: CapturePageProps) {
                         question={q}
                         sourceBlob={activePage.normalizedImage!.blob}
                         isSelected={q.tempId === activePage.selectedQuestionId}
+                        disabled={saving}
                         onSelect={() => selectQuestionInPage(activePage.id, q.tempId)}
                         onChange={(updater) =>
                           patchQuestionInPage(activePage.id, q.tempId, updater)

@@ -6,6 +6,7 @@ import {
   blobToDataUrl,
   cropAndCleanBBox,
   describeImageFile,
+  evictDecodedSource,
   normalizeImageFile,
 } from '../../utils/imageProcessor';
 import {
@@ -66,7 +67,7 @@ let state: CaptureStoreSnapshot = {
   saveNotice: null,
 };
 
-export function setCaptureTargetFolderId(folderId: string | undefined): void {
+function applyTargetFolderId(folderId: string | undefined): void {
   const normalized = folderId?.trim() || undefined;
   try {
     if (normalized) {
@@ -78,6 +79,11 @@ export function setCaptureTargetFolderId(folderId: string | undefined): void {
     // 忽略存储受限
   }
   setState({ targetFolderId: normalized });
+}
+
+export function setCaptureTargetFolderId(folderId: string | undefined): void {
+  if (state.saving) return;
+  applyTargetFolderId(folderId);
 }
 
 const listeners = new Set<() => void>();
@@ -399,11 +405,13 @@ export async function retryCapturePage(
   pageId: string,
   requireApiKeyPrompt = false,
 ): Promise<void> {
+  if (state.saving) return;
   const target = state.pages.find((p) => p.id === pageId);
   if (!target) return;
 
   if (target.normalizedImage && requireApiKeyPrompt) {
     const cfg = await refreshCaptureVlmConfig();
+    if (state.saving || !state.pages.some((p) => p.id === pageId)) return;
     if (!cfg.apiKey?.trim()) {
       setState({ apiKeyDialog: { open: true, reason: 'recognize' } });
       return;
@@ -416,6 +424,7 @@ export async function retryCapturePage(
     prevController.abort();
     pageAbortControllers.delete(pageId);
   }
+  abortSingleRecForPage(pageId);
   inFlightPageIds.delete(pageId);
 
   updatePageById(pageId, (page) => ({
@@ -425,11 +434,13 @@ export async function retryCapturePage(
     errorMessage: null,
     rawVlmOutput: '',
     recognizedEmptyHint: false,
+    questions: page.questions.map((q) => (q.recognizing ? { ...q, recognizing: false } : q)),
   }));
   pumpQueue();
 }
 
 export function cancelCapturePageRecognition(pageId: string): void {
+  if (state.saving) return;
   void haptics.impactLight();
   const controller = pageAbortControllers.get(pageId);
   if (controller) {
@@ -448,6 +459,7 @@ export function cancelCapturePageRecognition(pageId: string): void {
 }
 
 export function removeCapturePage(pageId: string): void {
+  if (state.saving) return;
   void haptics.impactLight();
   const controller = pageAbortControllers.get(pageId);
   if (controller) {
@@ -461,7 +473,11 @@ export function removeCapturePage(pageId: string): void {
   const idx = prevPages.findIndex((p) => p.id === pageId);
   if (idx === -1) return;
 
-  safeRevokeUrl(prevPages[idx].thumbnailUrl);
+  const removedPage = prevPages[idx];
+  safeRevokeUrl(removedPage.thumbnailUrl);
+  if (removedPage.normalizedImage?.blob) {
+    evictDecodedSource(removedPage.normalizedImage.blob);
+  }
 
   const nextPages = prevPages.filter((p) => p.id !== pageId);
   let nextActiveId = state.activePageId;
@@ -484,6 +500,7 @@ export function removeCapturePage(pageId: string): void {
 }
 
 export function resetAllCapturePages(): void {
+  if (state.saving) return;
   void haptics.impactLight();
   pageAbortControllers.forEach((controller) => controller.abort());
   pageAbortControllers.clear();
@@ -491,6 +508,7 @@ export function resetAllCapturePages(): void {
   singleRecControllers.clear();
   inFlightPageIds.clear();
   state.pages.forEach((page) => safeRevokeUrl(page.thumbnailUrl));
+  evictDecodedSource();
   apiKeyPromptedOnce = false;
 
   setState({
@@ -532,6 +550,7 @@ function updatePageQuestions(
 }
 
 export function addManualQuestionToPage(pageId: string, bbox: BBox): void {
+  if (state.saving) return;
   const nextDraft: DraftQuestion = {
     tempId: generateLocalId('manual'),
     questionBBox: bbox,
@@ -554,6 +573,7 @@ export function addManualQuestionToPage(pageId: string, bbox: BBox): void {
 }
 
 export function updateQuestionBBoxInPage(pageId: string, tempId: string, bbox: BBox): void {
+  if (state.saving) return;
   updatePageQuestions(pageId, (prev) => ({
     questions: prev.map((q) =>
       q.tempId === tempId ? { ...q, questionBBox: bbox, customCropBlob: undefined } : q,
@@ -562,6 +582,7 @@ export function updateQuestionBBoxInPage(pageId: string, tempId: string, bbox: B
 }
 
 export function deleteQuestionFromPage(pageId: string, tempId: string): void {
+  if (state.saving) return;
   const lockKey = `${pageId}:${tempId}`;
   const existingController = singleRecControllers.get(lockKey);
   if (existingController) {
@@ -585,6 +606,7 @@ export function addFigureToQuestion(
   questionTempId: string,
   bbox: BBox,
 ): void {
+  if (state.saving) return;
   updatePageQuestions(pageId, (prev) => ({
     questions: prev.map((q) => {
       if (q.tempId !== questionTempId) return q;
@@ -618,6 +640,7 @@ export function updateFigureBBoxInPage(
   figureId: string,
   bbox: BBox,
 ): void {
+  if (state.saving) return;
   updatePageQuestions(pageId, (prev) => ({
     questions: prev.map((q) => {
       if (q.tempId !== questionTempId) return q;
@@ -636,6 +659,7 @@ export function deleteFigureFromQuestion(
   questionTempId: string,
   figureId: string,
 ): void {
+  if (state.saving) return;
   updatePageQuestions(pageId, (prev) => ({
     questions: prev.map((q) => {
       if (q.tempId !== questionTempId) return q;
@@ -652,6 +676,7 @@ export function setQuestionRenderModeInPage(
   tempId: string,
   renderMode: 'hybrid' | 'crop_only',
 ): void {
+  if (state.saving) return;
   updatePageQuestions(pageId, (prev) => ({
     questions: prev.map((q) => (q.tempId === tempId ? { ...q, renderMode } : q)),
   }));
@@ -664,7 +689,7 @@ export function selectQuestionInPage(pageId: string, tempId: string): void {
   }));
 }
 
-export function patchQuestionInPage(
+function applyQuestionPatch(
   pageId: string,
   tempId: string,
   updater: (prev: DraftQuestion) => DraftQuestion,
@@ -677,13 +702,23 @@ export function patchQuestionInPage(
   }));
 }
 
+export function patchQuestionInPage(
+  pageId: string,
+  tempId: string,
+  updater: (prev: DraftQuestion) => DraftQuestion,
+): void {
+  if (state.saving) return;
+  applyQuestionPatch(pageId, tempId, updater);
+}
+
 /**
- * 单题 AI 重新识别（内置 AbortController 并发锁，防重复触发与删题后的陈旧写回）
+ * 单题 AI 重新识别（同步登记 AbortController 并发锁后再读配置，防双击并发重入与删题后的陈旧写回）
  */
 export async function reRecognizeQuestionInPage(
   pageId: string,
   tempId: string,
 ): Promise<void> {
+  if (state.saving) return;
   const lockKey = `${pageId}:${tempId}`;
   if (singleRecControllers.has(lockKey)) {
     return;
@@ -694,12 +729,7 @@ export async function reRecognizeQuestionInPage(
   const target = pageSnapshot.questions.find((q) => q.tempId === tempId);
   if (!target) return;
 
-  const cfg = await refreshCaptureVlmConfig();
-  if (!cfg.apiKey?.trim()) {
-    setState({ apiKeyDialog: { open: true, reason: 'recognize' } });
-    return;
-  }
-
+  // 同步注册并发锁并立即置 recognizing: true，彻底消除 await 窗口期双击并发重入
   const controller = new AbortController();
   singleRecControllers.set(lockKey, controller);
 
@@ -709,7 +739,7 @@ export async function reRecognizeQuestionInPage(
       (p) => p.id === pageId && p.questions.some((q) => q.tempId === tempId),
     );
 
-  patchQuestionInPage(pageId, tempId, (q) => ({
+  applyQuestionPatch(pageId, tempId, (q) => ({
     ...q,
     recognizing: true,
     recognizeError: null,
@@ -717,6 +747,17 @@ export async function reRecognizeQuestionInPage(
   }));
 
   try {
+    const cfg = await refreshCaptureVlmConfig();
+    if (!stillAlive()) return;
+    if (!cfg.apiKey?.trim()) {
+      applyQuestionPatch(pageId, tempId, (q) => ({
+        ...q,
+        recognizing: false,
+      }));
+      setState({ apiKeyDialog: { open: true, reason: 'recognize' } });
+      return;
+    }
+
     const croppedBlob = await cropAndCleanBBox(
       pageSnapshot.normalizedImage.blob,
       target.questionBBox,
@@ -751,7 +792,7 @@ export async function reRecognizeQuestionInPage(
 
     if (!result.ok) {
       void haptics.notifyWarning();
-      patchQuestionInPage(pageId, tempId, (q) => ({
+      applyQuestionPatch(pageId, tempId, (q) => ({
         ...q,
         recognizing: false,
         recognizeError: result.error,
@@ -762,7 +803,7 @@ export async function reRecognizeQuestionInPage(
 
     const recognized = result.questions[0];
     void haptics.notifySuccess();
-    patchQuestionInPage(pageId, tempId, (q) => ({
+    applyQuestionPatch(pageId, tempId, (q) => ({
       ...q,
       renderMode: recognized.markdown_content.trim() ? 'hybrid' : q.renderMode,
       subject: recognized.subject || q.subject || '未分类',
@@ -781,7 +822,7 @@ export async function reRecognizeQuestionInPage(
     if (!stillAlive()) return;
     void haptics.notifyWarning();
     const msg = err instanceof Error ? err.message : '单题识别失败，请稍后重试';
-    patchQuestionInPage(pageId, tempId, (q) => ({
+    applyQuestionPatch(pageId, tempId, (q) => ({
       ...q,
       recognizing: false,
       recognizeError: msg,
@@ -789,6 +830,13 @@ export async function reRecognizeQuestionInPage(
   } finally {
     if (singleRecControllers.get(lockKey) === controller) {
       singleRecControllers.delete(lockKey);
+    }
+    if (
+      state.pages.some(
+        (p) => p.id === pageId && p.questions.some((q) => q.tempId === tempId && q.recognizing),
+      )
+    ) {
+      applyQuestionPatch(pageId, tempId, (q) => (q.recognizing ? { ...q, recognizing: false } : q));
     }
   }
 }
@@ -815,7 +863,7 @@ async function persistSinglePage(
       if (folder && folder.deleted !== true) {
         resolvedFolderId = folder.id;
       } else {
-        setCaptureTargetFolderId(undefined);
+        applyTargetFolderId(undefined);
       }
     }
 
@@ -951,18 +999,22 @@ export async function saveCapturePages(
         p.status === 'queued' ||
         p.status === 'normalizing' ||
         p.status === 'recognizing' ||
+        p.status === 'error' ||
         (p.status === 'ready' && p.questions.length > 0 && !p.saved),
     );
 
-    if (mode === 'all' || !remainingUnsavedOrBusy) {
+    if (!remainingUnsavedOrBusy) {
       const idsToNotify =
         allSessionSavedIds.length > 0 ? allSessionSavedIds : newlySavedIds;
-      // 全部保存完成并跳转错题本前清空已完成队列，避免下次切回拍题页看到已存旧图
+      // 全部页面均已处理且无排队/识别中/错误页时才清空队列并跳转错题本
       resetAllCapturePages();
       onSaved(idsToNotify);
     } else {
       setState({
-        saveNotice: `当前页已保存 ${newlySavedIds.length} 道错题，可切换顶部缩略图继续核对或一键保存全部`,
+        saveNotice:
+          mode === 'all'
+            ? `已保存 ${newlySavedIds.length} 道错题；队列中仍有处理中或失败页面已保留，请继续查看或重试`
+            : `当前页已保存 ${newlySavedIds.length} 道错题，可切换顶部缩略图继续核对或一键保存全部`,
       });
     }
   } catch (err) {

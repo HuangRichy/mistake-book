@@ -101,7 +101,9 @@ export function useBlobUrls(keys: string[]): Record<string, string> {
         return [];
       }
       const list = await db.blobs.bulkGet(normalizedKeys);
-      return list.filter((item): item is BlobRecord => Boolean(item));
+      return list.filter(
+        (item): item is BlobRecord => Boolean(item && item.blob instanceof Blob),
+      );
     },
     [querySignature],
     undefined,
@@ -123,6 +125,9 @@ export function useBlobUrls(keys: string[]): Record<string, string> {
 
     // 1. 先为新出现或已更新的记录获取引用，确保未变动的 URL 引用计数不会中途归零
     for (const record of records) {
+      if (!(record.blob instanceof Blob)) {
+        continue;
+      }
       activeKeys.add(record.key);
       const prev = held.get(record.key);
       if (!prev || prev.updatedAt !== record.updatedAt) {
