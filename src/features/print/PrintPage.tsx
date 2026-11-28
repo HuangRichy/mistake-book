@@ -156,14 +156,18 @@ export function PrintPage({ questionIds, onBack }: PrintPageProps) {
   const [docTitle, setDocTitle] = useState<string>(initialSettings.docTitle);
   const [docDate, setDocDate] = useState<string>(getTodayDateString);
 
-  // AI 详解批量生成状态、同步重入锁与取消控制器
+  // AI 详解批量生成状态、同步重入锁、卸载守卫与取消控制器
   const [analysisBatch, setAnalysisBatch] =
     useState<AnalysisBatchState>(INITIAL_ANALYSIS_BATCH);
+  const [analysisFailureDismissed, setAnalysisFailureDismissed] = useState(false);
   const analysisAbortRef = useRef<AbortController | null>(null);
   const analysisRunningRef = useRef(false);
+  const isUnmountedRef = useRef(false);
 
   useEffect(() => {
+    isUnmountedRef.current = false;
     return () => {
+      isUnmountedRef.current = true;
       analysisAbortRef.current?.abort();
     };
   }, []);
@@ -404,6 +408,7 @@ export function PrintPage({ questionIds, onBack }: PrintPageProps) {
       if (targets.length === 0) return;
 
       analysisRunningRef.current = true;
+      setAnalysisFailureDismissed(false);
       let controller: AbortController | null = null;
       try {
         void haptics.impactMedium();
@@ -413,6 +418,7 @@ export function PrintPage({ questionIds, onBack }: PrintPageProps) {
         try {
           effectiveConfig = await resolveEffectiveAnalysisConfig();
         } catch (err) {
+          if (isUnmountedRef.current) return;
           void haptics.notifyWarning();
           setAnalysisBatch({
             ...INITIAL_ANALYSIS_BATCH,
@@ -420,6 +426,8 @@ export function PrintPage({ questionIds, onBack }: PrintPageProps) {
           });
           return;
         }
+
+        if (isUnmountedRef.current) return;
 
         if (!effectiveConfig.apiKey?.trim()) {
           void haptics.notifyWarning();
@@ -445,6 +453,8 @@ export function PrintPage({ questionIds, onBack }: PrintPageProps) {
           return;
         }
 
+        if (isUnmountedRef.current) return;
+
         controller = new AbortController();
         analysisAbortRef.current = controller;
 
@@ -464,7 +474,7 @@ export function PrintPage({ questionIds, onBack }: PrintPageProps) {
         let failedCount = 0;
 
         const runWorker = async () => {
-          while (controller && !controller.signal.aborted) {
+          while (controller && !controller.signal.aborted && !isUnmountedRef.current) {
             const currentIdx = nextCursor;
             nextCursor += 1;
             if (currentIdx >= targets.length) break;
@@ -476,7 +486,7 @@ export function PrintPage({ questionIds, onBack }: PrintPageProps) {
                 effectiveConfig,
                 controller.signal,
               );
-              if (controller.signal.aborted) break;
+              if (controller.signal.aborted || isUnmountedRef.current) break;
               succeededCount += 1;
               setAnalysisBatch((prev) => ({
                 ...prev,
@@ -486,6 +496,7 @@ export function PrintPage({ questionIds, onBack }: PrintPageProps) {
             } catch (err) {
               const isAbortError =
                 controller.signal.aborted ||
+                isUnmountedRef.current ||
                 (err instanceof DOMException && err.name === 'AbortError') ||
                 (err instanceof Error && err.name === 'AbortError');
               if (isAbortError) {
@@ -503,9 +514,11 @@ export function PrintPage({ questionIds, onBack }: PrintPageProps) {
           }
         };
 
+        if (isUnmountedRef.current) return;
         const workerCount = Math.min(ANALYSIS_CONCURRENCY, targets.length);
         await Promise.all(Array.from({ length: workerCount }, () => runWorker()));
 
+        if (isUnmountedRef.current) return;
         const wasCancelled = controller.signal.aborted;
         setAnalysisBatch((prev) => ({
           ...prev,
@@ -1802,6 +1815,48 @@ export function PrintPage({ questionIds, onBack }: PrintPageProps) {
             </button>
           </div>
         )}
+
+        {/* 参数抽屉收起时，若详解批量生成失败或配置报错，在预览区顶部显示紧凑可关闭失败条 */}
+        {!controlsOpen &&
+          !analysisBatch.running &&
+          !analysisFailureDismissed &&
+          (analysisBatch.configError || analysisBatch.failed > 0) && (
+            <div className="no-print mb-3 flex w-full max-w-md items-center justify-between gap-2 rounded-2xl border border-[var(--lg-red)]/30 bg-[var(--lg-red-soft)] px-3.5 py-2 text-[12px] text-[var(--lg-red)]">
+              <div className="flex min-w-0 items-center gap-2">
+                <AlertTriangle className="h-4 w-4 shrink-0" />
+                <span className="truncate">
+                  {analysisBatch.configError
+                    ? analysisBatch.configError
+                    : `AI 详解生成失败 ${analysisBatch.failed} 题${
+                        analysisBatch.errors[0]?.message
+                          ? `：${analysisBatch.errors[0].message}`
+                          : ''
+                      }`}
+                </span>
+              </div>
+              <div className="flex shrink-0 items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    void haptics.impactLight();
+                    setDrawerTab('content');
+                    setControlsOpen(true);
+                  }}
+                  className="rounded-full bg-[var(--lg-red)]/15 px-2.5 py-0.5 text-[11px] font-semibold text-[var(--lg-red)]"
+                >
+                  查看
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setAnalysisFailureDismissed(true)}
+                  aria-label="关闭详解失败提示"
+                  className="rounded-full p-1"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            </div>
+          )}
 
         {isLoading ? (
           <div className="no-print mt-12 flex items-center gap-2 text-[14px] text-[var(--lg-text-secondary)]">

@@ -1,7 +1,11 @@
 import { Capacitor } from '@capacitor/core';
 import { Directory, Encoding, Filesystem } from '@capacitor/filesystem';
 import { Share } from '@capacitor/share';
-import type { AdvancedCaptureConfig, VlmConfig } from '../types/schema';
+import type {
+  AdvancedCaptureConfig,
+  AnalysisModelConfig,
+  VlmConfig,
+} from '../types/schema';
 
 export type AppLogLevel = 'info' | 'warn' | 'error';
 export type AppLogCategory = 'vlm' | 'analysis' | 'sync' | 'print' | 'system';
@@ -16,6 +20,10 @@ export interface AppLogEntry {
 
 export interface DiagnosticEnvSummary {
   vlmConfig?: Pick<VlmConfig, 'provider' | 'baseUrl' | 'model'> | null;
+  analysisConfig?: Pick<
+    AnalysisModelConfig,
+    'mode' | 'provider' | 'baseUrl' | 'model' | 'includeImages'
+  > | null;
   advancedConfig?: AdvancedCaptureConfig | null;
   dialectLabel?: string;
 }
@@ -82,9 +90,15 @@ export function redactSensitiveText(input: string): string {
     '$1***REDACTED***$2',
   );
 
-  // 6. 请求头或普通键值对文本形式（x-api-key: xxx, Cookie: a=b, secret=xxx 等）
+  // 6. 多段 Cookie / Set-Cookie 请求头值（覆盖整段以防分号后键值对泄漏）
   out = out.replace(
-    /(\b(?:x-goog-api-key|x-api-key|api[_-]?key|apikey|authorization|proxy-authorization|set-cookie|cookie|secret|password|passwd|access_token|refresh_token|anon[_-]?key)\s*[:=]\s*["']?)[^\s"',;}]+/gi,
+    /(\b(?:set-cookie|cookie)\s*:\s*)[^\r\n"'}]+/gi,
+    '$1***REDACTED***',
+  );
+
+  // 7. 请求头或普通键值对文本形式（x-api-key: xxx, token=xxx, secret=xxx 等）
+  out = out.replace(
+    /(\b(?:x-goog-api-key|x-api-key|api[_-]?key|apikey|authorization|proxy-authorization|set-cookie|cookie|secret|password|passwd|token|access_token|refresh_token|anon[_-]?key)\s*[:=]\s*["']?)[^\s"',;}]+/gi,
     '$1***REDACTED***',
   );
 
@@ -163,7 +177,7 @@ function loadInitialLogs(): AppLogEntry[] {
     if (!raw) return [];
     const parsed = JSON.parse(raw) as unknown;
     if (!Array.isArray(parsed)) return [];
-    return parsed
+    const cleaned = parsed
       .filter(
         (item): item is AppLogEntry =>
           Boolean(item) &&
@@ -171,7 +185,30 @@ function loadInitialLogs(): AppLogEntry[] {
           typeof (item as AppLogEntry).ts === 'number' &&
           typeof (item as AppLogEntry).message === 'string',
       )
-      .slice(-MAX_LOG_ENTRIES);
+      .slice(-MAX_LOG_ENTRIES)
+      .map((item) => {
+        const sanitizedData =
+          item.data && typeof item.data === 'object' && Object.keys(item.data).length > 0
+            ? (sanitizeLogValue(item.data) as Record<string, unknown>)
+            : undefined;
+        return {
+          ts: item.ts,
+          level: item.level,
+          category: item.category,
+          message: redactSensitiveText(item.message).slice(0, MAX_STRING_LEN),
+          ...(sanitizedData ? { data: sanitizedData } : {}),
+        };
+      });
+    // 若历史持久化日志中存在待清洗内容，立即回写脱敏后的版本
+    const nextRaw = JSON.stringify(cleaned);
+    if (nextRaw !== raw) {
+      try {
+        window.localStorage.setItem(LOG_STORAGE_KEY, nextRaw);
+      } catch {
+        // 忽略存储配额限制
+      }
+    }
+    return cleaned;
   } catch {
     return [];
   }
@@ -366,6 +403,19 @@ export function exportDiagnosticLogText(env?: DiagnosticEnvSummary): string {
       `VLMModel: ${env.vlmConfig.model || '(未填写)'}`,
       `VLMBaseUrl: ${sanitizeUrlHost(env.vlmConfig.baseUrl)}`,
     );
+  }
+  if (env?.analysisConfig) {
+    headerLines.push(
+      `AnalysisMode: ${env.analysisConfig.mode}`,
+      `AnalysisIncludeImages: ${env.analysisConfig.includeImages ? 'on' : 'off'}`,
+    );
+    if (env.analysisConfig.mode === 'custom') {
+      headerLines.push(
+        `AnalysisProvider: ${env.analysisConfig.provider}`,
+        `AnalysisModel: ${env.analysisConfig.model || '(未填写)'}`,
+        `AnalysisBaseUrl: ${sanitizeUrlHost(env.analysisConfig.baseUrl)}`,
+      );
+    }
   }
   if (env?.dialectLabel) {
     headerLines.push(`ThinkingDialect: ${env.dialectLabel}`);

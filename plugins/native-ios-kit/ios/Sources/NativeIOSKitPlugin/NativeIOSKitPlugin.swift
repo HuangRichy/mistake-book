@@ -590,11 +590,12 @@ private final class NativeTabBarCoordinator: NSObject, UITabBarControllerDelegat
         let token = visibilityTransitionToken
         isTabBarVisible = false
 
-        // 仅隐藏底栏自身，绝不误伤独立可见的悬浮保存栏
+        // 仅隐藏底栏自身，绝不误伤独立可见的悬浮保存栏；若悬浮栏已挂载则立即按当前 isTabBarVisible 同步其底部锚点
         tabVC.view.isUserInteractionEnabled = false
         if !isFloatingBarVisible {
             overlay.isUserInteractionEnabled = false
-        } else if let barView = floatingBarHostController?.view {
+        }
+        if let barView = floatingBarHostController?.view {
             activateFloatingBarConstraints(barView: barView, overlay: overlay, tabBar: tabVC.tabBar)
         }
 
@@ -640,9 +641,13 @@ private final class NativeTabBarCoordinator: NSObject, UITabBarControllerDelegat
         floatingBarModel.loading = loading
 
         guard let overlay = tabBarOverlayView,
+              let tabVC = tabBarController,
               let barView = floatingBarHostController?.view else {
             return
         }
+
+        // 每次展示前均按当前 isTabBarVisible 同步底部锚点，避免底栏显隐切换后锚点残留错位
+        activateFloatingBarConstraints(barView: barView, overlay: overlay, tabBar: tabVC.tabBar)
 
         overlay.bringSubviewToFront(barView)
         if let superview = overlay.superview {
@@ -770,7 +775,7 @@ private final class NativeTabBarCoordinator: NSObject, UITabBarControllerDelegat
             return
         }
 
-        let baseConstant: CGFloat = isTabBarVisible ? -10 : -12
+        let baseConstant: CGFloat = -10
         var targetConstant = baseConstant
 
         if currentKeyboardEndFrame.height > 1, overlay.bounds.height > 0 {
@@ -865,7 +870,7 @@ private final class NativeTabBarCoordinator: NSObject, UITabBarControllerDelegat
 
         let bottomConstraint = isTabBarVisible
             ? barView.bottomAnchor.constraint(equalTo: tabBar.topAnchor, constant: -10)
-            : barView.bottomAnchor.constraint(equalTo: safeGuide.bottomAnchor, constant: -12)
+            : barView.bottomAnchor.constraint(equalTo: safeGuide.bottomAnchor, constant: -10)
 
         let constraints: [NSLayoutConstraint] = [
             bottomConstraint,

@@ -62,7 +62,7 @@ export function CaptureEmptyState({
             void haptics.impactMedium();
             onOpenCamera();
           }}
-          className="lg-primary-pill h-13 w-full text-[15px] font-semibold"
+          className="lg-primary-pill h-[52px] w-full text-[15px] font-semibold"
         >
           <Camera className="h-[18px] w-[18px]" />
           拍照

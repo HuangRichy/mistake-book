@@ -21,6 +21,7 @@ import { db, FOLDER_COLOR_PRESETS, getBlob, nextUpdatedAt, saveBlob } from '../.
 import type { CleanMode, FigureItem, FolderItem, MistakeQuestion } from '../../types/schema';
 import { useBlobUrls } from '../../utils/blobUrlPool';
 import { useBackHandler } from '../../utils/androidBack';
+import { useBodyScrollLock } from '../../utils/bodyScrollLock';
 import { haptics } from '../../utils/haptics';
 import { createVersionedBlobKey } from '../../utils/id';
 import { cropAndCleanBBox } from '../../utils/imageProcessor';
@@ -50,6 +51,7 @@ export function QuestionEditSheet({
   onDeleted,
 }: QuestionEditSheetProps) {
   useHideNativeTabBar(true);
+  useBodyScrollLock(true);
   const initialAnswerSpaceMm =
     typeof question.answerSpaceMm === 'number'
       ? Math.min(100, Math.max(0, question.answerSpaceMm))
@@ -146,14 +148,19 @@ export function QuestionEditSheet({
 
   const [previewMarkdown, setPreviewMarkdown] = useState(false);
   const [previewAnalysis, setPreviewAnalysis] = useState(false);
-  const [layoutOptionsOpen, setLayoutOptionsOpen] = useState(false);
+  const [layoutOptionsOpen, setLayoutOptionsOpen] = useState(
+    initialSnapshotRef.current.renderMode === 'crop_only',
+  );
   const [isGeneratingCrop, setIsGeneratingCrop] = useState(false);
+  const [isSwitchingMode, setIsSwitchingMode] = useState(false);
   const [processingFigId, setProcessingFigId] = useState<string | null>(null);
   const [isSaving, setIsSaving] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [confirmDiscard, setConfirmDiscard] = useState(false);
   const [statusError, setStatusError] = useState<string | null>(null);
   const [remoteConflictUpdatedAt, setRemoteConflictUpdatedAt] = useState<number | null>(null);
+
+  const isBusy = isSaving || isGeneratingCrop || isSwitchingMode || Boolean(processingFigId);
 
   // iOS 27 顶部下拉跟手关闭手势状态
   const [dragOffsetY, setDragOffsetY] = useState(0);
@@ -163,15 +170,6 @@ export function QuestionEditSheet({
     startY: number;
     startTime: number;
   } | null>(null);
-
-  // 打开抽屉时锁定底层页面滚动
-  useEffect(() => {
-    const prevOverflow = document.body.style.overflow;
-    document.body.style.overflow = 'hidden';
-    return () => {
-      document.body.style.overflow = prevOverflow;
-    };
-  }, []);
 
   // 卸载时标记失效并释放所有未落盘的草稿 ObjectURL
   useEffect(() => {
@@ -308,9 +306,9 @@ export function QuestionEditSheet({
     figures,
   ]);
 
-  // 统一关闭请求：存在未保存改动时先弹出放弃确认
+  // 统一关闭请求：存在繁忙任务时拦截，存在未保存改动时先弹出放弃确认
   const requestClose = () => {
-    if (isSaving) return;
+    if (isBusy) return;
     if (isDirty) {
       void haptics.notifyWarning();
       setConfirmDelete(false);
@@ -323,7 +321,7 @@ export function QuestionEditSheet({
 
   // Android 硬件返回键：优先收起二次确认条，再走统一关闭逻辑
   useBackHandler(true, () => {
-    if (isSaving) return true;
+    if (isBusy) return true;
     if (confirmDiscard) {
       setConfirmDiscard(false);
       return true;
@@ -338,7 +336,7 @@ export function QuestionEditSheet({
 
   // 顶部手势柄下拉关闭处理
   const handleHandlePointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
-    if (isSaving) return;
+    if (isBusy) return;
     e.currentTarget.setPointerCapture(e.pointerId);
     sheetDragRef.current = {
       pointerId: e.pointerId,
@@ -415,7 +413,7 @@ export function QuestionEditSheet({
 
   // 生成整题裁剪图（仅写入草稿态，点击「保存修改」时才落库；带同步并发锁、卸载保护与旧草稿 URL 及时回收）
   const generateQuestionCrop = async (mode: CleanMode): Promise<string | null> => {
-    if (cropInFlightRef.current) return null;
+    if (cropInFlightRef.current || isSaving) return null;
     cropInFlightRef.current = true;
     try {
       return await runQuestionCropLocked(mode);
@@ -424,9 +422,9 @@ export function QuestionEditSheet({
     }
   };
 
-  // 一键切换 hybrid / crop_only（草稿态，不直接写库；全程受 cropInFlightRef 保护防快速连点竞态）
+  // 一键切换 hybrid / crop_only（草稿态，不直接写库；全程受 cropInFlightRef + isSwitchingMode 保护）
   const handleSwitchRenderMode = async (nextMode: 'hybrid' | 'crop_only') => {
-    if (cropInFlightRef.current) return;
+    if (cropInFlightRef.current || isSaving) return;
     if (nextMode === renderMode && (nextMode === 'hybrid' || croppedQuestionBlobKey)) {
       return;
     }
@@ -438,6 +436,7 @@ export function QuestionEditSheet({
     }
 
     cropInFlightRef.current = true;
+    setIsSwitchingMode(true);
     try {
       // 切换到 crop_only：检查草稿池或本地库是否已有有效的整题裁剪图
       const hasDraftBlob = croppedQuestionBlobKey
@@ -460,12 +459,15 @@ export function QuestionEditSheet({
       }
     } finally {
       cropInFlightRef.current = false;
+      if (mountedRef.current) {
+        setIsSwitchingMode(false);
+      }
     }
   };
 
   // 切换单张插图的净化模式（草稿态，点击「保存修改」时才落库；带同步并发锁、卸载保护与旧草稿 URL 及时回收）
   const handleChangeFigureCleanMode = async (fig: FigureItem, nextMode: CleanMode) => {
-    if (cropInFlightRef.current || processingFigId) return;
+    if (cropInFlightRef.current || processingFigId || isSaving) return;
     if (fig.cleanMode === nextMode && resolvedBlobUrlMap[fig.blobKey]) return;
 
     cropInFlightRef.current = true;
@@ -571,8 +573,78 @@ export function QuestionEditSheet({
     setTags((prev) => prev.filter((item) => item !== target));
   };
 
+  // 遇到远端并发更新冲突时，一键重载数据库最新内容并重置草稿快照
+  const handleReloadRemoteLatest = async () => {
+    if (isBusy) return;
+    try {
+      const latest = await db.questions.get(question.id);
+      if (!mountedRef.current) return;
+      if (!latest || latest.deleted === true) {
+        void haptics.notifyWarning();
+        setStatusError('该题已在其他设备同步删除，无法重载。');
+        return;
+      }
+
+      // 释放所有未落盘草稿图
+      draftBlobsRef.current.forEach((entry) => URL.revokeObjectURL(entry.url));
+      draftBlobsRef.current.clear();
+      setDraftBlobUrls({});
+
+      const nextAnswerSpace =
+        typeof latest.answerSpaceMm === 'number'
+          ? Math.min(100, Math.max(0, latest.answerSpaceMm))
+          : 30;
+      const nextCropCleanMode: CleanMode = latest.cropCleanMode ?? 'remove_red_blue';
+      const nextFolderId = latest.folderId?.trim() || '';
+      const nextTags = Array.isArray(latest.tags)
+        ? Array.from(new Set(latest.tags.map((t) => t.trim()).filter(Boolean)))
+        : [];
+      const nextFigures = Array.isArray(latest.figures)
+        ? latest.figures.map((f) => ({ ...f }))
+        : [];
+      const nextRenderMode = (latest.renderMode ?? 'hybrid') as 'hybrid' | 'crop_only';
+
+      initialSnapshotRef.current = {
+        updatedAt: latest.updatedAt,
+        markdownContent: latest.markdownContent ?? '',
+        subject: latest.subject || '其他',
+        folderId: nextFolderId,
+        tags: nextTags,
+        userNote: latest.userNote ?? '',
+        aiAnalysis: latest.aiAnalysis ?? '',
+        answerSpaceMm: nextAnswerSpace,
+        renderMode: nextRenderMode,
+        croppedQuestionBlobKey: latest.croppedQuestionBlobKey,
+        cropCleanMode: nextCropCleanMode,
+        figures: nextFigures,
+      };
+
+      setMarkdownContent(initialSnapshotRef.current.markdownContent);
+      setSubject(initialSnapshotRef.current.subject);
+      setFolderId(nextFolderId);
+      setTags([...nextTags]);
+      setTagInput('');
+      setUserNote(initialSnapshotRef.current.userNote);
+      setAiAnalysis(initialSnapshotRef.current.aiAnalysis);
+      setAnswerSpaceMm(nextAnswerSpace);
+      setRenderMode(nextRenderMode);
+      setCroppedQuestionBlobKey(latest.croppedQuestionBlobKey);
+      setCropCleanMode(nextCropCleanMode);
+      setFigures(nextFigures.map((f) => ({ ...f })));
+      setLayoutOptionsOpen(nextRenderMode === 'crop_only');
+      setRemoteConflictUpdatedAt(null);
+      setStatusError(null);
+      void haptics.notifySuccess();
+    } catch (err) {
+      if (!mountedRef.current) return;
+      void haptics.notifyWarning();
+      setStatusError(err instanceof Error ? err.message : '重载远端最新内容失败');
+    }
+  };
+
   // 保存全部编辑字段（在单事务内校验是否已被远端删除或并发更新，避免静默覆盖）
   const handleSave = async () => {
+    if (isBusy) return;
     setIsSaving(true);
     setStatusError(null);
     try {
@@ -586,12 +658,25 @@ export function QuestionEditSheet({
         finalTags = Array.from(new Set([...tags, ...extra]));
       }
 
+      // 切回 hybrid 模式时跳过持久化废弃的整题裁剪草稿，仅保留原始快照中的 key
+      const hasDraftCrop = Boolean(
+        croppedQuestionBlobKey && draftBlobsRef.current.has(croppedQuestionBlobKey),
+      );
+      const effectiveCroppedQuestionBlobKey =
+        renderMode === 'hybrid' && hasDraftCrop
+          ? initialSnapshotRef.current.croppedQuestionBlobKey
+          : croppedQuestionBlobKey;
+      const effectiveCropCleanMode =
+        renderMode === 'hybrid' && hasDraftCrop
+          ? initialSnapshotRef.current.cropCleanMode
+          : cropCleanMode;
+
       // 仅将最终仍被引用的草稿图片持久化到 blobs 表
       const blobsToPersist: Array<{ key: string; blob: Blob }> = [];
-      if (croppedQuestionBlobKey) {
-        const draftCrop = draftBlobsRef.current.get(croppedQuestionBlobKey);
+      if (renderMode === 'crop_only' && effectiveCroppedQuestionBlobKey) {
+        const draftCrop = draftBlobsRef.current.get(effectiveCroppedQuestionBlobKey);
         if (draftCrop) {
-          blobsToPersist.push({ key: croppedQuestionBlobKey, blob: draftCrop.blob });
+          blobsToPersist.push({ key: effectiveCroppedQuestionBlobKey, blob: draftCrop.blob });
         }
       }
       for (const fig of figures) {
@@ -638,8 +723,8 @@ export function QuestionEditSheet({
           aiAnalysis: aiAnalysis.trim() || undefined,
           answerSpaceMm,
           renderMode,
-          croppedQuestionBlobKey,
-          cropCleanMode,
+          croppedQuestionBlobKey: effectiveCroppedQuestionBlobKey,
+          cropCleanMode: effectiveCropCleanMode,
           figures,
           updatedAt: nextUpdatedAt(latest.updatedAt),
         });
@@ -657,7 +742,7 @@ export function QuestionEditSheet({
         void haptics.notifyWarning();
         setRemoteConflictUpdatedAt(detectedConflictTs);
         setStatusError(
-          '检测到该题在编辑期间被其他设备或后台任务更新，再次点击「覆盖保存」将覆盖远端版本。',
+          '检测到该题在编辑期间被其他设备或后台任务更新，可重载最新内容，或再次点击「覆盖保存」。',
         );
         return;
       }
@@ -678,6 +763,7 @@ export function QuestionEditSheet({
 
   // 软删除错题（在事务内读取最新 updatedAt 保证单调递增，并使用 try...finally 消除 isSaving 锁死）
   const handleSoftDelete = async () => {
+    if (isBusy) return;
     setIsSaving(true);
     setStatusError(null);
     try {
@@ -714,7 +800,7 @@ export function QuestionEditSheet({
       aria-modal="true"
       aria-label="编辑错题"
       onClick={(e) => {
-        if (e.target === e.currentTarget && !isSaving) {
+        if (e.target === e.currentTarget && !isBusy) {
           requestClose();
         }
       }}
@@ -741,7 +827,7 @@ export function QuestionEditSheet({
               type="button"
               onPointerDown={(e) => e.stopPropagation()}
               onClick={requestClose}
-              disabled={isSaving}
+              disabled={isBusy}
               aria-label="关闭编辑抽屉"
               className="lg-pill-btn h-8 w-8 p-0"
             >
@@ -753,8 +839,18 @@ export function QuestionEditSheet({
         {/* 中部可滚动表单区域：聚焦题干、文件夹、学科、标签与笔记，排版选项折叠收束 */}
         <div className="no-scrollbar flex-1 space-y-5 overflow-y-auto px-4 py-4">
           {statusError && (
-            <div className="rounded-2xl border border-[var(--lg-red)]/30 bg-[var(--lg-red-soft)] px-3.5 py-2.5 text-[12px] font-medium text-[var(--lg-red)]">
-              {statusError}
+            <div className="space-y-2 rounded-2xl border border-[var(--lg-red)]/30 bg-[var(--lg-red-soft)] px-3.5 py-2.5 text-[12px] font-medium text-[var(--lg-red)]">
+              <p>{statusError}</p>
+              {remoteConflictUpdatedAt !== null && (
+                <button
+                  type="button"
+                  disabled={isBusy}
+                  onClick={() => void handleReloadRemoteLatest()}
+                  className="inline-flex h-7 items-center rounded-full bg-[var(--lg-red)] px-3 text-[11px] font-semibold text-white active:opacity-85 disabled:opacity-50"
+                >
+                  重载远端最新内容
+                </button>
+              )}
             </div>
           )}
 
@@ -1228,9 +1324,9 @@ export function QuestionEditSheet({
                 </button>
                 <button
                   type="button"
-                  disabled={isSaving}
+                  disabled={isBusy}
                   onClick={handleSoftDelete}
-                  className="h-8 rounded-full bg-[var(--lg-red)] px-3 text-[12px] font-semibold text-white active:opacity-85"
+                  className="h-8 rounded-full bg-[var(--lg-red)] px-3 text-[12px] font-semibold text-white active:opacity-85 disabled:opacity-50"
                 >
                   确认删除
                 </button>
@@ -1247,6 +1343,7 @@ export function QuestionEditSheet({
               <div className="flex shrink-0 gap-1.5">
                 <button
                   type="button"
+                  disabled={isBusy}
                   onClick={() => setConfirmDiscard(false)}
                   className="lg-pill-btn h-8 px-3 text-[12px] font-medium"
                 >
@@ -1254,11 +1351,12 @@ export function QuestionEditSheet({
                 </button>
                 <button
                   type="button"
+                  disabled={isBusy}
                   onClick={() => {
                     void haptics.impactLight();
                     onClose();
                   }}
-                  className="h-8 rounded-full bg-[var(--lg-orange)] px-3 text-[12px] font-semibold text-white active:opacity-85"
+                  className="h-8 rounded-full bg-[var(--lg-orange)] px-3 text-[12px] font-semibold text-white active:opacity-85 disabled:opacity-50"
                 >
                   放弃修改
                 </button>
@@ -1269,20 +1367,20 @@ export function QuestionEditSheet({
           <div className="flex items-center gap-2">
             <button
               type="button"
-              disabled={isSaving}
+              disabled={isBusy}
               onClick={() => {
                 void haptics.impactLight();
                 setConfirmDiscard(false);
                 setConfirmDelete((v) => !v);
               }}
-              className="inline-flex h-10 items-center justify-center gap-1 rounded-full bg-[var(--lg-red-soft)] px-3.5 text-[12px] font-semibold text-[var(--lg-red)] transition active:scale-95"
+              className="inline-flex h-10 items-center justify-center gap-1 rounded-full bg-[var(--lg-red-soft)] px-3.5 text-[12px] font-semibold text-[var(--lg-red)] transition active:scale-95 disabled:opacity-50"
             >
               <Trash2 className="h-4 w-4" />
               删除
             </button>
             <button
               type="button"
-              disabled={isSaving}
+              disabled={isBusy}
               onClick={requestClose}
               className="lg-pill-btn h-10 flex-1 text-[13px] font-semibold"
             >
@@ -1290,7 +1388,7 @@ export function QuestionEditSheet({
             </button>
             <button
               type="button"
-              disabled={isSaving || isGeneratingCrop || Boolean(processingFigId)}
+              disabled={isBusy}
               onClick={handleSave}
               className="lg-primary-pill h-10 flex-[1.5] text-[13px] font-semibold"
             >

@@ -341,8 +341,11 @@ function sleepWithAbort(ms: number, signal: AbortSignal): Promise<void> {
   });
 }
 
+// 内存缓存：记录已知需要 max_completion_tokens 的 endpoint + model，避免批量生成时每题重复触发 400/422 降级
+const maxCompletionTokensModelCache = new Set<string>();
+
 /**
- * 调用 OpenAI 兼容接口生成详解（输出上限 8192；推理模型自动使用 max_completion_tokens 且遇 400 自动降级重试，并严格检测 finish_reason 截断）
+ * 调用 OpenAI 兼容接口生成详解（输出上限 8192；推理模型自动使用 max_completion_tokens 且遇 400/422 自动降级缓存重试，并严格检测 finish_reason 截断）
  */
 async function requestOpenAiAnalysis(
   userPrompt: string,
@@ -366,6 +369,7 @@ async function requestOpenAiAnalysis(
         ];
 
   const trimmedModel = config.model.trim();
+  const cacheKey = `${endpoint}::${trimmedModel.toLowerCase()}`;
   const buildBody = (useMaxCompletionTokens: boolean) =>
     JSON.stringify({
       model: trimmedModel,
@@ -378,7 +382,9 @@ async function requestOpenAiAnalysis(
       ],
     });
 
-  let useMaxCompletionTokens = isOpenAiReasoningTokenParamModel(trimmedModel);
+  let useMaxCompletionTokens =
+    isOpenAiReasoningTokenParamModel(trimmedModel) ||
+    maxCompletionTokensModelCache.has(cacheKey);
   const sendRequest = (useCompletionParam: boolean) =>
     fetch(endpoint, {
       method: 'POST',
@@ -394,16 +400,22 @@ async function requestOpenAiAnalysis(
 
   if (!response.ok) {
     let detail = await extractHttpErrorDetail(response);
-    // 若非预设推理模型名却被接口以 400 拒收 max_tokens，自动降级改用 max_completion_tokens 重试一次
+    // 若非预设推理模型名却被接口以 400/422 拒收 max_tokens，自动降级改用 max_completion_tokens 重试并写入内存缓存
     if (
-      response.status === 400 &&
+      (response.status === 400 || response.status === 422) &&
       !useMaxCompletionTokens &&
       isMaxTokensOrTempRejectedError(detail)
     ) {
       useMaxCompletionTokens = true;
-      appLogger.info('analysis', 'OpenAI 兼容接口拒收 max_tokens，自动降级为 max_completion_tokens 重试', {
-        model: trimmedModel,
-      });
+      maxCompletionTokensModelCache.add(cacheKey);
+      appLogger.info(
+        'analysis',
+        `OpenAI 兼容接口（HTTP ${response.status}）拒收 max_tokens，自动降级并缓存 max_completion_tokens 重试`,
+        {
+          model: trimmedModel,
+          status: response.status,
+        },
+      );
       response = await sendRequest(true);
       if (!response.ok) {
         detail = await extractHttpErrorDetail(response);

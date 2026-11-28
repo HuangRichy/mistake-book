@@ -18,6 +18,7 @@ import {
 } from '../../db';
 import type { FolderItem } from '../../types/schema';
 import { useBackHandler } from '../../utils/androidBack';
+import { useBodyScrollLock } from '../../utils/bodyScrollLock';
 import { haptics } from '../../utils/haptics';
 import { useHideNativeTabBar } from '../../utils/nativeTabBar';
 
@@ -38,6 +39,7 @@ export function FolderManageSheet({
   onDeletedFolder,
 }: FolderManageSheetProps) {
   useHideNativeTabBar(true);
+  useBodyScrollLock(true);
   const [newName, setNewName] = useState('');
   const [newColor, setNewColor] = useState<string>(FOLDER_COLOR_PRESETS[0]);
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -64,14 +66,6 @@ export function FolderManageSheet({
     onClose();
     return true;
   });
-
-  useEffect(() => {
-    const prevOverflow = document.body.style.overflow;
-    document.body.style.overflow = 'hidden';
-    return () => {
-      document.body.style.overflow = prevOverflow;
-    };
-  }, []);
 
   const handleCreate = async () => {
     if (busy) return;
@@ -420,6 +414,7 @@ export function BatchMoveFolderSheet({
   onMoved,
 }: BatchMoveFolderSheetProps) {
   useHideNativeTabBar(true);
+  useBodyScrollLock(true);
   const [newName, setNewName] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -431,14 +426,6 @@ export function BatchMoveFolderSheet({
     }
     return true;
   });
-
-  useEffect(() => {
-    const prevOverflow = document.body.style.overflow;
-    document.body.style.overflow = 'hidden';
-    return () => {
-      document.body.style.overflow = prevOverflow;
-    };
-  }, []);
 
   // 若后台云同步删除导致已选目标题归零，自动关闭批量移动抽屉避免空操作死锁
   useEffect(() => {

@@ -6,8 +6,10 @@ import {
   useRef,
   useState,
   type Dispatch,
+  type KeyboardEvent as ReactKeyboardEvent,
   type SetStateAction,
 } from 'react';
+import { createPortal } from 'react-dom';
 import { useLiveQuery } from 'dexie-react-hooks';
 import {
   BookOpen,
@@ -64,28 +66,108 @@ export function LibraryPage({
   const [visibleCount, setVisibleCount] = useState(PAGE_SIZE);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [folderMenuOpen, setFolderMenuOpen] = useState(false);
+  const [folderMenuPos, setFolderMenuPos] = useState<{ top: number; left: number } | null>(null);
   const [folderManageOpen, setFolderManageOpen] = useState(false);
   const [batchMoveOpen, setBatchMoveOpen] = useState(false);
   const [archiveNotice, setArchiveNotice] = useState<string | null>(null);
-  const folderMenuRef = useRef<HTMLDivElement | null>(null);
+  const folderTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const folderPopoverRef = useRef<HTMLDivElement | null>(null);
+
+  const closeFolderMenu = useCallback((restoreFocus = false) => {
+    setFolderMenuOpen(false);
+    if (restoreFocus) {
+      requestAnimationFrame(() => folderTriggerRef.current?.focus());
+    }
+  }, []);
+
+  const openFolderMenu = useCallback(() => {
+    const rect = folderTriggerRef.current?.getBoundingClientRect();
+    if (rect) {
+      const menuWidth = 240;
+      const maxLeft = Math.max(12, window.innerWidth - menuWidth - 12);
+      setFolderMenuPos({
+        top: Math.max(12, Math.round(rect.bottom + 8)),
+        left: Math.min(Math.max(12, Math.round(rect.left)), maxLeft),
+      });
+    }
+    setFolderMenuOpen(true);
+  }, []);
 
   useBackHandler(folderMenuOpen && !folderManageOpen && !batchMoveOpen && !editingId, () => {
     void haptics.impactLight();
-    setFolderMenuOpen(false);
+    closeFolderMenu(false);
     return true;
   });
 
-  // 点击外部自动收起文件夹下拉菜单
+  // 打开下拉菜单时自动聚焦首项，监听 Esc / 页面滚动 / 窗口缩放自动收起
   useEffect(() => {
     if (!folderMenuOpen) return;
-    const handlePointerDown = (e: PointerEvent) => {
-      if (folderMenuRef.current && !folderMenuRef.current.contains(e.target as Node)) {
-        setFolderMenuOpen(false);
+
+    const rafId = window.requestAnimationFrame(() => {
+      const container = folderPopoverRef.current;
+      if (!container) return;
+      const activeItem =
+        container.querySelector<HTMLButtonElement>('[aria-checked="true"]') ??
+        container.querySelector<HTMLButtonElement>('[role^="menuitem"]');
+      activeItem?.focus();
+    });
+
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        closeFolderMenu(true);
       }
     };
-    window.addEventListener('pointerdown', handlePointerDown);
-    return () => window.removeEventListener('pointerdown', handlePointerDown);
-  }, [folderMenuOpen]);
+
+    const handleScrollOrResize = (e: Event) => {
+      if (
+        e.type === 'scroll' &&
+        folderPopoverRef.current &&
+        e.target instanceof Node &&
+        folderPopoverRef.current.contains(e.target)
+      ) {
+        return;
+      }
+      closeFolderMenu(false);
+    };
+
+    window.addEventListener('keydown', handleKeyDown);
+    window.addEventListener('scroll', handleScrollOrResize, true);
+    window.addEventListener('resize', handleScrollOrResize);
+    return () => {
+      window.cancelAnimationFrame(rafId);
+      window.removeEventListener('keydown', handleKeyDown);
+      window.removeEventListener('scroll', handleScrollOrResize, true);
+      window.removeEventListener('resize', handleScrollOrResize);
+    };
+  }, [folderMenuOpen, closeFolderMenu]);
+
+  // 键盘上下方向键、Home / End 在菜单项间循环移动焦点
+  const handleFolderMenuKeyDown = useCallback(
+    (e: ReactKeyboardEvent<HTMLDivElement>) => {
+      const items = Array.from(
+        folderPopoverRef.current?.querySelectorAll<HTMLButtonElement>('[role^="menuitem"]') ?? [],
+      );
+      if (items.length === 0) return;
+      const currentIdx = items.indexOf(document.activeElement as HTMLButtonElement);
+      if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        items[(currentIdx + 1 + items.length) % items.length]?.focus();
+      } else if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        items[(currentIdx - 1 + items.length) % items.length]?.focus();
+      } else if (e.key === 'Home') {
+        e.preventDefault();
+        items[0]?.focus();
+      } else if (e.key === 'End') {
+        e.preventDefault();
+        items[items.length - 1]?.focus();
+      } else if (e.key === 'Tab') {
+        closeFolderMenu(false);
+      }
+    },
+    [closeFolderMenu],
+  );
 
   // 使用 useLiveQuery 响应式读取未删除错题，按 createdAt 倒序排列
   const questions = useLiveQuery(
@@ -329,14 +411,19 @@ export function LibraryPage({
         }}
       >
         <div className="flex items-center justify-between gap-3">
-          <div ref={folderMenuRef} className="relative min-w-0">
+          <div className="relative min-w-0">
             <button
+              ref={folderTriggerRef}
               type="button"
               aria-haspopup="menu"
               aria-expanded={folderMenuOpen}
               onClick={() => {
                 void haptics.selection();
-                setFolderMenuOpen((v) => !v);
+                if (folderMenuOpen) {
+                  closeFolderMenu(false);
+                } else {
+                  openFolderMenu();
+                }
               }}
               className="group inline-flex max-w-full items-center gap-1.5 text-left active:opacity-75"
             >
@@ -354,110 +441,128 @@ export function LibraryPage({
               />
             </button>
 
-            {/* 原生风格来源文件夹下拉菜单 */}
-            {folderMenuOpen && (
-              <div
-                role="menu"
-                aria-label="切换来源文件夹"
-                className="lg-popover absolute left-0 top-full z-40 mt-2 w-60 overflow-hidden p-1.5"
-              >
-                <div className="no-scrollbar max-h-64 space-y-0.5 overflow-y-auto">
-                  <button
-                    type="button"
-                    role="menuitemradio"
-                    aria-checked={activeFolder === FOLDER_FILTER_ALL}
-                    onClick={() => {
-                      void haptics.selection();
-                      setActiveFolder(FOLDER_FILTER_ALL);
-                      setFolderMenuOpen(false);
+            {/* 原生风格来源文件夹下拉菜单：通过 Portal 挂载至 document.body，彻底脱离透明下滑标题容器 */}
+            {folderMenuOpen &&
+              folderMenuPos &&
+              typeof document !== 'undefined' &&
+              createPortal(
+                <>
+                  <div
+                    aria-hidden="true"
+                    onClick={() => closeFolderMenu(false)}
+                    className="no-print fixed inset-0 z-40 bg-transparent"
+                  />
+                  <div
+                    ref={folderPopoverRef}
+                    role="menu"
+                    aria-label="切换来源文件夹"
+                    onKeyDown={handleFolderMenuKeyDown}
+                    style={{
+                      position: 'fixed',
+                      top: `${folderMenuPos.top}px`,
+                      left: `${folderMenuPos.left}px`,
                     }}
-                    className="flex w-full items-center justify-between gap-2 rounded-xl px-3 py-2 text-left text-[13px] font-medium text-[var(--lg-text)] hover:bg-[var(--lg-surface-secondary)] active:bg-[var(--lg-surface-secondary)]"
+                    className="no-print lg-popover z-50 w-60 overflow-hidden p-1.5"
                   >
-                    <span className="truncate">全部错题</span>
-                    <span className="flex shrink-0 items-center gap-1.5 text-[12px] text-[var(--lg-text-tertiary)]">
-                      <span>{allQuestions.length}</span>
-                      {activeFolder === FOLDER_FILTER_ALL && (
-                        <Check className="h-3.5 w-3.5 text-[var(--lg-accent)]" />
-                      )}
-                    </span>
-                  </button>
-
-                  <button
-                    type="button"
-                    role="menuitemradio"
-                    aria-checked={activeFolder === FOLDER_FILTER_UNCATEGORIZED}
-                    onClick={() => {
-                      void haptics.selection();
-                      setActiveFolder(FOLDER_FILTER_UNCATEGORIZED);
-                      setFolderMenuOpen(false);
-                    }}
-                    className="flex w-full items-center justify-between gap-2 rounded-xl px-3 py-2 text-left text-[13px] font-medium text-[var(--lg-text)] hover:bg-[var(--lg-surface-secondary)] active:bg-[var(--lg-surface-secondary)]"
-                  >
-                    <span className="inline-flex min-w-0 items-center gap-2">
-                      <Folder className="h-3.5 w-3.5 shrink-0 text-[var(--lg-text-tertiary)]" />
-                      <span className="truncate">未分类</span>
-                    </span>
-                    <span className="flex shrink-0 items-center gap-1.5 text-[12px] text-[var(--lg-text-tertiary)]">
-                      <span>{uncategorizedCount}</span>
-                      {activeFolder === FOLDER_FILTER_UNCATEGORIZED && (
-                        <Check className="h-3.5 w-3.5 text-[var(--lg-accent)]" />
-                      )}
-                    </span>
-                  </button>
-
-                  {activeFolders.map((folder) => {
-                    const isActive = activeFolder === folder.id;
-                    const count = folderCounts[folder.id] ?? 0;
-                    return (
+                    <div className="no-scrollbar max-h-64 space-y-0.5 overflow-y-auto">
                       <button
-                        key={folder.id}
                         type="button"
                         role="menuitemradio"
-                        aria-checked={isActive}
+                        aria-checked={activeFolder === FOLDER_FILTER_ALL}
                         onClick={() => {
                           void haptics.selection();
-                          setActiveFolder(folder.id);
-                          setFolderMenuOpen(false);
+                          setActiveFolder(FOLDER_FILTER_ALL);
+                          closeFolderMenu(true);
                         }}
-                        className="flex w-full items-center justify-between gap-2 rounded-xl px-3 py-2 text-left text-[13px] font-medium text-[var(--lg-text)] hover:bg-[var(--lg-surface-secondary)] active:bg-[var(--lg-surface-secondary)]"
+                        className="flex w-full items-center justify-between gap-2 rounded-xl px-3 py-2 text-left text-[13px] font-medium text-[var(--lg-text)] hover:bg-[var(--lg-surface-secondary)] focus-visible:bg-[var(--lg-surface-secondary)] focus-visible:outline-none active:bg-[var(--lg-surface-secondary)]"
                       >
-                        <span className="inline-flex min-w-0 items-center gap-2">
-                          <span
-                            className="h-2.5 w-2.5 shrink-0 rounded-full"
-                            style={{
-                              backgroundColor: folder.color || FOLDER_COLOR_PRESETS[0],
-                            }}
-                          />
-                          <span className="truncate">{folder.name}</span>
-                        </span>
+                        <span className="truncate">全部错题</span>
                         <span className="flex shrink-0 items-center gap-1.5 text-[12px] text-[var(--lg-text-tertiary)]">
-                          <span>{count}</span>
-                          {isActive && (
+                          <span>{allQuestions.length}</span>
+                          {activeFolder === FOLDER_FILTER_ALL && (
                             <Check className="h-3.5 w-3.5 text-[var(--lg-accent)]" />
                           )}
                         </span>
                       </button>
-                    );
-                  })}
-                </div>
 
-                <div className="mt-1 border-t border-[var(--lg-separator)] pt-1">
-                  <button
-                    type="button"
-                    role="menuitem"
-                    onClick={() => {
-                      void haptics.impactLight();
-                      setFolderMenuOpen(false);
-                      setFolderManageOpen(true);
-                    }}
-                    className="flex w-full items-center gap-2 rounded-xl px-3 py-2 text-left text-[13px] font-medium text-[var(--lg-accent)] hover:bg-[var(--lg-surface-secondary)] active:bg-[var(--lg-surface-secondary)]"
-                  >
-                    <FolderCog className="h-3.5 w-3.5 shrink-0" />
-                    <span>管理文件夹</span>
-                  </button>
-                </div>
-              </div>
-            )}
+                      <button
+                        type="button"
+                        role="menuitemradio"
+                        aria-checked={activeFolder === FOLDER_FILTER_UNCATEGORIZED}
+                        onClick={() => {
+                          void haptics.selection();
+                          setActiveFolder(FOLDER_FILTER_UNCATEGORIZED);
+                          closeFolderMenu(true);
+                        }}
+                        className="flex w-full items-center justify-between gap-2 rounded-xl px-3 py-2 text-left text-[13px] font-medium text-[var(--lg-text)] hover:bg-[var(--lg-surface-secondary)] focus-visible:bg-[var(--lg-surface-secondary)] focus-visible:outline-none active:bg-[var(--lg-surface-secondary)]"
+                      >
+                        <span className="inline-flex min-w-0 items-center gap-2">
+                          <Folder className="h-3.5 w-3.5 shrink-0 text-[var(--lg-text-tertiary)]" />
+                          <span className="truncate">未分类</span>
+                        </span>
+                        <span className="flex shrink-0 items-center gap-1.5 text-[12px] text-[var(--lg-text-tertiary)]">
+                          <span>{uncategorizedCount}</span>
+                          {activeFolder === FOLDER_FILTER_UNCATEGORIZED && (
+                            <Check className="h-3.5 w-3.5 text-[var(--lg-accent)]" />
+                          )}
+                        </span>
+                      </button>
+
+                      {activeFolders.map((folder) => {
+                        const isActive = activeFolder === folder.id;
+                        const count = folderCounts[folder.id] ?? 0;
+                        return (
+                          <button
+                            key={folder.id}
+                            type="button"
+                            role="menuitemradio"
+                            aria-checked={isActive}
+                            onClick={() => {
+                              void haptics.selection();
+                              setActiveFolder(folder.id);
+                              closeFolderMenu(true);
+                            }}
+                            className="flex w-full items-center justify-between gap-2 rounded-xl px-3 py-2 text-left text-[13px] font-medium text-[var(--lg-text)] hover:bg-[var(--lg-surface-secondary)] focus-visible:bg-[var(--lg-surface-secondary)] focus-visible:outline-none active:bg-[var(--lg-surface-secondary)]"
+                          >
+                            <span className="inline-flex min-w-0 items-center gap-2">
+                              <span
+                                className="h-2.5 w-2.5 shrink-0 rounded-full"
+                                style={{
+                                  backgroundColor: folder.color || FOLDER_COLOR_PRESETS[0],
+                                }}
+                              />
+                              <span className="truncate">{folder.name}</span>
+                            </span>
+                            <span className="flex shrink-0 items-center gap-1.5 text-[12px] text-[var(--lg-text-tertiary)]">
+                              <span>{count}</span>
+                              {isActive && (
+                                <Check className="h-3.5 w-3.5 text-[var(--lg-accent)]" />
+                              )}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    <div className="mt-1 border-t border-[var(--lg-separator)] pt-1">
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          void haptics.impactLight();
+                          closeFolderMenu(false);
+                          setFolderManageOpen(true);
+                        }}
+                        className="flex w-full items-center gap-2 rounded-xl px-3 py-2 text-left text-[13px] font-medium text-[var(--lg-accent)] hover:bg-[var(--lg-surface-secondary)] focus-visible:bg-[var(--lg-surface-secondary)] focus-visible:outline-none active:bg-[var(--lg-surface-secondary)]"
+                      >
+                        <FolderCog className="h-3.5 w-3.5 shrink-0" />
+                        <span>管理文件夹</span>
+                      </button>
+                    </div>
+                  </div>
+                </>,
+                document.body,
+              )}
           </div>
 
           {/* 唯一打印入口（未勾选题目时在顶栏显示轻量图标；勾选后交由底部悬浮条承接，杜绝重复按钮） */}

@@ -198,7 +198,7 @@ export async function testVlmConnection(
     const rawBody = (await response.text()).trim();
     try {
       const parsed = JSON.parse(rawBody) as unknown;
-      if (!parsed || typeof parsed !== 'object') {
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
         appLogger.warn('vlm', '连通性测试返回非 JSON 对象', {
           provider: config.provider,
           model,
@@ -207,6 +207,27 @@ export async function testVlmConnection(
         return {
           ok: false,
           message: '接口返回了非 JSON 对象响应，请检查 Base URL 是否指向正确的 API 地址',
+          latencyMs,
+        };
+      }
+      const record = parsed as { error?: { message?: string } | string | null };
+      if (record.error) {
+        const errText =
+          typeof record.error === 'string'
+            ? record.error
+            : typeof record.error === 'object' && record.error.message
+              ? record.error.message
+              : JSON.stringify(record.error).slice(0, 160);
+        appLogger.error('vlm', '连通性测试收到 HTTP 200 业务错误载荷', {
+          provider: config.provider,
+          dialect: dialect.dialectId,
+          model,
+          latencyMs,
+          detail: errText,
+        });
+        return {
+          ok: false,
+          message: `模型接口返回错误：${errText}`,
           latencyMs,
         };
       }

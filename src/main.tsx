@@ -132,7 +132,9 @@ class AppErrorBoundary extends Component<{ children: ReactNode }, ErrorBoundaryS
       this.setState({
         exporting: false,
         exportMessage:
-          err instanceof Error ? `导出失败：${err.message}` : '紧急导出失败，请重试',
+          err instanceof Error
+            ? `导出失败：${redactSensitiveText(err.message)}`
+            : '紧急导出失败，请重试',
       });
     }
   };
@@ -142,6 +144,10 @@ class AppErrorBoundary extends Component<{ children: ReactNode }, ErrorBoundaryS
     if (!error) {
       return this.props.children;
     }
+
+    const safeErrorMessage = redactSensitiveText(error.message || String(error));
+    const safeErrorStack = error.stack ? redactSensitiveText(error.stack.trim()) : null;
+    const safeComponentStack = componentStack ? redactSensitiveText(componentStack) : null;
 
     return (
       <div className="lg-canvas flex min-h-[100dvh] items-center justify-center px-5 py-10">
@@ -154,16 +160,27 @@ class AppErrorBoundary extends Component<{ children: ReactNode }, ErrorBoundaryS
           </div>
 
           <pre className="max-h-32 overflow-auto whitespace-pre-wrap break-all rounded-2xl border border-[var(--lg-card-border)] bg-[var(--lg-surface-secondary)] p-3 font-mono text-[11px] text-[var(--lg-red)]">
-            {error.message || String(error)}
+            {safeErrorMessage}
           </pre>
 
-          {componentStack && (
+          {safeErrorStack && (
+            <details className="rounded-2xl border border-[var(--lg-card-border)] bg-[var(--lg-surface-secondary)]">
+              <summary className="cursor-pointer px-3 py-2 text-[11px] font-semibold text-[var(--lg-text-secondary)]">
+                错误堆栈（已脱敏）
+              </summary>
+              <pre className="max-h-36 overflow-auto whitespace-pre-wrap break-all border-t border-[var(--lg-card-border)] p-3 font-mono text-[10px] leading-relaxed text-[var(--lg-text-secondary)]">
+                {safeErrorStack}
+              </pre>
+            </details>
+          )}
+
+          {safeComponentStack && (
             <div className="space-y-1">
               <p className="text-[11px] font-semibold text-[var(--lg-text-secondary)]">
                 组件调用栈（Component Stack）
               </p>
               <pre className="max-h-40 overflow-auto whitespace-pre-wrap break-all rounded-2xl border border-[var(--lg-card-border)] bg-[var(--lg-surface-secondary)] p-3 font-mono text-[10px] leading-relaxed text-[var(--lg-text-secondary)]">
-                {componentStack}
+                {safeComponentStack}
               </pre>
             </div>
           )}

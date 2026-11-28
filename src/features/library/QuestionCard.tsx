@@ -96,8 +96,17 @@ export const QuestionCard = memo(function QuestionCard({
 
   return (
     <article
+      role="button"
+      tabIndex={0}
       onClick={() => onEdit(question)}
-      className={`lg-card group relative cursor-pointer p-4 transition-all duration-200 active:scale-[0.992] ${
+      onKeyDown={(e) => {
+        if (e.target !== e.currentTarget) return;
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          onEdit(question);
+        }
+      }}
+      className={`lg-card group relative cursor-pointer p-4 transition-all duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--lg-accent)] active:scale-[0.992] ${
         selected ? 'ring-2 ring-[var(--lg-accent)]' : ''
       }`}
     >

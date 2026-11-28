@@ -134,18 +134,28 @@ export function BBoxEditor({
 
   // 预加载原图到内存 HTMLImageElement，供 2x 局部放大镜 Canvas 零延迟绘制
   useEffect(() => {
+    let cancelled = false;
     setImgReady(false);
     setNaturalSize(null);
     const img = new Image();
     img.onload = () => {
+      if (cancelled) return;
       decodedImgRef.current = img;
       if (img.naturalWidth > 0 && img.naturalHeight > 0) {
         setNaturalSize({ width: img.naturalWidth, height: img.naturalHeight });
       }
       setImgReady(true);
     };
+    img.onerror = () => {
+      if (cancelled) return;
+      decodedImgRef.current = null;
+      setImgReady(false);
+    };
     img.src = imageUrl;
     return () => {
+      cancelled = true;
+      img.onload = null;
+      img.onerror = null;
       decodedImgRef.current = null;
     };
   }, [imageUrl]);

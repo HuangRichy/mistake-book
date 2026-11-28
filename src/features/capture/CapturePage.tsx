@@ -391,9 +391,22 @@ export function CapturePage({ onSaved, onOpenSettings }: CapturePageProps) {
       activePage.status === 'queued' ||
       activePage.status === 'normalizing' ||
       activePage.status === 'recognizing';
-    const ocrBusySelectedCount = activePage.questions.filter(
-      (q) => q.selected && q.renderMode !== 'crop_only' && Boolean(q.recognizing),
-    ).length;
+    const ocrBusySelectedCount =
+      pages.length > 1
+        ? pages.reduce((sum, page) => {
+            if (page.status !== 'ready' || !page.normalizedImage || page.saved) {
+              return sum;
+            }
+            return (
+              sum +
+              page.questions.filter(
+                (q) => q.selected && q.renderMode !== 'crop_only' && Boolean(q.recognizing),
+              ).length
+            );
+          }, 0)
+        : activePage.questions.filter(
+            (q) => q.selected && q.renderMode !== 'crop_only' && Boolean(q.recognizing),
+          ).length;
 
     const totalForTitle =
       pages.length > 1 ? queueStats.unsavedTotalQuestionCount : activePage.questions.length;
@@ -458,7 +471,7 @@ export function CapturePage({ onSaved, onOpenSettings }: CapturePageProps) {
     shouldUseNativeFloatingBar,
     printRestoreTick,
     activePage,
-    pages.length,
+    pages,
     activePageSelectedCount,
     queueStats.unsavedQuestionCount,
     queueStats.unsavedTotalQuestionCount,
@@ -1134,8 +1147,8 @@ export function CapturePage({ onSaved, onOpenSettings }: CapturePageProps) {
             </>
           )}
 
-          {/* 底部悬浮保存胶囊（iOS 原生端由真·原生 Liquid Glass 悬浮栏接管） */}
-          {!shouldUseNativeFloatingBar && (
+          {/* 底部悬浮保存胶囊（iOS 原生端始终由真·原生 Liquid Glass 悬浮栏接管，避免弹窗打开时 HTML 底栏闪现） */}
+          {!isNativeIOS && (
             <CaptureSaveBar
               pageCount={pages.length}
               activePage={activePage}

@@ -842,7 +842,11 @@
     max-height: 229mm !important;
   }
 
-  /* 超高单题页：切换为 display: block 打破 flex 分页阻断，取消固定页高与上限约束，允许题内自然跨页 */
+  /* 超高单题页：切换为 display: block 打破 flex 分页阻断，特异性 (0,5,0) 稳定压过固定页高规则，允许题内自然跨页 */
+  :root.native-pdf-export .print-sheet-page.paper-a4.is-oversized,
+  :root.native-pdf-export .print-sheet-page.paper-b5.is-oversized,
+  :root:not(.native-pdf-export) .print-sheet-page.paper-a4.is-oversized,
+  :root:not(.native-pdf-export) .print-sheet-page.paper-b5.is-oversized,
   :root .print-sheet-page.is-oversized,
   .print-sheet-page.is-oversized {
     display: block !important;
