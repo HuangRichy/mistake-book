@@ -90,7 +90,11 @@ export function QuestionReviewCard({
   const [questionCropLoading, setQuestionCropLoading] = useState(false);
   const [cropError, setCropError] = useState<string | null>(null);
   const [editorExpanded, setEditorExpanded] = useState(
-    () => !question.markdownContent && question.renderMode === 'hybrid',
+    () =>
+      !question.markdownContent &&
+      question.renderMode === 'hybrid' &&
+      question.ocrStatus !== 'recognizing' &&
+      question.ocrStatus !== 'idle',
   );
   const [tagInput, setTagInput] = useState('');
   const [eraserTarget, setEraserTarget] = useState<EraserTargetState | null>(null);
@@ -646,10 +650,22 @@ export function QuestionReviewCard({
                     className="no-scrollbar max-w-none overflow-x-auto break-words text-[14px] leading-relaxed text-[var(--lg-text)] [&_.katex-display]:my-2 [&_.katex-display]:overflow-x-auto [&_ol]:list-decimal [&_ol]:pl-5 [&_p]:my-1.5 [&_ul]:list-disc [&_ul]:pl-5"
                     dangerouslySetInnerHTML={{ __html: renderedHtml }}
                   />
+                ) : question.recognizing ? (
+                  <div className="flex flex-col items-center justify-center gap-2 py-5 text-center">
+                    <Loader2 className="h-5 w-5 animate-spin text-[var(--lg-accent)]" />
+                    <p className="text-[12px] font-medium text-[var(--lg-text)]">
+                      正在并发识别本题印刷体题干与公式...
+                    </p>
+                    <p className="text-[11px] text-[var(--lg-text-tertiary)]">
+                      也可直接切为右上角「裁剪」模式秒速原图入库
+                    </p>
+                  </div>
                 ) : (
                   <div className="flex flex-col items-center justify-center gap-2.5 py-4 text-center">
                     <p className="text-[12px] text-[var(--lg-text-secondary)]">
-                      当前暂无识别题干，可点击「AI 识别此题」或展开下方手动输入
+                      {!question.selected && question.ocrStatus === 'idle'
+                        ? '本题已定位但未勾选；勾选后自动并发识字，或直接点下方立即识别'
+                        : '当前暂无识别题干，可点击「AI 识别此题」或展开下方手动输入'}
                     </p>
                     <button
                       type="button"
@@ -661,17 +677,8 @@ export function QuestionReviewCard({
                       }}
                       className="lg-primary-pill h-8 px-3.5 text-[12px] font-semibold"
                     >
-                      {question.recognizing ? (
-                        <>
-                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                          识别中...
-                        </>
-                      ) : (
-                        <>
-                          <Sparkles className="h-3.5 w-3.5" />
-                          AI 识别此题
-                        </>
-                      )}
+                      <Sparkles className="h-3.5 w-3.5" />
+                      AI 识别此题
                     </button>
                   </div>
                 )}

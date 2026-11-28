@@ -1,5 +1,12 @@
 import { db, getBlob, nextUpdatedAt, type EffectiveAnalysisConfig } from '../../db';
+import {
+  extractGeminiUsage,
+  extractOpenAiMessageText,
+  extractOpenAiUsage,
+  type VlmUsageSummary,
+} from '../../services/ai/thinkingDialect';
 import type { MistakeQuestion } from '../../types/schema';
+import { appLogger } from '../../utils/appLogger';
 
 const ANALYSIS_TIMEOUT_MS = 60_000;
 const MAX_RETRY_ATTEMPTS = 2;
@@ -251,7 +258,7 @@ async function requestOpenAiAnalysis(
   images: AttachedImage[],
   config: EffectiveAnalysisConfig,
   signal: AbortSignal,
-): Promise<string> {
+): Promise<{ text: string; usage?: VlmUsageSummary }> {
   const endpoint = buildOpenAiEndpoint(config.baseUrl);
   const userContent =
     images.length === 0
@@ -299,6 +306,7 @@ async function requestOpenAiAnalysis(
         content?: string | Array<{ type?: string; text?: string }>;
       };
     }>;
+    usage?: Record<string, unknown>;
   };
   try {
     data = (await response.json()) as typeof data;
@@ -306,28 +314,21 @@ async function requestOpenAiAnalysis(
     throw new Error('模型接口返回了非法的 JSON 响应，请检查 Base URL 配置');
   }
 
-  const content = data.choices?.[0]?.message?.content;
-  if (typeof content === 'string') {
-    return content;
-  }
-  if (Array.isArray(content)) {
-    return content
-      .map((part) => (typeof part?.text === 'string' ? part.text : ''))
-      .join('\n')
-      .trim();
-  }
-  return '';
+  return {
+    text: extractOpenAiMessageText(data.choices?.[0]?.message),
+    usage: extractOpenAiUsage(data),
+  };
 }
 
 /**
- * 调用 Gemini Native generateContent 接口生成详解（密钥走 x-goog-api-key 请求头）
+ * 调用 Gemini Native generateContent 接口生成详解（密钥走 x-goog-api-key 请求头，保持模型默认深度推理能力）
  */
 async function requestGeminiAnalysis(
   userPrompt: string,
   images: AttachedImage[],
   config: EffectiveAnalysisConfig,
   signal: AbortSignal,
-): Promise<string> {
+): Promise<{ text: string; usage?: VlmUsageSummary }> {
   const endpoint = buildGeminiEndpoint(config.baseUrl, config.model);
   const parts: Array<
     | { text: string }
@@ -386,6 +387,7 @@ async function requestGeminiAnalysis(
         }>;
       };
     }>;
+    usageMetadata?: Record<string, unknown>;
   };
   try {
     data = (await response.json()) as typeof data;
@@ -393,16 +395,19 @@ async function requestGeminiAnalysis(
     throw new Error('Gemini 接口返回了非法的 JSON 响应，请检查 Base URL 配置');
   }
 
+  const usage = extractGeminiUsage(data);
   const responseParts = data.candidates?.[0]?.content?.parts;
   if (!Array.isArray(responseParts)) {
-    return '';
+    return { text: '', usage };
   }
 
-  return responseParts
+  const text = responseParts
     .filter((part) => !part.thought && typeof part.text === 'string')
     .map((part) => part.text ?? '')
     .join('\n')
     .trim();
+
+  return { text, usage };
 }
 
 /**
@@ -537,6 +542,7 @@ export async function generateQuestionAnalysis(
     throw new DOMException('Aborted', 'AbortError');
   }
 
+  const startedAt = performance.now();
   const { userPrompt, images } = await buildQuestionPayload(
     question,
     config.includeImages,
@@ -561,13 +567,16 @@ export async function generateQuestionAnalysis(
 
   try {
     let rawOutput = '';
+    let usage: VlmUsageSummary | undefined;
 
     for (let attempt = 0; attempt <= MAX_RETRY_ATTEMPTS; attempt += 1) {
       try {
-        rawOutput =
+        const res =
           config.provider === 'gemini'
             ? await requestGeminiAnalysis(userPrompt, images, config, controller.signal)
             : await requestOpenAiAnalysis(userPrompt, images, config, controller.signal);
+        rawOutput = res.text;
+        usage = res.usage;
         break;
       } catch (err) {
         if (timedOut) {
@@ -599,12 +608,41 @@ export async function generateQuestionAnalysis(
       updatedAt: nextUpdatedAt(latest?.updatedAt ?? question.updatedAt),
     });
 
+    const durationMs = Math.round(performance.now() - startedAt);
+    appLogger.info(
+      'analysis',
+      `错题详解生成成功 (${(durationMs / 1000).toFixed(2)}s)`,
+      {
+        provider: config.provider,
+        mode: config.mode,
+        model: config.model,
+        imagesCount: images.length,
+        durationMs,
+        ...(usage ? { usage } : {}),
+      },
+      { alwaysRecord: true },
+    );
+
     return aiAnalysis;
   } catch (err) {
+    const durationMs = Math.round(performance.now() - startedAt);
     if (timedOut) {
+      appLogger.error('analysis', '错题详解生成超时', {
+        provider: config.provider,
+        model: config.model,
+        durationMs,
+      });
       throw new Error(
         `AI 详解生成超时（超过 ${Math.round(ANALYSIS_TIMEOUT_MS / 1000)} 秒），请检查网络或稍后重试。`,
       );
+    }
+    if (!controller.signal.aborted) {
+      appLogger.error('analysis', '错题详解生成失败', {
+        provider: config.provider,
+        model: config.model,
+        durationMs,
+        error: err instanceof Error ? err.message : String(err),
+      });
     }
     throw err;
   } finally {

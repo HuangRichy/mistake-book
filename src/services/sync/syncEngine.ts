@@ -6,6 +6,7 @@ import type {
   SyncManifest,
   SyncProvider,
 } from '../../types/schema';
+import { appLogger } from '../../utils/appLogger';
 import { isValidBlobKey } from '../../utils/id';
 import { SupabaseSyncProvider } from './supabaseAdapter';
 import { type ExtendedSyncProvider, WebDavSyncProvider } from './webdavAdapter';
@@ -654,11 +655,38 @@ export async function runSyncWithConfig(
     throw new Error('当前为「仅本地」模式或同步配置不完整，请先完成云端同步配置');
   }
 
-  const result = await runIncrementalSync(provider, onProgress);
-  await saveSyncConfig({
-    ...config,
-    lastSyncAt: result.syncedAt,
-  });
-
-  return result;
+  const startedAt = performance.now();
+  try {
+    const result = await runIncrementalSync(provider, onProgress);
+    await saveSyncConfig({
+      ...config,
+      lastSyncAt: result.syncedAt,
+    });
+    const durationMs = Math.round(performance.now() - startedAt);
+    appLogger.info(
+      'sync',
+      `云同步完成 (${(durationMs / 1000).toFixed(1)}s)`,
+      {
+        provider: provider.id,
+        durationMs,
+        activeQuestions: result.activeQuestions,
+        addedFromRemote: result.addedFromRemote,
+        updatedFromRemote: result.updatedFromRemote,
+        pushedToRemote: result.pushedToRemote,
+        downloadedBlobs: result.downloadedBlobs,
+        uploadedBlobs: result.uploadedBlobs,
+        missingRemoteBlobs: result.missingRemoteBlobs.length,
+      },
+      { alwaysRecord: true },
+    );
+    return result;
+  } catch (err) {
+    const durationMs = Math.round(performance.now() - startedAt);
+    appLogger.error('sync', '云同步失败', {
+      provider: provider.id,
+      durationMs,
+      error: err instanceof Error ? err.message : String(err),
+    });
+    throw err;
+  }
 }

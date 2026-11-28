@@ -851,6 +851,12 @@ export function BBoxEditor({
                     <Check className="h-2.5 w-2.5" strokeWidth={3} />
                   </span>
                   <span>题 {qIdx + 1}</span>
+                  {q.recognizing && (
+                    <Loader2
+                      aria-label="正在识字"
+                      className="h-2.5 w-2.5 animate-spin text-white/95"
+                    />
+                  )}
                   {q.isMarked && (
                     <Star
                       aria-label="已检测圈画标记"

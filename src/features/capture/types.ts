@@ -1,4 +1,4 @@
-import type { BBox, CleanMode } from '../../types/schema';
+import type { BBox, CapturePipelineMode, CleanMode } from '../../types/schema';
 
 /**
  * 归一化后的拍摄原图结构（与 normalizeImageFile 返回一致，不常驻 2-3MB dataUrl）
@@ -21,10 +21,17 @@ interface DraftFigure {
 }
 
 /**
+ * 两段式流水线中单题 OCR 识字状态
+ */
+export type DraftQuestionOcrStatus = 'idle' | 'recognizing' | 'done' | 'error';
+
+/**
  * 编辑态错题草稿
  */
 export interface DraftQuestion {
   tempId: string;
+  /** 阶段一快速定位提取的简短题号标签（如 "第12题"），可选 */
+  label?: string;
   questionBBox: BBox;
   renderMode: 'hybrid' | 'crop_only';
   /** 仅裁剪模式及入库原题截图使用的像素净化模式 */
@@ -38,7 +45,7 @@ export interface DraftQuestion {
   isMarked: boolean;
   /** VLM 给出的标记依据说明 */
   markReason?: string;
-  /** 是否勾选存入错题本（识图完成后默认全部勾选为 true） */
+  /** 是否勾选存入错题本 */
   selected: boolean;
   /** 兼容历史字段：标记依据说明 */
   markEvidence?: string;
@@ -46,7 +53,9 @@ export interface DraftQuestion {
   customCropBlob?: Blob;
   /** 标识是否为手动补画的新题框 */
   isManual?: boolean;
-  /** 单题重新识别中的加载状态 */
+  /** 两段式流水线单题识字状态（idle = 仅定位未识字，recognizing = 正在并发识字，done = 已完成，error = 失败） */
+  ocrStatus?: DraftQuestionOcrStatus;
+  /** 单题重新识别/并发识字中的加载状态 */
   recognizing?: boolean;
   /** 单题重新识别错误信息 */
   recognizeError?: string | null;
@@ -81,6 +90,12 @@ export interface PageTask {
   errorMessage: string | null;
   rawVlmOutput: string;
   recognizedEmptyHint: boolean;
+  /** 本页执行时采用的流水线模式 */
+  pipelineMode?: CapturePipelineMode;
+  /** 阶段一全页定位耗时（或单次整页总耗时），单位毫秒 */
+  layoutDurationMs?: number;
+  /** 阶段二并发识字总耗时，单位毫秒 */
+  ocrDurationMs?: number;
   /** 本页是否已入库保存（避免重复入库） */
   saved: boolean;
   /** 本页已入库保存的题目 ID 列表 */

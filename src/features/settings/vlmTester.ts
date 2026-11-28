@@ -1,4 +1,6 @@
 import type { VlmConfig } from '../../types/schema';
+import { detectThinkingDialect } from '../../services/ai/thinkingDialect';
+import { appLogger } from '../../utils/appLogger';
 
 export interface VlmTestResult {
   ok: boolean;
@@ -83,6 +85,7 @@ export async function testVlmConnection(
     return { ok: false, message: '请先填写 Model Name' };
   }
 
+  const dialect = detectThinkingDialect(config.provider, baseUrl, model);
   const controller = new AbortController();
   const timer = window.setTimeout(() => controller.abort(), 15_000);
   const startedAt = performance.now();
@@ -131,6 +134,14 @@ export async function testVlmConnection(
 
     if (!response.ok) {
       const detail = await extractErrorDetail(response);
+      appLogger.error('vlm', '连通性测试失败', {
+        provider: config.provider,
+        dialect: dialect.dialectId,
+        model,
+        status: response.status,
+        latencyMs,
+        detail,
+      });
       if (response.status === 401 || response.status === 403) {
         return {
           ok: false,
@@ -150,6 +161,11 @@ export async function testVlmConnection(
     try {
       const parsed = JSON.parse(rawBody) as unknown;
       if (!parsed || typeof parsed !== 'object') {
+        appLogger.warn('vlm', '连通性测试返回非 JSON 对象', {
+          provider: config.provider,
+          model,
+          latencyMs,
+        });
         return {
           ok: false,
           message: '接口返回了非 JSON 对象响应，请检查 Base URL 是否指向正确的 API 地址',
@@ -157,12 +173,29 @@ export async function testVlmConnection(
         };
       }
     } catch {
+      appLogger.warn('vlm', '连通性测试返回非 JSON 文本', {
+        provider: config.provider,
+        model,
+        latencyMs,
+      });
       return {
         ok: false,
         message: '接口返回了非 JSON 内容（可能为网页或反代错误页），请检查 Base URL 配置',
         latencyMs,
       };
     }
+
+    appLogger.info(
+      'vlm',
+      `连通性测试成功 (${latencyMs}ms)`,
+      {
+        provider: config.provider,
+        dialect: dialect.dialectId,
+        model,
+        latencyMs,
+      },
+      { alwaysRecord: true },
+    );
 
     return {
       ok: true,
@@ -175,12 +208,23 @@ export async function testVlmConnection(
       (err instanceof DOMException && err.name === 'AbortError') ||
       (err instanceof Error && err.name === 'AbortError');
     if (isAborted) {
+      appLogger.error('vlm', '连通性测试超时 (15s)', {
+        provider: config.provider,
+        dialect: dialect.dialectId,
+        model,
+      });
       return {
         ok: false,
         message: '连接超时（超过 15 秒），请检查网络或 Base URL 地址',
       };
     }
     const msg = err instanceof Error ? err.message : String(err);
+    appLogger.error('vlm', '连通性测试网络异常', {
+      provider: config.provider,
+      dialect: dialect.dialectId,
+      model,
+      error: msg,
+    });
     return {
       ok: false,
       message: `无法连接到模型接口：${msg}`,

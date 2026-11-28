@@ -1,14 +1,16 @@
-import { useCallback, useEffect, useRef, useState, type ChangeEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent } from 'react';
 import {
   AlertCircle,
   BrainCircuit,
   CheckCircle2,
   Cloud,
+  Copy,
   Database,
   Download,
   Droplets,
   Eye,
   EyeOff,
+  FileText,
   HardDrive,
   Laptop,
   Layers,
@@ -18,6 +20,7 @@ import {
   PlugZap,
   RefreshCw,
   Save,
+  SlidersHorizontal,
   Sparkles,
   Sun,
   Trash2,
@@ -25,17 +28,29 @@ import {
 } from 'lucide-react';
 import { LiquidSegmented } from '../../components/LiquidSegmented';
 import {
+  DEFAULT_ADVANCED_CAPTURE_CONFIG,
   gcOrphanBlobs,
+  getAdvancedCaptureConfig,
   getAnalysisModelConfig,
   getStorageStats,
   getSyncConfig,
   getVlmConfig,
+  saveAdvancedCaptureConfig,
   saveAnalysisModelConfig,
   saveSyncConfig,
   saveVlmConfig,
   type StorageStats,
 } from '../../db';
-import type { AnalysisModelConfig, SyncConfig, VlmConfig } from '../../types/schema';
+import type {
+  AdvancedCaptureConfig,
+  AnalysisModelConfig,
+  CapturePipelineMode,
+  SyncConfig,
+  ThinkingPreference,
+  VlmConfig,
+  VlmImageQuality,
+} from '../../types/schema';
+import { detectThinkingDialect } from '../../services/ai/thinkingDialect';
 import {
   createSyncProvider,
   exportBackupZip,
@@ -43,6 +58,12 @@ import {
   runSyncWithConfig,
   type SyncLogEntry,
 } from '../../services/sync';
+import {
+  appLogger,
+  copyDiagnosticLogs,
+  shareOrDownloadDiagnosticLogs,
+  type AppLogEntry,
+} from '../../utils/appLogger';
 import { haptics } from '../../utils/haptics';
 import {
   useGlassPreferences,
@@ -50,6 +71,7 @@ import {
   type GlassStyle,
   type ThemeMode,
 } from '../../utils/theme';
+import { refreshCaptureVlmConfig } from '../capture/captureStore';
 import { testVlmConnection } from './vlmTester';
 
 interface StatusNotice {
@@ -226,6 +248,104 @@ export function SettingsPage() {
   const [backupNotice, setBackupNotice] = useState<StatusNotice | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
+  // ---------------- 4. 高级设置（思考控制、两段流水线、送图清晰度与诊断日志） ----------------
+  const [advancedConfig, setAdvancedConfig] = useState<AdvancedCaptureConfig>({
+    ...DEFAULT_ADVANCED_CAPTURE_CONFIG,
+  });
+  const [logEntries, setLogEntries] = useState<AppLogEntry[]>(() => appLogger.getLogs());
+  const [exportingLogs, setExportingLogs] = useState(false);
+  const [advancedNotice, setAdvancedNotice] = useState<StatusNotice | null>(null);
+
+  useEffect(() => {
+    const syncLogsState = () => setLogEntries(appLogger.getLogs());
+    const unsubscribe = appLogger.subscribe(syncLogsState);
+    syncLogsState();
+    return unsubscribe;
+  }, []);
+
+  const detectedDialect = useMemo(
+    () => detectThinkingDialect(vlmConfig.provider, vlmConfig.baseUrl, vlmConfig.model),
+    [vlmConfig.provider, vlmConfig.baseUrl, vlmConfig.model],
+  );
+
+  const updateAdvancedConfig = useCallback(
+    (patch: Partial<AdvancedCaptureConfig>) => {
+      setAdvancedConfig((prev) => {
+        const next = { ...prev, ...patch };
+        void saveAdvancedCaptureConfig(next)
+          .then(() => refreshCaptureVlmConfig())
+          .catch(() => undefined);
+        return next;
+      });
+    },
+    [],
+  );
+
+  const buildDiagnosticEnv = useCallback(
+    () => ({
+      vlmConfig: {
+        provider: vlmConfig.provider,
+        baseUrl: vlmConfig.baseUrl,
+        model: vlmConfig.model,
+      },
+      advancedConfig,
+      dialectLabel: `${detectedDialect.label} (${detectedDialect.dialectId})`,
+    }),
+    [vlmConfig.provider, vlmConfig.baseUrl, vlmConfig.model, advancedConfig, detectedDialect],
+  );
+
+  const handleExportDiagnosticLogs = async () => {
+    if (exportingLogs) return;
+    void haptics.impactLight();
+    setExportingLogs(true);
+    setAdvancedNotice(null);
+    try {
+      const res = await shareOrDownloadDiagnosticLogs(buildDiagnosticEnv());
+      void haptics.notifySuccess();
+      setAdvancedNotice({
+        type: 'success',
+        text: `已导出脱敏诊断日志 ${res.fileName}（共 ${res.entryCount} 条，已自动隐藏全部密钥与令牌）`,
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (/cancel/i.test(msg)) {
+        setAdvancedNotice({ type: 'info', text: '已取消分享诊断日志' });
+      } else {
+        void haptics.notifyWarning();
+        setAdvancedNotice({
+          type: 'error',
+          text: `导出诊断日志失败：${msg || '请稍后重试或点击「复制日志」'}`,
+        });
+      }
+    } finally {
+      setExportingLogs(false);
+    }
+  };
+
+  const handleCopyDiagnosticLogs = async () => {
+    void haptics.impactLight();
+    const ok = await copyDiagnosticLogs(buildDiagnosticEnv());
+    if (ok) {
+      void haptics.notifySuccess();
+      setAdvancedNotice({
+        type: 'success',
+        text: `已复制脱敏诊断日志（共 ${logEntries.length} 条）到剪贴板`,
+      });
+    } else {
+      void haptics.notifyWarning();
+      setAdvancedNotice({
+        type: 'error',
+        text: '复制失败，请使用「导出诊断日志」或展开下方列表手动查看',
+      });
+    }
+  };
+
+  const handleClearDiagnosticLogs = () => {
+    void haptics.impactLight();
+    appLogger.clearLogs();
+    setAdvancedNotice({ type: 'info', text: '已清空本地诊断日志缓存' });
+  };
+
   // 按需游标统计本地题目数量与图片占用体积（彻底避免监听 db.blobs 全表导致的 O(N²) 卡死）
   const refreshStorageStats = useCallback(async () => {
     setStatsLoading(true);
@@ -243,15 +363,17 @@ export function SettingsPage() {
   useEffect(() => {
     let active = true;
     (async () => {
-      const [loadedVlm, loadedAnalysis, loadedSync] = await Promise.all([
+      const [loadedVlm, loadedAnalysis, loadedSync, loadedAdvanced] = await Promise.all([
         getVlmConfig(),
         getAnalysisModelConfig(),
         getSyncConfig(),
+        getAdvancedCaptureConfig(),
       ]);
       if (!active) return;
 
       setVlmConfig(loadedVlm);
       setAnalysisConfig(loadedAnalysis);
+      setAdvancedConfig(loadedAdvanced);
       setActiveProvider(loadedSync.activeProvider);
       setWebdavForm({
         ...DEFAULT_WEBDAV_FORM,
@@ -1779,6 +1901,228 @@ export function SettingsPage() {
           />
 
           <NoticeBanner notice={backupNotice} />
+        </div>
+      </section>
+
+      {/* ==================== 分组 4：高级设置（思考控制、拍题流水线与诊断日志） ==================== */}
+      <section className="space-y-2">
+        <div className="flex items-center justify-between px-2">
+          <div className="flex items-center gap-1.5">
+            <SlidersHorizontal className="h-3.5 w-3.5 text-[var(--lg-accent)]" />
+            <h2 className="lg-section-label">高级设置</h2>
+          </div>
+          <span className="rounded-full bg-[var(--lg-surface-secondary)] px-2 py-0.5 text-[10px] font-semibold text-[var(--lg-text-secondary)]">
+            实时生效
+          </span>
+        </div>
+
+        <div className="lg-inset-group space-y-4 p-4">
+          {/* 1. 识图思考控制 */}
+          <div className="space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[13px] font-semibold text-[var(--lg-text)]">
+                拍题识图思考模式
+              </span>
+              <span className="truncate rounded-full bg-[var(--lg-accent-soft)] px-2 py-0.5 text-[10px] font-semibold text-[var(--lg-accent)]">
+                {detectedDialect.label}
+              </span>
+            </div>
+            <LiquidSegmented<ThinkingPreference>
+              ariaLabel="拍题识图思考模式"
+              size="sm"
+              value={advancedConfig.vlmThinkingMode}
+              onChange={(mode) => {
+                void haptics.selection();
+                updateAdvancedConfig({ vlmThinkingMode: mode });
+              }}
+              options={[
+                { value: 'off', label: '关闭（极速）' },
+                { value: 'default', label: '默认' },
+                { value: 'on', label: '开启' },
+              ]}
+            />
+            <p className="text-[11px] leading-relaxed text-[var(--lg-text-tertiary)]">
+              拍题识图默认关闭思考以缩短 3–5 倍响应时间；已自动适配阿里云百炼、DeepSeek、GLM、Kimi、火山方舟、MiniMax、OpenRouter 与 Gemini 2.5/3/4，遇 400/422 自动无感降级。不影响「AI 错题详解」模型。
+            </p>
+          </div>
+
+          <div className="h-px bg-[var(--lg-separator)]" />
+
+          {/* 2. 拍题流水线模式 */}
+          <div className="space-y-2">
+            <span className="block text-[13px] font-semibold text-[var(--lg-text)]">
+              拍题识图流水线
+            </span>
+            <LiquidSegmented<CapturePipelineMode>
+              ariaLabel="拍题识图流水线"
+              size="sm"
+              value={advancedConfig.capturePipelineMode}
+              onChange={(mode) => {
+                void haptics.selection();
+                updateAdvancedConfig({ capturePipelineMode: mode });
+              }}
+              options={[
+                { value: 'two_stage', label: '两段极速（推荐）' },
+                { value: 'single_pass', label: '单次整页' },
+              ]}
+            />
+            <p className="text-[11px] leading-relaxed text-[var(--lg-text-tertiary)]">
+              两段极速：2–4 秒先出全页题框并自动预选圈画题，再仅对已选题目 3 并发局部高清识字（切「裁剪」模式直接秒存）；单次整页：一次请求直出整页题干。
+            </p>
+          </div>
+
+          <div className="h-px bg-[var(--lg-separator)]" />
+
+          {/* 3. 识图送图清晰度 */}
+          <div className="space-y-2">
+            <span className="block text-[13px] font-semibold text-[var(--lg-text)]">
+              识图送图清晰度
+            </span>
+            <LiquidSegmented<VlmImageQuality>
+              ariaLabel="识图送图清晰度"
+              size="sm"
+              value={advancedConfig.vlmImageQuality}
+              onChange={(quality) => {
+                void haptics.selection();
+                updateAdvancedConfig({ vlmImageQuality: quality });
+              }}
+              options={[
+                { value: 'fast', label: '极速 (1280)' },
+                { value: 'balanced', label: '均衡 (1440)' },
+                { value: 'hd', label: '高清 (1920)' },
+              ]}
+            />
+            <p className="text-[11px] leading-relaxed text-[var(--lg-text-tertiary)]">
+              仅控制上传给 AI 识图时的压缩边长与 JPEG 质量；本地保存用于裁剪与 PDF 打印的原图始终保持 2048 高清。
+            </p>
+          </div>
+
+          <div className="h-px bg-[var(--lg-separator)]" />
+
+          {/* 4. 详细诊断日志开关 + 脱敏日志导出 */}
+          <div className="space-y-3">
+            <div className="flex items-center justify-between gap-3">
+              <div className="min-w-0 flex-1">
+                <p className="text-[13px] font-semibold text-[var(--lg-text)]">
+                  记录详细诊断日志
+                </p>
+                <p className="mt-0.5 text-[11px] leading-relaxed text-[var(--lg-text-tertiary)]">
+                  记录模型方言、耗时、400/422 降级与 reasoning_tokens 用量；所有 API Key、令牌与密码均强制脱敏。
+                </p>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={advancedConfig.enableVerboseLog}
+                aria-label="切换详细诊断日志开关"
+                onClick={() => {
+                  void haptics.selection();
+                  updateAdvancedConfig({
+                    enableVerboseLog: !advancedConfig.enableVerboseLog,
+                  });
+                }}
+                className={`relative inline-flex h-7 w-12 shrink-0 items-center rounded-full transition-colors ${
+                  advancedConfig.enableVerboseLog
+                    ? 'bg-[var(--lg-green)]'
+                    : 'bg-[var(--lg-surface-tertiary)]'
+                }`}
+              >
+                <span
+                  className={`inline-block h-[22px] w-[22px] transform rounded-full bg-white shadow transition-transform ${
+                    advancedConfig.enableVerboseLog ? 'translate-x-[22px]' : 'translate-x-1'
+                  }`}
+                />
+              </button>
+            </div>
+
+            <div className="flex items-center justify-between rounded-[16px] bg-[var(--lg-surface-secondary)] px-3.5 py-2.5 text-[12px] text-[var(--lg-text-secondary)]">
+              <span className="inline-flex items-center gap-1.5">
+                <FileText className="h-3.5 w-3.5 text-[var(--lg-accent)]" />
+                <span>本地环形诊断日志</span>
+              </span>
+              <span className="font-mono text-[11px] font-semibold text-[var(--lg-text)]">
+                {logEntries.length} / 150 条
+              </span>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2.5">
+              <button
+                type="button"
+                disabled={exportingLogs}
+                onClick={() => void handleExportDiagnosticLogs()}
+                className="lg-primary-pill min-h-[40px] px-3 text-[12px] font-semibold"
+              >
+                {exportingLogs ? (
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                ) : (
+                  <Download className="h-4 w-4" />
+                )}
+                <span>{exportingLogs ? '导出中...' : '导出诊断日志'}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => void handleCopyDiagnosticLogs()}
+                className="lg-pill-btn min-h-[40px] px-3 text-[12px] font-medium"
+              >
+                <Copy className="h-4 w-4 text-[var(--lg-accent)]" />
+                <span>复制日志</span>
+              </button>
+            </div>
+
+            {logEntries.length > 0 && (
+              <div className="space-y-2">
+                <details className="rounded-[18px] border border-[var(--lg-card-border)] bg-[var(--lg-surface-secondary)]/70">
+                  <summary className="flex cursor-pointer list-none items-center justify-between px-3.5 py-2 text-[12px] font-medium text-[var(--lg-text-secondary)]">
+                    <span>预览最近诊断日志（最新 {Math.min(logEntries.length, 20)} 条）</span>
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        handleClearDiagnosticLogs();
+                      }}
+                      className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-semibold text-[var(--lg-red)] active:bg-[var(--lg-red-soft)]"
+                    >
+                      <Trash2 className="h-3 w-3" />
+                      清空
+                    </button>
+                  </summary>
+                  <div className="no-scrollbar max-h-52 space-y-1.5 overflow-y-auto border-t border-[var(--lg-separator)] bg-[#0D111A] p-3 font-mono text-[10.5px] leading-relaxed text-slate-200 rounded-b-[18px]">
+                    {logEntries
+                      .slice(-20)
+                      .reverse()
+                      .map((entry, idx) => {
+                        const colorClass =
+                          entry.level === 'error'
+                            ? 'text-rose-400'
+                            : entry.level === 'warn'
+                              ? 'text-amber-300'
+                              : 'text-emerald-300';
+                        return (
+                          <div key={`${entry.ts}-${idx}`} className="break-all">
+                            <span className="mr-1.5 text-slate-500">
+                              [{formatLogTime(entry.ts)}]
+                            </span>
+                            <span className={`mr-1.5 font-semibold uppercase ${colorClass}`}>
+                              {entry.category}
+                            </span>
+                            <span>{entry.message}</span>
+                            {entry.data && (
+                              <span className="ml-1.5 text-slate-400">
+                                {JSON.stringify(entry.data)}
+                              </span>
+                            )}
+                          </div>
+                        );
+                      })}
+                  </div>
+                </details>
+              </div>
+            )}
+
+            <NoticeBanner notice={advancedNotice} />
+          </div>
         </div>
       </section>
     </div>

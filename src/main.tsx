@@ -5,6 +5,7 @@ import './index.css';
 import './styles/liquid-glass.css';
 import { App } from './App';
 import { exportBackupZip } from './services/sync/zipBackup';
+import { appLogger } from './utils/appLogger';
 
 interface ErrorBoundaryState {
   error: Error | null;
@@ -33,6 +34,10 @@ class AppErrorBoundary extends Component<{ children: ReactNode }, ErrorBoundaryS
     const stack = info.componentStack?.trim() || null;
     this.setState({ componentStack: stack });
     console.error('[AppErrorBoundary]', error, stack);
+    appLogger.error('system', `渲染异常边界捕获：${error?.message || String(error)}`, {
+      name: error?.name || 'Error',
+      stack: error?.stack?.slice(0, 320),
+    });
   }
 
   componentWillUnmount(): void {

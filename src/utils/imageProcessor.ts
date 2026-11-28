@@ -661,6 +661,72 @@ export async function normalizeImageFile(
   }
 }
 
+export const VLM_IMAGE_QUALITY_PRESETS: Record<
+  'fast' | 'balanced' | 'hd',
+  { maxEdge: number; quality: number; label: string }
+> = {
+  fast: { maxEdge: 1280, quality: 0.75, label: '极速 (1280)' },
+  balanced: { maxEdge: 1440, quality: 0.82, label: '均衡 (1440)' },
+  hd: { maxEdge: 1920, quality: 0.88, label: '高清 (1920)' },
+};
+
+export interface PreparedVlmImage {
+  dataUrl: string;
+  width: number;
+  height: number;
+  sizeKb: number;
+}
+
+/**
+ * 为 VLM 请求生成瞬时压缩后的 JPEG DataURL，并返回实际送图宽高与体积（本地裁剪原图保持 2048 高清不变）
+ */
+export async function prepareVlmImageDataUrl(
+  sourceBlob: Blob,
+  qualityTier: 'fast' | 'balanced' | 'hd' = 'balanced',
+): Promise<PreparedVlmImage> {
+  const preset = VLM_IMAGE_QUALITY_PRESETS[qualityTier] ?? VLM_IMAGE_QUALITY_PRESETS.balanced;
+  const { decoded, release } = await acquireDecodedSource(sourceBlob);
+  let canvas: HTMLCanvasElement | null = null;
+  try {
+    validateDecodedDimensions(decoded.width, decoded.height, '压缩识图图片');
+
+    const longest = Math.max(decoded.width, decoded.height);
+    const scale = longest > preset.maxEdge ? preset.maxEdge / longest : 1;
+    const rawW = Math.max(1, Math.round(decoded.width * scale));
+    const rawH = Math.max(1, Math.round(decoded.height * scale));
+    const { width: targetWidth, height: targetHeight } = fitWithinMaxCanvasPixels(rawW, rawH);
+
+    canvas = document.createElement('canvas');
+    canvas.width = targetWidth;
+    canvas.height = targetHeight;
+
+    const ctx = canvas.getContext('2d');
+    if (!ctx) {
+      throw new Error(`无法获取 Canvas 2D 上下文（送图尺寸 ${targetWidth}x${targetHeight}）`);
+    }
+
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, targetWidth, targetHeight);
+    ctx.drawImage(decoded.source, 0, 0, targetWidth, targetHeight);
+
+    const compressedBlob = await canvasToBlob(canvas, 'image/jpeg', preset.quality);
+    const dataUrl = await blobToDataUrl(compressedBlob);
+
+    return {
+      dataUrl,
+      width: targetWidth,
+      height: targetHeight,
+      sizeKb: Math.max(1, Math.round(compressedBlob.size / 1024)),
+    };
+  } finally {
+    release();
+    if (canvas) {
+      canvas.width = 0;
+      canvas.height = 0;
+    }
+  }
+}
+
 /**
  * 计算 RGB 对应的 HSV 分量：h ∈ [0, 360), s ∈ [0, 1], v ∈ [0, 1]
  */

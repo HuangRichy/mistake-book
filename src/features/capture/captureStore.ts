@@ -1,13 +1,25 @@
 import { useSyncExternalStore } from 'react';
-import { db, getVlmConfig, saveBlob } from '../../db';
-import type { BBox, FigureItem, MistakeQuestion, VlmConfig } from '../../types/schema';
+import {
+  db,
+  DEFAULT_ADVANCED_CAPTURE_CONFIG,
+  getAdvancedCaptureConfig,
+  getVlmConfig,
+  saveBlob,
+} from '../../db';
+import type {
+  AdvancedCaptureConfig,
+  BBox,
+  FigureItem,
+  MistakeQuestion,
+  VlmConfig,
+} from '../../types/schema';
 import { haptics } from '../../utils/haptics';
 import {
-  blobToDataUrl,
   cropAndCleanBBox,
   describeImageFile,
   evictDecodedSource,
   normalizeImageFile,
+  prepareVlmImageDataUrl,
 } from '../../utils/imageProcessor';
 import {
   DEFAULT_ANSWER_SPACE_MM,
@@ -17,15 +29,22 @@ import {
   type PageTask,
 } from './types';
 import {
+  detectPageLayoutFast,
   recognizeMistakesFromImage,
   recognizeSingleQuestionCrop,
+  type VlmLayoutQuestion,
   type VlmRecognizedQuestion,
 } from './vlmService';
 
 /**
- * 受控并发上限：最多同时处理 2 张图片（防止触发 API 限流或撑爆移动端内存）
+ * 页面级受控并发上限：最多同时处理 2 张图片（防止触发 API 限流或撑爆移动端内存）
  */
 export const CAPTURE_CONCURRENCY = 2;
+
+/**
+ * 两段式流水线阶段二：单题裁剪 OCR 并发上限（同时并发识别 3 道已选错题）
+ */
+export const OCR_CONCURRENCY = 3;
 
 const LAST_CAPTURE_FOLDER_KEY = 'mistake_book_capture_target_folder_id';
 
@@ -43,6 +62,7 @@ export interface CaptureStoreSnapshot {
   activePageId: string | null;
   targetFolderId: string | undefined;
   vlmConfig: VlmConfig | null;
+  advancedConfig: AdvancedCaptureConfig;
   configLoaded: boolean;
   apiKeyDialog: {
     open: boolean;
@@ -59,6 +79,7 @@ let state: CaptureStoreSnapshot = {
   activePageId: null,
   targetFolderId: loadStoredCaptureFolderId(),
   vlmConfig: null,
+  advancedConfig: { ...DEFAULT_ADVANCED_CAPTURE_CONFIG },
   configLoaded: false,
   apiKeyDialog: { open: false, reason: 'entry' },
   saving: false,
@@ -92,8 +113,12 @@ export function setCaptureTargetFolderId(folderId: string | undefined): void {
 const listeners = new Set<() => void>();
 const inFlightPageIds = new Set<string>();
 const pageAbortControllers = new Map<string, AbortController>();
-// 单题重识别并发锁（key = `${pageId}:${tempId}`），防重复点击并发覆盖，删页/删题时自动 abort
+// 单题重识别 / 阶段二 OCR 并发锁（key = `${pageId}:${tempId}`），防重复触发并发覆盖，删页/删题时自动 abort
 const singleRecControllers = new Map<string, AbortController>();
+// 阶段二 3 并发 OCR 队列
+const pendingOcrQueue: Array<{ pageId: string; tempId: string }> = [];
+const inFlightOcrKeys = new Set<string>();
+const pageOcrBatchStartedAt = new Map<string, number>();
 let apiKeyPromptedOnce = false;
 
 function emitChange(): void {
@@ -164,7 +189,7 @@ function isHeicFilenameOrMime(file: File): boolean {
   return /\.(heic|heif)$/i.test(file.name.trim());
 }
 
-function toDraftQuestion(item: VlmRecognizedQuestion): DraftQuestion {
+function toDraftQuestion(item: VlmRecognizedQuestion, autoSelected: boolean): DraftQuestion {
   const reason = item.mark_reason ?? item.mark_evidence;
   return {
     tempId: generateLocalId('draft'),
@@ -182,15 +207,61 @@ function toDraftQuestion(item: VlmRecognizedQuestion): DraftQuestion {
     answerSpaceMm: DEFAULT_ANSWER_SPACE_MM,
     isMarked: Boolean(item.is_marked),
     markReason: reason,
-    selected: true, // 识图完成后默认全部勾选展示
+    selected: autoSelected,
     markEvidence: reason,
     isManual: false,
+    ocrStatus: 'done',
     recognizing: false,
     recognizeError: null,
   };
 }
 
+function toLayoutDraftQuestion(item: VlmLayoutQuestion, autoSelected: boolean): DraftQuestion {
+  return {
+    tempId: generateLocalId('draft'),
+    ...(item.label ? { label: item.label } : {}),
+    questionBBox: item.bbox,
+    renderMode: 'hybrid',
+    cropCleanMode: 'remove_red_blue',
+    subject: '未分类',
+    tags: [],
+    markdownContent: '',
+    figures: item.figureBBoxes.map((bbox, idx) => ({
+      id: `FIG_${idx}`,
+      bbox,
+      cleanMode: 'remove_red_blue',
+    })),
+    answerSpaceMm: DEFAULT_ANSWER_SPACE_MM,
+    isMarked: Boolean(item.isMarked),
+    markReason: item.markReason,
+    selected: autoSelected,
+    markEvidence: item.markReason,
+    isManual: false,
+    ocrStatus: 'idle',
+    recognizing: false,
+    recognizeError: null,
+  };
+}
+
+function removePendingOcrForPage(pageId: string): void {
+  for (let i = pendingOcrQueue.length - 1; i >= 0; i -= 1) {
+    if (pendingOcrQueue[i].pageId === pageId) {
+      pendingOcrQueue.splice(i, 1);
+    }
+  }
+  pageOcrBatchStartedAt.delete(pageId);
+}
+
+function removePendingOcrForQuestion(pageId: string, tempId: string): void {
+  for (let i = pendingOcrQueue.length - 1; i >= 0; i -= 1) {
+    if (pendingOcrQueue[i].pageId === pageId && pendingOcrQueue[i].tempId === tempId) {
+      pendingOcrQueue.splice(i, 1);
+    }
+  }
+}
+
 function abortSingleRecForPage(pageId: string): void {
+  removePendingOcrForPage(pageId);
   const prefix = `${pageId}:`;
   for (const [key, controller] of singleRecControllers.entries()) {
     if (key.startsWith(prefix)) {
@@ -198,11 +269,16 @@ function abortSingleRecForPage(pageId: string): void {
       singleRecControllers.delete(key);
     }
   }
+  for (const key of Array.from(inFlightOcrKeys)) {
+    if (key.startsWith(prefix)) {
+      inFlightOcrKeys.delete(key);
+    }
+  }
 }
 
 export async function refreshCaptureVlmConfig(): Promise<VlmConfig> {
-  const cfg = await getVlmConfig();
-  setState({ vlmConfig: cfg, configLoaded: true });
+  const [cfg, adv] = await Promise.all([getVlmConfig(), getAdvancedCaptureConfig()]);
+  setState({ vlmConfig: cfg, advancedConfig: adv, configLoaded: true });
   return cfg;
 }
 
@@ -230,6 +306,106 @@ function pumpQueue(): void {
     if (!nextPage) break;
     inFlightPageIds.add(nextPage.id);
     void executePageTask(nextPage.id);
+  }
+}
+
+/**
+ * 将本页中需要识字的题目批量压入阶段二 3 并发 OCR 队列
+ */
+function enqueueOcrTasksForPage(pageId: string, tempIds: string[]): void {
+  if (tempIds.length === 0) return;
+  const page = state.pages.find((p) => p.id === pageId);
+  if (!page?.normalizedImage) return;
+
+  const addedIds: string[] = [];
+  for (const tempId of tempIds) {
+    const q = page.questions.find((item) => item.tempId === tempId);
+    if (!q) continue;
+    if (q.renderMode === 'crop_only') continue;
+    if (q.ocrStatus === 'done' && q.markdownContent.trim()) continue;
+
+    const lockKey = `${pageId}:${tempId}`;
+    if (inFlightOcrKeys.has(lockKey) || singleRecControllers.has(lockKey)) continue;
+    if (pendingOcrQueue.some((t) => t.pageId === pageId && t.tempId === tempId)) continue;
+
+    pendingOcrQueue.push({ pageId, tempId });
+    addedIds.push(tempId);
+  }
+
+  if (addedIds.length === 0) return;
+
+  const addedSet = new Set(addedIds);
+  if (!pageOcrBatchStartedAt.has(pageId)) {
+    pageOcrBatchStartedAt.set(pageId, performance.now());
+  }
+
+  updatePageById(pageId, (curr) => ({
+    ...curr,
+    questions: curr.questions.map((q) =>
+      addedSet.has(q.tempId)
+        ? {
+            ...q,
+            ocrStatus: 'recognizing',
+            recognizing: true,
+            recognizeError: null,
+            recognizeRawOutput: undefined,
+          }
+        : q,
+    ),
+  }));
+
+  pumpOcrQueue();
+}
+
+function checkPageOcrBatchSettled(pageId: string): void {
+  const hasQueued = pendingOcrQueue.some((t) => t.pageId === pageId);
+  const prefix = `${pageId}:`;
+  let hasInFlight = false;
+  for (const key of inFlightOcrKeys) {
+    if (key.startsWith(prefix)) {
+      hasInFlight = true;
+      break;
+    }
+  }
+  if (!hasQueued && !hasInFlight) {
+    const startedAt = pageOcrBatchStartedAt.get(pageId);
+    if (startedAt !== undefined) {
+      pageOcrBatchStartedAt.delete(pageId);
+      const elapsed = Math.max(1, Math.round(performance.now() - startedAt));
+      updatePageById(pageId, (curr) => ({
+        ...curr,
+        ocrDurationMs: elapsed,
+      }));
+    }
+  }
+}
+
+function pumpOcrQueue(): void {
+  while (inFlightOcrKeys.size < OCR_CONCURRENCY && pendingOcrQueue.length > 0) {
+    const task = pendingOcrQueue.shift();
+    if (!task) break;
+    const { pageId, tempId } = task;
+    const lockKey = `${pageId}:${tempId}`;
+    if (inFlightOcrKeys.has(lockKey) || singleRecControllers.has(lockKey)) {
+      continue;
+    }
+
+    const page = state.pages.find((p) => p.id === pageId);
+    const q = page?.questions.find((item) => item.tempId === tempId);
+    if (!page?.normalizedImage || !q || q.renderMode === 'crop_only') {
+      if (q && q.recognizing) {
+        applyQuestionPatch(pageId, tempId, (prev) => ({
+          ...prev,
+          recognizing: false,
+          ocrStatus: prev.markdownContent.trim() ? 'done' : 'idle',
+        }));
+      }
+      checkPageOcrBatchSettled(pageId);
+      continue;
+    }
+
+    inFlightOcrKeys.add(lockKey);
+    void runSingleQuestionOcr(pageId, tempId, true);
   }
 }
 
@@ -298,8 +474,9 @@ async function executePageTask(pageId: string): Promise<void> {
 
     if (!pageStillExists() || !normalized) return;
 
-    // 阶段 B：检查 API Key 并发起整页 VLM 错题识别
+    // 阶段 B：同步最新 VLM 与高级识图配置
     const latestCfg = await refreshCaptureVlmConfig();
+    const latestAdv = state.advancedConfig;
     if (!pageStillExists()) return;
 
     if (!latestCfg.apiKey?.trim()) {
@@ -319,21 +496,87 @@ async function executePageTask(pageId: string): Promise<void> {
     updatePageById(pageId, (page) => ({
       ...page,
       status: 'recognizing',
+      pipelineMode: latestAdv.capturePipelineMode,
+      layoutDurationMs: undefined,
+      ocrDurationMs: undefined,
       errorStage: null,
       errorMessage: null,
       rawVlmOutput: '',
       recognizedEmptyHint: false,
     }));
 
-    // 瞬时将 blob 转为 dataUrl 发往 VLM，请求结束即由 GC 回收，避免多图常驻内存
-    const transientDataUrl = await blobToDataUrl(normalized.blob);
+    // 按识图清晰度档位生成瞬时压缩送图（本地 normalized.blob 始终保持 2048 高清供裁剪打印）
+    const prepared = await prepareVlmImageDataUrl(normalized.blob, latestAdv.vlmImageQuality);
     if (!pageStillExists()) return;
 
+    if (latestAdv.capturePipelineMode === 'two_stage') {
+      // ===== 模式一（默认）：两段极速流水线 =====
+      const layoutRes = await detectPageLayoutFast(
+        prepared.dataUrl,
+        latestCfg,
+        controller.signal,
+        { width: prepared.width, height: prepared.height },
+        {
+          thinkingMode: latestAdv.vlmThinkingMode,
+          imageSizeKb: prepared.sizeKb,
+        },
+      );
+
+      if (!pageStillExists()) return;
+
+      if (!layoutRes.ok) {
+        updatePageById(pageId, (page) => ({
+          ...page,
+          status: 'error',
+          errorStage: 'recognize',
+          errorMessage: layoutRes.error,
+          rawVlmOutput: layoutRes.rawText,
+        }));
+        return;
+      }
+
+      const hasAnyMarked = layoutRes.items.some((item) => item.isMarked);
+      const drafts = layoutRes.items.map((item) =>
+        toLayoutDraftQuestion(item, hasAnyMarked ? item.isMarked : true),
+      );
+      const firstSelected = drafts.find((d) => d.selected) ?? drafts[0] ?? null;
+
+      updatePageById(pageId, (page) => ({
+        ...page,
+        status: 'ready',
+        pipelineMode: 'two_stage',
+        layoutDurationMs: layoutRes.durationMs,
+        ocrDurationMs: undefined,
+        questions: drafts,
+        selectedQuestionId: firstSelected?.tempId ?? null,
+        errorStage: null,
+        errorMessage: null,
+        recognizedEmptyHint: drafts.length === 0,
+        rawVlmOutput: drafts.length === 0 ? layoutRes.rawText : '',
+        saved: false,
+        savedIds: [],
+      }));
+
+      // 阶段二：仅对已勾选且非「仅裁剪」的题目发起 3 并发精准单题裁剪识字
+      const initialOcrIds = drafts
+        .filter((d) => d.selected && d.renderMode !== 'crop_only')
+        .map((d) => d.tempId);
+      if (initialOcrIds.length > 0) {
+        enqueueOcrTasksForPage(pageId, initialOcrIds);
+      }
+      return;
+    }
+
+    // ===== 模式二（可切换）：单次整页直出 =====
     const result = await recognizeMistakesFromImage(
-      transientDataUrl,
+      prepared.dataUrl,
       latestCfg,
       controller.signal,
-      { width: normalized.width, height: normalized.height },
+      { width: prepared.width, height: prepared.height },
+      {
+        thinkingMode: latestAdv.vlmThinkingMode,
+        imageSizeKb: prepared.sizeKb,
+      },
     );
 
     if (!pageStillExists()) return;
@@ -349,12 +592,20 @@ async function executePageTask(pageId: string): Promise<void> {
       return;
     }
 
-    const drafts = result.questions.map(toDraftQuestion);
+    const hasAnyMarked = result.questions.some((q) => Boolean(q.is_marked));
+    const drafts = result.questions.map((item) =>
+      toDraftQuestion(item, hasAnyMarked ? Boolean(item.is_marked) : true),
+    );
+    const firstSelected = drafts.find((d) => d.selected) ?? drafts[0] ?? null;
+
     updatePageById(pageId, (page) => ({
       ...page,
       status: 'ready',
+      pipelineMode: 'single_pass',
+      layoutDurationMs: result.durationMs,
+      ocrDurationMs: undefined,
       questions: drafts,
-      selectedQuestionId: drafts[0]?.tempId ?? null,
+      selectedQuestionId: firstSelected?.tempId ?? null,
       errorStage: null,
       errorMessage: null,
       recognizedEmptyHint: drafts.length === 0,
@@ -447,6 +698,8 @@ export async function retryCapturePage(
   updatePageById(pageId, (page) => ({
     ...page,
     status: 'queued',
+    layoutDurationMs: undefined,
+    ocrDurationMs: undefined,
     errorStage: null,
     errorMessage: null,
     rawVlmOutput: '',
@@ -464,6 +717,7 @@ export function cancelCapturePageRecognition(pageId: string): void {
     controller.abort();
     pageAbortControllers.delete(pageId);
   }
+  abortSingleRecForPage(pageId);
   inFlightPageIds.delete(pageId);
 
   updatePageById(pageId, (page) => ({
@@ -471,6 +725,15 @@ export function cancelCapturePageRecognition(pageId: string): void {
     status: page.normalizedImage ? 'ready' : 'error',
     errorStage: page.normalizedImage ? null : 'normalize',
     errorMessage: page.normalizedImage ? null : '已取消预处理，可点击重试',
+    questions: page.questions.map((q) =>
+      q.recognizing
+        ? {
+            ...q,
+            recognizing: false,
+            ocrStatus: q.markdownContent.trim() ? 'done' : 'idle',
+          }
+        : q,
+    ),
   }));
   pumpQueue();
 }
@@ -523,6 +786,9 @@ export function resetAllCapturePages(): void {
   pageAbortControllers.clear();
   singleRecControllers.forEach((controller) => controller.abort());
   singleRecControllers.clear();
+  pendingOcrQueue.length = 0;
+  inFlightOcrKeys.clear();
+  pageOcrBatchStartedAt.clear();
   inFlightPageIds.clear();
   state.pages.forEach((page) => safeRevokeUrl(page.thumbnailUrl));
   evictDecodedSource();
@@ -601,14 +867,25 @@ export function updateQuestionBBoxInPage(pageId: string, tempId: string, bbox: B
   }));
 }
 
-export function deleteQuestionFromPage(pageId: string, tempId: string): void {
-  if (state.saving) return;
+function cancelQuestionOcr(pageId: string, tempId: string): void {
+  removePendingOcrForQuestion(pageId, tempId);
   const lockKey = `${pageId}:${tempId}`;
   const existingController = singleRecControllers.get(lockKey);
   if (existingController) {
     existingController.abort();
     singleRecControllers.delete(lockKey);
   }
+  if (inFlightOcrKeys.delete(lockKey)) {
+    checkPageOcrBatchSettled(pageId);
+    pumpOcrQueue();
+  } else {
+    checkPageOcrBatchSettled(pageId);
+  }
+}
+
+export function deleteQuestionFromPage(pageId: string, tempId: string): void {
+  if (state.saving) return;
+  cancelQuestionOcr(pageId, tempId);
 
   updatePageQuestions(pageId, (prev, page) => {
     const next = prev.filter((q) => q.tempId !== tempId);
@@ -697,9 +974,39 @@ export function setQuestionRenderModeInPage(
   renderMode: 'hybrid' | 'crop_only',
 ): void {
   if (state.saving) return;
+  if (renderMode === 'crop_only') {
+    cancelQuestionOcr(pageId, tempId);
+    updatePageQuestions(pageId, (prev) => ({
+      questions: prev.map((q) =>
+        q.tempId === tempId
+          ? {
+              ...q,
+              renderMode: 'crop_only',
+              recognizing: false,
+              ocrStatus: q.markdownContent.trim() ? 'done' : 'idle',
+            }
+          : q,
+      ),
+    }));
+    return;
+  }
+
   updatePageQuestions(pageId, (prev) => ({
-    questions: prev.map((q) => (q.tempId === tempId ? { ...q, renderMode } : q)),
+    questions: prev.map((q) => (q.tempId === tempId ? { ...q, renderMode: 'hybrid' } : q)),
   }));
+
+  const page = state.pages.find((p) => p.id === pageId);
+  const q = page?.questions.find((item) => item.tempId === tempId);
+  if (
+    page?.pipelineMode === 'two_stage' &&
+    q &&
+    q.selected &&
+    !q.isManual &&
+    !q.markdownContent.trim() &&
+    (q.ocrStatus === 'idle' || q.ocrStatus === undefined)
+  ) {
+    enqueueOcrTasksForPage(pageId, [tempId]);
+  }
 }
 
 export function selectQuestionInPage(pageId: string, tempId: string): void {
@@ -710,18 +1017,36 @@ export function selectQuestionInPage(pageId: string, tempId: string): void {
 }
 
 /**
- * 切换单道题的存入勾选状态（并支持联动聚焦）
+ * 切换单道题的存入勾选状态（并支持联动聚焦；两段式下勾选未识字题目自动静默补做阶段二识字）
  */
 export function toggleQuestionSelectedInPage(pageId: string, tempId: string): void {
   if (state.saving) return;
   void haptics.selection();
+
+  let shouldTriggerOcr = false;
   updatePageById(pageId, (page) => ({
     ...page,
     selectedQuestionId: tempId,
-    questions: page.questions.map((q) =>
-      q.tempId === tempId ? { ...q, selected: !q.selected } : q,
-    ),
+    questions: page.questions.map((q) => {
+      if (q.tempId !== tempId) return q;
+      const nextSelected = !q.selected;
+      if (
+        nextSelected &&
+        page.pipelineMode === 'two_stage' &&
+        q.renderMode !== 'crop_only' &&
+        !q.isManual &&
+        !q.markdownContent.trim() &&
+        (q.ocrStatus === 'idle' || q.ocrStatus === undefined)
+      ) {
+        shouldTriggerOcr = true;
+      }
+      return { ...q, selected: nextSelected };
+    }),
   }));
+
+  if (shouldTriggerOcr) {
+    enqueueOcrTasksForPage(pageId, [tempId]);
+  }
 }
 
 /**
@@ -749,11 +1074,27 @@ export function selectOnlyMarkedQuestionsInPage(
       selected: q.isMarked,
     })),
   }));
+
+  if (page.pipelineMode === 'two_stage') {
+    const needOcrIds = markedQuestions
+      .filter(
+        (q) =>
+          q.renderMode !== 'crop_only' &&
+          !q.isManual &&
+          !q.markdownContent.trim() &&
+          (q.ocrStatus === 'idle' || q.ocrStatus === undefined),
+      )
+      .map((q) => q.tempId);
+    if (needOcrIds.length > 0) {
+      enqueueOcrTasksForPage(pageId, needOcrIds);
+    }
+  }
+
   return { markedCount: markedQuestions.length, totalCount: page.questions.length };
 }
 
 /**
- * 一键全选或清空本页全部题目的存入勾选状态
+ * 一键全选或清空本页全部题目的存入勾选状态（全选时为未识字题目自动静默触发阶段二并发识字）
  */
 export function setAllQuestionsSelectedInPage(pageId: string, selected: boolean): void {
   if (state.saving) return;
@@ -764,6 +1105,25 @@ export function setAllQuestionsSelectedInPage(pageId: string, selected: boolean)
       q.selected === selected ? q : { ...q, selected },
     ),
   }));
+
+  if (selected) {
+    const page = state.pages.find((p) => p.id === pageId);
+    if (page?.pipelineMode === 'two_stage') {
+      const needOcrIds = page.questions
+        .filter(
+          (q) =>
+            q.selected &&
+            q.renderMode !== 'crop_only' &&
+            !q.isManual &&
+            !q.markdownContent.trim() &&
+            (q.ocrStatus === 'idle' || q.ocrStatus === undefined),
+        )
+        .map((q) => q.tempId);
+      if (needOcrIds.length > 0) {
+        enqueueOcrTasksForPage(pageId, needOcrIds);
+      }
+    }
+  }
 }
 
 function applyQuestionPatch(
@@ -785,28 +1145,62 @@ export function patchQuestionInPage(
   updater: (prev: DraftQuestion) => DraftQuestion,
 ): void {
   if (state.saving) return;
+  const beforePage = state.pages.find((p) => p.id === pageId);
+  const beforeQ = beforePage?.questions.find((q) => q.tempId === tempId);
+
   applyQuestionPatch(pageId, tempId, updater);
+
+  const afterPage = state.pages.find((p) => p.id === pageId);
+  const afterQ = afterPage?.questions.find((q) => q.tempId === tempId);
+  if (!beforeQ || !afterQ || beforeQ.renderMode === afterQ.renderMode) return;
+
+  if (afterQ.renderMode === 'crop_only') {
+    cancelQuestionOcr(pageId, tempId);
+    applyQuestionPatch(pageId, tempId, (q) => ({
+      ...q,
+      recognizing: false,
+      ocrStatus: q.markdownContent.trim() ? 'done' : 'idle',
+    }));
+  } else if (
+    afterPage?.pipelineMode === 'two_stage' &&
+    afterQ.selected &&
+    !afterQ.isManual &&
+    !afterQ.markdownContent.trim() &&
+    (afterQ.ocrStatus === 'idle' || afterQ.ocrStatus === undefined)
+  ) {
+    enqueueOcrTasksForPage(pageId, [tempId]);
+  }
 }
 
 /**
- * 单题 AI 重新识别（同步登记 AbortController 并发锁后再读配置，防双击并发重入与删题后的陈旧写回）
+ * 单题裁剪高精度 OCR 核心执行器（同时服务阶段二 3 并发队列与手动「AI 识别此题」）
  */
-export async function reRecognizeQuestionInPage(
+async function runSingleQuestionOcr(
   pageId: string,
   tempId: string,
+  isStage2Batch: boolean,
 ): Promise<void> {
-  if (state.saving) return;
   const lockKey = `${pageId}:${tempId}`;
   if (singleRecControllers.has(lockKey)) {
+    if (isStage2Batch) {
+      inFlightOcrKeys.delete(lockKey);
+      checkPageOcrBatchSettled(pageId);
+      pumpOcrQueue();
+    }
     return;
   }
 
   const pageSnapshot = state.pages.find((p) => p.id === pageId);
-  if (!pageSnapshot?.normalizedImage) return;
-  const target = pageSnapshot.questions.find((q) => q.tempId === tempId);
-  if (!target) return;
+  const target = pageSnapshot?.questions.find((q) => q.tempId === tempId);
+  if (!pageSnapshot?.normalizedImage || !target) {
+    if (isStage2Batch) {
+      inFlightOcrKeys.delete(lockKey);
+      checkPageOcrBatchSettled(pageId);
+      pumpOcrQueue();
+    }
+    return;
+  }
 
-  // 同步注册并发锁并立即置 recognizing: true，彻底消除 await 窗口期双击并发重入
   const controller = new AbortController();
   singleRecControllers.set(lockKey, controller);
 
@@ -818,23 +1212,32 @@ export async function reRecognizeQuestionInPage(
 
   applyQuestionPatch(pageId, tempId, (q) => ({
     ...q,
+    ocrStatus: 'recognizing',
     recognizing: true,
     recognizeError: null,
     recognizeRawOutput: undefined,
   }));
 
   try {
-    const cfg = await refreshCaptureVlmConfig();
+    const cfg = isStage2Batch && state.vlmConfig?.apiKey?.trim()
+      ? state.vlmConfig
+      : await refreshCaptureVlmConfig();
+    const adv = state.advancedConfig;
     if (!stillAlive()) return;
+
     if (!cfg.apiKey?.trim()) {
       applyQuestionPatch(pageId, tempId, (q) => ({
         ...q,
+        ocrStatus: q.markdownContent.trim() ? 'done' : 'idle',
         recognizing: false,
       }));
-      setState({ apiKeyDialog: { open: true, reason: 'recognize' } });
+      if (!isStage2Batch) {
+        setState({ apiKeyDialog: { open: true, reason: 'recognize' } });
+      }
       return;
     }
 
+    // 从本地 2048 高清原图裁剪单题，再按清晰度档位压缩送图，坐标尺寸 100% 同源
     const croppedBlob = await cropAndCleanBBox(
       pageSnapshot.normalizedImage.blob,
       target.questionBBox,
@@ -842,36 +1245,30 @@ export async function reRecognizeQuestionInPage(
     );
     if (!stillAlive()) return;
 
-    const croppedDataUrl = await blobToDataUrl(croppedBlob);
+    const preparedCrop = await prepareVlmImageDataUrl(croppedBlob, adv.vlmImageQuality);
     if (!stillAlive()) return;
 
-    // 与 cropAndCleanBBox 保持完全一致的像素裁剪宽高，确保送给 VLM 的图片尺寸 100% 同源
-    const [ymin, xmin, ymax, xmax] = target.questionBBox;
-    const normW = pageSnapshot.normalizedImage.width;
-    const normH = pageSnapshot.normalizedImage.height;
-    const sx = Math.min(normW - 1, Math.round((xmin / 1000) * normW));
-    const sy = Math.min(normH - 1, Math.round((ymin / 1000) * normH));
-    const ex = Math.min(normW, Math.round((xmax / 1000) * normW));
-    const ey = Math.min(normH, Math.round((ymax / 1000) * normH));
-    const cropSize = {
-      width: Math.max(1, ex - sx),
-      height: Math.max(1, ey - sy),
-    };
-
     const result = await recognizeSingleQuestionCrop(
-      croppedDataUrl,
+      preparedCrop.dataUrl,
       target.questionBBox,
       cfg,
       controller.signal,
-      cropSize,
+      { width: preparedCrop.width, height: preparedCrop.height },
+      {
+        thinkingMode: adv.vlmThinkingMode,
+        imageSizeKb: preparedCrop.sizeKb,
+      },
     );
 
     if (!stillAlive()) return;
 
     if (!result.ok) {
-      void haptics.notifyWarning();
+      if (!isStage2Batch) {
+        void haptics.notifyWarning();
+      }
       applyQuestionPatch(pageId, tempId, (q) => ({
         ...q,
+        ocrStatus: 'error',
         recognizing: false,
         recognizeError: result.error,
         recognizeRawOutput: result.rawText,
@@ -880,28 +1277,46 @@ export async function reRecognizeQuestionInPage(
     }
 
     const recognized = result.questions[0];
-    void haptics.notifySuccess();
-    applyQuestionPatch(pageId, tempId, (q) => ({
-      ...q,
-      renderMode: recognized.markdown_content.trim() ? 'hybrid' : q.renderMode,
-      subject: recognized.subject || q.subject || '未分类',
-      tags: recognized.tags.length > 0 ? recognized.tags : q.tags,
-      markdownContent: recognized.markdown_content,
-      figures: recognized.figures.map((fig) => ({
-        id: fig.id,
-        bbox: fig.bbox,
-        cleanMode: 'remove_red_blue',
-      })),
-      recognizing: false,
-      recognizeError: null,
-      recognizeRawOutput: undefined,
-    }));
+    if (!isStage2Batch) {
+      void haptics.notifySuccess();
+    }
+    applyQuestionPatch(pageId, tempId, (q) => {
+      // 阶段二若检测到精确插图框则采用映射结果；若未返回但阶段一已检出插图框则保留阶段一插图框
+      const nextFigures =
+        recognized.figures.length > 0
+          ? recognized.figures.map((fig) => ({
+              id: fig.id,
+              bbox: fig.bbox,
+              cleanMode: 'remove_red_blue' as const,
+            }))
+          : q.figures;
+
+      return {
+        ...q,
+        renderMode: isStage2Batch
+          ? q.renderMode
+          : recognized.markdown_content.trim()
+            ? 'hybrid'
+            : q.renderMode,
+        subject: recognized.subject || q.subject || '未分类',
+        tags: recognized.tags.length > 0 ? recognized.tags : q.tags,
+        markdownContent: recognized.markdown_content,
+        figures: nextFigures,
+        ocrStatus: 'done',
+        recognizing: false,
+        recognizeError: null,
+        recognizeRawOutput: undefined,
+      };
+    });
   } catch (err) {
     if (!stillAlive()) return;
-    void haptics.notifyWarning();
+    if (!isStage2Batch) {
+      void haptics.notifyWarning();
+    }
     const msg = err instanceof Error ? err.message : '单题识别失败，请稍后重试';
     applyQuestionPatch(pageId, tempId, (q) => ({
       ...q,
+      ocrStatus: 'error',
       recognizing: false,
       recognizeError: msg,
     }));
@@ -914,9 +1329,34 @@ export async function reRecognizeQuestionInPage(
         (p) => p.id === pageId && p.questions.some((q) => q.tempId === tempId && q.recognizing),
       )
     ) {
-      applyQuestionPatch(pageId, tempId, (q) => (q.recognizing ? { ...q, recognizing: false } : q));
+      applyQuestionPatch(pageId, tempId, (q) =>
+        q.recognizing
+          ? {
+              ...q,
+              recognizing: false,
+              ocrStatus: q.markdownContent.trim() ? 'done' : q.ocrStatus === 'error' ? 'error' : 'idle',
+            }
+          : q,
+      );
+    }
+    if (isStage2Batch) {
+      inFlightOcrKeys.delete(lockKey);
+      checkPageOcrBatchSettled(pageId);
+      pumpOcrQueue();
     }
   }
+}
+
+/**
+ * 单题 AI 重新识别（同步登记 AbortController 并发锁后再读配置，防双击并发重入与删题后的陈旧写回）
+ */
+export async function reRecognizeQuestionInPage(
+  pageId: string,
+  tempId: string,
+): Promise<void> {
+  if (state.saving) return;
+  removePendingOcrForQuestion(pageId, tempId);
+  await runSingleQuestionOcr(pageId, tempId, false);
 }
 
 /**
@@ -1051,6 +1491,23 @@ export async function saveCapturePages(
         );
 
   if (candidates.length === 0) return;
+
+  // 若待保存页面中仍有已勾选的图文题正在阶段二并发识字，提示稍候（仅裁剪题不受阻塞、可秒存）
+  const busyHybridCount = candidates.reduce(
+    (sum, p) =>
+      sum +
+      p.questions.filter(
+        (q) => q.selected && q.renderMode !== 'crop_only' && Boolean(q.recognizing),
+      ).length,
+    0,
+  );
+  if (busyHybridCount > 0) {
+    void haptics.notifyWarning();
+    setState({
+      saveError: `仍有 ${busyHybridCount} 道已选图文题正在并发识字，请等待 2–4 秒完成后存入，或切为「仅裁剪」立即入库。`,
+    });
+    return;
+  }
 
   void haptics.impactMedium();
   setState({ saving: true, saveError: null, saveNotice: null, saveProgress: '' });

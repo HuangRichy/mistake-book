@@ -10,6 +10,7 @@ import type {
   MistakeQuestion,
   SyncManifest,
 } from '../../types/schema';
+import { appLogger } from '../../utils/appLogger';
 import { isValidBlobKey } from '../../utils/id';
 import {
   collectReferencedBlobKeys,
@@ -433,6 +434,18 @@ export async function exportBackupZip(
 
   const activeQuestions = questions.filter((q) => !q.deleted).length;
   onProgress?.(`导出完成：${fileName}`);
+  appLogger.info(
+    'sync',
+    `ZIP 备份导出完成 (${fileName})`,
+    {
+      activeQuestions,
+      totalQuestions: questions.length,
+      blobCount,
+      sizeKb: Math.round(sizeBytes / 1024),
+      missingLocalBlobs: missingLocalBlobs.length,
+    },
+    { alwaysRecord: true },
+  );
 
   return {
     fileName,
@@ -566,6 +579,18 @@ export async function importBackupZip(
 
   onProgress?.(
     `恢复完成：新增 ${addedFromRemote} 题、更新 ${updatedFromRemote} 题、同步 ${folderMergeResult.toUpdateLocal.length} 个文件夹、导入 ${importedBlobs} 张缺失图片。`,
+  );
+  appLogger.info(
+    'sync',
+    'ZIP 备份导入完成',
+    {
+      totalInBackup: backupQuestions.length,
+      addedQuestions: addedFromRemote,
+      updatedQuestions: updatedFromRemote,
+      importedBlobs,
+      skippedBlobs,
+    },
+    { alwaysRecord: true },
   );
 
   return {

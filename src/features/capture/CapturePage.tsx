@@ -819,10 +819,14 @@ export function CapturePage({ onSaved, onOpenSettings }: CapturePageProps) {
                         <p className="text-[12px] font-semibold text-[var(--lg-text)]">
                           {activePage.status === 'queued'
                             ? '本页已加入识别队列，等待空位开始 AI 识别...'
-                            : '正在识别图中标记的印刷体错题与公式...'}
+                            : activePage.pipelineMode === 'two_stage'
+                              ? '正在极速定位整页题框与圈画标记...'
+                              : '正在识别图中标记的印刷体错题与公式...'}
                         </p>
                         <p className="text-[11px] text-[var(--lg-text-secondary)]">
-                          高清整页识别通常需要 5–15 秒，可先切换顶部缩略图查看其他页
+                          {activePage.pipelineMode === 'two_stage'
+                            ? '阶段一通常仅需 2–4 秒，定位完成后将自动并发识字已选错题'
+                            : '高清整页识别通常需要 5–15 秒，可先切换顶部缩略图查看其他页'}
                         </p>
                       </div>
                     </div>
@@ -837,6 +841,42 @@ export function CapturePage({ onSaved, onOpenSettings }: CapturePageProps) {
                   </div>
                 </div>
               )}
+
+              {activePage.status === 'ready' &&
+                activePage.questions.length > 0 &&
+                typeof activePage.layoutDurationMs === 'number' && (() => {
+                  const ocrRunningCount = activePage.questions.filter((q) => q.recognizing).length;
+                  const layoutSec = (activePage.layoutDurationMs / 1000).toFixed(1);
+                  const ocrSec =
+                    typeof activePage.ocrDurationMs === 'number'
+                      ? (activePage.ocrDurationMs / 1000).toFixed(1)
+                      : null;
+                  return (
+                    <div className="px-3.5 pb-1.5">
+                      <div className="flex items-center justify-between gap-2 rounded-full border border-[var(--lg-card-border)] bg-[var(--lg-surface-secondary)]/85 px-3.5 py-1.5 text-[11px] font-medium text-[var(--lg-text-secondary)]">
+                        <span className="inline-flex items-center gap-1.5">
+                          {ocrRunningCount > 0 ? (
+                            <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-[var(--lg-accent)]" />
+                          ) : (
+                            <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-[var(--lg-green)]" />
+                          )}
+                          <span>
+                            {ocrRunningCount > 0
+                              ? `已定位 ${activePage.questions.length} 题 (${layoutSec}s) · 并发识别 ${ocrRunningCount} 题中…`
+                              : activePage.pipelineMode === 'two_stage'
+                                ? ocrSec
+                                  ? `完成（定位 ${layoutSec}s + 识字 ${ocrSec}s）`
+                                  : `已定位 ${activePage.questions.length} 题（${layoutSec}s）`
+                                : `整页识别完成（${layoutSec}s）`}
+                          </span>
+                        </span>
+                        <span className="shrink-0 rounded-full bg-[var(--lg-surface-tertiary)] px-2 py-0.5 text-[10px] font-semibold text-[var(--lg-text-tertiary)]">
+                          {activePage.pipelineMode === 'two_stage' ? '两段极速' : '单次整页'}
+                        </span>
+                      </div>
+                    </div>
+                  );
+                })()}
 
               {activePage.status === 'error' && activePage.errorMessage && (
                 <div className="px-3.5 pb-2">

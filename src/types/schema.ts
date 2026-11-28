@@ -70,6 +70,23 @@ export interface AnalysisModelConfig {
   includeImages: boolean; // 是否附带原题/插图（专用纯文本大模型如 DeepSeek-R1 可关闭，多模态模型可开启）
 }
 
+// 多厂商视觉模型思考控制策略
+export type ThinkingPreference = 'off' | 'default' | 'on';
+
+// 拍题识图流水线模式：两段极速（先全页定位再并发识字）或单次整页
+export type CapturePipelineMode = 'two_stage' | 'single_pass';
+
+// 发往 VLM 的识图压缩清晰度档位（仅影响送图体积，本地原图始终保留 2048 高清）
+export type VlmImageQuality = 'fast' | 'balanced' | 'hd';
+
+// 高级识图与诊断配置（不影响错题详解模型）
+export interface AdvancedCaptureConfig {
+  vlmThinkingMode: ThinkingPreference;
+  capturePipelineMode: CapturePipelineMode;
+  vlmImageQuality: VlmImageQuality;
+  enableVerboseLog: boolean;
+}
+
 // 云端同步配置
 export interface SyncConfig {
   activeProvider: 'none' | 'webdav' | 'supabase';

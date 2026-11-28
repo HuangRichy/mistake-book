@@ -1,5 +1,6 @@
 import Dexie, { type Table } from 'dexie';
 import type {
+  AdvancedCaptureConfig,
   AnalysisModelConfig,
   BlobRecord,
   FolderItem,
@@ -19,6 +20,8 @@ interface MetaRecord {
 const META_KEY_VLM_CONFIG = 'vlm_config';
 const META_KEY_ANALYSIS_MODEL_CONFIG = 'analysis_model_config';
 const META_KEY_SYNC_CONFIG = 'sync_config';
+const META_KEY_ADVANCED_CAPTURE_CONFIG = 'advanced_capture_config';
+const ADVANCED_CONFIG_MIRROR_KEY = 'mistake_book_advanced_capture_config_v1';
 
 const DEFAULT_VLM_CONFIG: VlmConfig = {
   provider: 'openai',
@@ -38,6 +41,13 @@ const DEFAULT_ANALYSIS_MODEL_CONFIG: AnalysisModelConfig = {
 
 const DEFAULT_SYNC_CONFIG: SyncConfig = {
   activeProvider: 'none',
+};
+
+export const DEFAULT_ADVANCED_CAPTURE_CONFIG: AdvancedCaptureConfig = {
+  vlmThinkingMode: 'off',
+  capturePipelineMode: 'two_stage',
+  vlmImageQuality: 'balanced',
+  enableVerboseLog: true,
 };
 
 export const FOLDER_COLOR_PRESETS = [
@@ -473,4 +483,56 @@ export async function saveSyncConfig(cfg: SyncConfig): Promise<void> {
     value: cfg,
     updatedAt: Date.now(),
   });
+}
+
+function mirrorAdvancedCaptureConfig(cfg: AdvancedCaptureConfig): void {
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      window.localStorage.setItem(ADVANCED_CONFIG_MIRROR_KEY, JSON.stringify(cfg));
+    }
+  } catch {
+    // 忽略隐私模式或存储受限
+  }
+}
+
+/**
+ * 读取高级拍题识图与诊断日志配置（若未设置则返回默认配置）
+ */
+export async function getAdvancedCaptureConfig(): Promise<AdvancedCaptureConfig> {
+  const record = await db.meta.get(META_KEY_ADVANCED_CAPTURE_CONFIG);
+  if (!record || !record.value || typeof record.value !== 'object') {
+    mirrorAdvancedCaptureConfig(DEFAULT_ADVANCED_CAPTURE_CONFIG);
+    return { ...DEFAULT_ADVANCED_CAPTURE_CONFIG };
+  }
+  const raw = record.value as Partial<AdvancedCaptureConfig>;
+  const resolved: AdvancedCaptureConfig = {
+    vlmThinkingMode:
+      raw.vlmThinkingMode === 'default' || raw.vlmThinkingMode === 'on'
+        ? raw.vlmThinkingMode
+        : 'off',
+    capturePipelineMode:
+      raw.capturePipelineMode === 'single_pass' ? 'single_pass' : 'two_stage',
+    vlmImageQuality:
+      raw.vlmImageQuality === 'fast' || raw.vlmImageQuality === 'hd'
+        ? raw.vlmImageQuality
+        : 'balanced',
+    enableVerboseLog:
+      typeof raw.enableVerboseLog === 'boolean'
+        ? raw.enableVerboseLog
+        : DEFAULT_ADVANCED_CAPTURE_CONFIG.enableVerboseLog,
+  };
+  mirrorAdvancedCaptureConfig(resolved);
+  return resolved;
+}
+
+/**
+ * 保存高级拍题识图与诊断日志配置
+ */
+export async function saveAdvancedCaptureConfig(cfg: AdvancedCaptureConfig): Promise<void> {
+  await db.meta.put({
+    key: META_KEY_ADVANCED_CAPTURE_CONFIG,
+    value: cfg,
+    updatedAt: Date.now(),
+  });
+  mirrorAdvancedCaptureConfig(cfg);
 }
