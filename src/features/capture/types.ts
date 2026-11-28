@@ -96,6 +96,10 @@ export interface PageTask {
   layoutDurationMs?: number;
   /** 阶段二并发识字总耗时，单位毫秒 */
   ocrDurationMs?: number;
+  /** 阶段一全页定位是否正处于 SSE 流式逐框推送中 */
+  streamingLayout?: boolean;
+  /** 流式定位期间已实时发现的题框计数 */
+  streamedCount?: number;
   /** 本页是否已入库保存（避免重复入库） */
   saved: boolean;
   /** 本页已入库保存的题目 ID 列表 */

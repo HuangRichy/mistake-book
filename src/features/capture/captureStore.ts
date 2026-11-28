@@ -29,7 +29,7 @@ import {
   type PageTask,
 } from './types';
 import {
-  detectPageLayoutFast,
+  detectPageLayoutFastStream,
   recognizeMistakesFromImage,
   recognizeSingleQuestionCrop,
   type VlmLayoutQuestion,
@@ -218,7 +218,7 @@ function toDraftQuestion(item: VlmRecognizedQuestion, autoSelected: boolean): Dr
 
 function toLayoutDraftQuestion(item: VlmLayoutQuestion, autoSelected: boolean): DraftQuestion {
   return {
-    tempId: generateLocalId('draft'),
+    tempId: item.tempId ?? generateLocalId('draft'),
     ...(item.label ? { label: item.label } : {}),
     questionBBox: item.bbox,
     renderMode: 'hybrid',
@@ -493,10 +493,15 @@ async function executePageTask(pageId: string): Promise<void> {
       return;
     }
 
+    const isTwoStage = latestAdv.capturePipelineMode === 'two_stage';
     updatePageById(pageId, (page) => ({
       ...page,
       status: 'recognizing',
       pipelineMode: latestAdv.capturePipelineMode,
+      streamingLayout: isTwoStage,
+      streamedCount: 0,
+      questions: isTwoStage ? [] : page.questions,
+      selectedQuestionId: isTwoStage ? null : page.selectedQuestionId,
       layoutDurationMs: undefined,
       ocrDurationMs: undefined,
       errorStage: null,
@@ -509,9 +514,9 @@ async function executePageTask(pageId: string): Promise<void> {
     const prepared = await prepareVlmImageDataUrl(normalized.blob, latestAdv.vlmImageQuality);
     if (!pageStillExists()) return;
 
-    if (latestAdv.capturePipelineMode === 'two_stage') {
-      // ===== 模式一（默认）：两段极速流水线 =====
-      const layoutRes = await detectPageLayoutFast(
+    if (isTwoStage) {
+      // ===== 模式一（默认）：两段极速流水线（SSE 真流式逐框定位 + 3 并发局部高清识字） =====
+      const layoutRes = await detectPageLayoutFastStream(
         prepared.dataUrl,
         latestCfg,
         controller.signal,
@@ -520,14 +525,40 @@ async function executePageTask(pageId: string): Promise<void> {
           thinkingMode: latestAdv.vlmThinkingMode,
           imageSizeKb: prepared.sizeKb,
         },
+        (streamItem) => {
+          // 严格校验任务所有权，杜绝重识别或删页后旧流向画布注入幽灵框
+          if (pageAbortControllers.get(pageId) !== controller || controller.signal.aborted) {
+            return;
+          }
+          const draft = toLayoutDraftQuestion(streamItem, Boolean(streamItem.isMarked));
+          updatePageById(pageId, (curr) => {
+            if (curr.questions.some((q) => q.tempId === draft.tempId)) {
+              return curr;
+            }
+            const nextQuestions = [...curr.questions, draft];
+            return {
+              ...curr,
+              status: 'ready',
+              pipelineMode: 'two_stage',
+              streamingLayout: true,
+              streamedCount: nextQuestions.length,
+              questions: nextQuestions,
+              // 流式定位期间暂不自动聚焦弹角点，避免闪烁干扰
+              selectedQuestionId: null,
+              recognizedEmptyHint: false,
+            };
+          });
+        },
       );
 
-      if (!pageStillExists()) return;
+      if (pageAbortControllers.get(pageId) !== controller || !pageStillExists()) return;
 
       if (!layoutRes.ok) {
         updatePageById(pageId, (page) => ({
           ...page,
           status: 'error',
+          streamingLayout: false,
+          streamedCount: 0,
           errorStage: 'recognize',
           errorMessage: layoutRes.error,
           rawVlmOutput: layoutRes.rawText,
@@ -545,6 +576,8 @@ async function executePageTask(pageId: string): Promise<void> {
         ...page,
         status: 'ready',
         pipelineMode: 'two_stage',
+        streamingLayout: false,
+        streamedCount: drafts.length,
         layoutDurationMs: layoutRes.durationMs,
         ocrDurationMs: undefined,
         questions: drafts,
@@ -585,6 +618,7 @@ async function executePageTask(pageId: string): Promise<void> {
       updatePageById(pageId, (page) => ({
         ...page,
         status: 'error',
+        streamingLayout: false,
         errorStage: 'recognize',
         errorMessage: result.error,
         rawVlmOutput: result.rawText,
@@ -602,6 +636,8 @@ async function executePageTask(pageId: string): Promise<void> {
       ...page,
       status: 'ready',
       pipelineMode: 'single_pass',
+      streamingLayout: false,
+      streamedCount: drafts.length,
       layoutDurationMs: result.durationMs,
       ocrDurationMs: undefined,
       questions: drafts,
@@ -620,6 +656,7 @@ async function executePageTask(pageId: string): Promise<void> {
     updatePageById(pageId, (page) => ({
       ...page,
       status: 'error',
+      streamingLayout: false,
       errorStage: page.normalizedImage ? 'recognize' : 'normalize',
       errorMessage: message,
     }));
@@ -704,6 +741,8 @@ export async function retryCapturePage(
   updatePageById(pageId, (page) => ({
     ...page,
     status: 'queued',
+    streamingLayout: false,
+    streamedCount: 0,
     saved: false,
     savedIds: [],
     layoutDurationMs: undefined,
@@ -731,6 +770,7 @@ export function cancelCapturePageRecognition(pageId: string): void {
   updatePageById(pageId, (page) => ({
     ...page,
     status: page.normalizedImage ? 'ready' : 'error',
+    streamingLayout: false,
     errorStage: page.normalizedImage ? null : 'normalize',
     errorMessage: page.normalizedImage ? null : '已取消预处理，可点击重试',
     questions: page.questions.map((q) =>
@@ -843,7 +883,7 @@ function updatePageQuestions(
 function isPageEditLocked(pageId: string): boolean {
   if (state.saving) return true;
   const page = state.pages.find((p) => p.id === pageId);
-  return Boolean(page?.saved);
+  return Boolean(page?.saved || page?.streamingLayout);
 }
 
 function sameBBox(a: BBox, b: BBox): boolean {
@@ -1600,6 +1640,7 @@ export async function saveCapturePages(
     mode === 'current'
       ? activePage &&
         activePage.status === 'ready' &&
+        !activePage.streamingLayout &&
         activePage.normalizedImage &&
         hasSelectedQuestions(activePage) &&
         !activePage.saved
@@ -1608,6 +1649,7 @@ export async function saveCapturePages(
       : state.pages.filter(
           (p) =>
             p.status === 'ready' &&
+            !p.streamingLayout &&
             p.normalizedImage &&
             hasSelectedQuestions(p) &&
             !p.saved,
@@ -1661,6 +1703,7 @@ export async function saveCapturePages(
         p.status === 'queued' ||
         p.status === 'normalizing' ||
         p.status === 'recognizing' ||
+        Boolean(p.streamingLayout) ||
         p.status === 'error' ||
         (p.status === 'ready' && hasSelectedQuestions(p) && !p.saved),
     );

@@ -34,6 +34,9 @@ export function CaptureSaveBar({
   onSaveCurrent,
   onSaveAll,
 }: CaptureSaveBarProps) {
+  const isStreamingLayout = Boolean(activePage.streamingLayout);
+  const discoveredCount = activePage.streamedCount ?? activePage.questions.length;
+
   return (
     <div
       className="no-print lg-animate-spring-up fixed left-3 right-3 z-30 mx-auto max-w-md"
@@ -47,9 +50,13 @@ export function CaptureSaveBar({
             <p className="truncate text-[12px] font-semibold text-[var(--lg-text)]">
               {saving
                 ? saveProgress || '正在保存...'
-                : activePage.saved
-                  ? `本页已保存 ${activePage.savedIds.length} 道错题`
-                  : `已选 ${activePageSelectedCount} / 共 ${activePage.questions.length} 题`}
+                : isStreamingLayout
+                  ? discoveredCount > 0
+                    ? `正在框选：已发现 ${discoveredCount} 题…`
+                    : '正在定位题目…'
+                  : activePage.saved
+                    ? `本页已保存 ${activePage.savedIds.length} 道错题`
+                    : `已选 ${activePageSelectedCount} / 共 ${activePage.questions.length} 题`}
             </p>
             <button
               type="button"
@@ -67,7 +74,7 @@ export function CaptureSaveBar({
 
           <button
             type="button"
-            disabled={!activePageCanSave || saving}
+            disabled={!activePageCanSave || saving || isStreamingLayout}
             onClick={onSaveCurrent}
             className="lg-primary-pill h-10 shrink-0 whitespace-nowrap px-4 text-[13px] font-semibold"
           >
@@ -75,6 +82,11 @@ export function CaptureSaveBar({
               <>
                 <Loader2 className="h-4 w-4 shrink-0 animate-spin" />
                 <span>保存中...</span>
+              </>
+            ) : isStreamingLayout ? (
+              <>
+                <Loader2 className="h-4 w-4 shrink-0 animate-spin" />
+                <span>正在定位…</span>
               </>
             ) : activePage.saved ? (
               <>
@@ -117,11 +129,16 @@ export function CaptureSaveBar({
           <div className="flex items-center gap-2">
             <button
               type="button"
-              disabled={!activePageCanSave || saving}
+              disabled={!activePageCanSave || saving || isStreamingLayout}
               onClick={onSaveCurrent}
               className="lg-pill-btn h-10 min-w-0 flex-1 whitespace-nowrap px-2.5 text-[12px] font-semibold"
             >
-              {activePage.saved ? (
+              {isStreamingLayout ? (
+                <>
+                  <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-[var(--lg-accent)]" />
+                  <span className="truncate">正在定位…</span>
+                </>
+              ) : activePage.saved ? (
                 <>
                   <Check className="h-3.5 w-3.5 shrink-0 text-[var(--lg-green)]" />
                   <span className="truncate">本页已存</span>

@@ -273,11 +273,17 @@ export function CapturePage({ onSaved, onOpenSettings }: CapturePageProps) {
       if (
         page.status === 'queued' ||
         page.status === 'normalizing' ||
-        page.status === 'recognizing'
+        page.status === 'recognizing' ||
+        Boolean(page.streamingLayout)
       ) {
         processingCount += 1;
       }
-      if (page.status === 'ready' && page.normalizedImage && !page.saved) {
+      if (
+        page.status === 'ready' &&
+        !page.streamingLayout &&
+        page.normalizedImage &&
+        !page.saved
+      ) {
         const selectedInPage = page.questions.filter((q) => q.selected).length;
         unsavedTotalQuestionCount += page.questions.length;
         if (selectedInPage > 0) {
@@ -307,19 +313,26 @@ export function CapturePage({ onSaved, onOpenSettings }: CapturePageProps) {
     [activePage],
   );
 
+  const activePageStreaming = Boolean(activePage?.streamingLayout);
+
   const activePageCanSave = Boolean(
     activePage &&
       activePage.status === 'ready' &&
+      !activePage.streamingLayout &&
       activePage.normalizedImage &&
       activePageSelectedCount > 0 &&
       !activePage.saved,
   );
 
-  // 顶栏极简进行态文案（仅在排队/处理/定位/识字进行中显示，完成后自动消失）
+  // 顶栏极简进行态文案（流式逐框定位实时显示已发现题数，完成后自动消失）
   const activeTopStatusLabel = useMemo(() => {
     if (!activePage) return null;
     if (activePage.status === 'queued') return '排队中';
     if (activePage.status === 'normalizing') return '处理图片…';
+    if (activePage.streamingLayout) {
+      const count = activePage.streamedCount ?? activePage.questions.length;
+      return count > 0 ? `正在框选：已发现 ${count} 题…` : '正在定位题目…';
+    }
     if (activePage.status === 'recognizing') {
       return activePage.pipelineMode === 'two_stage' ? '正在定位题目…' : '正在识别题目…';
     }
@@ -387,14 +400,22 @@ export function CapturePage({ onSaved, onOpenSettings }: CapturePageProps) {
       return;
     }
 
+    const isActivePageStreaming = Boolean(activePage.streamingLayout);
+    const isAnyPageStreaming = pages.some((p) => Boolean(p.streamingLayout));
     const isActivePageBusy =
       activePage.status === 'queued' ||
       activePage.status === 'normalizing' ||
-      activePage.status === 'recognizing';
+      activePage.status === 'recognizing' ||
+      isActivePageStreaming;
     const ocrBusySelectedCount =
       pages.length > 1
         ? pages.reduce((sum, page) => {
-            if (page.status !== 'ready' || !page.normalizedImage || page.saved) {
+            if (
+              page.status !== 'ready' ||
+              page.streamingLayout ||
+              !page.normalizedImage ||
+              page.saved
+            ) {
               return sum;
             }
             return (
@@ -425,6 +446,13 @@ export function CapturePage({ onSaved, onOpenSettings }: CapturePageProps) {
       buttonTitle = '保存中…';
       disabled = true;
       loading = true;
+    } else if (isActivePageStreaming || (isAnyPageStreaming && queueStats.unsavedQuestionCount === 0)) {
+      const discovered = activePage.streamedCount ?? activePage.questions.length;
+      title = discovered > 0 ? `正在框选：已发现 ${discovered} 题…` : '正在定位题目…';
+      subtitle = `存入：${targetFolderName}`;
+      buttonTitle = '正在定位…';
+      disabled = true;
+      loading = true;
     } else if (isActivePageBusy && queueStats.unsavedQuestionCount === 0) {
       title =
         activePage.status === 'queued'
@@ -435,7 +463,7 @@ export function CapturePage({ onSaved, onOpenSettings }: CapturePageProps) {
               ? '正在定位题目…'
               : '正在识别题目…';
       subtitle = `存入：${targetFolderName}`;
-      buttonTitle = '处理中…';
+      buttonTitle = '正在定位…';
       disabled = true;
       loading = true;
     } else if (activePage.status === 'error' && queueStats.unsavedQuestionCount === 0) {
@@ -673,7 +701,9 @@ export function CapturePage({ onSaved, onOpenSettings }: CapturePageProps) {
                       )}
                       <span className="truncate">{activeTopStatusLabel}</span>
                     </span>
-                    {(activePage.status === 'queued' || activePage.status === 'recognizing') && (
+                    {(activePage.status === 'queued' ||
+                      activePage.status === 'recognizing' ||
+                      activePageStreaming) && (
                       <button
                         type="button"
                         disabled={saving}
@@ -707,7 +737,9 @@ export function CapturePage({ onSaved, onOpenSettings }: CapturePageProps) {
                   {pages.map((page, idx) => {
                     const isActive = page.id === activePage.id;
                     const isBusy =
-                      page.status === 'normalizing' || page.status === 'recognizing';
+                      page.status === 'normalizing' ||
+                      page.status === 'recognizing' ||
+                      Boolean(page.streamingLayout);
 
                     return (
                       <div key={page.id} className="relative shrink-0">
@@ -767,20 +799,26 @@ export function CapturePage({ onSaved, onOpenSettings }: CapturePageProps) {
                           >
                             {page.status === 'queued' && <span>排队</span>}
                             {page.status === 'normalizing' && <span>处理</span>}
-                            {page.status === 'recognizing' && <span>识别中</span>}
+                            {(page.status === 'recognizing' || page.streamingLayout) && (
+                              <span>
+                                {page.streamingLayout && page.questions.length > 0
+                                  ? `${page.questions.length}题…`
+                                  : '识别中'}
+                              </span>
+                            )}
                             {page.status === 'error' && (
                               <>
                                 <AlertCircle className="h-2.5 w-2.5" />
                                 <span>重试</span>
                               </>
                             )}
-                            {page.status === 'ready' && page.saved && (
+                            {page.status === 'ready' && !page.streamingLayout && page.saved && (
                               <>
                                 <Check className="h-2.5 w-2.5" />
                                 <span>已存</span>
                               </>
                             )}
-                            {page.status === 'ready' && !page.saved && (
+                            {page.status === 'ready' && !page.streamingLayout && !page.saved && (
                               <span>
                                 {page.questions.filter((q) => q.selected).length}/
                                 {page.questions.length}
@@ -1004,7 +1042,7 @@ export function CapturePage({ onSaved, onOpenSettings }: CapturePageProps) {
                 imageHeight={activePage.normalizedImage.height}
                 questions={activePage.questions}
                 selectedQuestionId={activePage.selectedQuestionId}
-                disabled={saving || activePage.saved}
+                disabled={saving || activePage.saved || activePageStreaming}
                 onSelectQuestion={(tempId) => selectQuestionInPage(activePage.id, tempId)}
                 onToggleQuestionSelected={(tempId) =>
                   toggleQuestionSelectedInPage(activePage.id, tempId)
@@ -1028,7 +1066,9 @@ export function CapturePage({ onSaved, onOpenSettings }: CapturePageProps) {
                 <div className="space-y-2 px-0.5">
                   <div className="flex items-center justify-between gap-2">
                     <h3 className="text-[14px] font-semibold text-[var(--lg-text)]">
-                      已选 {activePageSelectedCount} / {activePage.questions.length} 题
+                      {activePageStreaming
+                        ? `已发现 ${activePage.questions.length} 题，定位中…`
+                        : `已选 ${activePageSelectedCount} / ${activePage.questions.length} 题`}
                     </h3>
 
                     <button
@@ -1048,7 +1088,7 @@ export function CapturePage({ onSaved, onOpenSettings }: CapturePageProps) {
                     </button>
                   </div>
 
-                  {activePage.questions.length > 0 && (
+                  {activePage.questions.length > 0 && !activePageStreaming && (
                     <div className="flex flex-wrap items-center gap-1.5">
                       <button
                         type="button"
@@ -1105,15 +1145,19 @@ export function CapturePage({ onSaved, onOpenSettings }: CapturePageProps) {
                 {activePage.questions.length === 0 ? (
                   <div className="lg-card border-dashed px-4 py-8 text-center">
                     <p className="text-[14px] font-medium text-[var(--lg-text)]">
-                      {activePage.status === 'recognizing' || activePage.status === 'queued'
-                        ? '正在识别题目…'
+                      {activePage.status === 'recognizing' ||
+                      activePage.status === 'queued' ||
+                      activePageStreaming
+                        ? '正在定位题目…'
                         : '暂无题目'}
                     </p>
-                    {activePage.status !== 'recognizing' && activePage.status !== 'queued' && (
-                      <p className="mt-1 text-[12px] text-[var(--lg-text-secondary)]">
-                        可点击「+ 题框」手动框选
-                      </p>
-                    )}
+                    {activePage.status !== 'recognizing' &&
+                      activePage.status !== 'queued' &&
+                      !activePageStreaming && (
+                        <p className="mt-1 text-[12px] text-[var(--lg-text-secondary)]">
+                          可点击「+ 题框」手动框选
+                        </p>
+                      )}
                   </div>
                 ) : (
                   <div className="space-y-3">
@@ -1124,7 +1168,7 @@ export function CapturePage({ onSaved, onOpenSettings }: CapturePageProps) {
                         question={q}
                         sourceBlob={activePage.normalizedImage!.blob}
                         isSelected={q.tempId === activePage.selectedQuestionId}
-                        disabled={saving || activePage.saved}
+                        disabled={saving || activePage.saved || activePageStreaming}
                         onSelect={() => selectQuestionInPage(activePage.id, q.tempId)}
                         onToggleSelected={() =>
                           toggleQuestionSelectedInPage(activePage.id, q.tempId)

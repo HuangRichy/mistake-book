@@ -10,7 +10,7 @@ import {
   type VlmUsageSummary,
 } from '../../services/ai/thinkingDialect';
 import { appLogger } from '../../utils/appLogger';
-import { clampCoord1000, normalizeBBox } from './types';
+import { clampCoord1000, generateLocalId, normalizeBBox } from './types';
 
 /**
  * VLM 返回的单张插图结构
@@ -38,6 +38,8 @@ export interface VlmRecognizedQuestion {
  * 阶段一极速全页版面定位返回的单题结构（不含题干文字转写，极大压缩输出 Token）
  */
 export interface VlmLayoutQuestion {
+  /** 流式单题推送时分配的稳定草稿 ID，供流结束去重校对时保持引用稳定 */
+  tempId?: string;
   label?: string;
   bbox: BBox;
   figureBBoxes: BBox[];
@@ -92,9 +94,10 @@ const PAGE_LAYOUT_SYSTEM_PROMPT = `你是试卷版面定位专家。请按阅读
 硬性要求：
 1. **绝对不要转写题干文字、公式或答案**，只输出定位 JSON。
 2. 严禁把学生手写草稿、解题步骤、答案区单独当成一道题。
-3. 人工错题标记包括：画圈、框选、打叉×、半对、星号★、问号?、荧光笔、下划线、红笔批注等；标记画在题号外侧或下方答题区也算该题 \`"isMarked": true\`。纯对勾✓或干净题目为 \`false\`。\`markReason\` 不超过12字（无标记填 ""）。
-4. 所有 \`bbox\` 与 \`figureBBoxes\` 必须为 0–1000 整数归一化坐标，严格按 \`[xmin, ymin, xmax, ymax]\`（左、上、右、下）顺序，严禁像素坐标。
-5. \`figureBBoxes\` 仅框选印刷几何图/函数图/电路图/实验图/表格，无配图填 \`[]\`。
+3. **忽略翻页边缘残片**：翻开书页或练习册时，画面最左或最右边缘可能露出相邻页/下层纸张的半截残缺文字碎片，严禁框选这些残片，仅提取当前主页面上完整可见的印刷题目。
+4. 人工错题标记包括：画圈、框选、打叉×、半对、星号★、问号?、荧光笔、下划线、红笔批注等；标记画在题号外侧或下方答题区也算该题 \`"isMarked": true\`。纯对勾✓或干净题目为 \`false\`。\`markReason\` 不超过12字（无标记填 ""）。
+5. 所有 \`bbox\` 与 \`figureBBoxes\` 必须为 0–1000 整数归一化坐标，严格按 \`[xmin, ymin, xmax, ymax]\`（左、上、右、下）顺序，严禁像素坐标。
+6. \`figureBBoxes\` 仅框选印刷几何图/函数图/电路图/实验图/表格，无配图填 \`[]\`。
 
 仅输出纯 JSON（无任何多余文字）：
 {
@@ -114,10 +117,11 @@ const PAGE_LAYOUT_SYSTEM_PROMPT = `你是试卷版面定位专家。请按阅读
  */
 const PAGE_RECOGNITION_SYSTEM_PROMPT = `你是一位极其严谨的中小学理科与全科试卷 OCR 与版面分析专家。你的任务是从用户拍摄的试卷、作业或练习册图片中，**按阅读顺序识别并框出页面上所有完整的印刷体题目**（不要跳过未画圈的题），同时准确判断每道题是否存在人工错题标记。
 
-【一、全页识别与边界规则（严禁误抓手写区）】
+【一、全页识别与边界规则（严禁误抓手写区与翻页边缘残片）】
 1. **识别页面上所有完整印刷体题目**：按从上到下、从左到右（双栏先左栏后右栏）的阅读顺序，提取每一道完整的印刷体题目（题号、题干、选项、各小问及印刷配图），不要遗漏未标记的干净题目。
 2. **严禁把手写区域单独当成一道题**：绝对禁止将学生手写的解题步骤、计算草稿、验算过程、答案填写区、老师批改评语/扣分栏单独输出为一道题。
-3. 若整张图中没有任何印刷体题目，返回 {"questions": []}。
+3. **忽略翻页边缘残片**：翻开书页或练习册时，图像最左或最右边缘露出的相邻页/下层纸张残缺文字碎片一律忽略，仅提取当前主页面上完整可见的印刷题目。
+4. 若整张图中没有任何印刷体题目，返回 {"questions": []}。
 
 【二、逐题人工错题标记判定（is_marked & mark_reason）】
 1. 有效的人工错题标记包括但不限于：画圈、矩形框选、打叉（×）、红笔/蓝笔批改错号、半勾/半对、星号（★/*）、括号括起、问号（?）、题号旁重点记号、荧光笔高亮、重点下划线或红笔批注等。
@@ -724,6 +728,20 @@ function parseStrictBBox(
   return [y1, x1, y2, x2];
 }
 
+const EDGE_FRAGMENT_MARGIN = 20;
+const EDGE_FRAGMENT_MIN_WIDTH = 180;
+
+/**
+ * 统一几何过滤函数：判定翻开书页时图像最左或最右边缘露出的窄残片题框
+ * 满足 (xmin <= 20 || xmax >= 980) && (xmax - xmin < 180)（不足画面宽度 18%）即判定为残片
+ */
+function isEdgeFragmentBBox(bbox: BBox): boolean {
+  const [, xmin, , xmax] = bbox;
+  const width = xmax - xmin;
+  const touchesSideEdge = xmin <= EDGE_FRAGMENT_MARGIN || xmax >= 1000 - EDGE_FRAGMENT_MARGIN;
+  return touchesSideEdge && width < EDGE_FRAGMENT_MIN_WIDTH;
+}
+
 /**
  * 判断题干是否存在实质性文字内容（过滤空字符串及仅剩标点/空白/纯占位符的无效输出）
  */
@@ -739,7 +757,12 @@ function hasMeaningfulMarkdownContent(markdown: string): boolean {
  */
 function normalizeRecognizedQuestion(
   item: unknown,
-  options?: { isSingleCrop?: boolean; imageSize?: ImageDimensions; coordMode?: BBoxCoordMode },
+  options?: {
+    isSingleCrop?: boolean;
+    imageSize?: ImageDimensions;
+    coordMode?: BBoxCoordMode;
+    onEdgeFiltered?: (bbox: BBox) => void;
+  },
 ): VlmRecognizedQuestion | null {
   if (!item || typeof item !== 'object') {
     return null;
@@ -773,8 +796,12 @@ function normalizeRecognizedQuestion(
   const rawBBox = obj.question_bbox ?? obj.questionBBox ?? obj.bbox;
   const strictQuestionBBox = parseStrictBBox(rawBBox, MIN_VALID_BBOX_EDGE, imageSize, coordMode);
 
-  // 整页识别中，缺失或宽/高 < 15 的异常题框直接过滤
+  // 整页识别中，缺失或宽/高 < 15 的异常题框直接过滤；紧贴左右边缘且过窄的翻页残片同样剔除
   if (!isSingleCrop && !strictQuestionBBox) {
+    return null;
+  }
+  if (!isSingleCrop && strictQuestionBBox && isEdgeFragmentBBox(strictQuestionBBox)) {
+    options?.onEdgeFiltered?.(strictQuestionBBox);
     return null;
   }
   const questionBBox: BBox = strictQuestionBBox ?? [0, 0, 1000, 1000];
@@ -926,7 +953,12 @@ function safeParseVlmJson(
   }
 
   const coordMode = detectResponseCoordMode(rawList, options?.imageSize, Boolean(options?.isSingleCrop));
-  const normalizeOpts = { ...options, coordMode };
+  const filteredEdgeBoxes: BBox[] = [];
+  const normalizeOpts = {
+    ...options,
+    coordMode,
+    onEdgeFiltered: (bbox: BBox) => filteredEdgeBoxes.push(bbox),
+  };
 
   const questions: VlmRecognizedQuestion[] = [];
   rawList.forEach((item) => {
@@ -935,6 +967,14 @@ function safeParseVlmJson(
       questions.push(normalized);
     }
   });
+
+  if (filteredEdgeBoxes.length > 0) {
+    appLogger.info('vlm', `已过滤 ${filteredEdgeBoxes.length} 个翻页边缘残片题框`, {
+      stage: 'single_pass',
+      filteredCount: filteredEdgeBoxes.length,
+      boxes: filteredEdgeBoxes.slice(0, 4),
+    });
+  }
 
   if (options?.truncated && questions.length === 0) {
     return {
@@ -952,12 +992,86 @@ function safeParseVlmJson(
 }
 
 /**
+ * 归一化单道阶段一版面定位题框（同时服务流式增量提取与非流式全量解析，统一执行边缘残片过滤）
+ */
+function normalizeLayoutQuestionItem(
+  item: unknown,
+  options?: {
+    imageSize?: ImageDimensions;
+    coordMode?: BBoxCoordMode;
+    onEdgeFiltered?: (bbox: BBox) => void;
+  },
+): VlmLayoutQuestion | null {
+  if (!item || typeof item !== 'object') return null;
+  const obj = item as Record<string, unknown>;
+  const coordMode = options?.coordMode ?? 'norm1000';
+  const rawBBox = obj.bbox ?? obj.question_bbox ?? obj.questionBBox;
+  const bbox = parseStrictBBox(rawBBox, MIN_VALID_BBOX_EDGE, options?.imageSize, coordMode);
+  if (!bbox) return null;
+
+  if (isEdgeFragmentBBox(bbox)) {
+    options?.onEdgeFiltered?.(bbox);
+    return null;
+  }
+
+  const rawReason =
+    obj.markReason ?? obj.mark_reason ?? obj.markEvidence ?? obj.mark_evidence;
+  const trimmedReason =
+    typeof rawReason === 'string' && rawReason.trim() ? rawReason.trim() : '';
+  const hasPositiveReason =
+    Boolean(trimmedReason) && !NEGATIVE_MARK_REASON_PATTERN.test(trimmedReason);
+
+  const rawIsMarked = obj.isMarked ?? obj.is_marked;
+  let isMarked: boolean;
+  if (typeof rawIsMarked === 'boolean') {
+    isMarked = rawIsMarked;
+  } else if (typeof rawIsMarked === 'string') {
+    isMarked = rawIsMarked.trim().toLowerCase() === 'true';
+  } else {
+    isMarked = hasPositiveReason;
+  }
+
+  const figureBBoxes: BBox[] = [];
+  const rawFigBoxes = obj.figureBBoxes ?? obj.figure_bboxes;
+  if (Array.isArray(rawFigBoxes)) {
+    for (const fb of rawFigBoxes) {
+      const parsedFig = parseStrictBBox(fb, MIN_VALID_BBOX_EDGE, options?.imageSize, coordMode);
+      if (parsedFig) {
+        figureBBoxes.push(parsedFig);
+      }
+    }
+  } else if (Array.isArray(obj.figures)) {
+    for (const fig of obj.figures) {
+      if (!fig || typeof fig !== 'object') continue;
+      const parsedFig = parseStrictBBox(
+        (fig as Record<string, unknown>).bbox,
+        MIN_VALID_BBOX_EDGE,
+        options?.imageSize,
+        coordMode,
+      );
+      if (parsedFig) {
+        figureBBoxes.push(parsedFig);
+      }
+    }
+  }
+
+  const rawLabel = typeof obj.label === 'string' ? obj.label.trim() : '';
+  return {
+    ...(rawLabel ? { label: rawLabel.slice(0, 24) } : {}),
+    bbox,
+    figureBBoxes,
+    isMarked,
+    ...(isMarked && hasPositiveReason ? { markReason: trimmedReason.slice(0, 48) } : {}),
+  };
+}
+
+/**
  * 容错解析阶段一全页定位 JSON（复用统一坐标系判定与严格 BBox 校验，不要求题干文本）
  */
 function safeParseLayoutJson(
   rawText: string,
   durationMs: number,
-  options?: { imageSize?: ImageDimensions; truncated?: boolean },
+  options?: { imageSize?: ImageDimensions; truncated?: boolean; suppressEdgeLog?: boolean },
 ): VlmLayoutParseResult {
   if (!rawText || !rawText.trim()) {
     return {
@@ -1019,63 +1133,25 @@ function safeParseLayoutJson(
   }
 
   const coordMode = detectResponseCoordMode(rawList, options?.imageSize, false);
+  const filteredEdgeBoxes: BBox[] = [];
   const items: VlmLayoutQuestion[] = [];
 
   for (const item of rawList) {
-    if (!item || typeof item !== 'object') continue;
-    const obj = item as Record<string, unknown>;
-    const rawBBox = obj.bbox ?? obj.question_bbox ?? obj.questionBBox;
-    const bbox = parseStrictBBox(rawBBox, MIN_VALID_BBOX_EDGE, options?.imageSize, coordMode);
-    if (!bbox) continue;
-
-    const rawReason =
-      obj.markReason ?? obj.mark_reason ?? obj.markEvidence ?? obj.mark_evidence;
-    const trimmedReason =
-      typeof rawReason === 'string' && rawReason.trim() ? rawReason.trim() : '';
-    const hasPositiveReason =
-      Boolean(trimmedReason) && !NEGATIVE_MARK_REASON_PATTERN.test(trimmedReason);
-
-    const rawIsMarked = obj.isMarked ?? obj.is_marked;
-    let isMarked: boolean;
-    if (typeof rawIsMarked === 'boolean') {
-      isMarked = rawIsMarked;
-    } else if (typeof rawIsMarked === 'string') {
-      isMarked = rawIsMarked.trim().toLowerCase() === 'true';
-    } else {
-      isMarked = hasPositiveReason;
+    const normalized = normalizeLayoutQuestionItem(item, {
+      imageSize: options?.imageSize,
+      coordMode,
+      onEdgeFiltered: (bbox) => filteredEdgeBoxes.push(bbox),
+    });
+    if (normalized) {
+      items.push(normalized);
     }
+  }
 
-    const figureBBoxes: BBox[] = [];
-    const rawFigBoxes = obj.figureBBoxes ?? obj.figure_bboxes;
-    if (Array.isArray(rawFigBoxes)) {
-      for (const fb of rawFigBoxes) {
-        const parsedFig = parseStrictBBox(fb, MIN_VALID_BBOX_EDGE, options?.imageSize, coordMode);
-        if (parsedFig) {
-          figureBBoxes.push(parsedFig);
-        }
-      }
-    } else if (Array.isArray(obj.figures)) {
-      for (const fig of obj.figures) {
-        if (!fig || typeof fig !== 'object') continue;
-        const parsedFig = parseStrictBBox(
-          (fig as Record<string, unknown>).bbox,
-          MIN_VALID_BBOX_EDGE,
-          options?.imageSize,
-          coordMode,
-        );
-        if (parsedFig) {
-          figureBBoxes.push(parsedFig);
-        }
-      }
-    }
-
-    const rawLabel = typeof obj.label === 'string' ? obj.label.trim() : '';
-    items.push({
-      ...(rawLabel ? { label: rawLabel.slice(0, 24) } : {}),
-      bbox,
-      figureBBoxes,
-      isMarked,
-      ...(isMarked && hasPositiveReason ? { markReason: trimmedReason.slice(0, 48) } : {}),
+  if (filteredEdgeBoxes.length > 0 && !options?.suppressEdgeLog) {
+    appLogger.info('vlm', `已过滤 ${filteredEdgeBoxes.length} 个翻页边缘残片题框`, {
+      stage: 'layout_fast',
+      filteredCount: filteredEdgeBoxes.length,
+      boxes: filteredEdgeBoxes.slice(0, 4),
     });
   }
 
@@ -1142,6 +1218,34 @@ function buildGeminiEndpoint(baseUrl: string, model: string): string {
   }
   return `${cleanedBase}/v1beta/${modelPath}:generateContent`;
 }
+
+/**
+ * 拼接原生 Gemini SSE 流式接口地址（鉴权保留 x-goog-api-key 请求头）
+ */
+function buildGeminiStreamEndpoint(baseUrl: string, model: string): string {
+  const cleanedBase = (
+    baseUrl.trim() || 'https://generativelanguage.googleapis.com'
+  ).replace(/\/+$/, '');
+  const trimmedModel = (model.trim() || 'gemini-2.5-flash').replace(/^\/+/, '');
+  const modelPath = trimmedModel.includes('/') ? trimmedModel : `models/${trimmedModel}`;
+
+  const appendAltSse = (url: string): string => {
+    if (/[?&]alt=sse(?:&|$)/i.test(url)) return url;
+    return url.includes('?') ? `${url}&alt=sse` : `${url}?alt=sse`;
+  };
+
+  if (cleanedBase.includes(':streamGenerateContent')) {
+    return appendAltSse(cleanedBase);
+  }
+  if (cleanedBase.includes(':generateContent')) {
+    return appendAltSse(cleanedBase.replace(':generateContent', ':streamGenerateContent'));
+  }
+  if (/\/v1(?:beta|alpha)?$/i.test(cleanedBase)) {
+    return `${cleanedBase}/${modelPath}:streamGenerateContent?alt=sse`;
+  }
+  return `${cleanedBase}/v1beta/${modelPath}:streamGenerateContent?alt=sse`;
+}
+
 
 /**
  * 从失败的 HTTP 响应中提取简洁明确的错误原因
@@ -1717,6 +1821,991 @@ export async function detectPageLayoutFast(
     imageSize,
     truncated,
   });
+}
+
+// ==================== SSE 真流式全页逐框定位 ====================
+
+interface NativeStreamFetchHandle {
+  response: Response;
+  cleanup: () => void;
+}
+
+class StreamFallbackError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'StreamFallbackError';
+  }
+}
+
+/**
+ * 通过隐藏同源 about:blank iframe 绕过 CapacitorHttp 对全局 window.fetch 的整包缓冲，获取真实 ReadableStream。
+ * - 跨 Realm 安全取消：在 iframe 内实例化 AbortController 并转发外部 AbortSignal，彻底规避 WKWebView 跨窗口 TypeError；
+ * - 严格生命周期：cleanup() 仅在流 reader 读完/报错/取消的 finally 中执行，严禁在响应头到达时提前销毁 iframe。
+ */
+async function openNativeStreamFetch(
+  url: string,
+  init: Omit<RequestInit, 'signal'>,
+  externalSignal: AbortSignal,
+): Promise<NativeStreamFetchHandle> {
+  if (typeof document === 'undefined' || !document.body) {
+    throw new StreamFallbackError('当前运行环境缺少 DOM，无法建立原生流式通道');
+  }
+
+  const iframe = document.createElement('iframe');
+  iframe.style.display = 'none';
+  iframe.setAttribute('aria-hidden', 'true');
+  iframe.src = 'about:blank';
+  document.body.appendChild(iframe);
+
+  const iframeWin = iframe.contentWindow as (Window & typeof globalThis) | null;
+  if (
+    !iframeWin ||
+    typeof iframeWin.fetch !== 'function' ||
+    typeof iframeWin.AbortController !== 'function'
+  ) {
+    iframe.remove();
+    throw new StreamFallbackError('无法获取未补丁的原生 fetch 通道');
+  }
+
+  const innerController = new iframeWin.AbortController();
+  let cleaned = false;
+
+  const onExternalAbort = () => {
+    try {
+      innerController.abort();
+    } catch {
+      // 忽略已卸载 iframe 的中止异常
+    }
+  };
+
+  if (externalSignal.aborted) {
+    onExternalAbort();
+  } else {
+    externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+  }
+
+  const cleanup = () => {
+    if (cleaned) return;
+    cleaned = true;
+    externalSignal.removeEventListener('abort', onExternalAbort);
+    try {
+      if (!innerController.signal.aborted) {
+        innerController.abort();
+      }
+    } catch {
+      // 忽略已回收上下文
+    }
+    iframe.remove();
+  };
+
+  try {
+    const response = await iframeWin.fetch(url, {
+      ...init,
+      signal: innerController.signal,
+    });
+    return { response, cleanup };
+  } catch (err) {
+    cleanup();
+    if (externalSignal.aborted) {
+      throw err;
+    }
+    throw new StreamFallbackError(
+      err instanceof Error ? err.message : '原生流式 fetch 建立失败（可能受 CORS 或网络限制）',
+    );
+  }
+}
+
+/**
+ * 抗干扰增量 JSON 题框提取器：
+ * - 自动跳过开头的 <think>...</think> 思考块与 Markdown ```json 围栏；
+ * - 兼容 {"questions": [...]} / {"items": [...]} 与顶层数组 [...]；
+ * - 引号与转义感知地按数组内相对大括号深度（0 -> 1 -> ... -> 0）逐个切出闭合单题对象并即时推送。
+ */
+class IncrementalQuestionExtractor {
+  private buffer = '';
+  private phase: 'seek_array' | 'in_array' | 'done' = 'seek_array';
+  private cursor = 0;
+  private inString = false;
+  private escaped = false;
+  private objDepth = 0;
+  private objStart = -1;
+  private readonly emitted: VlmLayoutQuestion[] = [];
+  private filteredEdgeCount = 0;
+
+  constructor(private readonly imageSize?: ImageDimensions) {}
+
+  getEmittedItems(): VlmLayoutQuestion[] {
+    return this.emitted.slice();
+  }
+
+  getFilteredEdgeCount(): number {
+    return this.filteredEdgeCount;
+  }
+
+  push(delta: string): VlmLayoutQuestion[] {
+    if (!delta || this.phase === 'done') return [];
+    this.buffer += delta;
+
+    if (this.phase === 'seek_array') {
+      if (!this.tryLocateQuestionsArray()) {
+        return [];
+      }
+    }
+
+    return this.scanArrayObjects();
+  }
+
+  private tryLocateQuestionsArray(): boolean {
+    let idx = this.cursor;
+    const buf = this.buffer;
+    const len = buf.length;
+
+    while (idx < len) {
+      // 跳过空白
+      while (idx < len && /\s/.test(buf[idx])) {
+        idx += 1;
+      }
+      if (idx >= len) {
+        this.cursor = idx;
+        return false;
+      }
+
+      // 跳过开头 <think>...</think> 块（未闭合时暂停等待后续分片）
+      if (buf[idx] === '<') {
+        const restLower = buf.slice(idx).toLowerCase();
+        if (restLower.startsWith('<think')) {
+          const closeIdx = restLower.indexOf('</think>');
+          if (closeIdx === -1) {
+            this.cursor = idx;
+            return false;
+          }
+          idx += closeIdx + '</think>'.length;
+          continue;
+        }
+        // 可能是截断到一半的 "<th" 开头标签，且尚未遇到 JSON 符号，等待更多数据
+        if ('<think'.startsWith(restLower)) {
+          this.cursor = idx;
+          return false;
+        }
+      }
+
+      // 跳过 Markdown 代码围栏（```json / ```）
+      if (buf.startsWith('```', idx)) {
+        const nl = buf.indexOf('\n', idx + 3);
+        if (nl === -1) {
+          this.cursor = idx;
+          return false;
+        }
+        idx = nl + 1;
+        continue;
+      }
+      if (buf[idx] === '`' && buf.length - idx < 3) {
+        this.cursor = idx;
+        return false;
+      }
+
+      // 顶层直接是数组 [...]
+      if (buf[idx] === '[') {
+        this.phase = 'in_array';
+        this.cursor = idx + 1;
+        return true;
+      }
+
+      // 顶层是对象 {"questions": [...]} 或 {"items": [...]}
+      if (buf[idx] === '{') {
+        const tail = buf.slice(idx);
+        const match = /(?:"questions"|"items")\s*:\s*\[/.exec(tail);
+        if (match) {
+          this.phase = 'in_array';
+          this.cursor = idx + match.index + match[0].length;
+          return true;
+        }
+        this.cursor = idx;
+        return false;
+      }
+
+      // 忽略外层闲聊前缀，向前寻找到下一个可能的标签/围栏/JSON 起点
+      const nextSpecial = buf.slice(idx + 1).search(/[<`{\[]/);
+      if (nextSpecial === -1) {
+        this.cursor = len;
+        return false;
+      }
+      idx += 1 + nextSpecial;
+    }
+
+    this.cursor = idx;
+    return false;
+  }
+
+  private scanArrayObjects(): VlmLayoutQuestion[] {
+    const newlyEmitted: VlmLayoutQuestion[] = [];
+    const buf = this.buffer;
+    const len = buf.length;
+
+    for (let i = this.cursor; i < len; i += 1) {
+      const ch = buf[i];
+
+      if (this.objDepth === 0) {
+        if (ch === '{') {
+          this.objDepth = 1;
+          this.objStart = i;
+          this.inString = false;
+          this.escaped = false;
+        } else if (ch === ']') {
+          this.phase = 'done';
+          this.cursor = i + 1;
+          return newlyEmitted;
+        }
+        continue;
+      }
+
+      if (this.inString) {
+        if (this.escaped) {
+          this.escaped = false;
+        } else if (ch === '\\') {
+          this.escaped = true;
+        } else if (ch === '"') {
+          this.inString = false;
+        }
+        continue;
+      }
+
+      if (ch === '"') {
+        this.inString = true;
+      } else if (ch === '{') {
+        this.objDepth += 1;
+      } else if (ch === '}') {
+        this.objDepth -= 1;
+        if (this.objDepth === 0 && this.objStart !== -1) {
+          const rawObj = buf.slice(this.objStart, i + 1);
+          this.objStart = -1;
+          const parsedItem = this.parseSingleObject(rawObj);
+          if (parsedItem) {
+            this.emitted.push(parsedItem);
+            newlyEmitted.push(parsedItem);
+          }
+        }
+      }
+    }
+
+    this.cursor = len;
+    return newlyEmitted;
+  }
+
+  private parseSingleObject(rawObj: string): VlmLayoutQuestion | null {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(stripTrailingCommasOutsideStrings(rawObj));
+    } catch {
+      try {
+        parsed = JSON.parse(repairJsonTextForLatex(rawObj));
+      } catch {
+        return null;
+      }
+    }
+
+    const coordMode = detectResponseCoordMode([parsed], this.imageSize, false);
+    const normalized = normalizeLayoutQuestionItem(parsed, {
+      imageSize: this.imageSize,
+      coordMode,
+      onEdgeFiltered: () => {
+        this.filteredEdgeCount += 1;
+      },
+    });
+    if (!normalized) return null;
+
+    return {
+      ...normalized,
+      tempId: generateLocalId('draft'),
+    };
+  }
+}
+
+function computeBBoxIoU(a: BBox, b: BBox): number {
+  const y1 = Math.max(a[0], b[0]);
+  const x1 = Math.max(a[1], b[1]);
+  const y2 = Math.min(a[2], b[2]);
+  const x2 = Math.min(a[3], b[3]);
+  const interW = Math.max(0, x2 - x1);
+  const interH = Math.max(0, y2 - y1);
+  const inter = interW * interH;
+  if (inter <= 0) return 0;
+  const areaA = Math.max(1, (a[2] - a[0]) * (a[3] - a[1]));
+  const areaB = Math.max(1, (b[2] - b[0]) * (b[3] - b[1]));
+  return inter / (areaA + areaB - inter);
+}
+
+/**
+ * 将流结束后全量解析结果与已流式推送的题框做去重校对，保留已推送题目的稳定 tempId
+ */
+function reconcileStreamedLayoutItems(
+  streamed: VlmLayoutQuestion[],
+  fullParsed: VlmLayoutQuestion[],
+): VlmLayoutQuestion[] {
+  const usedStreamed = new Set<number>();
+  return fullParsed.map((item) => {
+    let bestIdx = -1;
+    let bestScore = 0;
+    for (let i = 0; i < streamed.length; i += 1) {
+      if (usedStreamed.has(i)) continue;
+      const score = computeBBoxIoU(item.bbox, streamed[i].bbox);
+      if (score > bestScore) {
+        bestScore = score;
+        bestIdx = i;
+      }
+    }
+    if (bestIdx !== -1 && bestScore >= 0.65 && streamed[bestIdx].tempId) {
+      usedStreamed.add(bestIdx);
+      return {
+        ...item,
+        tempId: streamed[bestIdx].tempId,
+      };
+    }
+    return {
+      ...item,
+      tempId: item.tempId ?? generateLocalId('draft'),
+    };
+  });
+}
+
+function extractOpenAiDeltaText(delta: unknown): { text: string; sawReasoning: boolean } {
+  if (!delta || typeof delta !== 'object') {
+    return { text: '', sawReasoning: false };
+  }
+  const d = delta as {
+    content?: string | Array<{ type?: string; text?: string }>;
+    reasoning_content?: string;
+    reasoning?: string;
+  };
+  const sawReasoning = Boolean(
+    (typeof d.reasoning_content === 'string' && d.reasoning_content.length > 0) ||
+      (typeof d.reasoning === 'string' && d.reasoning.length > 0),
+  );
+  if (typeof d.content === 'string') {
+    return { text: d.content, sawReasoning };
+  }
+  if (Array.isArray(d.content)) {
+    const text = d.content
+      .filter((part) => {
+        const type = typeof part?.type === 'string' ? part.type.toLowerCase() : '';
+        return type !== 'reasoning' && type !== 'thinking' && type !== 'thought';
+      })
+      .map((part) => (typeof part?.text === 'string' ? part.text : ''))
+      .join('');
+    return { text, sawReasoning };
+  }
+  return { text: '', sawReasoning };
+}
+
+interface StreamLayoutAttemptResult {
+  rawText: string;
+  truncated: boolean;
+  usage?: VlmUsageSummary;
+  streamedItems: VlmLayoutQuestion[];
+  filteredEdgeCount: number;
+  firstBoxMs?: number;
+  sawReasoning: boolean;
+  wasNonStreamJson: boolean;
+}
+
+async function requestLayoutStreamOnce(
+  imageDataUrl: string,
+  systemPrompt: string,
+  userPrompt: string,
+  config: VlmConfig,
+  signal: AbortSignal,
+  thinkingPatch: Record<string, unknown>,
+  maxTokens: number,
+  useMaxCompletionTokens: boolean,
+  imageSize: ImageDimensions | undefined,
+  startedAt: number,
+  onItem: (item: VlmLayoutQuestion) => void,
+): Promise<StreamLayoutAttemptResult> {
+  const isGemini = config.provider === 'gemini';
+  const hasPatch = Object.keys(thinkingPatch).length > 0;
+  let endpoint: string;
+  let headers: Record<string, string>;
+  let body: string;
+
+  if (isGemini) {
+    const { mimeType, base64Data } = parseDataUrl(imageDataUrl);
+    endpoint = buildGeminiStreamEndpoint(config.baseUrl, config.model);
+    headers = {
+      'Content-Type': 'application/json',
+      'x-goog-api-key': config.apiKey.trim(),
+    };
+    body = JSON.stringify({
+      system_instruction: {
+        parts: [{ text: systemPrompt }],
+      },
+      contents: [
+        {
+          role: 'user',
+          parts: [
+            { text: userPrompt },
+            {
+              inline_data: {
+                mime_type: mimeType,
+                data: base64Data,
+              },
+            },
+          ],
+        },
+      ],
+      generationConfig: {
+        temperature: 0.1,
+        maxOutputTokens: maxTokens,
+        responseMimeType: 'application/json',
+        ...thinkingPatch,
+      },
+    });
+  } else {
+    endpoint = buildOpenAiEndpoint(config.baseUrl);
+    const tokenAndTempFields: Record<string, unknown> = useMaxCompletionTokens
+      ? { max_completion_tokens: maxTokens }
+      : { temperature: 0.1, max_tokens: maxTokens };
+    headers = {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${config.apiKey.trim()}`,
+    };
+    body = JSON.stringify({
+      model: config.model.trim() || 'gpt-4o',
+      stream: true,
+      ...tokenAndTempFields,
+      ...thinkingPatch,
+      messages: [
+        { role: 'system', content: systemPrompt },
+        {
+          role: 'user',
+          content: [
+            { type: 'text', text: userPrompt },
+            {
+              type: 'image_url',
+              image_url: {
+                url: imageDataUrl,
+                detail: 'high',
+              },
+            },
+          ],
+        },
+      ],
+    });
+  }
+
+  const { response, cleanup } = await openNativeStreamFetch(
+    endpoint,
+    { method: 'POST', headers, body },
+    signal,
+  );
+
+  let reader: ReadableStreamDefaultReader<Uint8Array> | null = null;
+  try {
+    if (!response.ok) {
+      const detail = await extractHttpErrorDetail(response);
+      const prefix = isGemini ? 'Gemini' : 'OpenAI';
+      const msg = `${prefix} 接口请求失败（${response.status}）：${detail}`;
+      if (response.status === 400 || response.status === 422) {
+        if (isNonParamHttp400Error(detail)) {
+          throw new Error(msg);
+        }
+        if (!isGemini && !useMaxCompletionTokens && isMaxTokensOrTempRejectedError(detail)) {
+          throw new MaxTokensOrTempRejectedError(msg, response.status);
+        }
+        if (hasPatch) {
+          throw new ThinkingPatchRejectedError(msg, response.status);
+        }
+      }
+      if (isRetryableStatus(response.status)) {
+        throw new RetryableHttpError(msg, response.status);
+      }
+      throw new Error(msg);
+    }
+
+    const contentType = (response.headers.get('content-type') || '').toLowerCase();
+
+    // 若服务端忽略 stream: true 直接返回 application/json，直接按非流式 JSON 解析
+    if (contentType.includes('application/json') && !contentType.includes('text/event-stream')) {
+      const data = (await response.json()) as Record<string, unknown>;
+      if (isGemini) {
+        const candidates = data.candidates as
+          | Array<{
+              finishReason?: string;
+              content?: { parts?: Array<{ text?: string; thought?: boolean }> };
+            }>
+          | undefined;
+        const cand = candidates?.[0];
+        const parts = Array.isArray(cand?.content?.parts) ? cand.content.parts : [];
+        const rawText = parts
+          .filter((p) => !p.thought && typeof p.text === 'string')
+          .map((p) => p.text ?? '')
+          .join('\n')
+          .trim();
+        return {
+          rawText,
+          truncated: cand?.finishReason === 'MAX_TOKENS',
+          usage: extractGeminiUsage(data),
+          streamedItems: [],
+          filteredEdgeCount: 0,
+          sawReasoning: parts.some((p) => Boolean(p.thought)),
+          wasNonStreamJson: true,
+        };
+      } else {
+        const choices = data.choices as
+          | Array<{ finish_reason?: string | null; message?: unknown }>
+          | undefined;
+        const firstChoice = choices?.[0];
+        return {
+          rawText: extractOpenAiMessageText(firstChoice?.message),
+          truncated: firstChoice?.finish_reason === 'length',
+          usage: extractOpenAiUsage(data),
+          streamedItems: [],
+          filteredEdgeCount: 0,
+          sawReasoning: false,
+          wasNonStreamJson: true,
+        };
+      }
+    }
+
+    if (!response.body || typeof response.body.getReader !== 'function') {
+      throw new StreamFallbackError('响应未提供 ReadableStream body');
+    }
+
+    reader = response.body.getReader();
+    const decoder = new TextDecoder('utf-8');
+    const extractor = new IncrementalQuestionExtractor(imageSize);
+
+    let lineBuffer = '';
+    let fullContent = '';
+    let truncated = false;
+    let usage: VlmUsageSummary | undefined;
+    let firstBoxMs: number | undefined;
+    let sawReasoning = false;
+    let streamDone = false;
+
+    const handleSseDataLine = (payloadText: string) => {
+      const trimmed = payloadText.trim();
+      if (!trimmed) return;
+      if (trimmed === '[DONE]') {
+        streamDone = true;
+        return;
+      }
+
+      let chunkJson: unknown;
+      try {
+        chunkJson = JSON.parse(trimmed);
+      } catch {
+        return;
+      }
+      if (!chunkJson || typeof chunkJson !== 'object') return;
+
+      let textDelta = '';
+      if (isGemini) {
+        const g = chunkJson as {
+          candidates?: Array<{
+            finishReason?: string;
+            content?: { parts?: Array<{ text?: string; thought?: boolean }> };
+          }>;
+          usageMetadata?: Record<string, unknown>;
+        };
+        const cand = g.candidates?.[0];
+        if (cand?.finishReason === 'MAX_TOKENS') {
+          truncated = true;
+        }
+        const parts = cand?.content?.parts;
+        if (Array.isArray(parts)) {
+          for (const part of parts) {
+            if (part?.thought === true) {
+              sawReasoning = true;
+              continue;
+            }
+            if (typeof part?.text === 'string' && part.text) {
+              textDelta += part.text;
+            }
+          }
+        }
+        const u = extractGeminiUsage(g);
+        if (u) usage = u;
+      } else {
+        const o = chunkJson as {
+          choices?: Array<{
+            finish_reason?: string | null;
+            delta?: unknown;
+            message?: unknown;
+          }>;
+          usage?: Record<string, unknown>;
+        };
+        const first = o.choices?.[0];
+        if (first?.finish_reason === 'length') {
+          truncated = true;
+        }
+        if (first?.delta) {
+          const extracted = extractOpenAiDeltaText(first.delta);
+          if (extracted.sawReasoning) sawReasoning = true;
+          textDelta = extracted.text;
+        } else if (first?.message) {
+          textDelta = extractOpenAiMessageText(first.message);
+        }
+        const u = extractOpenAiUsage(o);
+        if (u) usage = u;
+      }
+
+      if (textDelta) {
+        fullContent += textDelta;
+        const emittedNow = extractor.push(textDelta);
+        for (const item of emittedNow) {
+          if (firstBoxMs === undefined) {
+            firstBoxMs = Math.round(performance.now() - startedAt);
+          }
+          onItem(item);
+        }
+      }
+    };
+
+    const drainLines = (flushRemainder: boolean) => {
+      let nlIdx = lineBuffer.indexOf('\n');
+      while (nlIdx !== -1) {
+        const line = lineBuffer.slice(0, nlIdx).replace(/\r$/, '');
+        lineBuffer = lineBuffer.slice(nlIdx + 1);
+        if (line.startsWith('data:')) {
+          handleSseDataLine(line.slice(5));
+        }
+        if (streamDone) return;
+        nlIdx = lineBuffer.indexOf('\n');
+      }
+      if (flushRemainder && lineBuffer.trim()) {
+        const rem = lineBuffer.replace(/\r$/, '');
+        lineBuffer = '';
+        if (rem.startsWith('data:')) {
+          handleSseDataLine(rem.slice(5));
+        }
+      }
+    };
+
+    while (!streamDone) {
+      const { value, done } = await reader.read();
+      if (done) {
+        const trailing = decoder.decode();
+        if (trailing) {
+          lineBuffer += trailing;
+        }
+        drainLines(true);
+        break;
+      }
+      if (value && value.byteLength > 0) {
+        lineBuffer += decoder.decode(value, { stream: true });
+        drainLines(false);
+      }
+    }
+
+    return {
+      rawText: fullContent,
+      truncated,
+      usage,
+      streamedItems: extractor.getEmittedItems(),
+      filteredEdgeCount: extractor.getFilteredEdgeCount(),
+      firstBoxMs,
+      sawReasoning,
+      wasNonStreamJson: false,
+    };
+  } finally {
+    if (reader) {
+      try {
+        await reader.cancel();
+      } catch {
+        // 忽略已结束流的取消异常
+      }
+    }
+    cleanup();
+  }
+}
+
+/**
+ * 阶段一 SSE 真流式全页版面定位：
+ * - 通过同源隐藏 iframe 原生 fetch 绕过 CapacitorHttp 缓冲，逐框即时回调 onItem(item)；
+ * - 流结束后执行全量 safeParseLayoutJson 校对去重并保持已推送题目的稳定 tempId；
+ * - 遇 CORS/无 body/流式未提取到合法题框（非主动取消、非确定性鉴权/欠费 4xx）时自动无感回退至非流式 detectPageLayoutFast。
+ */
+export async function detectPageLayoutFastStream(
+  imageDataUrl: string,
+  config: VlmConfig,
+  signal: AbortSignal | undefined,
+  imageSize: ImageDimensions | undefined,
+  options: VlmCallOptions | undefined,
+  onItem: (item: VlmLayoutQuestion) => void,
+): Promise<VlmLayoutParseResult> {
+  if (!config.apiKey || !config.apiKey.trim()) {
+    throw new Error('尚未配置视觉大模型 API Key，请先前往设置页面完成配置。');
+  }
+
+  const userPrompt =
+    '请按阅读顺序快速框出图片中所有完整印刷体题目并判断每题是否有人工错题标记（画圈/打叉×/星号/荧光笔/红笔批注等），忽略翻页左右边缘露出的邻页半截文字残片。严格只输出纯 JSON 坐标（0-1000 [xmin, ymin, xmax, ymax]）与标记字段，不要转写任何题干文字或公式。';
+
+  const thinkingMode: ThinkingPreference = options?.thinkingMode ?? 'off';
+  const maxTokens = 2048;
+  const plan = buildThinkingPatchCandidates(
+    config.provider,
+    config.baseUrl,
+    config.model,
+    thinkingMode,
+  );
+  const thinkingCacheKey = buildThinkingCacheKey(config, thinkingMode);
+  const modelParamCacheKey = buildModelParamCacheKey(config);
+  const cachedCandIdx = verifiedThinkingCandidateCache.get(thinkingCacheKey);
+  const startCandIdx =
+    cachedCandIdx !== undefined && cachedCandIdx >= 0 && cachedCandIdx < plan.candidates.length
+      ? cachedCandIdx
+      : 0;
+  let useMaxCompletionTokens =
+    maxCompletionTokensModelCache.get(modelParamCacheKey) ??
+    isOpenAiReasoningTokenParamModel(config.model);
+
+  const startedAt = performance.now();
+  const resolution =
+    imageSize && imageSize.width > 0 && imageSize.height > 0
+      ? `${imageSize.width}x${imageSize.height}`
+      : 'unknown';
+
+  const controller = new AbortController();
+  let timedOut = false;
+  const onExternalAbort = () => controller.abort();
+  if (signal) {
+    if (signal.aborted) {
+      controller.abort();
+    } else {
+      signal.addEventListener('abort', onExternalAbort, { once: true });
+    }
+  }
+
+  const timer = window.setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, PAGE_LAYOUT_TIMEOUT_MS);
+
+  let downgraded = startCandIdx > 0;
+  let fallbackReason: string | null = null;
+  let streamResult: StreamLayoutAttemptResult | null = null;
+  let appliedPatchLabel = plan.candidates[startCandIdx]?.label ?? 'default';
+
+  try {
+    for (let candIdx = startCandIdx; candIdx < plan.candidates.length; candIdx += 1) {
+      const candidate = plan.candidates[candIdx];
+      appliedPatchLabel = candidate.label;
+      let shouldMoveToNextCandidate = false;
+      let switchedTokenParamThisCandidate = false;
+
+      for (let attempt = 0; attempt <= MAX_RETRY_ATTEMPTS; attempt += 1) {
+        try {
+          streamResult = await requestLayoutStreamOnce(
+            imageDataUrl,
+            PAGE_LAYOUT_SYSTEM_PROMPT,
+            userPrompt,
+            config,
+            controller.signal,
+            candidate.patch,
+            maxTokens,
+            useMaxCompletionTokens,
+            imageSize,
+            startedAt,
+            onItem,
+          );
+          verifiedThinkingCandidateCache.set(thinkingCacheKey, candIdx);
+          break;
+        } catch (err) {
+          if (timedOut) {
+            throw new Error(
+              `AI 识别超时（超过 ${Math.round(PAGE_LAYOUT_TIMEOUT_MS / 1000)} 秒），请检查网络或稍后重试。`,
+            );
+          }
+          if (controller.signal.aborted) {
+            throw err;
+          }
+          if (err instanceof StreamFallbackError) {
+            fallbackReason = err.message;
+            break;
+          }
+          if (
+            err instanceof MaxTokensOrTempRejectedError &&
+            !useMaxCompletionTokens &&
+            !switchedTokenParamThisCandidate
+          ) {
+            useMaxCompletionTokens = true;
+            switchedTokenParamThisCandidate = true;
+            maxCompletionTokensModelCache.set(modelParamCacheKey, true);
+            attempt -= 1;
+            continue;
+          }
+          if (
+            err instanceof ThinkingPatchRejectedError &&
+            candIdx < plan.candidates.length - 1
+          ) {
+            downgraded = true;
+            verifiedThinkingCandidateCache.set(thinkingCacheKey, candIdx + 1);
+            appLogger.warn('vlm', '流式定位思考参数不被支持，自动降级重试', {
+              stage: 'layout_stream',
+              dialect: plan.dialectId,
+              model: config.model,
+              rejectedPatch: candidate.label,
+              nextPatch: plan.candidates[candIdx + 1].label,
+              status: err.status,
+            });
+            shouldMoveToNextCandidate = true;
+            break;
+          }
+          if (err instanceof RetryableHttpError && attempt < MAX_RETRY_ATTEMPTS) {
+            const delayMs = RETRY_BACKOFF_MS[attempt] ?? 2500;
+            await sleepWithAbort(delayMs, controller.signal);
+            continue;
+          }
+          throw err;
+        }
+      }
+
+      if (streamResult || fallbackReason) {
+        break;
+      }
+      if (shouldMoveToNextCandidate) {
+        continue;
+      }
+    }
+  } finally {
+    window.clearTimeout(timer);
+    if (signal) {
+      signal.removeEventListener('abort', onExternalAbort);
+    }
+  }
+
+  if (signal?.aborted) {
+    throw new DOMException('Aborted', 'AbortError');
+  }
+
+  // 流式通道失败（CORS/无 body/TypeError）时无感回退至非流式 CapacitorHttp detectPageLayoutFast
+  if (fallbackReason || !streamResult) {
+    appLogger.warn('vlm', 'SSE 流式定位不可用，自动无感回退非流式接口', {
+      stage: 'layout_stream',
+      provider: config.provider,
+      dialect: plan.dialectId,
+      model: config.model,
+      reason: fallbackReason ?? '未获得流式响应',
+    });
+    return detectPageLayoutFast(imageDataUrl, config, signal, imageSize, options);
+  }
+
+  const durationMs = Math.round(performance.now() - startedAt);
+  const fullParsed = safeParseLayoutJson(streamResult.rawText, durationMs, {
+    imageSize,
+    truncated: streamResult.truncated,
+    suppressEdgeLog: streamResult.filteredEdgeCount > 0,
+  });
+
+  if (streamResult.filteredEdgeCount > 0) {
+    appLogger.info('vlm', `流式定位已过滤 ${streamResult.filteredEdgeCount} 个翻页边缘残片题框`, {
+      stage: 'layout_stream',
+      filteredCount: streamResult.filteredEdgeCount,
+    });
+  }
+
+  // 流结束但既无流式题框也无全量合法题框（非主动取消），再无感回退一次非流式接口兜底
+  const hasFullItems = fullParsed.ok && fullParsed.items.length > 0;
+  const hasStreamedItems = streamResult.streamedItems.length > 0;
+  if (!hasFullItems && !hasStreamedItems) {
+    // 若服务端明确返回了合法的空数组 {"questions": []}，直接信任空结果，不再重复请求
+    if (fullParsed.ok && fullParsed.items.length === 0) {
+      appLogger.info(
+        'vlm',
+        `VLM layout_stream 完成（0 题，${(durationMs / 1000).toFixed(2)}s）`,
+        {
+          stage: 'layout_stream',
+          provider: config.provider,
+          dialect: plan.dialectId,
+          model: config.model,
+          appliedPatch: appliedPatchLabel,
+          durationMs,
+          sawReasoning: streamResult.sawReasoning,
+          ...(streamResult.usage ? { usage: streamResult.usage } : {}),
+        },
+        { alwaysRecord: true },
+      );
+      return fullParsed;
+    }
+
+    appLogger.warn('vlm', 'SSE 流式定位未提取到合法题框，自动回退非流式接口重试', {
+      stage: 'layout_stream',
+      provider: config.provider,
+      dialect: plan.dialectId,
+      model: config.model,
+      durationMs,
+      parseError: fullParsed.ok ? 'empty' : fullParsed.error,
+    });
+    return detectPageLayoutFast(imageDataUrl, config, signal, imageSize, options);
+  }
+
+  // 若服务端以非流式 JSON 返回，一次性把解析到的题框补发给画布
+  if (streamResult.wasNonStreamJson && fullParsed.ok) {
+    const withIds = fullParsed.items.map((item) => ({
+      ...item,
+      tempId: item.tempId ?? generateLocalId('draft'),
+    }));
+    for (const item of withIds) {
+      onItem(item);
+    }
+    appLogger.info(
+      'vlm',
+      `VLM layout_stream（服务端返回整包 JSON，${withIds.length} 题，${(durationMs / 1000).toFixed(2)}s）`,
+      {
+        stage: 'layout_stream',
+        provider: config.provider,
+        dialect: plan.dialectId,
+        model: config.model,
+        appliedPatch: appliedPatchLabel,
+        resolution,
+        durationMs,
+        ...(streamResult.usage ? { usage: streamResult.usage } : {}),
+      },
+      { alwaysRecord: true },
+    );
+    return {
+      ok: true,
+      items: withIds,
+      rawText: streamResult.rawText,
+      durationMs,
+    };
+  }
+
+  // 正常流式完成：以全量解析为准并与已推送题框校对去重，保留稳定 tempId；若全量 JSON 末尾被截断但流式已切出有效题框，保留流式题框
+  const finalItems = fullParsed.ok
+    ? reconcileStreamedLayoutItems(streamResult.streamedItems, fullParsed.items)
+    : streamResult.streamedItems;
+
+  appLogger.info(
+    'vlm',
+    `VLM layout_stream 成功 (${finalItems.length} 题，首框 ${streamResult.firstBoxMs !== undefined ? `${(streamResult.firstBoxMs / 1000).toFixed(2)}s` : 'N/A'}，总计 ${(durationMs / 1000).toFixed(2)}s)`,
+    {
+      stage: 'layout_stream',
+      provider: config.provider,
+      dialect: plan.dialectId,
+      model: config.model,
+      thinkingMode,
+      appliedPatch: appliedPatchLabel,
+      downgraded,
+      resolution,
+      ...(options?.imageSizeKb ? { imageKb: options.imageSizeKb } : {}),
+      streamedCount: streamResult.streamedItems.length,
+      finalCount: finalItems.length,
+      ...(streamResult.firstBoxMs !== undefined ? { firstBoxMs: streamResult.firstBoxMs } : {}),
+      durationMs,
+      sawReasoning: streamResult.sawReasoning,
+      truncated: streamResult.truncated,
+      ...(streamResult.usage ? { usage: streamResult.usage } : {}),
+    },
+    { alwaysRecord: true },
+  );
+
+  return {
+    ok: true,
+    items: finalItems,
+    rawText: streamResult.rawText,
+    durationMs,
+  };
 }
 
 /**

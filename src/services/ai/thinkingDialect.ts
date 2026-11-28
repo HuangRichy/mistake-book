@@ -118,19 +118,38 @@ export function buildThinkingPatchCandidates(
   const isOff = preference === 'off';
 
   switch (info.dialectId) {
-    case 'dashscope':
+    case 'dashscope': {
+      const modelLower = (model || '').trim().toLowerCase();
+      const isOmni = modelLower.includes('omni');
+      const isQwen38Or4 = /qwen[-_ ]?(?:3\.8|4)(?:\b|[.-])/.test(modelLower);
+
+      const offCandidates: ThinkingPatchCandidate[] = isOmni
+        ? [
+            { label: 'reasoning_effort:none', patch: { reasoning_effort: 'none' } },
+            { label: 'enable_thinking:false', patch: { enable_thinking: false } },
+            { label: 'fallback_none', patch: {} },
+          ]
+        : isQwen38Or4
+          ? [
+              { label: 'enable_thinking:false', patch: { enable_thinking: false } },
+              { label: 'reasoning_effort:none', patch: { reasoning_effort: 'none' } },
+              { label: 'fallback_none', patch: {} },
+            ]
+          : [
+              { label: 'enable_thinking:false', patch: { enable_thinking: false } },
+              { label: 'fallback_none', patch: {} },
+            ];
+
       return {
         ...info,
         candidates: isOff
-          ? [
-              { label: 'enable_thinking:false', patch: { enable_thinking: false } },
-              { label: 'fallback_none', patch: {} },
-            ]
+          ? offCandidates
           : [
               { label: 'enable_thinking:true', patch: { enable_thinking: true } },
               { label: 'fallback_none', patch: {} },
             ],
       };
+    }
 
     case 'deepseek':
       return {
