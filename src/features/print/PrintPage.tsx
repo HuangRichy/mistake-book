@@ -7,6 +7,7 @@ import {
   ChevronDown,
   ChevronUp,
   Columns2,
+  FileDown,
   FileText,
   ListOrdered,
   Loader2,
@@ -22,7 +23,11 @@ import type { MistakeQuestion } from '../../types/schema';
 import { useBlobUrls } from '../../utils/blobUrlPool';
 import { haptics } from '../../utils/haptics';
 import { renderMistakeHtml } from '../../utils/markdown';
-import { executePrint, isNativePrintPlatform } from './printAdapter';
+import {
+  executePrint,
+  exportMistakePdf,
+  isNativePrintPlatform,
+} from './printAdapter';
 import {
   buildExplicitPrintSheets,
   fitOverflowingKatex,
@@ -136,7 +141,9 @@ export function PrintPage({ questionIds, onBack }: PrintPageProps) {
   const [controlsOpen, setControlsOpen] = useState<boolean>(false);
   const [orderPanelOpen, setOrderPanelOpen] = useState<boolean>(false);
   const [isPrinting, setIsPrinting] = useState<boolean>(false);
+  const [isExportingPdf, setIsExportingPdf] = useState<boolean>(false);
   const [printError, setPrintError] = useState<string | null>(null);
+  const [pdfNotice, setPdfNotice] = useState<string | null>(null);
 
   // 读取全部未删除错题（按 createdAt 倒序）
   const allQuestions = useLiveQuery(
@@ -554,10 +561,11 @@ export function PrintPage({ questionIds, onBack }: PrintPageProps) {
 
   // 执行双端打印
   const handlePrint = async () => {
-    if (printQuestions.length === 0 || isPrinting) return;
+    if (printQuestions.length === 0 || isPrinting || isExportingPdf) return;
     void haptics.impactMedium();
     setControlsOpen(false);
     setPrintError(null);
+    setPdfNotice(null);
     setIsPrinting(true);
     try {
       fitOverflowingKatex(previewStackRef.current);
@@ -567,6 +575,34 @@ export function PrintPage({ questionIds, onBack }: PrintPageProps) {
       setPrintError(err instanceof Error ? err.message : '唤起打印服务失败，请重试');
     } finally {
       setIsPrinting(false);
+    }
+  };
+
+  // 一键导出无损多页矢量 PDF（iOS 原生走 UIPrintPageRenderer，Web 端回退系统打印面板）
+  const handleExportPdf = async () => {
+    if (printQuestions.length === 0 || isPrinting || isExportingPdf) return;
+    void haptics.impactMedium();
+    setControlsOpen(false);
+    setPrintError(null);
+    setPdfNotice(null);
+    setIsExportingPdf(true);
+    try {
+      fitOverflowingKatex(previewStackRef.current);
+      const res = await exportMistakePdf({
+        title: docTitle,
+        paperSize: paperType,
+      });
+      if (res.message) {
+        setPdfNotice(res.message);
+      }
+      if (res.mode === 'native') {
+        void haptics.notifySuccess();
+      }
+    } catch (err) {
+      void haptics.notifyWarning();
+      setPrintError(err instanceof Error ? err.message : '导出矢量 PDF 失败，请重试');
+    } finally {
+      setIsExportingPdf(false);
     }
   };
 
@@ -832,7 +868,7 @@ export function PrintPage({ questionIds, onBack }: PrintPageProps) {
             <span className="hidden xs:inline sm:inline">返回</span>
           </button>
 
-          <div className="lg-capsule flex min-w-0 items-center gap-1.5 px-3.5 py-2">
+          <div className="lg-capsule hidden min-w-0 items-center gap-1.5 px-3.5 py-2 sm:flex">
             <span className="truncate text-[13px] font-semibold text-[var(--lg-text)]">
               {paperSpec.label}
             </span>
@@ -854,24 +890,38 @@ export function PrintPage({ questionIds, onBack }: PrintPageProps) {
                 setControlsOpen((v) => !v);
               }}
               aria-expanded={controlsOpen}
-              className={`lg-pill-btn h-10 px-3 text-[13px] font-medium ${
+              className={`lg-pill-btn h-10 whitespace-nowrap px-3 text-[12px] font-medium sm:text-[13px] ${
                 controlsOpen ? 'text-[var(--lg-accent)] ring-1 ring-[var(--lg-accent-border)]' : ''
               }`}
             >
-              <SlidersHorizontal className="h-3.5 w-3.5" />
+              <SlidersHorizontal className="h-3.5 w-3.5 shrink-0" />
               <span>参数</span>
             </button>
 
             <button
               type="button"
-              disabled={printQuestions.length === 0 || isPrinting}
+              disabled={printQuestions.length === 0 || isPrinting || isExportingPdf}
+              onClick={handleExportPdf}
+              className="lg-pill-btn h-10 whitespace-nowrap px-3 text-[12px] font-semibold text-[var(--lg-accent)] sm:text-[13px]"
+            >
+              {isExportingPdf ? (
+                <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" />
+              ) : (
+                <FileDown className="h-3.5 w-3.5 shrink-0" />
+              )}
+              <span>{isExportingPdf ? '生成中' : '导出 PDF'}</span>
+            </button>
+
+            <button
+              type="button"
+              disabled={printQuestions.length === 0 || isPrinting || isExportingPdf}
               onClick={handlePrint}
-              className="lg-primary-pill h-10 px-3.5 text-[13px] font-semibold"
+              className="lg-primary-pill h-10 whitespace-nowrap px-3.5 text-[12px] font-semibold sm:text-[13px]"
             >
               {isPrinting ? (
-                <Loader2 className="h-4 w-4 animate-spin" />
+                <Loader2 className="h-4 w-4 shrink-0 animate-spin" />
               ) : (
-                <Printer className="h-4 w-4" />
+                <Printer className="h-4 w-4 shrink-0" />
               )}
               <span>打印</span>
             </button>
@@ -1228,6 +1278,20 @@ export function PrintPage({ questionIds, onBack }: PrintPageProps) {
               type="button"
               onClick={() => setPrintError(null)}
               aria-label="关闭错误提示"
+              className="rounded-full p-1"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        )}
+
+        {pdfNotice && (
+          <div className="no-print mb-3 flex w-full max-w-md items-center justify-between gap-2 rounded-2xl border border-[var(--lg-accent-border)] bg-[var(--lg-accent-soft)] px-3.5 py-2 text-[12px] font-medium text-[var(--lg-accent)]">
+            <span>{pdfNotice}</span>
+            <button
+              type="button"
+              onClick={() => setPdfNotice(null)}
+              aria-label="关闭导出提示"
               className="rounded-full p-1"
             >
               <X className="h-3.5 w-3.5" />

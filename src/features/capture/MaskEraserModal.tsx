@@ -4,6 +4,7 @@ import { Check, Eraser, Loader2, RotateCcw, Undo2, X } from 'lucide-react';
 import { LiquidSegmented } from '../../components/LiquidSegmented';
 import { haptics } from '../../utils/haptics';
 import { canvasToBlob } from '../../utils/imageProcessor';
+import { useHideNativeTabBar } from '../../utils/nativeTabBar';
 
 export interface MaskEraserModalProps {
   open: boolean;
@@ -92,6 +93,7 @@ export function MaskEraserModal({
   onClose,
   onApply,
 }: MaskEraserModalProps) {
+  useHideNativeTabBar(open);
   const dialogRef = useRef<HTMLDialogElement | null>(null);
   const workspaceRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);

@@ -17,6 +17,7 @@ import {
 } from '../../db';
 import type { FolderItem } from '../../types/schema';
 import { haptics } from '../../utils/haptics';
+import { useHideNativeTabBar } from '../../utils/nativeTabBar';
 
 export interface FolderManageSheetProps {
   folders: FolderItem[];
@@ -34,6 +35,7 @@ export function FolderManageSheet({
   onClose,
   onDeletedFolder,
 }: FolderManageSheetProps) {
+  useHideNativeTabBar(true);
   const [newName, setNewName] = useState('');
   const [newColor, setNewColor] = useState<string>(FOLDER_COLOR_PRESETS[0]);
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -386,6 +388,7 @@ export function BatchMoveFolderSheet({
   onClose,
   onMoved,
 }: BatchMoveFolderSheetProps) {
+  useHideNativeTabBar(true);
   const [newName, setNewName] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);

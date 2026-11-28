@@ -63,7 +63,7 @@ jobs:
             echo "::error::未找到 iOS 原生依赖清单（Package.swift / Podfile）"
             exit 1
           fi
-          for PLUGIN in "@capacitor/haptics" "@capgo/capacitor-printer" "@capacitor/filesystem" "@capacitor/share"; do
+          for PLUGIN in "@capacitor/haptics" "@capgo/capacitor-printer" "@capacitor/filesystem" "@capacitor/share" "native-ios-kit"; do
             if ! grep -q "$PLUGIN" $MANIFESTS; then
               echo "::error::原生插件 $PLUGIN 未被链接到 iOS 工程"
               cat $MANIFESTS

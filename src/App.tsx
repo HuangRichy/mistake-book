@@ -1,11 +1,13 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { BookOpen, Camera, Printer, Settings } from 'lucide-react';
+import { isNativeIOSPlatform, NativeIOSKit } from 'native-ios-kit';
 import { CapturePage } from './features/capture/CapturePage';
 import { useHasCapturePages } from './features/capture/captureStore';
 import { LibraryPage } from './features/library/LibraryPage';
 import { PrintPage } from './features/print/PrintPage';
 import { SettingsPage } from './features/settings/SettingsPage';
 import { haptics } from './utils/haptics';
+import { useIsNativeTabBarSuppressed } from './utils/nativeTabBar';
 import { useThemeMode } from './utils/theme';
 
 type TabKey = 'capture' | 'library' | 'print' | 'settings';
@@ -58,6 +60,8 @@ export function App() {
   const [isScrolled, setIsScrolled] = useState(false);
   const [isAtTop, setIsAtTop] = useState(true);
   const hasCapturePages = useHasCapturePages();
+  const isOverlayOpen = useIsNativeTabBarSuppressed();
+  const isNativeIOS = isNativeIOSPlatform();
 
   const isPrintPreview = activeTab === 'print';
   const showFloatingTitle = isScrolled && !(activeTab === 'capture' && hasCapturePages);
@@ -66,6 +70,7 @@ export function App() {
     TAB_ITEMS.findIndex((item) => item.key === activeTab),
   );
   const currentTabMeta = TAB_ITEMS[activeTabIndex];
+  const shouldHideNativeTabBar = isPrintPreview || isOverlayOpen;
 
   // 监听文档滚动以驱动顶部渐隐遮罩与 iOS 动态收敛大标题
   useEffect(() => {
@@ -89,21 +94,94 @@ export function App() {
   }, [isPrintPreview, activeTab]);
 
   // 切换 Tab 时滚回顶部，保持干净的 iOS 大标题入场
-  const switchTab = (nextTab: TabKey) => {
-    if (nextTab === activeTab) {
-      if (!isPrintPreview && window.scrollY > 10) {
-        void haptics.impactLight();
-        window.scrollTo({ top: 0, behavior: 'smooth' });
+  const switchTab = useCallback(
+    (nextTab: TabKey) => {
+      if (nextTab === activeTab) {
+        if (!isPrintPreview && window.scrollY > 10) {
+          void haptics.impactLight();
+          window.scrollTo({ top: 0, behavior: 'smooth' });
+        }
+        return;
       }
-      return;
+      void haptics.selection();
+      if (activeTab !== 'print') {
+        setLastNonPrintTab(activeTab);
+      }
+      setActiveTab(nextTab);
+      window.scrollTo({ top: 0, behavior: 'auto' });
+    },
+    [activeTab, isPrintPreview],
+  );
+
+  const switchTabRef = useRef(switchTab);
+  switchTabRef.current = switchTab;
+
+  // iOS 原生端：监听真·原生液态玻璃底栏点击事件驱动页面切换
+  useEffect(() => {
+    if (!isNativeIOS) return;
+
+    let disposed = false;
+    let removeListener: (() => Promise<void>) | null = null;
+
+    void NativeIOSKit.addListener('tabSelected', ({ index }) => {
+      const target = TAB_ITEMS[index];
+      if (target) {
+        switchTabRef.current(target.key);
+      }
+    })
+      .then((handle) => {
+        if (disposed) {
+          void handle.remove();
+        } else {
+          removeListener = () => handle.remove();
+        }
+      })
+      .catch(() => undefined);
+
+    return () => {
+      disposed = true;
+      if (removeListener) {
+        void removeListener().catch(() => undefined);
+      }
+      void NativeIOSKit.hideTabBar().catch(() => undefined);
+    };
+  }, [isNativeIOS]);
+
+  // iOS 原生端：根据打印页、全屏抽屉/画板状态与 @media print 同步显隐原生底栏与选中态
+  useEffect(() => {
+    if (!isNativeIOS) return;
+
+    if (shouldHideNativeTabBar) {
+      void NativeIOSKit.hideTabBar().catch(() => undefined);
+    } else {
+      void NativeIOSKit.showTabBar({ activeIndex: activeTabIndex }).catch(() => undefined);
     }
-    void haptics.selection();
-    if (activeTab !== 'print') {
-      setLastNonPrintTab(activeTab);
-    }
-    setActiveTab(nextTab);
-    window.scrollTo({ top: 0, behavior: 'auto' });
-  };
+  }, [isNativeIOS, shouldHideNativeTabBar, activeTabIndex]);
+
+  useEffect(() => {
+    if (!isNativeIOS || shouldHideNativeTabBar) return;
+    void NativeIOSKit.setActiveTab({ index: activeTabIndex }).catch(() => undefined);
+  }, [isNativeIOS, shouldHideNativeTabBar, activeTabIndex]);
+
+  useEffect(() => {
+    if (!isNativeIOS) return;
+
+    const handleBeforePrint = () => {
+      void NativeIOSKit.hideTabBar().catch(() => undefined);
+    };
+    const handleAfterPrint = () => {
+      if (!shouldHideNativeTabBar) {
+        void NativeIOSKit.showTabBar({ activeIndex: activeTabIndex }).catch(() => undefined);
+      }
+    };
+
+    window.addEventListener('beforeprint', handleBeforePrint);
+    window.addEventListener('afterprint', handleAfterPrint);
+    return () => {
+      window.removeEventListener('beforeprint', handleBeforePrint);
+      window.removeEventListener('afterprint', handleAfterPrint);
+    };
+  }, [isNativeIOS, shouldHideNativeTabBar, activeTabIndex]);
 
   const handleSaved = (ids: string[]) => {
     if (ids.length > 0) {
@@ -143,6 +221,9 @@ export function App() {
         isPrintPreview ? 'max-w-none print-mode-shell' : 'max-w-md'
       }`}
     >
+      {/* 独立固定环境背景层（替代 background-attachment: fixed，消除 iOS 滚动重绘掉帧） */}
+      {!isPrintPreview && <div aria-hidden="true" className="lg-ambient-bg no-print" />}
+
       {/* 非打印页：顶部（仅滚动后显示，避免顶部大标题发灰）与底部安全区渐隐遮罩 */}
       {!isPrintPreview && (
         <>
@@ -201,7 +282,7 @@ export function App() {
         </>
       )}
 
-      {/* 主内容区域：Edge-to-Edge 自然文档流滚动（保证多页打印零截断） */}
+      {/* 主内容区域：Edge-to-Edge 自然文档流滚动（保证多页打印零截断，保留底部安全区留白避让原生/Web 底栏） */}
       <main
         className={
           isPrintPreview
@@ -250,8 +331,8 @@ export function App() {
         {activeTab === 'settings' && <SettingsPage />}
       </main>
 
-      {/* 悬浮液态玻璃胶囊底栏（Floating Liquid Glass Tab Bar + Gliding Glass Lens） */}
-      {!isPrintPreview && (
+      {/* 悬浮液态玻璃胶囊底栏：iOS 原生端由真·原生 Liquid Glass Tab Bar 接管，Web/其他端保留 HTML 胶囊 */}
+      {!isPrintPreview && !isNativeIOS && (
         <nav
           aria-label="主导航"
           className="no-print fixed left-1/2 z-30 w-[calc(100%-24px)] max-w-[424px] -translate-x-1/2"

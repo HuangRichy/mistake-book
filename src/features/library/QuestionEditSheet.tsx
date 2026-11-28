@@ -22,6 +22,7 @@ import { haptics } from '../../utils/haptics';
 import { createVersionedBlobKey } from '../../utils/id';
 import { cropAndCleanBBox } from '../../utils/imageProcessor';
 import { renderMistakeHtml } from '../../utils/markdown';
+import { useHideNativeTabBar } from '../../utils/nativeTabBar';
 
 export const SUBJECT_OPTIONS = ['数学', '物理', '化学', '英语', '语文', '其他'] as const;
 
@@ -44,6 +45,7 @@ export function QuestionEditSheet({
   onClose,
   onDeleted,
 }: QuestionEditSheetProps) {
+  useHideNativeTabBar(true);
   const initialAnswerSpaceMm =
     typeof question.answerSpaceMm === 'number'
       ? Math.min(100, Math.max(0, question.answerSpaceMm))

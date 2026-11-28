@@ -1,11 +1,67 @@
 import { Capacitor } from '@capacitor/core';
 import { Printer } from '@capgo/capacitor-printer';
+import {
+  isNativeIOSPlatform,
+  NativeIOSKit,
+  type NativePdfPaperSize,
+} from 'native-ios-kit';
+
+export interface ExportMistakePdfOptions {
+  title: string;
+  paperSize: NativePdfPaperSize;
+}
+
+export interface ExportMistakePdfResult {
+  mode: 'native' | 'web_fallback';
+  fileName?: string;
+  pageCount?: number;
+  message?: string;
+}
 
 /**
  * 判断当前是否运行在 Capacitor 原生容器（iOS / Android）中
  */
 export function isNativePrintPlatform(): boolean {
   return Capacitor.isNativePlatform();
+}
+
+/**
+ * 等待 KaTeX 字体与打印区内所有图片完成解码，确保导出矢量 PDF 无缺图或字体回退
+ */
+async function waitForPrintAssetsReady(): Promise<void> {
+  if (typeof document !== 'undefined' && document.fonts?.ready) {
+    await document.fonts.ready.catch(() => undefined);
+  }
+
+  if (typeof document !== 'undefined') {
+    const imgs = Array.from(
+      document.querySelectorAll<HTMLImageElement>('.print-preview-stage img'),
+    );
+    await Promise.all(
+      imgs.map(async (img) => {
+        if (img.complete && img.naturalWidth > 0) {
+          if (typeof img.decode === 'function') {
+            await img.decode().catch(() => undefined);
+          }
+          return;
+        }
+        await new Promise<void>((resolve) => {
+          const timer = window.setTimeout(resolve, 4000);
+          const done = () => {
+            window.clearTimeout(timer);
+            resolve();
+          };
+          img.addEventListener('load', done, { once: true });
+          img.addEventListener('error', done, { once: true });
+        });
+      }),
+    );
+  }
+
+  // 等待一帧确保布局与长公式缩放提交完成
+  await new Promise<void>((resolve) => {
+    window.requestAnimationFrame(() => resolve());
+  });
 }
 
 /**
@@ -43,4 +99,35 @@ export async function executePrint(documentTitle: string): Promise<void> {
       }
     });
   });
+}
+
+/**
+ * 一键导出无损多页矢量 PDF：
+ * - iOS 原生端：等待字体与图片解码就绪后，调用 NativeIOSKit.exportPdf（UIPrintPageRenderer 渲染矢量 PDF 并弹系统分享面板）
+ * - Web / 非 iOS 端：回退调用浏览器打印面板并提示用户选择「另存为 PDF」
+ */
+export async function exportMistakePdf(
+  options: ExportMistakePdfOptions,
+): Promise<ExportMistakePdfResult> {
+  const safeTitle = options.title.trim() || '错题巩固练习卷';
+  await waitForPrintAssetsReady();
+
+  if (isNativeIOSPlatform()) {
+    const res = await NativeIOSKit.exportPdf({
+      filename: safeTitle,
+      paperSize: options.paperSize,
+    });
+    return {
+      mode: 'native',
+      fileName: res.fileName,
+      pageCount: res.pageCount,
+      message: `已生成 ${res.pageCount} 页矢量 PDF（${res.fileName}）`,
+    };
+  }
+
+  await executePrint(safeTitle);
+  return {
+    mode: 'web_fallback',
+    message: '请在打印面板中选择“另存为 PDF”',
+  };
 }
