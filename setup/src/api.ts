@@ -1,0 +1,123 @@
+import { invoke } from '@tauri-apps/api/core';
+import { listen, type UnlistenFn } from '@tauri-apps/api/event';
+import { open as openDialog } from '@tauri-apps/plugin-dialog';
+import { openUrl } from '@tauri-apps/plugin-opener';
+
+export interface AppInfo {
+  version: string;
+  os: string;
+  data_dir: string;
+  repo: string;
+  bundle_id: string;
+}
+
+export interface PhoneView {
+  udid: string;
+  name: string;
+  ios: string;
+  connection: string;
+  paired: boolean;
+}
+
+export interface AccountView {
+  signed_in: boolean;
+  apple_id: string | null;
+}
+
+export interface TrustedNumber {
+  numberWithDialCode: string;
+  lastTwoDigits: string;
+  pushMode: string;
+  id: number;
+}
+
+export interface TwoFactorEvent {
+  sms: boolean;
+  unknown: boolean;
+  hint: string;
+  last_error?: string | null;
+  numbers?: TrustedNumber[];
+}
+
+export interface ReleaseInfo {
+  tag: string;
+  name: string;
+  asset_name: string;
+  download_url: string;
+  size: number;
+  published_at: string;
+}
+
+export interface AppSettings {
+  github_mirror: string;
+  anisette_url: string;
+}
+
+export interface DeviceRecord {
+  udid: string;
+  phone_name: string;
+  ios: string;
+  apple_id: string;
+  release_tag: string;
+  signed_at: number;
+  expires_at: number;
+}
+
+export interface ProgressEvent {
+  text: string;
+  pct: number;
+}
+
+export interface ApiError {
+  kind: string;
+  message: string;
+}
+
+export function parseError(err: unknown): ApiError {
+  if (err && typeof err === 'object' && 'message' in err) {
+    const e = err as Partial<ApiError>;
+    return { kind: e.kind ?? 'message', message: String(e.message) };
+  }
+  return { kind: 'message', message: String(err) };
+}
+
+export const api = {
+  appInfo: () => invoke<AppInfo>('app_info'),
+  phones: () => invoke<PhoneView[]>('phones'),
+  pairPhone: (udid: string) => invoke<void>('pair_phone', { udid }),
+  account: () => invoke<AccountView>('account'),
+  signIn: (appleId: string, password: string) =>
+    invoke<AccountView>('sign_in', { appleId, password }),
+  submit2fa: (
+    action: 'submit' | 'resend' | 'devices' | 'sms' | 'cancel',
+    code?: string,
+    numberId?: number
+  ) => invoke<void>('submit_2fa', { action, code: code ?? null, numberId: numberId ?? null }),
+  signOut: () => invoke<void>('sign_out'),
+  latestRelease: () => invoke<ReleaseInfo>('latest_release'),
+  getSettings: () => invoke<AppSettings>('get_settings'),
+  updateSettings: (settings: AppSettings) => invoke<void>('update_settings', { settings }),
+  records: () => invoke<DeviceRecord[]>('records'),
+  forgetPhone: (udid: string) => invoke<void>('forget_phone', { udid }),
+  install: (udid: string | null, localIpa: string | null) =>
+    invoke<DeviceRecord>('install', { udid, localIpa }),
+
+  pickIpaFile: async (): Promise<string | null> => {
+    const selected = await openDialog({
+      multiple: false,
+      filters: [{ name: 'iOS App (.ipa)', extensions: ['ipa'] }],
+    });
+    return typeof selected === 'string' ? selected : null;
+  },
+
+  openExternal: (url: string) => openUrl(url),
+
+  onProgress: (cb: (event: ProgressEvent) => void): Promise<UnlistenFn> =>
+    listen<ProgressEvent>('progress', (e) => cb(e.payload)),
+
+  onTwoFactor: (cb: (event: TwoFactorEvent) => void): Promise<UnlistenFn> =>
+    listen<TwoFactorEvent>('twofa-required', (e) => cb(e.payload)),
+
+  onOpenDevices: (cb: () => void): Promise<UnlistenFn> =>
+    listen('open-devices', () => cb()),
+};
