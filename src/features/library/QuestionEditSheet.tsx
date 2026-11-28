@@ -33,6 +33,7 @@ const CLEAN_MODE_OPTIONS: ReadonlyArray<{ value: CleanMode; label: string }> = [
 ];
 
 const ANSWER_SPACE_PRESETS = [0, 20, 40, 60, 80];
+const EMPTY_FOLDERS: FolderItem[] = [];
 
 export interface QuestionEditSheetProps {
   question: MistakeQuestion;
@@ -83,7 +84,7 @@ export function QuestionEditSheet({
     [],
     undefined as FolderItem[] | undefined,
   );
-  const activeFolders = foldersQuery ?? [];
+  const activeFolders = foldersQuery ?? EMPTY_FOLDERS;
   const activeFolderIdSet = useMemo(
     () => new Set(activeFolders.map((f) => f.id)),
     [activeFolders],

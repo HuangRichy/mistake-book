@@ -78,6 +78,9 @@ function applyTargetFolderId(folderId: string | undefined): void {
   } catch {
     // 忽略存储受限
   }
+  if (state.targetFolderId === normalized) {
+    return;
+  }
   setState({ targetFolderId: normalized });
 }
 
@@ -124,6 +127,14 @@ function getSnapshot(): CaptureStoreSnapshot {
   return state;
 }
 
+function getHasCapturePagesSnapshot(): boolean {
+  return state.pages.length > 0;
+}
+
+function getServerHasCapturePagesSnapshot(): boolean {
+  return false;
+}
+
 /**
  * 订阅拍题队列模块级状态（切换底部 Tab 返回后不丢队列与识别进度）
  */
@@ -137,8 +148,8 @@ export function useCaptureStore(): CaptureStoreSnapshot {
 export function useHasCapturePages(): boolean {
   return useSyncExternalStore(
     subscribe,
-    () => state.pages.length > 0,
-    () => false,
+    getHasCapturePagesSnapshot,
+    getServerHasCapturePagesSnapshot,
   );
 }
 
@@ -198,10 +209,12 @@ export function closeApiKeyDialog(): void {
 }
 
 export function setActiveCapturePage(pageId: string | null): void {
+  if (state.activePageId === pageId && state.saveNotice === null) return;
   setState({ activePageId: pageId, saveNotice: null });
 }
 
 export function clearCaptureSaveNotice(): void {
+  if (state.saveNotice === null) return;
   setState({ saveNotice: null });
 }
 

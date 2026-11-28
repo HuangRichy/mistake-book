@@ -5,10 +5,12 @@ import {
   Cloud,
   Database,
   Download,
+  Droplets,
   Eye,
   EyeOff,
   HardDrive,
   Laptop,
+  Layers,
   Loader2,
   Moon,
   Palette,
@@ -39,7 +41,12 @@ import {
   type SyncLogEntry,
 } from '../../services/sync';
 import { haptics } from '../../utils/haptics';
-import { useThemeMode, type ThemeMode } from '../../utils/theme';
+import {
+  useGlassPreferences,
+  useThemeMode,
+  type GlassStyle,
+  type ThemeMode,
+} from '../../utils/theme';
 import { testVlmConnection } from './vlmTester';
 
 interface StatusNotice {
@@ -154,8 +161,9 @@ function NoticeBanner({ notice }: { notice: StatusNotice | null }) {
 }
 
 export function SettingsPage() {
-  // ---------------- 0. 外观模式（浅色 / 深色 / 跟随系统） ----------------
+  // ---------------- 0. 外观模式（浅色 / 深色 / 跟随系统）与液态玻璃质感 ----------------
   const { mode: themeMode, setMode: setThemeMode } = useThemeMode();
+  const { glassStyle, setGlassStyle, reduceTransparency } = useGlassPreferences();
 
   // ---------------- 1. AI 视觉模型配置状态 ----------------
   const [vlmConfig, setVlmConfig] = useState<VlmConfig>({
@@ -596,43 +604,85 @@ export function SettingsPage() {
           <h2 className="lg-section-label">外观与显示</h2>
         </div>
 
-        <div className="lg-inset-group p-3.5">
-          <div className="mb-2.5 flex items-center justify-between">
-            <span className="text-[14px] font-medium text-[var(--lg-text)]">
-              主题模式
-            </span>
-            <span className="text-[12px] text-[var(--lg-text-secondary)]">
-              {themeMode === 'system'
-                ? '跟随系统自动切换'
-                : themeMode === 'dark'
-                  ? '深邃暗灰 OLED'
-                  : '通透浅色纸感'}
-            </span>
+        <div className="lg-inset-group divide-y lg-inset-divider">
+          <div className="p-3.5">
+            <div className="mb-2.5 flex items-center justify-between">
+              <span className="text-[14px] font-medium text-[var(--lg-text)]">
+                主题模式
+              </span>
+              <span className="text-[12px] text-[var(--lg-text-secondary)]">
+                {themeMode === 'system'
+                  ? '跟随系统自动切换'
+                  : themeMode === 'dark'
+                    ? '深邃暗灰 OLED'
+                    : '通透浅色纸感'}
+              </span>
+            </div>
+
+            <LiquidSegmented<ThemeMode>
+              ariaLabel="外观模式"
+              size="sm"
+              value={themeMode}
+              onChange={setThemeMode}
+              options={[
+                {
+                  value: 'system',
+                  label: '跟随系统',
+                  icon: <Laptop className="h-3.5 w-3.5" />,
+                },
+                {
+                  value: 'light',
+                  label: '浅色',
+                  icon: <Sun className="h-3.5 w-3.5" />,
+                },
+                {
+                  value: 'dark',
+                  label: '深色',
+                  icon: <Moon className="h-3.5 w-3.5" />,
+                },
+              ]}
+            />
           </div>
 
-          <LiquidSegmented<ThemeMode>
-            ariaLabel="外观模式"
-            size="sm"
-            value={themeMode}
-            onChange={setThemeMode}
-            options={[
-              {
-                value: 'system',
-                label: '跟随系统',
-                icon: <Laptop className="h-3.5 w-3.5" />,
-              },
-              {
-                value: 'light',
-                label: '浅色',
-                icon: <Sun className="h-3.5 w-3.5" />,
-              },
-              {
-                value: 'dark',
-                label: '深色',
-                icon: <Moon className="h-3.5 w-3.5" />,
-              },
-            ]}
-          />
+          <div className="p-3.5">
+            <div className="mb-2.5 flex items-center justify-between gap-2">
+              <span className="text-[14px] font-medium text-[var(--lg-text)]">
+                液态玻璃质感
+              </span>
+              <span className="text-[12px] text-[var(--lg-text-secondary)]">
+                {reduceTransparency
+                  ? '已跟随系统降低透明度'
+                  : glassStyle === 'clear'
+                    ? '极致通透 · 高清折射'
+                    : '标准 · 柔和磨砂'}
+              </span>
+            </div>
+
+            <LiquidSegmented<GlassStyle>
+              ariaLabel="液态玻璃质感"
+              size="sm"
+              value={glassStyle}
+              onChange={setGlassStyle}
+              options={[
+                {
+                  value: 'clear',
+                  label: '极致通透',
+                  icon: <Droplets className="h-3.5 w-3.5" />,
+                },
+                {
+                  value: 'regular',
+                  label: '标准',
+                  icon: <Layers className="h-3.5 w-3.5" />,
+                },
+              ]}
+            />
+
+            {reduceTransparency && (
+              <p className="mt-2 rounded-xl bg-[var(--lg-surface-secondary)] px-3 py-1.5 text-[11px] leading-relaxed text-[var(--lg-text-secondary)]">
+                检测到系统已开启「降低透明度」，悬浮控制层已自动切换为高对比度不透明卡片以保障可读性。
+              </p>
+            )}
+          </div>
         </div>
       </section>
 

@@ -1,13 +1,24 @@
 import { Capacitor, WebPlugin, registerPlugin, type PluginListenerHandle } from '@capacitor/core';
 
 export type NativePdfPaperSize = 'a4' | 'b5' | 'thermal80' | 'thermal58';
+export type NativeGlassStyle = 'clear' | 'regular';
+
+export interface SystemGlassPreferences {
+  reduceTransparency: boolean;
+  increaseContrast: boolean;
+}
 
 interface ShowTabBarOptions {
   activeIndex: number;
+  glassStyle?: NativeGlassStyle;
 }
 
 interface SetActiveTabOptions {
   index: number;
+}
+
+interface SetGlassStyleOptions {
+  style: NativeGlassStyle;
 }
 
 interface TabSelectedEvent {
@@ -30,10 +41,16 @@ export interface NativeIOSKitPlugin {
   showTabBar(options: ShowTabBarOptions): Promise<void>;
   hideTabBar(): Promise<void>;
   setActiveTab(options: SetActiveTabOptions): Promise<void>;
+  setGlassStyle(options: SetGlassStyleOptions): Promise<void>;
+  getSystemGlassPreferences(): Promise<SystemGlassPreferences>;
   exportPdf(options: ExportPdfOptions): Promise<ExportPdfResult>;
   addListener(
     eventName: 'tabSelected',
     listenerFunc: (event: TabSelectedEvent) => void,
+  ): Promise<PluginListenerHandle>;
+  addListener(
+    eventName: 'systemGlassPreferencesChanged',
+    listenerFunc: (event: SystemGlassPreferences) => void,
   ): Promise<PluginListenerHandle>;
   removeAllListeners(): Promise<void>;
 }
@@ -49,6 +66,23 @@ class NativeIOSKitWeb extends WebPlugin implements NativeIOSKitPlugin {
 
   async setActiveTab(_options: SetActiveTabOptions): Promise<void> {
     // Web / 非 iOS 平台静默降级
+  }
+
+  async setGlassStyle(_options: SetGlassStyleOptions): Promise<void> {
+    // Web / 非 iOS 平台由 CSS data-glass-style 接管
+  }
+
+  async getSystemGlassPreferences(): Promise<SystemGlassPreferences> {
+    const hasMatchMedia =
+      typeof window !== 'undefined' && typeof window.matchMedia === 'function';
+    return {
+      reduceTransparency: hasMatchMedia
+        ? window.matchMedia('(prefers-reduced-transparency: reduce)').matches
+        : false,
+      increaseContrast: hasMatchMedia
+        ? window.matchMedia('(prefers-contrast: more)').matches
+        : false,
+    };
   }
 
   async exportPdf(_options: ExportPdfOptions): Promise<ExportPdfResult> {

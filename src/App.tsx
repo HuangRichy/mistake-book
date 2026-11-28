@@ -8,7 +8,7 @@ import { PrintPage } from './features/print/PrintPage';
 import { SettingsPage } from './features/settings/SettingsPage';
 import { haptics } from './utils/haptics';
 import { useIsNativeTabBarSuppressed } from './utils/nativeTabBar';
-import { useThemeMode } from './utils/theme';
+import { useGlassPreferences, useThemeMode } from './utils/theme';
 
 type TabKey = 'capture' | 'library' | 'print' | 'settings';
 
@@ -50,8 +50,9 @@ const TAB_ITEMS: Array<{
 ];
 
 export function App() {
-  // 初始化并同步浅色/深色/跟随系统主题
+  // 初始化并同步浅色/深色/跟随系统主题，以及液态玻璃质感与系统透明度无障碍状态
   useThemeMode();
+  const { glassStyle } = useGlassPreferences();
 
   const [activeTab, setActiveTab] = useState<TabKey>('capture');
   const [lastNonPrintTab, setLastNonPrintTab] =
@@ -123,6 +124,10 @@ export function App() {
   activeTabIndexRef.current = activeTabIndex;
   const shouldHideNativeTabBarRef = useRef(shouldHideNativeTabBar);
   shouldHideNativeTabBarRef.current = shouldHideNativeTabBar;
+  const glassStyleRef = useRef(glassStyle);
+  glassStyleRef.current = glassStyle;
+  // 记录已同步至原生底栏的最近 Tab 索引，防止 JS ↔ Swift 重复往返调用
+  const lastSyncedNativeTabRef = useRef<number | null>(null);
 
   // iOS 原生端：监听真·原生液态玻璃底栏点击事件驱动页面切换（跳过 JS 侧震动，避免与 Swift 双重震动）
   useEffect(() => {
@@ -132,8 +137,10 @@ export function App() {
     let removeListener: (() => Promise<void>) | null = null;
 
     void NativeIOSKit.addListener('tabSelected', ({ index }) => {
+      if (typeof index !== 'number') return;
       const target = TAB_ITEMS[index];
       if (target) {
+        lastSyncedNativeTabRef.current = index;
         switchTabRef.current(target.key, { skipHaptics: true });
       }
     })
@@ -148,6 +155,7 @@ export function App() {
 
     return () => {
       disposed = true;
+      lastSyncedNativeTabRef.current = null;
       if (removeListener) {
         void removeListener().catch(() => undefined);
       }
@@ -160,16 +168,22 @@ export function App() {
     if (!isNativeIOS) return;
 
     if (shouldHideNativeTabBar) {
+      lastSyncedNativeTabRef.current = null;
       void NativeIOSKit.hideTabBar().catch(() => undefined);
     } else {
-      void NativeIOSKit.showTabBar({ activeIndex: activeTabIndexRef.current }).catch(
-        () => undefined,
-      );
+      const idx = activeTabIndexRef.current;
+      lastSyncedNativeTabRef.current = idx;
+      void NativeIOSKit.showTabBar({
+        activeIndex: idx,
+        glassStyle: glassStyleRef.current,
+      }).catch(() => undefined);
     }
   }, [isNativeIOS, shouldHideNativeTabBar]);
 
   useEffect(() => {
     if (!isNativeIOS || shouldHideNativeTabBar) return;
+    if (lastSyncedNativeTabRef.current === activeTabIndex) return;
+    lastSyncedNativeTabRef.current = activeTabIndex;
     void NativeIOSKit.setActiveTab({ index: activeTabIndex }).catch(() => undefined);
   }, [isNativeIOS, shouldHideNativeTabBar, activeTabIndex]);
 
@@ -181,9 +195,12 @@ export function App() {
     };
     const handleAfterPrint = () => {
       if (!shouldHideNativeTabBarRef.current) {
-        void NativeIOSKit.showTabBar({ activeIndex: activeTabIndexRef.current }).catch(
-          () => undefined,
-        );
+        const idx = activeTabIndexRef.current;
+        lastSyncedNativeTabRef.current = idx;
+        void NativeIOSKit.showTabBar({
+          activeIndex: idx,
+          glassStyle: glassStyleRef.current,
+        }).catch(() => undefined);
       }
     };
 
@@ -194,6 +211,10 @@ export function App() {
       window.removeEventListener('afterprint', handleAfterPrint);
     };
   }, [isNativeIOS]);
+
+  const handleOpenSettings = useCallback(() => {
+    switchTab('settings');
+  }, [switchTab]);
 
   const handleSaved = (ids: string[]) => {
     if (ids.length > 0) {
@@ -323,7 +344,7 @@ export function App() {
         {activeTab === 'capture' && (
           <CapturePage
             onSaved={handleSaved}
-            onOpenSettings={() => switchTab('settings')}
+            onOpenSettings={handleOpenSettings}
           />
         )}
         {activeTab === 'library' && (

@@ -22,8 +22,12 @@ function getSnapshot(): boolean {
   return hiddenLockCount > 0;
 }
 
+function getServerSnapshot(): boolean {
+  return false;
+}
+
 export function useIsNativeTabBarSuppressed(): boolean {
-  return useSyncExternalStore(subscribe, getSnapshot, () => false);
+  return useSyncExternalStore(subscribe, getSnapshot, getServerSnapshot);
 }
 
 export function useHideNativeTabBar(active = true): void {

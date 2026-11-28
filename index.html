@@ -11,7 +11,7 @@
     <meta name="theme-color" content="#F2F4F8" />
     <title>错题整理</title>
     <script>
-      // 启动前同步应用主题，避免深浅色切换闪烁
+      // 启动前同步应用主题、液态玻璃质感与系统降低透明度设置，避免首屏闪烁
       (function () {
         try {
           var mode = localStorage.getItem('mistake_book_theme_mode') || 'system';
@@ -19,14 +19,25 @@
             window.matchMedia &&
             window.matchMedia('(prefers-color-scheme: dark)').matches;
           var isDark = mode === 'dark' || (mode === 'system' && prefersDark);
+          var glassStyle =
+            localStorage.getItem('mistake_book_glass_style') === 'regular'
+              ? 'regular'
+              : 'clear';
+          var reduceTransparency = Boolean(
+            window.matchMedia &&
+              window.matchMedia('(prefers-reduced-transparency: reduce)').matches,
+          );
+          var increaseContrast = Boolean(
+            window.matchMedia &&
+              window.matchMedia('(prefers-contrast: more)').matches,
+          );
           var root = document.documentElement;
           root.dataset.theme = isDark ? 'dark' : 'light';
           root.dataset.themeMode = mode;
-          if (isDark) {
-            root.classList.add('dark');
-          } else {
-            root.classList.remove('dark');
-          }
+          root.dataset.glassStyle = glassStyle;
+          root.classList.toggle('dark', isDark);
+          root.classList.toggle('reduce-transparency', reduceTransparency);
+          root.classList.toggle('increase-contrast', increaseContrast);
           var meta = document.querySelector('meta[name="theme-color"]');
           if (meta) {
             meta.setAttribute('content', isDark ? '#05070B' : '#F2F4F8');

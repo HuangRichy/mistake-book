@@ -8,6 +8,8 @@ import { exportBackupZip } from './services/sync/zipBackup';
 
 interface ErrorBoundaryState {
   error: Error | null;
+  componentStack: string | null;
+  copied: boolean;
   exporting: boolean;
   exportMessage: string | null;
 }
@@ -15,17 +17,91 @@ interface ErrorBoundaryState {
 class AppErrorBoundary extends Component<{ children: ReactNode }, ErrorBoundaryState> {
   state: ErrorBoundaryState = {
     error: null,
+    componentStack: null,
+    copied: false,
     exporting: false,
     exportMessage: null,
   };
+
+  private copyResetTimer: number | null = null;
 
   static getDerivedStateFromError(error: Error): Partial<ErrorBoundaryState> {
     return { error };
   }
 
   componentDidCatch(error: Error, info: ErrorInfo): void {
-    console.error('[AppErrorBoundary]', error, info.componentStack);
+    const stack = info.componentStack?.trim() || null;
+    this.setState({ componentStack: stack });
+    console.error('[AppErrorBoundary]', error, stack);
   }
+
+  componentWillUnmount(): void {
+    if (this.copyResetTimer !== null) {
+      window.clearTimeout(this.copyResetTimer);
+      this.copyResetTimer = null;
+    }
+  }
+
+  private buildErrorDetailsText(): string {
+    const { error, componentStack } = this.state;
+    const lines = [
+      `Time: ${new Date().toISOString()}`,
+      `URL: ${typeof window !== 'undefined' ? window.location.href : 'N/A'}`,
+      `UserAgent: ${typeof navigator !== 'undefined' ? navigator.userAgent : 'N/A'}`,
+      `Error: ${error?.name || 'Error'}: ${error?.message || String(error)}`,
+    ];
+    if (error?.stack) {
+      lines.push('', '--- JS Stack ---', error.stack.trim());
+    }
+    if (componentStack) {
+      lines.push('', '--- Component Stack ---', componentStack);
+    }
+    return lines.join('\n');
+  }
+
+  private handleCopyDetails = async () => {
+    const text = this.buildErrorDetailsText();
+    let ok = false;
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(text);
+        ok = true;
+      }
+    } catch {
+      ok = false;
+    }
+
+    if (!ok && typeof document !== 'undefined') {
+      try {
+        const textarea = document.createElement('textarea');
+        textarea.value = text;
+        textarea.setAttribute('readonly', '');
+        textarea.style.position = 'fixed';
+        textarea.style.opacity = '0';
+        document.body.appendChild(textarea);
+        textarea.select();
+        ok = document.execCommand('copy');
+        document.body.removeChild(textarea);
+      } catch {
+        ok = false;
+      }
+    }
+
+    if (ok) {
+      this.setState({ copied: true });
+      if (this.copyResetTimer !== null) {
+        window.clearTimeout(this.copyResetTimer);
+      }
+      this.copyResetTimer = window.setTimeout(() => {
+        this.setState({ copied: false });
+        this.copyResetTimer = null;
+      }, 2200);
+    } else {
+      this.setState({
+        exportMessage: '无法写入剪贴板，请长按上方错误堆栈手动全选复制',
+      });
+    }
+  };
 
   private handleEmergencyBackup = async () => {
     if (this.state.exporting) return;
@@ -46,7 +122,7 @@ class AppErrorBoundary extends Component<{ children: ReactNode }, ErrorBoundaryS
   };
 
   render(): ReactNode {
-    const { error, exporting, exportMessage } = this.state;
+    const { error, componentStack, copied, exporting, exportMessage } = this.state;
     if (!error) {
       return this.props.children;
     }
@@ -57,13 +133,24 @@ class AppErrorBoundary extends Component<{ children: ReactNode }, ErrorBoundaryS
           <div className="space-y-1">
             <h1 className="text-[17px] font-semibold">页面遇到异常</h1>
             <p className="text-[12px] leading-relaxed text-[var(--lg-text-secondary)]">
-              本地错题数据库不受影响。你可以先重新加载页面，或紧急导出 ZIP 备份确保数据安全。
+              本地错题数据库不受影响。你可以先重新加载页面，复制错误详情用于定位，或紧急导出 ZIP 备份确保数据安全。
             </p>
           </div>
 
-          <pre className="max-h-36 overflow-auto whitespace-pre-wrap break-all rounded-2xl border border-[var(--lg-card-border)] bg-[var(--lg-surface-secondary)] p-3 font-mono text-[11px] text-[var(--lg-red)]">
+          <pre className="max-h-32 overflow-auto whitespace-pre-wrap break-all rounded-2xl border border-[var(--lg-card-border)] bg-[var(--lg-surface-secondary)] p-3 font-mono text-[11px] text-[var(--lg-red)]">
             {error.message || String(error)}
           </pre>
+
+          {componentStack && (
+            <div className="space-y-1">
+              <p className="text-[11px] font-semibold text-[var(--lg-text-secondary)]">
+                组件调用栈（Component Stack）
+              </p>
+              <pre className="max-h-40 overflow-auto whitespace-pre-wrap break-all rounded-2xl border border-[var(--lg-card-border)] bg-[var(--lg-surface-secondary)] p-3 font-mono text-[10px] leading-relaxed text-[var(--lg-text-secondary)]">
+                {componentStack}
+              </pre>
+            </div>
+          )}
 
           {exportMessage && (
             <p className="rounded-xl bg-[var(--lg-surface-secondary)] px-3 py-2 text-[12px] text-[var(--lg-text-secondary)]">
@@ -78,6 +165,13 @@ class AppErrorBoundary extends Component<{ children: ReactNode }, ErrorBoundaryS
               className="lg-primary-pill h-11 w-full text-[14px] font-semibold"
             >
               重新加载
+            </button>
+            <button
+              type="button"
+              onClick={() => void this.handleCopyDetails()}
+              className="lg-pill-btn h-10 w-full text-[13px] font-semibold"
+            >
+              {copied ? '已复制错误详情' : '复制错误详情'}
             </button>
             <button
               type="button"

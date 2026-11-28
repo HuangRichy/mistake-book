@@ -54,6 +54,8 @@ const PAPER_OPTIONS = [
 ];
 
 const DOTTED_LINE_PITCH_MM = 8.5;
+const EMPTY_QUESTIONS: MistakeQuestion[] = [];
+const EMPTY_PRINT_SHEETS: PrintPageSheet[] = [];
 
 function getTodayDateString(): string {
   const now = new Date();
@@ -157,7 +159,7 @@ export function PrintPage({ questionIds, onBack }: PrintPageProps) {
   );
 
   const isLoading = allQuestions === undefined;
-  const activeQuestions = allQuestions ?? [];
+  const activeQuestions = allQuestions ?? EMPTY_QUESTIONS;
 
   const questionMap = useMemo(() => {
     const map = new Map<string, MistakeQuestion>();
@@ -325,7 +327,7 @@ export function PrintPage({ questionIds, onBack }: PrintPageProps) {
 
   // 首帧未测量前的兜底分页结构，避免初始闪空
   const fallbackSheets = useMemo<PrintPageSheet[]>(() => {
-    if (paperSpec.isThermal || printQuestions.length === 0) return [];
+    if (paperSpec.isThermal || printQuestions.length === 0) return EMPTY_PRINT_SHEETS;
     const sheets: PrintPageSheet[] = [
       {
         kind: 'questions',
@@ -355,7 +357,7 @@ export function PrintPage({ questionIds, onBack }: PrintPageProps) {
     questionsWithAnswers,
   ]);
 
-  const [paginatedSheets, setPaginatedSheets] = useState<PrintPageSheet[]>([]);
+  const [paginatedSheets, setPaginatedSheets] = useState<PrintPageSheet[]>(EMPTY_PRINT_SHEETS);
   const lastSheetsSigRef = useRef<string>('');
 
   // 当 KaTeX 字体就绪或动态加载新字形（loadingdone）时自动重测分页
@@ -402,7 +404,7 @@ export function PrintPage({ questionIds, onBack }: PrintPageProps) {
   useLayoutEffect(() => {
     if (paperSpec.isThermal || printQuestions.length === 0) {
       lastSheetsSigRef.current = '';
-      setPaginatedSheets([]);
+      setPaginatedSheets((prev) => (prev.length === 0 ? prev : EMPTY_PRINT_SHEETS));
       return;
     }
 
@@ -478,7 +480,7 @@ export function PrintPage({ questionIds, onBack }: PrintPageProps) {
   ]);
 
   const effectiveSheets = useMemo(() => {
-    if (paperSpec.isThermal) return [];
+    if (paperSpec.isThermal) return EMPTY_PRINT_SHEETS;
     if (paginatedSheets.length === 0) return fallbackSheets;
     // 防御：若题目列表刚变动尚未完成最新一次测量，安全回退到 fallbackSheets 避免越界索引
     const maxQIdx = paginatedSheets
@@ -543,7 +545,8 @@ export function PrintPage({ questionIds, onBack }: PrintPageProps) {
     if (!stageEl || typeof ResizeObserver === 'undefined') return;
 
     const updateStage = () => {
-      setStageWidth(stageEl.clientWidth);
+      const nextWidth = stageEl.clientWidth;
+      setStageWidth((prev) => (prev === nextWidth ? prev : nextWidth));
     };
     updateStage();
 

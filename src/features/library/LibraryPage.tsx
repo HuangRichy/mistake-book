@@ -35,6 +35,8 @@ const FOLDER_FILTER_UNCATEGORIZED = '__uncategorized__';
 type FolderFilter = typeof FOLDER_FILTER_ALL | typeof FOLDER_FILTER_UNCATEGORIZED | string;
 
 const PAGE_SIZE = 25;
+const EMPTY_QUESTIONS: MistakeQuestion[] = [];
+const EMPTY_FOLDERS: FolderItem[] = [];
 
 export interface LibraryPageProps {
   selectedIds: string[];
@@ -79,8 +81,8 @@ export function LibraryPage({
     undefined as FolderItem[] | undefined,
   );
 
-  const allQuestions = questions ?? [];
-  const activeFolders = folders ?? [];
+  const allQuestions = questions ?? EMPTY_QUESTIONS;
+  const activeFolders = folders ?? EMPTY_FOLDERS;
   const isLoading = questions === undefined;
 
   const folderMap = useMemo(() => {

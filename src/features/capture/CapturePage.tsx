@@ -56,6 +56,8 @@ import {
 } from './captureStore';
 import { QuestionReviewCard } from './QuestionReviewCard';
 
+const EMPTY_FOLDERS: FolderItem[] = [];
+
 export interface CapturePageProps {
   onSaved: (ids: string[]) => void;
   onOpenSettings: () => void;
@@ -98,7 +100,7 @@ export function CapturePage({ onSaved, onOpenSettings }: CapturePageProps) {
     [],
     undefined as FolderItem[] | undefined,
   );
-  const activeFolders = folders ?? [];
+  const activeFolders = folders ?? EMPTY_FOLDERS;
   const selectedFolder = useMemo(
     () => (targetFolderId ? activeFolders.find((f) => f.id === targetFolderId) ?? null : null),
     [activeFolders, targetFolderId],

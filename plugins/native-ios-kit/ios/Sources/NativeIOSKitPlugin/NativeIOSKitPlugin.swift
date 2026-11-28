@@ -14,17 +14,82 @@ public class NativeIOSKitPlugin: CAPPlugin, CAPBridgedPlugin {
         CAPPluginMethod(name: "showTabBar", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "hideTabBar", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "setActiveTab", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "setGlassStyle", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "getSystemGlassPreferences", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "exportPdf", returnType: CAPPluginReturnPromise)
     ]
 
     private let tabBarModel = NativeTabBarModel()
     private var containerView: PassThroughTabContainerView?
     private var hostingController: UIHostingController<NativeLiquidGlassTabBarView>?
+    private var accessibilityObservers: [NSObjectProtocol] = []
+    private var lastReportedReduceTransparency: Bool?
+    private var lastReportedIncreaseContrast: Bool?
+
+    public override func load() {
+        super.load()
+
+        let center = NotificationCenter.default
+        let reduceTransparencyObserver = center.addObserver(
+            forName: UIAccessibility.reduceTransparencyStatusDidChangeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.emitSystemGlassPreferencesIfNeeded()
+        }
+        let darkerColorsObserver = center.addObserver(
+            forName: UIAccessibility.darkerSystemColorsStatusDidChangeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.emitSystemGlassPreferencesIfNeeded()
+        }
+        accessibilityObservers = [reduceTransparencyObserver, darkerColorsObserver]
+    }
+
+    deinit {
+        let center = NotificationCenter.default
+        for observer in accessibilityObservers {
+            center.removeObserver(observer)
+        }
+        accessibilityObservers.removeAll()
+    }
+
+    private func emitSystemGlassPreferencesIfNeeded() {
+        let reduceTransparency = UIAccessibility.isReduceTransparencyEnabled
+        let increaseContrast = UIAccessibility.isDarkerSystemColorsEnabled
+        if lastReportedReduceTransparency == reduceTransparency &&
+            lastReportedIncreaseContrast == increaseContrast {
+            return
+        }
+        lastReportedReduceTransparency = reduceTransparency
+        lastReportedIncreaseContrast = increaseContrast
+        notifyListeners("systemGlassPreferencesChanged", data: [
+            "reduceTransparency": reduceTransparency,
+            "increaseContrast": increaseContrast
+        ])
+    }
+
+    // MARK: - System Glass & Accessibility Preferences
+
+    @objc public func getSystemGlassPreferences(_ call: CAPPluginCall) {
+        Task { @MainActor [weak self] in
+            let reduceTransparency = UIAccessibility.isReduceTransparencyEnabled
+            let increaseContrast = UIAccessibility.isDarkerSystemColorsEnabled
+            self?.lastReportedReduceTransparency = reduceTransparency
+            self?.lastReportedIncreaseContrast = increaseContrast
+            call.resolve([
+                "reduceTransparency": reduceTransparency,
+                "increaseContrast": increaseContrast
+            ])
+        }
+    }
 
     // MARK: - Native iOS 26/27 Liquid Glass Tab Bar
 
     @objc public func showTabBar(_ call: CAPPluginCall) {
         let requestedIndex = call.getInt("activeIndex")
+        let requestedGlassStyle = call.getString("glassStyle")
 
         Task { @MainActor [weak self] in
             guard let self = self else {
@@ -34,6 +99,9 @@ public class NativeIOSKitPlugin: CAPPlugin, CAPBridgedPlugin {
             let targetIndex = requestedIndex ?? self.tabBarModel.activeIndex
             let clampedIndex = max(0, min(3, targetIndex))
             self.tabBarModel.activeIndex = clampedIndex
+            if let styleRaw = requestedGlassStyle {
+                self.tabBarModel.glassStyle = NativeGlassStyle(rawInput: styleRaw)
+            }
             self.ensureTabBarMounted()
 
             guard let container = self.containerView,
@@ -109,6 +177,24 @@ public class NativeIOSKitPlugin: CAPPlugin, CAPBridgedPlugin {
             if self.tabBarModel.activeIndex != clampedIndex {
                 withAnimation(.spring(response: 0.34, dampingFraction: 0.78)) {
                     self.tabBarModel.activeIndex = clampedIndex
+                }
+            }
+            call.resolve()
+        }
+    }
+
+    @objc public func setGlassStyle(_ call: CAPPluginCall) {
+        let rawStyle = call.getString("style") ?? call.getString("glassStyle")
+        let nextStyle = NativeGlassStyle(rawInput: rawStyle)
+
+        Task { @MainActor [weak self] in
+            guard let self = self else {
+                call.resolve()
+                return
+            }
+            if self.tabBarModel.glassStyle != nextStyle {
+                withAnimation(.easeInOut(duration: 0.22)) {
+                    self.tabBarModel.glassStyle = nextStyle
                 }
             }
             call.resolve()
@@ -386,8 +472,23 @@ private final class VectorPDFPrintPageRenderer: UIPrintPageRenderer {
 
 // MARK: - SwiftUI 真·原生 iOS 26/27 液态玻璃底栏
 
+private enum NativeGlassStyle: String {
+    case clear
+    case regular
+
+    init(rawInput: String?) {
+        switch rawInput?.lowercased() {
+        case "regular":
+            self = .regular
+        default:
+            self = .clear
+        }
+    }
+}
+
 private final class NativeTabBarModel: ObservableObject {
     @Published var activeIndex: Int = 0
+    @Published var glassStyle: NativeGlassStyle = .clear
 }
 
 private struct NativeTabItem: Identifiable {
@@ -409,15 +510,24 @@ private struct NativeLiquidGlassTabBarView: View {
 
     @Namespace private var tabLensNamespace
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     var body: some View {
         #if compiler(>=6.2)
         if #available(iOS 26.0, *) {
+            // 系统会自动联动 iOS 26.1+ 透明/着色与辅助功能（降低透明度/增强对比度）
             GlassEffectContainer(spacing: 8) {
-                tabButtonsRow(useNativeLiquidGlass: true)
-                    .padding(5)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .glassEffect(.regular.interactive(), in: .capsule)
+                if model.glassStyle == .regular {
+                    tabButtonsRow(useNativeLiquidGlass: true)
+                        .padding(5)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .glassEffect(.regular.interactive(), in: .capsule)
+                } else {
+                    tabButtonsRow(useNativeLiquidGlass: true)
+                        .padding(5)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .glassEffect(.clear.interactive(), in: .capsule)
+                }
             }
         } else {
             fallbackTabBar
@@ -431,18 +541,35 @@ private struct NativeLiquidGlassTabBarView: View {
         tabButtonsRow(useNativeLiquidGlass: false)
             .padding(5)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(.ultraThinMaterial, in: Capsule())
+            .background {
+                if reduceTransparency {
+                    Capsule()
+                        .fill(
+                            colorScheme == .dark
+                                ? Color(red: 0.11, green: 0.13, blue: 0.18)
+                                : Color.white.opacity(0.98)
+                        )
+                } else if model.glassStyle == .regular {
+                    Capsule().fill(.thinMaterial)
+                } else {
+                    Capsule().fill(.ultraThinMaterial)
+                }
+            }
             .overlay(
                 Capsule()
                     .strokeBorder(
-                        colorScheme == .dark
-                            ? Color.white.opacity(0.18)
-                            : Color.white.opacity(0.75),
-                        lineWidth: 0.75
+                        reduceTransparency
+                            ? (colorScheme == .dark
+                                ? Color.white.opacity(0.26)
+                                : Color.black.opacity(0.16))
+                            : (colorScheme == .dark
+                                ? Color.white.opacity(model.glassStyle == .clear ? 0.24 : 0.18)
+                                : Color.white.opacity(model.glassStyle == .clear ? 0.85 : 0.75)),
+                        lineWidth: reduceTransparency ? 1.0 : 0.75
                     )
             )
             .shadow(
-                color: Color.black.opacity(colorScheme == .dark ? 0.45 : 0.12),
+                color: Color.black.opacity(colorScheme == .dark ? 0.42 : 0.10),
                 radius: 18,
                 x: 0,
                 y: 8
@@ -475,18 +602,20 @@ private struct NativeLiquidGlassTabBarView: View {
                         if isSelected {
                             Capsule()
                                 .fill(
-                                    useNativeLiquidGlass
-                                        ? (colorScheme == .dark
-                                            ? Color.white.opacity(0.14)
-                                            : Color.accentColor.opacity(0.13))
-                                        : (colorScheme == .dark
-                                            ? Color.white.opacity(0.16)
-                                            : Color.white.opacity(0.86))
+                                    reduceTransparency
+                                        ? Color.accentColor.opacity(colorScheme == .dark ? 0.26 : 0.16)
+                                        : (useNativeLiquidGlass
+                                            ? (colorScheme == .dark
+                                                ? Color.white.opacity(model.glassStyle == .clear ? 0.16 : 0.14)
+                                                : Color.accentColor.opacity(model.glassStyle == .clear ? 0.14 : 0.13))
+                                            : (colorScheme == .dark
+                                                ? Color.white.opacity(0.16)
+                                                : Color.white.opacity(0.84)))
                                 )
                                 .overlay(
                                     Capsule()
                                         .strokeBorder(
-                                            Color.white.opacity(colorScheme == .dark ? 0.22 : 0.7),
+                                            Color.white.opacity(colorScheme == .dark ? 0.26 : 0.74),
                                             lineWidth: 0.5
                                         )
                                 )

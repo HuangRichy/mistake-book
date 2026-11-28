@@ -136,7 +136,7 @@ export function QuestionReviewCard({
       figureUrlsRef.current.forEach(deferRevokeUrl);
       figureUrlsRef.current = [];
       baseFigureBlobsRef.current = {};
-      setFigureUrlMap({});
+      setFigureUrlMap((prev) => (Object.keys(prev).length === 0 ? prev : {}));
       setFigureLoading(false);
       return;
     }
