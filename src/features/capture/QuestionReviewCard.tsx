@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Check,
   ChevronDown,
   ChevronUp,
   Crop,
@@ -9,6 +10,7 @@ import {
   Loader2,
   Plus,
   Sparkles,
+  Star,
   Tag,
   Trash2,
   X,
@@ -40,6 +42,7 @@ export interface QuestionReviewCardProps {
   isSelected: boolean;
   disabled?: boolean;
   onSelect: () => void;
+  onToggleSelected: () => void;
   onChange: (updater: (prev: DraftQuestion) => DraftQuestion) => void;
   onDelete: () => void;
   onDeleteFigure: (figureId: string) => void;
@@ -75,6 +78,7 @@ export function QuestionReviewCard({
   isSelected,
   disabled = false,
   onSelect,
+  onToggleSelected,
   onChange,
   onDelete,
   onDeleteFigure,
@@ -422,17 +426,47 @@ export function QuestionReviewCard({
         onClick={onSelect}
         className={`lg-card overflow-hidden transition-all duration-200 ${
           isSelected ? 'ring-2 ring-[var(--lg-accent)]' : ''
-        }`}
+        } ${question.selected ? '' : 'opacity-60'}`}
       >
-        {/* 卡片头部：题号 + 学科 + 模式切换（hybrid / crop_only）+ 删除 */}
+        {/* 卡片头部：勾选框 + 题号 + 学科 + 标记指示 + 模式切换（hybrid / crop_only）+ 删除 */}
         <div className="flex items-center justify-between gap-2 border-b border-[var(--lg-separator)] bg-[var(--lg-surface-secondary)]/70 px-3.5 py-2.5">
           <div className="flex min-w-0 items-center gap-1.5">
-            <span className="inline-flex h-6 shrink-0 items-center justify-center rounded-full bg-[var(--lg-accent)] px-2.5 text-[11px] font-semibold text-white">
+            <button
+              type="button"
+              disabled={disabled}
+              role="checkbox"
+              aria-checked={question.selected}
+              aria-label={`${question.selected ? '取消勾选' : '勾选'}第 ${index + 1} 题存入错题本`}
+              onClick={(e) => {
+                e.stopPropagation();
+                if (disabled) return;
+                onToggleSelected();
+              }}
+              className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-full border-2 transition-colors active:scale-90 disabled:opacity-40 ${
+                question.selected
+                  ? 'border-[var(--lg-accent)] bg-[var(--lg-accent)] text-white'
+                  : 'border-[var(--lg-text-tertiary)]/60 bg-transparent text-transparent'
+              }`}
+            >
+              <Check className="h-3 w-3" strokeWidth={3} />
+            </button>
+
+            <span
+              className={`inline-flex h-6 shrink-0 items-center justify-center rounded-full px-2.5 text-[11px] font-semibold text-white ${
+                question.selected ? 'bg-[var(--lg-accent)]' : 'bg-slate-400'
+              }`}
+            >
               题 {index + 1}
             </span>
             <span className="truncate rounded-full bg-[var(--lg-surface-tertiary)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--lg-text-secondary)]">
               {question.subject || '未分类'}
             </span>
+            {question.isMarked && !question.isManual && (
+              <span className="inline-flex shrink-0 items-center gap-0.5 rounded-full bg-[var(--lg-orange-soft)] px-2 py-0.5 text-[10px] font-semibold text-[var(--lg-orange)]">
+                <Star className="h-2.5 w-2.5 fill-current" />
+                圈画
+              </span>
+            )}
             {question.isManual && (
               <span className="shrink-0 rounded-full bg-[var(--lg-orange-soft)] px-2 py-0.5 text-[10px] font-semibold text-[var(--lg-orange)]">
                 手动框
@@ -486,13 +520,13 @@ export function QuestionReviewCard({
 
         {/* 卡片主体预览区（内容阅读层：高对比度纯洁展示） */}
         <div className="space-y-3 p-3.5">
-          {/* AI 错题标记举证小标签 */}
-          {question.markEvidence && (
+          {/* AI 错题标记依据小标签（仅检测到人工标记的题目展示，未标记题不显示多余空白条） */}
+          {question.isMarked && (question.markReason || question.markEvidence) && (
             <div className="flex items-start gap-1.5 rounded-[16px] border border-[var(--lg-accent-border)] bg-[var(--lg-accent-soft)] px-3 py-2 text-[11px] leading-snug text-[var(--lg-accent)]">
               <Tag className="mt-0.5 h-3 w-3 shrink-0" />
               <span className="min-w-0 flex-1 break-words">
                 <span className="font-semibold">标记依据：</span>
-                {question.markEvidence}
+                {question.markReason || question.markEvidence}
               </span>
             </div>
           )}

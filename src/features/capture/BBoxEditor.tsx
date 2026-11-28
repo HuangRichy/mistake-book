@@ -1,11 +1,13 @@
 import { useEffect, useRef, useState } from 'react';
 import type { PointerEvent as ReactPointerEvent } from 'react';
 import {
+  Check,
   Crop,
   ImagePlus,
   Loader2,
   PlusSquare,
   Sparkles,
+  Star,
   Trash2,
   X,
 } from 'lucide-react';
@@ -22,6 +24,7 @@ export interface BBoxEditorProps {
   selectedQuestionId: string | null;
   disabled?: boolean;
   onSelectQuestion: (tempId: string) => void;
+  onToggleQuestionSelected: (tempId: string) => void;
   onUpdateQuestionBBox: (tempId: string, bbox: BBox) => void;
   onDeleteQuestion: (tempId: string) => void;
   onAddManualQuestion: (bbox: BBox) => void;
@@ -111,6 +114,7 @@ export function BBoxEditor({
   selectedQuestionId,
   disabled = false,
   onSelectQuestion,
+  onToggleQuestionSelected,
   onUpdateQuestionBBox,
   onDeleteQuestion,
   onAddManualQuestion,
@@ -132,13 +136,18 @@ export function BBoxEditor({
   const [activeTarget, setActiveTarget] = useState<ActiveTarget | null>(null);
   const [magnifier, setMagnifier] = useState<MagnifierState | null>(null);
   const [imgReady, setImgReady] = useState(false);
+  const [naturalSize, setNaturalSize] = useState<{ width: number; height: number } | null>(null);
 
   // 预加载原图到内存 HTMLImageElement，供 2x 局部放大镜 Canvas 零延迟绘制
   useEffect(() => {
     setImgReady(false);
+    setNaturalSize(null);
     const img = new Image();
     img.onload = () => {
       decodedImgRef.current = img;
+      if (img.naturalWidth > 0 && img.naturalHeight > 0) {
+        setNaturalSize({ width: img.naturalWidth, height: img.naturalHeight });
+      }
       setImgReady(true);
     };
     img.src = imageUrl;
@@ -572,6 +581,17 @@ export function BBoxEditor({
         if (session.action === 'resize') {
           void haptics.selection();
         }
+      } else if (
+        !session.hasMoved &&
+        session.action === 'move' &&
+        session.kind === 'question' &&
+        session.questionTempId
+      ) {
+        // 轻点未勾选的题框本体时直接勾选存入；若原本已是当前聚焦题且已勾选，轻点切换勾选态
+        const tapped = questions.find((item) => item.tempId === session.questionTempId);
+        if (tapped && (!tapped.selected || tapped.tempId === effectiveSelectedQuestionId)) {
+          onToggleQuestionSelected(tapped.tempId);
+        }
       }
     } else {
       setDrawingBBox(null);
@@ -598,9 +618,12 @@ export function BBoxEditor({
     setMagnifier(null);
   };
 
+  // 画布容器严格贴合图片真实 naturalWidth / naturalHeight（回退传入的归一化宽高），杜绝亚像素漂移
+  const effectiveW = naturalSize?.width ?? imageWidth;
+  const effectiveH = naturalSize?.height ?? imageHeight;
   const aspectRatioStyle =
-    imageWidth > 0 && imageHeight > 0
-      ? { aspectRatio: `${imageWidth} / ${imageHeight}` }
+    effectiveW > 0 && effectiveH > 0
+      ? { aspectRatio: `${effectiveW} / ${effectiveH}` }
       : undefined;
 
   return (
@@ -652,12 +675,16 @@ export function BBoxEditor({
 
       {/* 顶部图例 + 补画题框 / 补画插图框液态玻璃条 */}
       <div className="lg-bar flex flex-wrap items-center justify-between gap-2 rounded-full px-3.5 py-2">
-        <div className="flex items-center gap-3 text-[11px] font-medium text-[var(--lg-text-secondary)]">
-          <span className="inline-flex items-center gap-1.5">
+        <div className="flex flex-wrap items-center gap-2.5 text-[11px] font-medium text-[var(--lg-text-secondary)]">
+          <span className="inline-flex items-center gap-1">
             <span className="inline-block h-2.5 w-3.5 rounded-[4px] border-2 border-[#007AFF] bg-[#007AFF]/15" />
-            题框
+            已选
           </span>
-          <span className="inline-flex items-center gap-1.5">
+          <span className="inline-flex items-center gap-1">
+            <span className="inline-block h-2.5 w-3.5 rounded-[4px] border-2 border-dashed border-slate-400 bg-slate-400/10" />
+            未选
+          </span>
+          <span className="inline-flex items-center gap-1">
             <span className="inline-block h-2.5 w-3.5 rounded-[4px] border-2 border-dashed border-[#FF9500] bg-[#FF9500]/15" />
             插图
           </span>
@@ -740,23 +767,38 @@ export function BBoxEditor({
             src={imageUrl}
             alt="拍摄的归一化原图"
             draggable={false}
-            className="pointer-events-none block h-auto w-full select-none"
+            onLoad={(e) => {
+              const el = e.currentTarget;
+              if (el.naturalWidth > 0 && el.naturalHeight > 0) {
+                setNaturalSize((prev) =>
+                  prev &&
+                  prev.width === el.naturalWidth &&
+                  prev.height === el.naturalHeight
+                    ? prev
+                    : { width: el.naturalWidth, height: el.naturalHeight },
+                );
+              }
+            }}
+            className="pointer-events-none block h-full w-full object-fill select-none"
           />
 
-          {/* 蓝色实线题目选框 */}
+          {/* 全页题目选框：已勾选实线蓝框 vs 未勾选低透明度虚线灰框 */}
           {questions.map((q, qIdx) => {
             const displayBBox =
               draftEdit?.kind === 'question' && draftEdit.questionTempId === q.tempId
                 ? draftEdit.bbox
                 : q.questionBBox;
-            const isSelected = q.tempId === effectiveSelectedQuestionId;
+            const isFocusedQuestion = q.tempId === effectiveSelectedQuestionId;
+            const isChecked = q.selected;
             const isFocusedBox =
               activeTarget?.kind === 'question' && activeTarget.questionTempId === q.tempId;
             const zIndexClass = isFocusedBox
               ? 'z-30'
-              : isSelected
+              : isFocusedQuestion
                 ? 'z-20'
-                : 'z-10';
+                : isChecked
+                  ? 'z-[15]'
+                  : 'z-10';
 
             // 贴顶或贴右时将标签与删除按钮自动内翻，防止被 overflow-hidden 容器裁切
             const nearTop = displayBBox[0] < 65;
@@ -772,27 +814,55 @@ export function BBoxEditor({
                 onPointerMove={handlePointerMove}
                 onPointerUp={handlePointerEnd}
                 onPointerCancel={handlePointerCancel}
-                className={`absolute touch-none select-none border-2 border-solid transition-shadow ${zIndexClass} ${
+                className={`absolute touch-none select-none border-2 transition-all ${zIndexClass} ${
                   drawMode !== 'none' ? 'pointer-events-none' : ''
                 } ${
-                  isSelected
-                    ? 'border-[#007AFF] bg-[#007AFF]/15 shadow-[0_0_0_2px_rgba(0,122,255,0.32)]'
-                    : 'border-[#007AFF]/85 bg-[#007AFF]/5'
+                  isChecked
+                    ? isFocusedQuestion
+                      ? 'border-solid border-[#007AFF] bg-[#007AFF]/14 shadow-[0_0_0_2px_rgba(0,122,255,0.34)]'
+                      : 'border-solid border-[#007AFF]/85 bg-[#007AFF]/7'
+                    : isFocusedQuestion
+                      ? 'border-dashed border-slate-400 bg-slate-500/12 opacity-85 shadow-[0_0_0_2px_rgba(148,163,184,0.35)]'
+                      : 'border-dashed border-slate-400/80 bg-slate-500/8 opacity-60'
                 }`}
               >
-                {/* 题号标签 */}
-                <div
-                  className={`pointer-events-none absolute flex items-center gap-1 whitespace-nowrap bg-[#007AFF] px-1.5 py-0.5 text-[11px] font-semibold leading-none text-white shadow-sm ${
+                {/* 题号与勾选徽章（点击直接切换该题勾选状态，已标记题附带星标指示） */}
+                <button
+                  type="button"
+                  disabled={disabled}
+                  aria-label={`${isChecked ? '取消勾选' : '勾选'}第 ${qIdx + 1} 题`}
+                  onPointerDown={(e) => e.stopPropagation()}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    if (disabled) return;
+                    onToggleQuestionSelected(q.tempId);
+                  }}
+                  className={`absolute flex items-center gap-1 whitespace-nowrap px-1.5 py-0.5 text-[11px] font-semibold leading-none text-white shadow-sm active:scale-95 ${
                     nearTop ? 'left-1 top-1 rounded-md' : '-top-5 left-0 rounded-t-md'
-                  }`}
+                  } ${isChecked ? 'bg-[#007AFF]' : 'bg-slate-600/90'}`}
                 >
+                  <span
+                    className={`inline-flex h-3 w-3 items-center justify-center rounded-[3px] border ${
+                      isChecked
+                        ? 'border-white/90 bg-white text-[#007AFF]'
+                        : 'border-white/70 bg-transparent text-transparent'
+                    }`}
+                  >
+                    <Check className="h-2.5 w-2.5" strokeWidth={3} />
+                  </span>
                   <span>题 {qIdx + 1}</span>
+                  {q.isMarked && (
+                    <Star
+                      aria-label="已检测圈画标记"
+                      className="h-2.5 w-2.5 fill-amber-300 text-amber-300"
+                    />
+                  )}
                   {q.renderMode === 'crop_only' && (
                     <span className="rounded bg-white/20 px-1 py-0.5 text-[9px] font-normal">
                       裁剪
                     </span>
                   )}
-                </div>
+                </button>
 
                 {/* 右上角题框删除按钮（贴顶/贴右自动内翻） */}
                 {drawMode === 'none' && !disabled && (
@@ -837,8 +907,14 @@ export function BBoxEditor({
                       className={`absolute ${posClass} ${cursorClass} z-10 flex h-8 w-8 -translate-x-1/2 -translate-y-1/2 touch-none items-center justify-center`}
                     >
                       <span
-                        className={`h-3.5 w-3.5 rounded-full border-2 border-[#007AFF] bg-white shadow ${
-                          isSelected ? 'scale-110 ring-2 ring-[#007AFF]/35' : ''
+                        className={`h-3.5 w-3.5 rounded-full border-2 bg-white shadow ${
+                          isChecked ? 'border-[#007AFF]' : 'border-slate-400'
+                        } ${
+                          isFocusedQuestion
+                            ? isChecked
+                              ? 'scale-110 ring-2 ring-[#007AFF]/35'
+                              : 'scale-110 ring-2 ring-slate-400/35'
+                            : ''
                         }`}
                       />
                     </button>

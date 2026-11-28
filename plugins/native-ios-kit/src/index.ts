@@ -37,6 +37,14 @@ interface ExportPdfResult {
   sizeBytes: number;
 }
 
+export interface ShowFloatingActionBarOptions {
+  title: string;
+  subtitle?: string;
+  buttonTitle: string;
+  disabled?: boolean;
+  loading?: boolean;
+}
+
 export interface NativeIOSKitPlugin {
   showTabBar(options: ShowTabBarOptions): Promise<void>;
   hideTabBar(): Promise<void>;
@@ -44,6 +52,8 @@ export interface NativeIOSKitPlugin {
   setGlassStyle(options: SetGlassStyleOptions): Promise<void>;
   getSystemGlassPreferences(): Promise<SystemGlassPreferences>;
   exportPdf(options: ExportPdfOptions): Promise<ExportPdfResult>;
+  showFloatingActionBar(options: ShowFloatingActionBarOptions): Promise<void>;
+  hideFloatingActionBar(): Promise<void>;
   addListener(
     eventName: 'tabSelected',
     listenerFunc: (event: TabSelectedEvent) => void,
@@ -51,6 +61,10 @@ export interface NativeIOSKitPlugin {
   addListener(
     eventName: 'systemGlassPreferencesChanged',
     listenerFunc: (event: SystemGlassPreferences) => void,
+  ): Promise<PluginListenerHandle>;
+  addListener(
+    eventName: 'floatingActionBarPressed',
+    listenerFunc: () => void,
   ): Promise<PluginListenerHandle>;
   removeAllListeners(): Promise<void>;
 }
@@ -87,6 +101,14 @@ class NativeIOSKitWeb extends WebPlugin implements NativeIOSKitPlugin {
 
   async exportPdf(_options: ExportPdfOptions): Promise<ExportPdfResult> {
     throw this.unavailable('原生矢量 PDF 导出仅在 iOS App 内可用');
+  }
+
+  async showFloatingActionBar(_options: ShowFloatingActionBarOptions): Promise<void> {
+    // Web / Android 平台静默降级，由前端 CaptureSaveBar 接管展示
+  }
+
+  async hideFloatingActionBar(): Promise<void> {
+    // Web / Android 平台静默降级
   }
 }
 

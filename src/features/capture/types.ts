@@ -34,7 +34,13 @@ export interface DraftQuestion {
   markdownContent: string;
   figures: DraftFigure[];
   answerSpaceMm: number;
-  /** VLM 给出的错题人工标记举证（例如：题号 12 左侧有红笔圆圈） */
+  /** 该题是否存在人工手写错题标记（画圈、打叉 ×、星号 ★、荧光笔、下划线、红笔批注等） */
+  isMarked: boolean;
+  /** VLM 给出的标记依据说明 */
+  markReason?: string;
+  /** 是否勾选存入错题本（识图完成后默认全部勾选为 true） */
+  selected: boolean;
+  /** 兼容历史字段：标记依据说明 */
   markEvidence?: string;
   /** 仅裁剪模式下用户使用「擦笔迹」涂抹后的原题图像（当 questionBBox 或 cropCleanMode 变化时自动清除重置） */
   customCropBlob?: Blob;

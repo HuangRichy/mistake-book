@@ -19,14 +19,19 @@ import {
   RotateCcw,
   Settings,
   Sparkles,
+  Star,
   Trash2,
   X,
 } from 'lucide-react';
+import { isNativeIOSPlatform, NativeIOSKit } from 'native-ios-kit';
 import { createFolder, db, FOLDER_COLOR_PRESETS } from '../../db';
 import type { FolderItem } from '../../types/schema';
 import { useBackHandler } from '../../utils/androidBack';
 import { haptics } from '../../utils/haptics';
-import { useHideNativeTabBar } from '../../utils/nativeTabBar';
+import {
+  useHideNativeTabBar,
+  useIsNativeTabBarSuppressed,
+} from '../../utils/nativeTabBar';
 import { BBoxEditor } from './BBoxEditor';
 import { CaptureEmptyState } from './CaptureEmptyState';
 import { CaptureInlineSaveButton, CaptureSaveBar } from './CaptureSaveBar';
@@ -47,10 +52,13 @@ import {
   resetAllCapturePages,
   retryCapturePage,
   saveCapturePages,
+  selectOnlyMarkedQuestionsInPage,
   selectQuestionInPage,
   setActiveCapturePage,
+  setAllQuestionsSelectedInPage,
   setCaptureTargetFolderId,
   setQuestionRenderModeInPage,
+  toggleQuestionSelectedInPage,
   updateFigureBBoxInPage,
   updateQuestionBBoxInPage,
   useCaptureStore,
@@ -90,6 +98,8 @@ export function CapturePage({ onSaved, onOpenSettings }: CapturePageProps) {
   });
 
   const [copiedRaw, setCopiedRaw] = useState(false);
+  const [filterHint, setFilterHint] = useState<string | null>(null);
+  const filterHintTimerRef = useRef<number | null>(null);
   const [creatingFolder, setCreatingFolder] = useState(false);
   const [newFolderName, setNewFolderName] = useState('');
   const [newFolderColor, setNewFolderColor] = useState<string>(FOLDER_COLOR_PRESETS[0]);
@@ -100,6 +110,27 @@ export function CapturePage({ onSaved, onOpenSettings }: CapturePageProps) {
   const apiKeyDialogRef = useRef<HTMLDialogElement | null>(null);
   const dialogBackdropDownRef = useRef(false);
   const dialogTitleId = useId();
+  const isNativeIOS = isNativeIOSPlatform();
+  const isOverlayOpen = useIsNativeTabBarSuppressed();
+
+  useEffect(() => {
+    return () => {
+      if (filterHintTimerRef.current !== null) {
+        window.clearTimeout(filterHintTimerRef.current);
+      }
+    };
+  }, []);
+
+  const showTempFilterHint = (text: string) => {
+    setFilterHint(text);
+    if (filterHintTimerRef.current !== null) {
+      window.clearTimeout(filterHintTimerRef.current);
+    }
+    filterHintTimerRef.current = window.setTimeout(() => {
+      setFilterHint(null);
+      filterHintTimerRef.current = null;
+    }, 2600);
+  };
 
   // 响应式读取未删除来源文件夹
   const folders = useLiveQuery(
@@ -227,6 +258,7 @@ export function CapturePage({ onSaved, onOpenSettings }: CapturePageProps) {
   const queueStats = useMemo(() => {
     let processingCount = 0;
     let unsavedQuestionCount = 0;
+    let unsavedTotalQuestionCount = 0;
     let unsavedReadyPageCount = 0;
     for (const page of pages) {
       if (
@@ -236,13 +268,128 @@ export function CapturePage({ onSaved, onOpenSettings }: CapturePageProps) {
       ) {
         processingCount += 1;
       }
-      if (page.status === 'ready' && page.normalizedImage && page.questions.length > 0 && !page.saved) {
-        unsavedQuestionCount += page.questions.length;
-        unsavedReadyPageCount += 1;
+      if (page.status === 'ready' && page.normalizedImage && !page.saved) {
+        const selectedInPage = page.questions.filter((q) => q.selected).length;
+        unsavedTotalQuestionCount += page.questions.length;
+        if (selectedInPage > 0) {
+          unsavedQuestionCount += selectedInPage;
+          unsavedReadyPageCount += 1;
+        }
       }
     }
-    return { processingCount, unsavedQuestionCount, unsavedReadyPageCount };
+    return {
+      processingCount,
+      unsavedQuestionCount,
+      unsavedTotalQuestionCount,
+      unsavedReadyPageCount,
+    };
   }, [pages]);
+
+  const activePageSelectedCount = useMemo(
+    () => (activePage ? activePage.questions.filter((q) => q.selected).length : 0),
+    [activePage],
+  );
+  const activePageMarkedCount = useMemo(
+    () => (activePage ? activePage.questions.filter((q) => q.isMarked).length : 0),
+    [activePage],
+  );
+
+  const activePageIndex = activePage
+    ? pages.findIndex((p) => p.id === activePage.id)
+    : -1;
+  const activePageCanSave = Boolean(
+    activePage &&
+      activePage.status === 'ready' &&
+      activePage.normalizedImage &&
+      activePageSelectedCount > 0 &&
+      !activePage.saved,
+  );
+
+  // iOS 原生端：仅当拍题工作台存在页面且无任何全屏弹窗/抽屉打开时，交由真·原生液态玻璃悬浮保存栏接管
+  const shouldUseNativeFloatingBar = Boolean(
+    isNativeIOS && activePage && !isOverlayOpen && !apiKeyDialog.open,
+  );
+
+  const onSavedRef = useRef(onSaved);
+  onSavedRef.current = onSaved;
+
+  // 监听原生悬浮保存栏点击事件 -> 触发保存全部已勾选错题
+  useEffect(() => {
+    if (!isNativeIOS) return;
+
+    let disposed = false;
+    let removeListener: (() => Promise<void>) | null = null;
+
+    void NativeIOSKit.addListener('floatingActionBarPressed', () => {
+      void saveCapturePages('all', (ids) => onSavedRef.current(ids));
+    })
+      .then((handle) => {
+        if (disposed) {
+          void handle.remove();
+        } else {
+          removeListener = () => handle.remove();
+        }
+      })
+      .catch(() => undefined);
+
+    return () => {
+      disposed = true;
+      if (removeListener) {
+        void removeListener().catch(() => undefined);
+      }
+      void NativeIOSKit.hideFloatingActionBar().catch(() => undefined);
+    };
+  }, [isNativeIOS]);
+
+  // 实时同步原生液态玻璃悬浮保存栏的标题、副标题、按钮与显隐态
+  useEffect(() => {
+    if (!isNativeIOS) return;
+
+    if (!shouldUseNativeFloatingBar || !activePage) {
+      void NativeIOSKit.hideFloatingActionBar().catch(() => undefined);
+      return;
+    }
+
+    const totalForTitle =
+      pages.length > 1 ? queueStats.unsavedTotalQuestionCount : activePage.questions.length;
+    const selectedForTitle =
+      pages.length > 1 ? queueStats.unsavedQuestionCount : activePageSelectedCount;
+
+    const title = saving
+      ? saveProgress || '正在存入错题本...'
+      : activePage.saved && queueStats.unsavedQuestionCount === 0
+        ? `已保存 ${activePage.savedIds.length} 道错题`
+        : `已选 ${selectedForTitle} / 共 ${totalForTitle} 题`;
+
+    const subtitle = saving ? `目标：${targetFolderName}` : `存入：${targetFolderName}`;
+
+    const buttonTitle = saving
+      ? '保存中...'
+      : activePage.saved && queueStats.unsavedQuestionCount === 0
+        ? '已保存'
+        : '存入错题本';
+
+    const disabled = saving || queueStats.unsavedQuestionCount === 0;
+
+    void NativeIOSKit.showFloatingActionBar({
+      title,
+      subtitle,
+      buttonTitle,
+      disabled,
+      loading: saving,
+    }).catch(() => undefined);
+  }, [
+    isNativeIOS,
+    shouldUseNativeFloatingBar,
+    activePage,
+    pages.length,
+    activePageSelectedCount,
+    queueStats.unsavedQuestionCount,
+    queueStats.unsavedTotalQuestionCount,
+    saving,
+    saveProgress,
+    targetFolderName,
+  ]);
 
   const handleFilesSelected = (e: ChangeEvent<HTMLInputElement>) => {
     const selected = Array.from(e.target.files ?? []);
@@ -274,17 +421,6 @@ export function CapturePage({ onSaved, onOpenSettings }: CapturePageProps) {
       // 忽略剪贴板权限受限
     }
   };
-
-  const activePageIndex = activePage
-    ? pages.findIndex((p) => p.id === activePage.id)
-    : -1;
-  const activePageCanSave = Boolean(
-    activePage &&
-      activePage.status === 'ready' &&
-      activePage.normalizedImage &&
-      activePage.questions.length > 0 &&
-      !activePage.saved,
-  );
 
   return (
     <div className="flex min-h-full flex-col">
@@ -359,10 +495,13 @@ export function CapturePage({ onSaved, onOpenSettings }: CapturePageProps) {
           onOpenSettings={onOpenSettings}
         />
       ) : (
-        /* 阶段二：多图队列工作台（底部留足 pb-48 防底部保存栏与 Tab 栏遮挡） */
-        <div className="flex flex-1 flex-col pb-48">
-          {/* 顶部液态玻璃快捷操作栏 */}
-          <div className="px-3.5 pb-2 pt-1">
+        /* 阶段二：多图队列工作台（顶部补足 iOS 安全区避让灵动岛/状态栏；底部留足安全区避让原生保存栏与底栏） */
+        <div className="flex flex-1 flex-col pb-[calc(11.5rem+env(safe-area-inset-bottom))]">
+          {/* 顶部液态玻璃快捷操作栏（完整位于系统状态栏/灵动岛下方） */}
+          <div
+            className="px-3.5 pb-2"
+            style={{ paddingTop: 'calc(env(safe-area-inset-top) + 10px)' }}
+          >
             <div className="lg-bar flex flex-wrap items-center justify-between gap-2 rounded-full px-2.5 py-2">
               <div className="flex items-center gap-1.5">
                 <button
@@ -531,7 +670,10 @@ export function CapturePage({ onSaved, onOpenSettings }: CapturePageProps) {
                               </>
                             )}
                             {page.status === 'ready' && !page.saved && (
-                              <span>{page.questions.length} 题</span>
+                              <span>
+                                {page.questions.filter((q) => q.selected).length}/
+                                {page.questions.length}
+                              </span>
                             )}
                           </div>
                         </button>
@@ -771,10 +913,10 @@ export function CapturePage({ onSaved, onOpenSettings }: CapturePageProps) {
                   <div className="px-3.5 pb-2">
                     <div className="rounded-[20px] border border-[var(--lg-orange)]/30 bg-[var(--lg-orange-soft)] px-3.5 py-3 text-[12px] text-[var(--lg-text)]">
                       <p className="font-semibold text-[var(--lg-orange)]">
-                        本页未自动检测到被人工标记的错题
+                        本页未自动检测到完整的印刷体题目
                       </p>
                       <p className="mt-0.5 leading-relaxed text-[var(--lg-text-secondary)]">
-                        如果图中错题标记较浅，可直接点击下方「+ 题框」手动框选题目，再点「AI 识别此题」或直接按原图裁剪保存。
+                        如果画面倾斜或光线较暗，可直接点击下方「+ 题框」手动框选题目，再点「AI 识别此题」或直接按原图裁剪保存。
                       </p>
                       {activePage.rawVlmOutput && (
                         <details className="mt-2 rounded-xl border border-[var(--lg-orange)]/25 bg-[var(--lg-surface)]">
@@ -799,6 +941,9 @@ export function CapturePage({ onSaved, onOpenSettings }: CapturePageProps) {
                 selectedQuestionId={activePage.selectedQuestionId}
                 disabled={saving}
                 onSelectQuestion={(tempId) => selectQuestionInPage(activePage.id, tempId)}
+                onToggleQuestionSelected={(tempId) =>
+                  toggleQuestionSelectedInPage(activePage.id, tempId)
+                }
                 onUpdateQuestionBBox={(tempId, bbox) =>
                   updateQuestionBBoxInPage(activePage.id, tempId, bbox)
                 }
@@ -820,14 +965,72 @@ export function CapturePage({ onSaved, onOpenSettings }: CapturePageProps) {
               />
 
               <section aria-label="错题核对预览" className="space-y-3 px-3.5 pt-4">
-                <div className="flex items-center justify-between px-1">
-                  <h3 className="text-[14px] font-semibold text-[var(--lg-text)]">
-                    核对预览（本页 {activePage.questions.length} 题）
-                  </h3>
+                <div className="space-y-2 px-1">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h3 className="text-[14px] font-semibold text-[var(--lg-text)]">
+                      核对预览（已选 {activePageSelectedCount} / 共 {activePage.questions.length} 题）
+                    </h3>
+                    {activePage.questions.length > 0 && (
+                      <span className="text-[11px] text-[var(--lg-text-secondary)]">
+                        点击题框或卡片勾选存入
+                      </span>
+                    )}
+                  </div>
+
+                  {/* 一键快捷筛选按钮组：自动选圈画题 / 全选 / 清空 */}
                   {activePage.questions.length > 0 && (
-                    <span className="text-[11px] text-[var(--lg-text-secondary)]">
-                      支持擦笔迹与单题切换图文/裁剪
-                    </span>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <button
+                        type="button"
+                        disabled={saving}
+                        onClick={() => {
+                          const res = selectOnlyMarkedQuestionsInPage(activePage.id);
+                          if (res.markedCount === 0) {
+                            showTempFilterHint(
+                              '本页未检测到圈画或错题标记，已保留当前勾选，可手动点选题目',
+                            );
+                          } else {
+                            showTempFilterHint(
+                              `已自动勾选本页 ${res.markedCount} 道圈画/标记错题`,
+                            );
+                          }
+                        }}
+                        className={`inline-flex h-7 items-center gap-1 rounded-full px-2.5 text-[11px] font-semibold transition-all active:scale-95 disabled:opacity-45 ${
+                          activePageMarkedCount > 0
+                            ? 'bg-[var(--lg-orange-soft)] text-[var(--lg-orange)]'
+                            : 'bg-[var(--lg-surface-secondary)] text-[var(--lg-text-secondary)]'
+                        }`}
+                      >
+                        <Star className="h-3 w-3 fill-current" />
+                        <span>自动选圈画题 ({activePageMarkedCount})</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        disabled={
+                          saving || activePageSelectedCount === activePage.questions.length
+                        }
+                        onClick={() => setAllQuestionsSelectedInPage(activePage.id, true)}
+                        className="inline-flex h-7 items-center rounded-full bg-[var(--lg-accent-soft)] px-2.5 text-[11px] font-semibold text-[var(--lg-accent)] transition-all active:scale-95 disabled:opacity-40"
+                      >
+                        全选
+                      </button>
+
+                      <button
+                        type="button"
+                        disabled={saving || activePageSelectedCount === 0}
+                        onClick={() => setAllQuestionsSelectedInPage(activePage.id, false)}
+                        className="inline-flex h-7 items-center rounded-full bg-[var(--lg-surface-secondary)] px-2.5 text-[11px] font-medium text-[var(--lg-text-secondary)] transition-all active:scale-95 disabled:opacity-40"
+                      >
+                        清空
+                      </button>
+                    </div>
+                  )}
+
+                  {filterHint && (
+                    <div className="rounded-xl border border-[var(--lg-accent-border)] bg-[var(--lg-accent-soft)] px-3 py-1.5 text-[11px] font-medium text-[var(--lg-accent)]">
+                      {filterHint}
+                    </div>
                   )}
                 </div>
 
@@ -1005,6 +1208,9 @@ export function CapturePage({ onSaved, onOpenSettings }: CapturePageProps) {
                         isSelected={q.tempId === activePage.selectedQuestionId}
                         disabled={saving}
                         onSelect={() => selectQuestionInPage(activePage.id, q.tempId)}
+                        onToggleSelected={() =>
+                          toggleQuestionSelectedInPage(activePage.id, q.tempId)
+                        }
                         onChange={(updater) =>
                           patchQuestionInPage(activePage.id, q.tempId, updater)
                         }
@@ -1022,6 +1228,7 @@ export function CapturePage({ onSaved, onOpenSettings }: CapturePageProps) {
                     <CaptureInlineSaveButton
                       pageCount={pages.length}
                       activePage={activePage}
+                      activePageSelectedCount={activePageSelectedCount}
                       activePageCanSave={activePageCanSave}
                       unsavedQuestionCount={queueStats.unsavedQuestionCount}
                       saving={saving}
@@ -1035,23 +1242,26 @@ export function CapturePage({ onSaved, onOpenSettings }: CapturePageProps) {
             </>
           )}
 
-          {/* 底部悬浮保存胶囊（小屏安全不溢出） */}
-          <CaptureSaveBar
-            pageCount={pages.length}
-            activePage={activePage}
-            activePageCanSave={activePageCanSave}
-            unsavedQuestionCount={queueStats.unsavedQuestionCount}
-            saving={saving}
-            saveProgress={saveProgress}
-            targetFolderName={targetFolderName}
-            targetFolderColor={selectedFolder?.color}
-            onOpenFolderPicker={() => {
-              void haptics.impactLight();
-              folderBarRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-            }}
-            onSaveCurrent={() => void saveCapturePages('current', onSaved)}
-            onSaveAll={() => void saveCapturePages('all', onSaved)}
-          />
+          {/* 底部悬浮保存胶囊：iOS 原生端由真·原生 Liquid Glass 悬浮栏接管，Web / Android 保留通透 HTML 胶囊 */}
+          {!shouldUseNativeFloatingBar && (
+            <CaptureSaveBar
+              pageCount={pages.length}
+              activePage={activePage}
+              activePageSelectedCount={activePageSelectedCount}
+              activePageCanSave={activePageCanSave}
+              unsavedQuestionCount={queueStats.unsavedQuestionCount}
+              saving={saving}
+              saveProgress={saveProgress}
+              targetFolderName={targetFolderName}
+              targetFolderColor={selectedFolder?.color}
+              onOpenFolderPicker={() => {
+                void haptics.impactLight();
+                folderBarRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+              }}
+              onSaveCurrent={() => void saveCapturePages('current', onSaved)}
+              onSaveAll={() => void saveCapturePages('all', onSaved)}
+            />
+          )}
         </div>
       )}
     </div>

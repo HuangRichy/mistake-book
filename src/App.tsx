@@ -249,10 +249,19 @@ export function App() {
     void NativeIOSKit.setActiveTab({ index: activeTabIndex }).catch(() => undefined);
   }, [isNativeIOS, shouldHideNativeTabBar, activeTabIndex]);
 
+  // 切离拍题页或打开任意全屏弹窗/打印时，确保隐藏原生 iOS 悬浮保存栏，绝不遮挡其他页面
+  useEffect(() => {
+    if (!isNativeIOS) return;
+    if (activeTab !== 'capture' || !hasCapturePages || shouldHideNativeTabBar) {
+      void NativeIOSKit.hideFloatingActionBar().catch(() => undefined);
+    }
+  }, [isNativeIOS, activeTab, hasCapturePages, shouldHideNativeTabBar]);
+
   useEffect(() => {
     if (!isNativeIOS) return;
 
     const handleBeforePrint = () => {
+      void NativeIOSKit.hideFloatingActionBar().catch(() => undefined);
       void NativeIOSKit.hideTabBar().catch(() => undefined);
     };
     const handleAfterPrint = () => {
@@ -381,8 +390,8 @@ export function App() {
             : 'flex-1 pb-[calc(6.25rem+env(safe-area-inset-bottom))]'
         }
       >
-        {/* iOS 动态收敛大标题头部（非打印页顶部自然排布，随滚动平滑淡出） */}
-        {!isPrintPreview && (
+        {/* iOS 动态收敛大标题头部（非打印页且非拍题工作台态时自然排布，避免与拍题工作台工具栏冲突） */}
+        {!isPrintPreview && !(activeTab === 'capture' && hasCapturePages) && (
           <div
             className="no-print px-5 pb-2 transition-all duration-200"
             style={{

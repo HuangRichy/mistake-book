@@ -10,9 +10,11 @@ interface VlmRecognizedFigure {
 }
 
 /**
- * VLM 返回的单道错题结构（与提示词 JSON 协议对齐）
+ * VLM 返回的单道题目结构（与提示词 JSON 协议对齐；坐标经解析后统一映射为内部 BBox [ymin, xmin, ymax, xmax]）
  */
 export interface VlmRecognizedQuestion {
+  is_marked: boolean;
+  mark_reason?: string;
   mark_evidence?: string;
   question_bbox: BBox;
   subject: string;
@@ -37,48 +39,49 @@ export type VlmParseResult =
     };
 
 /**
- * 整页试卷/作业错题识别系统提示词
+ * 整页试卷/作业全题识别与标记检测系统提示词
  */
-const PAGE_RECOGNITION_SYSTEM_PROMPT = `你是一位极其严谨的中小学理科与全科错题整理 OCR 专家。你的任务是从用户拍摄的试卷、作业或练习册图片中，**仅识别被人工标记的印刷体原始错题**。
+const PAGE_RECOGNITION_SYSTEM_PROMPT = `你是一位极其严谨的中小学理科与全科试卷 OCR 与版面分析专家。你的任务是从用户拍摄的试卷、作业或练习册图片中，**按阅读顺序识别并框出页面上所有完整的印刷体题目**（不要跳过未画圈的题），同时准确判断每道题是否存在人工错题标记。
 
-【一、明确对象边界（严禁误抓手写区）】
-1. **只识别印刷体原始题目**：你的目标仅限于试卷/教材上印刷的原始题目（题号、题干、选项、各小问及印刷配图）。
-2. **严禁把手写区域单独当成一道题**：绝对禁止将学生手写的解题步骤、计算草稿、验算过程、答案填写区、老师批改评语/扣分栏单独识别并输出为一道错题。
+【一、全页识别与边界规则（严禁误抓手写区）】
+1. **识别页面上所有完整印刷体题目**：按从上到下、从左到右（双栏先左栏后右栏）的阅读顺序，提取每一道完整的印刷体题目（题号、题干、选项、各小问及印刷配图），不要遗漏未标记的干净题目。
+2. **严禁把手写区域单独当成一道题**：绝对禁止将学生手写的解题步骤、计算草稿、验算过程、答案填写区、老师批改评语/扣分栏单独输出为一道题。
+3. 若整张图中没有任何印刷体题目，返回 {"questions": []}。
 
-【二、人工标记识别与回溯归属规则（防止漏题与错框）】
-1. 有效的人工错题标记包括但不限于：画圈、矩形框选、打叉（×）、红笔/蓝笔批改错号、半勾/半对、星号（★/*）、括号括起、问号（?）、题号旁重点记号、荧光笔高亮、下划线重点标记等。
-2. **标记回溯原则**：如果人工标记画在题号外侧、某个选项旁、填空处、或**画在该题下方的手写解答区/草稿区**，对应的 \`question_bbox\` 和 \`markdown_content\` 必须**向上/完整回溯并归属到该题的完整印刷体题干**（包含题号、全部题干文本、所有选项及所属小问），不要只框手写区域，也绝对不要漏掉题号被圈起的题目。
-3. **无标记绝不输出**：如果整道题没有任何人工错题标记（例如只是做对了打了完整对勾 ✓、或空白未做且未标记），**绝对不要输出该题**。
-4. 若整张图中没有任何被人工标记的错题，直接返回 {"questions": []}。
+【二、逐题人工错题标记判定（is_marked & mark_reason）】
+1. 有效的人工错题标记包括但不限于：画圈、矩形框选、打叉（×）、红笔/蓝笔批改错号、半勾/半对、星号（★/*）、括号括起、问号（?）、题号旁重点记号、荧光笔高亮、重点下划线或红笔批注等。
+2. **标记回溯原则**：若标记画在题号外侧、选项旁、填空处或该题下方的手写解答区，应将该题判定为 \`"is_marked": true\`，且 \`question_bbox\` 仍框选完整的印刷体题干。
+3. 若某道题干净无任何错题标记（或仅做了完整对勾 ✓），输出 \`"is_marked": false\` 且 \`"mark_reason": ""\`。
+4. 若 \`"is_marked": true\`，在 \`"mark_reason"\` 中用一句简短中文描述看到的标记形态与位置（例如："题号12外侧有红笔圆圈"、"第(2)问下方手写区有红笔打叉×"）。
 
-【三、举证先行规则（mark_evidence）】
-- JSON 中每道题必须**先输出** \`"mark_evidence"\` 字段，具体描述你在图中看到的错题标记位置和形态（例如："题号12外侧有红笔圆圈"、"第(2)问下方手写解答处有红笔大叉×"、"第5题题号旁有荧光笔黄色高亮与星号★"）。
-- 如果你无法为某道题写出具体、真实的标记形态和位置证据，说明它不是错题，请直接舍弃，不要输出。
+【三、纯净转写空白原题（禁止生成长篇解析）】
+- \`markdown_content\` 必须**彻底剔除**学生手写答案、手写勾选选项、涂改痕迹、演算步骤与老师批注，还原为**空白未做过的原始印刷体题干**（填空横线写作 \`______\`，选择括号留空）。
+- **切勿在录题阶段生成解答、答案或长篇解析**，保持题干与公式精简准确，防止触发输出长度截断。
+- 行内数学公式使用 \`$...$\`，独立公式块使用 \`$$...$$\`，化学式与方程式使用 \`$\\ce{...}$\`；JSON 字符串中的反斜杠请务必双写转义（例如 \`\\\\frac\`、\`\\\\sqrt\`、\`\\\\times\`、\`\\\\ce\`）。
 
-【四、强制纯净转写规则（还原空白原题）】
-- \`markdown_content\` 必须**彻底剔除**学生手写填入的答案、手写勾选的选项（如括号里手写的 A/B/C/D 或勾叉）、涂改痕迹、手写演算步骤以及老师红笔批注/分数，将其完整还原成一道**空白未做过的原始印刷题**。
-- 填空题的横线或括号保持留空（例如写作 \`______\` 或 \`（    ）\`），选择题不要带入学生手写所选字母。
-- 行内数学公式使用 \`$...$\`，独立公式块使用 \`$$...$$\`，化学式与化学方程式使用 \`$\\ce{...}$\`。
-- JSON 字符串中的所有反斜杠请务必双写转义（例如 \`\\\\frac\`、\`\\\\sqrt\`、\`\\\\times\`、\`\\\\ce\`）。
+【四、统一坐标规范（务必严格遵守 0–1000 归一化 [xmin, ymin, xmax, ymax]）】
+1. **坐标范围与顺序**：所有 \`question_bbox\` 与 \`figures[].bbox\` 必须严格使用 **\`0\` 到 \`1000\` 的整数归一化坐标**，顺序严格为 **\`[xmin, ymin, xmax, ymax]\`（左、上、右、下）**：
+   - 图像左上角为 \`(0, 0)\`，右下角为 \`(1000, 1000)\`；
+   - \`xmin\` 与 \`xmax\` 为水平方向（横向）坐标，满足 \`0 <= xmin < xmax <= 1000\`；
+   - \`ymin\` 与 \`ymax\` 为垂直方向（纵向）坐标，满足 \`0 <= ymin < ymax <= 1000\`；
+   - **禁止**输出绝对像素坐标，**禁止**颠倒 X/Y 顺序。
+2. \`question_bbox\` 应紧贴并完整包住该题的印刷体题号、题干、全部选项/小问及配套印刷图，尽量不要包进下方大段手写草稿，也不要切掉题号与边缘文字。
+3. **印刷配图**：\`figures\` 仅框选印刷的几何图、函数图像、坐标系、电路图、实验装置图、统计表格等，并在 \`markdown_content\` 对应位置单独一行插入 \`{{FIG_0}}\`（多图依次 \`{{FIG_1}}\`）；严禁把纯手写草图框作配图；无印刷配图时返回 \`[]\`。
 
-【五、坐标系防错与印刷配图规则】
-1. **严格坐标顺序**：所有 \`question_bbox\` 与 \`figures[].bbox\` 必须严格遵循 **\`[ymin, xmin, ymax, xmax]\`（上、左、下、右）**，取值为 0–1000 归一化整数（左上角为 [0, 0]，右下角为 [1000, 1000]，且必须满足 \`ymin < ymax\`、\`xmin < xmax\`）。
-2. \`question_bbox\` 应完整包住该题的**印刷体题号、题干、全部选项/小问及配套印刷图**，尽量避免把下方大段手写解答区包进来，也不要切掉题号与边缘文字。
-3. **配图严格限于印刷体**：\`figures\` 中只框选印刷的几何图、函数图像、坐标系、电路图、实验装置图、统计表格等配图，并在 \`markdown_content\` 对应位置单独一行插入占位符 \`{{FIG_0}}\`（多图依次为 \`{{FIG_1}}\`、\`{{FIG_2}}\`）。**严禁把纯手写草图、手写辅助线草稿框作配图**；无印刷配图时 \`figures\` 返回 \`[]\`。
-
-【输出 JSON 协议（必须严格遵守，禁止输出 JSON 以外的解释文字）】
+【输出 JSON 协议（仅输出纯 JSON，禁止输出 JSON 以外的解释文字）】
 {
   "questions": [
     {
-      "mark_evidence": "题号12外侧有红笔圆圈",
-      "question_bbox": [ymin, xmin, ymax, xmax],
+      "is_marked": true,
+      "mark_reason": "题号12外侧有红笔圆圈",
+      "question_bbox": [xmin, ymin, xmax, ymax],
       "subject": "数学",
       "tags": ["一元二次方程", "韦达定理"],
       "markdown_content": "12. 已知关于 $x$ 的方程 ...，则 $m =$ ______。\\n\\n{{FIG_0}}",
       "figures": [
         {
           "id": "FIG_0",
-          "bbox": [ymin, xmin, ymax, xmax]
+          "bbox": [xmin, ymin, xmax, ymax]
         }
       ]
     }
@@ -88,12 +91,14 @@ const PAGE_RECOGNITION_SYSTEM_PROMPT = `你是一位极其严谨的中小学理�
 /**
  * 单题裁剪图重新识别系统提示词
  */
-const SINGLE_QUESTION_SYSTEM_PROMPT = `你是一位严谨的错题 OCR 专家。用户已手动框选并裁剪出单独一道错题的局部图像，请直接识别这张图中的印刷体原题内容，无需再判断是否有人工错题标记。
+const SINGLE_QUESTION_SYSTEM_PROMPT = `你是一位严谨的错题 OCR 专家。用户已手动框选并裁剪出单独一道错题的局部图像，请直接识别这张图中的印刷体原题内容。
 
-请严格输出如下 JSON 对象（不要输出额外说明）：
+请严格输出如下 JSON 对象（不要输出额外说明，不要生成解题解析）：
 {
   "questions": [
     {
+      "is_marked": true,
+      "mark_reason": "",
       "question_bbox": [0, 0, 1000, 1000],
       "subject": "数学",
       "tags": ["知识点1", "知识点2"],
@@ -101,7 +106,7 @@ const SINGLE_QUESTION_SYSTEM_PROMPT = `你是一位严谨的错题 OCR 专家。
       "figures": [
         {
           "id": "FIG_0",
-          "bbox": [ymin, xmin, ymax, xmax]
+          "bbox": [xmin, ymin, xmax, ymax]
         }
       ]
     }
@@ -109,8 +114,8 @@ const SINGLE_QUESTION_SYSTEM_PROMPT = `你是一位严谨的错题 OCR 专家。
 }
 
 要求：
-1. 仅转写印刷体原题，彻底去除学生手写答案与解题步骤，还原为空白未做过的题目。
-2. figures[].bbox 为相对于当前这张单题裁剪图的 0–1000 归一化整数坐标，严格按 [ymin, xmin, ymax, xmax]（上、左、下、右）顺序；只框选印刷配图/表格/坐标系/电路图，不要把纯手写草图框作配图；无印刷配图时 figures 为 []。
+1. 仅转写印刷体原题，彻底去除学生手写答案与解题步骤，还原为空白未做过的题目，不要编造解析。
+2. figures[].bbox 为相对于当前单题裁剪图的 0–1000 整数归一化坐标，严格按 [xmin, ymin, xmax, ymax]（左、上、右、下）顺序，禁止使用绝对像素坐标；只框选印刷配图/表格/坐标系/电路图，无印刷配图时 figures 为 []。
 3. JSON 字符串中的 LaTeX 反斜杠请双写转义（如 \\\\frac、\\\\sqrt、\\\\times、\\\\ce）。`;
 
 /**
@@ -483,7 +488,9 @@ function stripTrailingCommasOutsideStrings(jsonText: string): string {
 }
 
 const MIN_VALID_BBOX_EDGE = 15;
-const PIXEL_COORD_THRESHOLD = 1050;
+// 只有显著超过 1000（> 1150）且与发给 VLM 的图像物理尺寸相符时，才认定为绝对像素坐标，
+// 彻底防止 0–1000 归一化坐标因单点轻微越界（如 1005–1120）触发全局除以图像宽高而向左上角缩水偏移。
+const PIXEL_COORD_STRICT_THRESHOLD = 1150;
 
 type BBoxCoordMode = 'unit' | 'norm1000' | 'pixel';
 
@@ -493,14 +500,16 @@ export interface ImageDimensions {
 }
 
 /**
- * 识别模型误输出“无标记”否定举证的保守正则（仅用于整页模式二次过滤）
+ * 识别模型输出“无标记”否定文案的正则（仅用于清理无效 mark_reason，不再丢弃题目）
  */
-const NEGATIVE_MARK_EVIDENCE_PATTERN =
-  /^(?:无|没有|未见|未发现|无明显|不存在|无任何)(?:人工)?(?:错题)?(?:标记|圈画|批改|记号)?$|^none$|^null$|^n\/a$/i;
+const NEGATIVE_MARK_REASON_PATTERN =
+  /^(?:无|没有|未见|未发现|无明显|不存在|无任何|干净|未标记)(?:人工)?(?:错题)?(?:标记|圈画|批改|记号)?$|^none$|^null$|^n\/a$/i;
 
 /**
- * 对整份响应的所有原始 bbox 统一扫描并判定坐标系（0–1 小数 / 0–1000 归一化 / >1050 像素绝对坐标），
- * 避免同一页内不同题框/插图框落入两套坐标系或因 1005 轻微越界被误判为像素坐标。
+ * 对整份响应的所有原始 bbox（按 Prompt 约定的 [xmin, ymin, xmax, ymax] 顺序）统一判定坐标系：
+ * - 'unit': 全部落在 (0, 1] 小数区间
+ * - 'pixel': 仅当发给 VLM 的图片尺寸显著大于 1150、且存在多个或显著 > 1150 的像素值、且所有坐标均落在送图物理尺寸范围内时才启用
+ * - 'norm1000': 默认 0–1000 整数归一化坐标（轻微越界直接 clamp 至 0–1000，绝不误除以图片宽高）
  */
 function detectResponseCoordMode(
   rawList: unknown[],
@@ -508,15 +517,39 @@ function detectResponseCoordMode(
   isSingleCrop = false,
 ): BBoxCoordMode {
   let globalMax = -1;
+  let validBoxCount = 0;
+  let strongPixelCoordCount = 0;
+  let allWithinImageBounds = true;
+
+  const hasValidImageSize = Boolean(
+    imageSize && imageSize.width > 0 && imageSize.height > 0,
+  );
+  const maxImgW = hasValidImageSize ? imageSize!.width * 1.06 : 0;
+  const maxImgH = hasValidImageSize ? imageSize!.height * 1.06 : 0;
 
   const inspectRawBBox = (raw: unknown) => {
     if (!Array.isArray(raw) || raw.length < 4) return;
     const nums = raw.slice(0, 4).map((item) => Number(item));
     if (nums.some((n) => !Number.isFinite(n))) return;
+    validBoxCount += 1;
+
+    const [rx1, ry1, rx2, ry2] = nums;
+    if (hasValidImageSize) {
+      if (rx1 < -20 || rx2 < -20 || ry1 < -20 || ry2 < -20) {
+        allWithinImageBounds = false;
+      }
+      if (rx1 > maxImgW || rx2 > maxImgW || ry1 > maxImgH || ry2 > maxImgH) {
+        allWithinImageBounds = false;
+      }
+    }
+
     for (const n of nums) {
       const abs = Math.abs(n);
       if (abs > globalMax) {
         globalMax = abs;
+      }
+      if (abs > 1050) {
+        strongPixelCoordCount += 1;
       }
     }
   };
@@ -539,20 +572,28 @@ function detectResponseCoordMode(
   if (globalMax > 0 && globalMax <= 1) {
     return 'unit';
   }
+
+  // 严格像素坐标判定：
+  // 1) 发给 VLM 的图像最大边 > 1150；
+  // 2) 最大坐标显著超出 1000（> 1150），且多框场景至少有 2 个超 1050 的坐标（杜绝单点越界连坐整页）；
+  // 3) 所有坐标均处于发给 VLM 的图像物理边界内。
   if (
-    globalMax > PIXEL_COORD_THRESHOLD &&
-    imageSize &&
-    imageSize.width > 0 &&
-    imageSize.height > 0
+    hasValidImageSize &&
+    Math.max(imageSize!.width, imageSize!.height) > PIXEL_COORD_STRICT_THRESHOLD &&
+    globalMax > PIXEL_COORD_STRICT_THRESHOLD &&
+    allWithinImageBounds &&
+    (validBoxCount <= 1 || strongPixelCoordCount >= 2)
   ) {
     return 'pixel';
   }
+
   return 'norm1000';
 }
 
 /**
- * 严格解析 BBox 数组，按整份响应统一判定的坐标系归一化到 0–1000；
- * 返回 null 表示格式非法或宽/高 < minEdge（过滤异常极小框）
+ * 严格解析 VLM 返回的 BBox（Prompt 约定输入顺序为 [xmin, ymin, xmax, ymax]），
+ * 按统一判定的坐标系归一化至 0–1000，并显式转换为应用内部标准 BBox [ymin, xmin, ymax, xmax]。
+ * 返回 null 表示格式非法或宽/高 < minEdge（过滤异常极小框）。
  */
 function parseStrictBBox(
   raw: unknown,
@@ -568,31 +609,32 @@ function parseStrictBBox(
     return null;
   }
 
-  let [ry1, rx1, ry2, rx2] = nums;
+  // Prompt 明确要求模型按 [xmin, ymin, xmax, ymax] 输出
+  let [rx1, ry1, rx2, ry2] = nums;
 
   if (coordMode === 'unit') {
     // 适配 0–1 小数坐标系
-    ry1 *= 1000;
     rx1 *= 1000;
-    ry2 *= 1000;
+    ry1 *= 1000;
     rx2 *= 1000;
+    ry2 *= 1000;
   } else if (
     coordMode === 'pixel' &&
     imageSize &&
     imageSize.width > 0 &&
     imageSize.height > 0
   ) {
-    // 适配像素绝对坐标系
-    ry1 = (ry1 / imageSize.height) * 1000;
+    // 仅在严格确认像素坐标时，按实际发给 VLM 的图像宽高归一化
     rx1 = (rx1 / imageSize.width) * 1000;
-    ry2 = (ry2 / imageSize.height) * 1000;
+    ry1 = (ry1 / imageSize.height) * 1000;
     rx2 = (rx2 / imageSize.width) * 1000;
+    ry2 = (ry2 / imageSize.height) * 1000;
   }
 
-  let y1 = clampCoord1000(ry1);
   let x1 = clampCoord1000(rx1);
-  let y2 = clampCoord1000(ry2);
+  let y1 = clampCoord1000(ry1);
   let x2 = clampCoord1000(rx2);
+  let y2 = clampCoord1000(ry2);
 
   if (y1 > y2) [y1, y2] = [y2, y1];
   if (x1 > x2) [x1, x2] = [x2, x1];
@@ -601,6 +643,7 @@ function parseStrictBBox(
     return null;
   }
 
+  // 转换为仓库统一的内部 BBox 格式：[ymin, xmin, ymax, xmax]
   return [y1, x1, y2, x2];
 }
 
@@ -615,7 +658,7 @@ function hasMeaningfulMarkdownContent(markdown: string): boolean {
 }
 
 /**
- * 清洗并过滤单条识别题目记录
+ * 清洗并保留全页所有有效识别题目记录（同步提取 is_marked 与 mark_reason）
  */
 function normalizeRecognizedQuestion(
   item: unknown,
@@ -629,17 +672,26 @@ function normalizeRecognizedQuestion(
   const imageSize = options?.imageSize;
   const coordMode = options?.coordMode ?? 'norm1000';
 
-  // 兼容解析可选的举证字段 mark_evidence
-  const rawEvidence = obj.mark_evidence ?? obj.markEvidence ?? obj.evidence;
-  const markEvidence =
-    typeof rawEvidence === 'string' && rawEvidence.trim()
-      ? rawEvidence.trim()
-      : undefined;
+  // 解析标记依据文案（兼容 mark_reason / markReason / mark_evidence / markEvidence）
+  const rawReason =
+    obj.mark_reason ?? obj.markReason ?? obj.mark_evidence ?? obj.markEvidence ?? obj.evidence;
+  const trimmedReason =
+    typeof rawReason === 'string' && rawReason.trim() ? rawReason.trim() : '';
+  const hasPositiveReason =
+    Boolean(trimmedReason) && !NEGATIVE_MARK_REASON_PATTERN.test(trimmedReason);
 
-  // 整页识别模式下，若模型明确写出“无标记”否定举证则直接过滤
-  if (!isSingleCrop && markEvidence && NEGATIVE_MARK_EVIDENCE_PATTERN.test(markEvidence)) {
-    return null;
+  // 解析是否含人工错题标记（优先读取布尔字段 is_marked / isMarked，缺失时按标记依据推导）
+  const rawIsMarked = obj.is_marked ?? obj.isMarked;
+  let isMarked: boolean;
+  if (typeof rawIsMarked === 'boolean') {
+    isMarked = rawIsMarked;
+  } else if (typeof rawIsMarked === 'string') {
+    isMarked = rawIsMarked.trim().toLowerCase() === 'true';
+  } else {
+    isMarked = isSingleCrop ? true : hasPositiveReason;
   }
+
+  const markReason = isMarked && hasPositiveReason ? trimmedReason : undefined;
 
   const rawBBox = obj.question_bbox ?? obj.questionBBox ?? obj.bbox;
   const strictQuestionBBox = parseStrictBBox(rawBBox, MIN_VALID_BBOX_EDGE, imageSize, coordMode);
@@ -700,7 +752,8 @@ function normalizeRecognizedQuestion(
   }
 
   return {
-    ...(markEvidence ? { mark_evidence: markEvidence } : {}),
+    is_marked: isMarked,
+    ...(markReason ? { mark_reason: markReason, mark_evidence: markReason } : {}),
     question_bbox: questionBBox,
     subject,
     tags,
@@ -1194,7 +1247,7 @@ async function invokeVlm(
 }
 
 /**
- * 识别整张归一化原图中被人工标记的所有错题（硬超时 90s）
+ * 识别整张归一化原图中的所有完整印刷体题目并标注每题是否含人工错题标记（硬超时 90s）
  */
 export async function recognizeMistakesFromImage(
   imageDataUrl: string,
@@ -1203,7 +1256,7 @@ export async function recognizeMistakesFromImage(
   imageSize?: ImageDimensions,
 ): Promise<VlmParseResult> {
   const userPrompt =
-    '请仔细检查图片中被人工标记的印刷体错题（画圈、框选、打叉、半勾、星号、括号、问号、高亮等）。每道题请先给出 mark_evidence 举证标记位置与形态；若标记在手写解答区请回溯到完整印刷体题干；严禁把手写步骤单独识别成题；请彻底剔除手写答案还原空白原题，并按 [ymin, xmin, ymax, xmax] 输出精准坐标与印刷配图位置。';
+    '请按阅读顺序识别并框出图片中所有完整的印刷体题目（不要跳过未画圈的题，严禁把手写步骤单独识别成题）。为每道题准确填写 is_marked（是否有画圈/打叉/星号/红笔批注/荧光笔等手写错题标记）及简短 mark_reason，彻底剔除手写答案还原空白原题且不要生成解析；所有坐标必须使用 0 到 1000 的整数归一化坐标 [xmin, ymin, xmax, ymax]（左、上、右、下）。';
 
   const { rawText, truncated } = await invokeVlm(
     imageDataUrl,
@@ -1248,7 +1301,7 @@ export async function recognizeSingleQuestionCrop(
   cropSize?: ImageDimensions,
 ): Promise<VlmParseResult> {
   const userPrompt =
-    '请识别这张裁剪出的单道错题印刷体内容，彻底剔除手写答案和解题过程还原空白原题，输出学科、知识点标签、完整 LaTeX 题干（含 {{FIG_X}} 占位符）以及印刷配图坐标 [ymin, xmin, ymax, xmax]。';
+    '请识别这张裁剪出的单道错题印刷体内容，彻底剔除手写答案和解题过程还原空白原题，不要生成解析；输出学科、知识点标签、完整 LaTeX 题干（含 {{FIG_X}} 占位符）以及印刷配图 0–1000 归一化坐标 [xmin, ymin, xmax, ymax]。';
 
   const { rawText, truncated } = await invokeVlm(
     croppedDataUrl,

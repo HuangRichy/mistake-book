@@ -4,6 +4,7 @@ import type { PageTask } from './types';
 export interface CaptureSaveBarProps {
   pageCount: number;
   activePage: PageTask;
+  activePageSelectedCount: number;
   activePageCanSave: boolean;
   unsavedQuestionCount: number;
   saving: boolean;
@@ -16,13 +17,13 @@ export interface CaptureSaveBarProps {
 }
 
 /**
- * 底部悬浮液态玻璃保存栏：
- * 严格限定 left-3 right-3 mx-auto max-w-md，左侧 min-w-0 flex-1 truncate，
- * 右侧按钮 shrink-0 whitespace-nowrap，确保小屏 iPhone 绝不溢出裁切
+ * 底部悬浮液态玻璃保存栏（Web / Android 端展示，iOS 原生端由 NativeIOSKit 接管）：
+ * 降低背景白雾浓度更通透；严格限定 left-3 right-3 mx-auto max-w-md，确保小屏不溢出裁切
  */
 export function CaptureSaveBar({
   pageCount,
   activePage,
+  activePageSelectedCount,
   activePageCanSave,
   unsavedQuestionCount,
   saving,
@@ -39,14 +40,16 @@ export function CaptureSaveBar({
       style={{ bottom: 'calc(84px + env(safe-area-inset-bottom))' }}
     >
       {pageCount === 1 ? (
-        <div className="lg-capsule flex items-center justify-between gap-2.5 p-1.5 pl-3.5">
+        <div
+          className="lg-capsule flex items-center justify-between gap-2.5 !bg-none bg-white/20 p-1.5 pl-3.5 dark:bg-slate-900/30"
+        >
           <div className="min-w-0 flex-1">
             <p className="truncate text-[12px] font-semibold text-[var(--lg-text)]">
               {saving
                 ? saveProgress || '正在保存...'
                 : activePage.saved
                   ? `本页已保存 ${activePage.savedIds.length} 道错题`
-                  : `已准备 ${activePage.questions.length} 道错题`}
+                  : `已选 ${activePageSelectedCount} / 共 ${activePage.questions.length} 题`}
             </p>
             <button
               type="button"
@@ -87,7 +90,9 @@ export function CaptureSaveBar({
           </button>
         </div>
       ) : (
-        <div className="lg-bar rounded-[26px] p-2">
+        <div
+          className="lg-bar rounded-[26px] !bg-none bg-white/20 p-2 dark:bg-slate-900/30"
+        >
           <div className="mb-1.5 flex items-center justify-between gap-2 px-1.5">
             {saving && saveProgress ? (
               <p className="min-w-0 flex-1 truncate text-[11px] font-semibold text-[var(--lg-accent)]">
@@ -124,7 +129,9 @@ export function CaptureSaveBar({
               ) : (
                 <>
                   <Save className="h-3.5 w-3.5 shrink-0" />
-                  <span className="truncate">存本页 ({activePage.questions.length})</span>
+                  <span className="truncate">
+                    存本页 ({activePageSelectedCount}/{activePage.questions.length})
+                  </span>
                 </>
               )}
             </button>
@@ -160,6 +167,7 @@ export function CaptureSaveBar({
 export function CaptureInlineSaveButton({
   pageCount,
   activePage,
+  activePageSelectedCount,
   activePageCanSave,
   unsavedQuestionCount,
   saving,
@@ -171,7 +179,7 @@ export function CaptureInlineSaveButton({
     return null;
   }
 
-  const useAllMode = pageCount > 1 && unsavedQuestionCount > activePage.questions.length;
+  const useAllMode = pageCount > 1 && unsavedQuestionCount > activePageSelectedCount;
   const disabled = useAllMode
     ? unsavedQuestionCount === 0 || saving
     : !activePageCanSave || saving;
@@ -198,14 +206,15 @@ export function CaptureInlineSaveButton({
           <>
             <Layers className="h-4 w-4 shrink-0" />
             <span>
-              保存全部待入库错题（{unsavedQuestionCount} 题）
+              保存全部待入库错题（已选 {unsavedQuestionCount} 题）
             </span>
           </>
         ) : (
           <>
             <Save className="h-4 w-4 shrink-0" />
             <span>
-              存入「{targetFolderName}」（{activePage.questions.length} 题）
+              存入「{targetFolderName}」（已选 {activePageSelectedCount} / 共{' '}
+              {activePage.questions.length} 题）
             </span>
           </>
         )}

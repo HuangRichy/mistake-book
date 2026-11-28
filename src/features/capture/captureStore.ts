@@ -165,6 +165,7 @@ function isHeicFilenameOrMime(file: File): boolean {
 }
 
 function toDraftQuestion(item: VlmRecognizedQuestion): DraftQuestion {
+  const reason = item.mark_reason ?? item.mark_evidence;
   return {
     tempId: generateLocalId('draft'),
     questionBBox: item.question_bbox,
@@ -179,7 +180,10 @@ function toDraftQuestion(item: VlmRecognizedQuestion): DraftQuestion {
       cleanMode: 'remove_red_blue',
     })),
     answerSpaceMm: DEFAULT_ANSWER_SPACE_MM,
-    markEvidence: item.mark_evidence,
+    isMarked: Boolean(item.is_marked),
+    markReason: reason,
+    selected: true, // 识图完成后默认全部勾选展示
+    markEvidence: reason,
     isManual: false,
     recognizing: false,
     recognizeError: null,
@@ -574,6 +578,9 @@ export function addManualQuestionToPage(pageId: string, bbox: BBox): void {
     markdownContent: '',
     figures: [],
     answerSpaceMm: DEFAULT_ANSWER_SPACE_MM,
+    isMarked: true,
+    markReason: '手动框选',
+    selected: true,
     isManual: true,
     recognizing: false,
     recognizeError: null,
@@ -702,6 +709,63 @@ export function selectQuestionInPage(pageId: string, tempId: string): void {
   }));
 }
 
+/**
+ * 切换单道题的存入勾选状态（并支持联动聚焦）
+ */
+export function toggleQuestionSelectedInPage(pageId: string, tempId: string): void {
+  if (state.saving) return;
+  void haptics.selection();
+  updatePageById(pageId, (page) => ({
+    ...page,
+    selectedQuestionId: tempId,
+    questions: page.questions.map((q) =>
+      q.tempId === tempId ? { ...q, selected: !q.selected } : q,
+    ),
+  }));
+}
+
+/**
+ * 一键仅选中本页检测到的手写圈画/错题标记题目（若无标记题则返回 markedCount=0 且不清空当前选择）
+ */
+export function selectOnlyMarkedQuestionsInPage(
+  pageId: string,
+): { markedCount: number; totalCount: number } {
+  const page = state.pages.find((p) => p.id === pageId);
+  if (!page || state.saving) {
+    return { markedCount: 0, totalCount: 0 };
+  }
+  const markedQuestions = page.questions.filter((q) => q.isMarked);
+  if (markedQuestions.length === 0) {
+    void haptics.notifyWarning();
+    return { markedCount: 0, totalCount: page.questions.length };
+  }
+
+  void haptics.selection();
+  updatePageById(pageId, (curr) => ({
+    ...curr,
+    selectedQuestionId: markedQuestions[0]?.tempId ?? curr.selectedQuestionId,
+    questions: curr.questions.map((q) => ({
+      ...q,
+      selected: q.isMarked,
+    })),
+  }));
+  return { markedCount: markedQuestions.length, totalCount: page.questions.length };
+}
+
+/**
+ * 一键全选或清空本页全部题目的存入勾选状态
+ */
+export function setAllQuestionsSelectedInPage(pageId: string, selected: boolean): void {
+  if (state.saving) return;
+  void haptics.selection();
+  updatePageById(pageId, (page) => ({
+    ...page,
+    questions: page.questions.map((q) =>
+      q.selected === selected ? q : { ...q, selected },
+    ),
+  }));
+}
+
 function applyQuestionPatch(
   pageId: string,
   tempId: string,
@@ -781,16 +845,17 @@ export async function reRecognizeQuestionInPage(
     const croppedDataUrl = await blobToDataUrl(croppedBlob);
     if (!stillAlive()) return;
 
+    // 与 cropAndCleanBBox 保持完全一致的像素裁剪宽高，确保送给 VLM 的图片尺寸 100% 同源
     const [ymin, xmin, ymax, xmax] = target.questionBBox;
+    const normW = pageSnapshot.normalizedImage.width;
+    const normH = pageSnapshot.normalizedImage.height;
+    const sx = Math.min(normW - 1, Math.round((xmin / 1000) * normW));
+    const sy = Math.min(normH - 1, Math.round((ymin / 1000) * normH));
+    const ex = Math.min(normW, Math.round((xmax / 1000) * normW));
+    const ey = Math.min(normH, Math.round((ymax / 1000) * normH));
     const cropSize = {
-      width: Math.max(
-        1,
-        Math.round(((xmax - xmin) / 1000) * pageSnapshot.normalizedImage.width),
-      ),
-      height: Math.max(
-        1,
-        Math.round(((ymax - ymin) / 1000) * pageSnapshot.normalizedImage.height),
-      ),
+      width: Math.max(1, ex - sx),
+      height: Math.max(1, ey - sy),
     };
 
     const result = await recognizeSingleQuestionCrop(
@@ -855,13 +920,14 @@ export async function reRecognizeQuestionInPage(
 }
 
 /**
- * 将单个页面内的所有题目裁剪净化后写入 Dexie；若中途失败自动回滚已写入的孤儿 Blob
+ * 将单个页面内已勾选（selected === true）的题目裁剪净化后写入 Dexie；若中途失败自动回滚已写入的孤儿 Blob
  */
 async function persistSinglePage(
   page: PageTask,
   pageLabelPrefix: string,
 ): Promise<string[]> {
-  if (!page.normalizedImage || page.questions.length === 0) {
+  const selectedQuestions = page.questions.filter((q) => q.selected);
+  if (!page.normalizedImage || selectedQuestions.length === 0) {
     return [];
   }
 
@@ -887,11 +953,11 @@ async function persistSinglePage(
     const questionsToSave: MistakeQuestion[] = [];
     const savedIds: string[] = [];
 
-    for (let i = 0; i < page.questions.length; i++) {
-      const draft = page.questions[i];
+    for (let i = 0; i < selectedQuestions.length; i++) {
+      const draft = selectedQuestions[i];
       const questionId = generateLocalId('q');
       setState({
-        saveProgress: `${pageLabelPrefix}正在处理第 ${i + 1} / ${page.questions.length} 题...`,
+        saveProgress: `${pageLabelPrefix}正在处理第 ${i + 1} / ${selectedQuestions.length} 题...`,
       });
 
       const croppedQuestionBlob =
@@ -953,7 +1019,7 @@ async function persistSinglePage(
 }
 
 /**
- * 保存指定页面集合（支持「保存当前页」与「保存全部已识别页面」）
+ * 保存指定页面集合（支持「保存当前页」与「保存全部已识别页面」，仅入库已勾选 selected === true 的题目）
  */
 export async function saveCapturePages(
   mode: 'current' | 'all',
@@ -964,12 +1030,15 @@ export async function saveCapturePages(
   const activePage =
     state.pages.find((p) => p.id === state.activePageId) ?? state.pages[0] ?? null;
 
+  const hasSelectedQuestions = (p: PageTask) =>
+    p.questions.some((q) => q.selected);
+
   const candidates =
     mode === 'current'
       ? activePage &&
         activePage.status === 'ready' &&
         activePage.normalizedImage &&
-        activePage.questions.length > 0 &&
+        hasSelectedQuestions(activePage) &&
         !activePage.saved
         ? [activePage]
         : []
@@ -977,7 +1046,7 @@ export async function saveCapturePages(
           (p) =>
             p.status === 'ready' &&
             p.normalizedImage &&
-            p.questions.length > 0 &&
+            hasSelectedQuestions(p) &&
             !p.saved,
         );
 
@@ -1013,7 +1082,7 @@ export async function saveCapturePages(
         p.status === 'normalizing' ||
         p.status === 'recognizing' ||
         p.status === 'error' ||
-        (p.status === 'ready' && p.questions.length > 0 && !p.saved),
+        (p.status === 'ready' && hasSelectedQuestions(p) && !p.saved),
     );
 
     if (!remainingUnsavedOrBusy) {
