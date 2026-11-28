@@ -104,19 +104,23 @@ jobs:
               .map((host) => `        <domain includeSubdomains="false">${host}</domain>`)
               .join("\n");
 
-            const releaseNetSecXml = `<?xml version="1.0" encoding="utf-8"?>
-<network-security-config>
-    <base-config cleartextTrafficPermitted="false" />
-    <domain-config cleartextTrafficPermitted="true">
-${domainXml}
-    </domain-config>
-</network-security-config>
-`;
-            const debugNetSecXml = `<?xml version="1.0" encoding="utf-8"?>
-<network-security-config>
-    <base-config cleartextTrafficPermitted="true" />
-</network-security-config>
-`;
+            const releaseNetSecXml = [
+              "<?xml version=\"1.0\" encoding=\"utf-8\"?>",
+              "<network-security-config>",
+              "    <base-config cleartextTrafficPermitted=\"false\" />",
+              "    <domain-config cleartextTrafficPermitted=\"true\">",
+              domainXml,
+              "    </domain-config>",
+              "</network-security-config>",
+              "",
+            ].join("\n");
+            const debugNetSecXml = [
+              "<?xml version=\"1.0\" encoding=\"utf-8\"?>",
+              "<network-security-config>",
+              "    <base-config cleartextTrafficPermitted=\"true\" />",
+              "</network-security-config>",
+              "",
+            ].join("\n");
 
             const mainXmlDir = "android/app/src/main/res/xml";
             const debugXmlDir = "android/app/src/debug/res/xml";
