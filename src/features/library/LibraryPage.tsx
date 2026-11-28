@@ -3,6 +3,7 @@ import {
   useDeferredValue,
   useEffect,
   useMemo,
+  useRef,
   useState,
   type Dispatch,
   type SetStateAction,
@@ -10,8 +11,10 @@ import {
 import { useLiveQuery } from 'dexie-react-hooks';
 import {
   BookOpen,
+  Check,
   CheckSquare,
   ChevronDown,
+  Folder,
   FolderCog,
   FolderInput,
   Printer,
@@ -22,6 +25,7 @@ import {
 } from 'lucide-react';
 import { db, FOLDER_COLOR_PRESETS } from '../../db';
 import type { FolderItem, MistakeQuestion } from '../../types/schema';
+import { useBackHandler } from '../../utils/androidBack';
 import { haptics } from '../../utils/haptics';
 import { BatchMoveFolderSheet, FolderManageSheet } from './FolderManageSheet';
 import { QuestionCard } from './QuestionCard';
@@ -40,6 +44,7 @@ const EMPTY_FOLDERS: FolderItem[] = [];
 
 export interface LibraryPageProps {
   selectedIds: string[];
+  isScrolled?: boolean;
   onToggleSelect: (id: string) => void;
   onSetSelectedIds: Dispatch<SetStateAction<string[]>>;
   onGoPrint: (ids: string[]) => void;
@@ -47,6 +52,7 @@ export interface LibraryPageProps {
 
 export function LibraryPage({
   selectedIds,
+  isScrolled = false,
   onToggleSelect,
   onSetSelectedIds,
   onGoPrint,
@@ -57,9 +63,29 @@ export function LibraryPage({
   const deferredSearchKeyword = useDeferredValue(searchKeyword);
   const [visibleCount, setVisibleCount] = useState(PAGE_SIZE);
   const [editingId, setEditingId] = useState<string | null>(null);
+  const [folderMenuOpen, setFolderMenuOpen] = useState(false);
   const [folderManageOpen, setFolderManageOpen] = useState(false);
   const [batchMoveOpen, setBatchMoveOpen] = useState(false);
   const [archiveNotice, setArchiveNotice] = useState<string | null>(null);
+  const folderMenuRef = useRef<HTMLDivElement | null>(null);
+
+  useBackHandler(folderMenuOpen && !folderManageOpen && !batchMoveOpen && !editingId, () => {
+    void haptics.impactLight();
+    setFolderMenuOpen(false);
+    return true;
+  });
+
+  // 点击外部自动收起文件夹下拉菜单
+  useEffect(() => {
+    if (!folderMenuOpen) return;
+    const handlePointerDown = (e: PointerEvent) => {
+      if (folderMenuRef.current && !folderMenuRef.current.contains(e.target as Node)) {
+        setFolderMenuOpen(false);
+      }
+    };
+    window.addEventListener('pointerdown', handlePointerDown);
+    return () => window.removeEventListener('pointerdown', handlePointerDown);
+  }, [folderMenuOpen]);
 
   // 使用 useLiveQuery 响应式读取未删除错题，按 createdAt 倒序排列
   const questions = useLiveQuery(
@@ -138,7 +164,7 @@ export function LibraryPage({
         return !fid || !folderMap.has(fid);
       });
     }
-    return allQuestions.filter((q) => q.folderId === activeFolder);
+    return allQuestions.filter((q) => (q.folderId?.trim() || '') === activeFolder);
   }, [allQuestions, activeFolder, folderMap]);
 
   // 各学科题目数量统计（未归类到预设 5 大科目的均归入“其他”）
@@ -169,7 +195,8 @@ export function LibraryPage({
         return true;
       }
 
-      const folderName = q.folderId ? folderMap.get(q.folderId)?.name ?? '' : '';
+      const fid = q.folderId?.trim();
+      const folderName = fid ? folderMap.get(fid)?.name ?? '' : '';
       const haystack = [
         q.subject,
         folderName,
@@ -243,13 +270,17 @@ export function LibraryPage({
     onSetSelectedIds([]);
   };
 
+  const localDeletedIdRef = useRef<string | null>(null);
+
   const handleEditQuestion = useCallback((q: MistakeQuestion) => {
     void haptics.impactLight();
+    localDeletedIdRef.current = null;
     setEditingId(q.id);
   }, []);
 
   const handleDeletedQuestion = useCallback(
     (deletedId: string) => {
+      localDeletedIdRef.current = deletedId;
       onSetSelectedIds((prev) => prev.filter((id) => id !== deletedId));
     },
     [onSetSelectedIds],
@@ -260,190 +291,222 @@ export function LibraryPage({
     [editingId, allQuestions],
   );
 
-  const activeFolderLabel =
+  // 若正在编辑的题目因后台云同步被远端删除，主动清理 editingId 并弹出轻提示
+  useEffect(() => {
+    if (isLoading || !editingId || editingQuestion) return;
+    const wasLocalDelete = localDeletedIdRef.current === editingId;
+    localDeletedIdRef.current = null;
+    setEditingId(null);
+    if (!wasLocalDelete) {
+      setArchiveNotice('当前编辑的错题已在其他设备同步删除，已自动退出编辑');
+    }
+  }, [isLoading, editingId, editingQuestion]);
+
+  const activeFolderTitle =
     activeFolder === FOLDER_FILTER_ALL
-      ? null
+      ? '全部错题'
       : activeFolder === FOLDER_FILTER_UNCATEGORIZED
         ? '未分类'
-        : folderMap.get(activeFolder)?.name ?? null;
+        : folderMap.get(activeFolder)?.name ?? '全部错题';
+
+  const activeFolderDotColor =
+    activeFolder !== FOLDER_FILTER_ALL && activeFolder !== FOLDER_FILTER_UNCATEGORIZED
+      ? folderMap.get(activeFolder)?.color
+      : undefined;
 
   const hasFloatingBar = validSelectedIds.length > 0;
 
   return (
     <div className={`flex min-h-full flex-col ${hasFloatingBar ? 'pb-24' : 'pb-4'}`}>
-      {/* 顶部液态玻璃搜索胶囊 + 来源文件夹胶囊条 + 学科药丸 */}
-      <div className="space-y-2.5 px-4 pt-1">
-        {/* 液态玻璃搜索胶囊 + 右上角极轻量快速打印图标按钮 */}
-        <div className="flex items-center gap-2">
-          <div className="lg-capsule relative flex h-11 min-w-0 flex-1 items-center px-3.5">
-            <Search className="h-4 w-4 shrink-0 text-[var(--lg-text-tertiary)]" />
-            <input
-              type="search"
-              value={searchKeyword}
-              onChange={(e) => setSearchKeyword(e.target.value)}
-              placeholder="搜索题干、公式、来源、标签、笔记..."
-              aria-label="搜索错题"
-              className="h-full w-full bg-transparent pl-2.5 pr-7 text-[14px] text-[var(--lg-text)] placeholder:text-[var(--lg-text-tertiary)] focus:outline-none"
-            />
-            {searchKeyword && (
-              <button
-                type="button"
-                onClick={() => {
-                  void haptics.impactLight();
-                  setSearchKeyword('');
-                }}
-                aria-label="清空搜索词"
-                className="absolute right-2.5 flex h-6 w-6 items-center justify-center rounded-full bg-[var(--lg-surface-tertiary)] text-[var(--lg-text-secondary)] active:scale-90"
+      {/* Apple Notes 风格顶部大标题栏：标题即文件夹下拉菜单 + 右侧唯一打印图标（未勾选时显示） */}
+      <div
+        className="no-print px-5 pb-2.5 transition-all duration-200"
+        style={{
+          paddingTop: 'calc(env(safe-area-inset-top) + 18px)',
+          opacity: isScrolled ? 0.18 : 1,
+          transform: isScrolled ? 'translateY(-4px) scale(0.985)' : 'translateY(0) scale(1)',
+          transformOrigin: 'left center',
+        }}
+      >
+        <div className="flex items-center justify-between gap-3">
+          <div ref={folderMenuRef} className="relative min-w-0">
+            <button
+              type="button"
+              aria-haspopup="menu"
+              aria-expanded={folderMenuOpen}
+              onClick={() => {
+                void haptics.selection();
+                setFolderMenuOpen((v) => !v);
+              }}
+              className="group inline-flex max-w-full items-center gap-1.5 text-left active:opacity-75"
+            >
+              {activeFolderDotColor && (
+                <span
+                  className="h-2.5 w-2.5 shrink-0 rounded-full"
+                  style={{ backgroundColor: activeFolderDotColor }}
+                />
+              )}
+              <h1 className="lg-large-title truncate">{activeFolderTitle}</h1>
+              <ChevronDown
+                className={`h-5 w-5 shrink-0 text-[var(--lg-text-tertiary)] transition-transform duration-200 ${
+                  folderMenuOpen ? 'rotate-180' : ''
+                }`}
+              />
+            </button>
+
+            {/* 原生风格来源文件夹下拉菜单 */}
+            {folderMenuOpen && (
+              <div
+                role="menu"
+                aria-label="切换来源文件夹"
+                className="lg-popover absolute left-0 top-full z-40 mt-2 w-60 overflow-hidden p-1.5"
               >
-                <X className="h-3.5 w-3.5" />
-              </button>
+                <div className="no-scrollbar max-h-64 space-y-0.5 overflow-y-auto">
+                  <button
+                    type="button"
+                    role="menuitemradio"
+                    aria-checked={activeFolder === FOLDER_FILTER_ALL}
+                    onClick={() => {
+                      void haptics.selection();
+                      setActiveFolder(FOLDER_FILTER_ALL);
+                      setFolderMenuOpen(false);
+                    }}
+                    className="flex w-full items-center justify-between gap-2 rounded-xl px-3 py-2 text-left text-[13px] font-medium text-[var(--lg-text)] hover:bg-[var(--lg-surface-secondary)] active:bg-[var(--lg-surface-secondary)]"
+                  >
+                    <span className="truncate">全部错题</span>
+                    <span className="flex shrink-0 items-center gap-1.5 text-[12px] text-[var(--lg-text-tertiary)]">
+                      <span>{allQuestions.length}</span>
+                      {activeFolder === FOLDER_FILTER_ALL && (
+                        <Check className="h-3.5 w-3.5 text-[var(--lg-accent)]" />
+                      )}
+                    </span>
+                  </button>
+
+                  <button
+                    type="button"
+                    role="menuitemradio"
+                    aria-checked={activeFolder === FOLDER_FILTER_UNCATEGORIZED}
+                    onClick={() => {
+                      void haptics.selection();
+                      setActiveFolder(FOLDER_FILTER_UNCATEGORIZED);
+                      setFolderMenuOpen(false);
+                    }}
+                    className="flex w-full items-center justify-between gap-2 rounded-xl px-3 py-2 text-left text-[13px] font-medium text-[var(--lg-text)] hover:bg-[var(--lg-surface-secondary)] active:bg-[var(--lg-surface-secondary)]"
+                  >
+                    <span className="inline-flex min-w-0 items-center gap-2">
+                      <Folder className="h-3.5 w-3.5 shrink-0 text-[var(--lg-text-tertiary)]" />
+                      <span className="truncate">未分类</span>
+                    </span>
+                    <span className="flex shrink-0 items-center gap-1.5 text-[12px] text-[var(--lg-text-tertiary)]">
+                      <span>{uncategorizedCount}</span>
+                      {activeFolder === FOLDER_FILTER_UNCATEGORIZED && (
+                        <Check className="h-3.5 w-3.5 text-[var(--lg-accent)]" />
+                      )}
+                    </span>
+                  </button>
+
+                  {activeFolders.map((folder) => {
+                    const isActive = activeFolder === folder.id;
+                    const count = folderCounts[folder.id] ?? 0;
+                    return (
+                      <button
+                        key={folder.id}
+                        type="button"
+                        role="menuitemradio"
+                        aria-checked={isActive}
+                        onClick={() => {
+                          void haptics.selection();
+                          setActiveFolder(folder.id);
+                          setFolderMenuOpen(false);
+                        }}
+                        className="flex w-full items-center justify-between gap-2 rounded-xl px-3 py-2 text-left text-[13px] font-medium text-[var(--lg-text)] hover:bg-[var(--lg-surface-secondary)] active:bg-[var(--lg-surface-secondary)]"
+                      >
+                        <span className="inline-flex min-w-0 items-center gap-2">
+                          <span
+                            className="h-2.5 w-2.5 shrink-0 rounded-full"
+                            style={{
+                              backgroundColor: folder.color || FOLDER_COLOR_PRESETS[0],
+                            }}
+                          />
+                          <span className="truncate">{folder.name}</span>
+                        </span>
+                        <span className="flex shrink-0 items-center gap-1.5 text-[12px] text-[var(--lg-text-tertiary)]">
+                          <span>{count}</span>
+                          {isActive && (
+                            <Check className="h-3.5 w-3.5 text-[var(--lg-accent)]" />
+                          )}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <div className="mt-1 border-t border-[var(--lg-separator)] pt-1">
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      void haptics.impactLight();
+                      setFolderMenuOpen(false);
+                      setFolderManageOpen(true);
+                    }}
+                    className="flex w-full items-center gap-2 rounded-xl px-3 py-2 text-left text-[13px] font-medium text-[var(--lg-accent)] hover:bg-[var(--lg-surface-secondary)] active:bg-[var(--lg-surface-secondary)]"
+                  >
+                    <FolderCog className="h-3.5 w-3.5 shrink-0" />
+                    <span>管理文件夹</span>
+                  </button>
+                </div>
+              </div>
             )}
           </div>
 
-          <button
-            type="button"
-            onClick={() => onGoPrint(validSelectedIds)}
-            title={
-              validSelectedIds.length > 0
-                ? `去排版打印已选 ${validSelectedIds.length} 题`
-                : '快速打印最近错题'
-            }
-            aria-label={
-              validSelectedIds.length > 0
-                ? `去排版打印已选 ${validSelectedIds.length} 题`
-                : '快速打印最近错题'
-            }
-            className="lg-pill-btn relative flex h-11 w-11 shrink-0 items-center justify-center text-[var(--lg-accent)] active:scale-95"
-          >
-            <Printer className="h-[18px] w-[18px]" />
-            {validSelectedIds.length > 0 && (
-              <span className="absolute -right-0.5 -top-0.5 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-[var(--lg-accent)] px-1 text-[9px] font-bold leading-none text-white shadow-sm">
-                {validSelectedIds.length > 99 ? '99+' : validSelectedIds.length}
-              </span>
-            )}
-          </button>
+          {/* 唯一打印入口（未勾选题目时在顶栏显示轻量图标；勾选后交由底部悬浮条承接，杜绝重复按钮） */}
+          {!hasFloatingBar && (
+            <button
+              type="button"
+              onClick={() => onGoPrint([])}
+              title="排版打印"
+              aria-label="排版打印"
+              className="lg-pill-btn flex h-9 w-9 shrink-0 items-center justify-center text-[var(--lg-text-secondary)] active:scale-95"
+            >
+              <Printer className="h-[17px] w-[17px]" />
+            </button>
+          )}
+        </div>
+      </div>
+
+      {/* 搜索栏 + 单排中性灰学科切换 */}
+      <div className="space-y-2.5 px-4">
+        <div className="lg-capsule relative flex h-10 items-center px-3.5">
+          <Search className="h-4 w-4 shrink-0 text-[var(--lg-text-tertiary)]" />
+          <input
+            type="search"
+            value={searchKeyword}
+            onChange={(e) => setSearchKeyword(e.target.value)}
+            placeholder="搜索错题、公式、标签…"
+            aria-label="搜索错题"
+            className="h-full w-full bg-transparent pl-2.5 pr-7 text-[14px] text-[var(--lg-text)] placeholder:text-[var(--lg-text-tertiary)] focus:outline-none"
+          />
+          {searchKeyword && (
+            <button
+              type="button"
+              onClick={() => {
+                void haptics.impactLight();
+                setSearchKeyword('');
+              }}
+              aria-label="清空搜索词"
+              className="absolute right-2 flex h-6 w-6 items-center justify-center rounded-full bg-[var(--lg-surface-tertiary)] text-[var(--lg-text-secondary)] active:scale-90"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          )}
         </div>
 
-        {/* 横向来源文件夹胶囊条 */}
-        <div
-          role="tablist"
-          aria-label="按来源文件夹筛选"
-          className="no-scrollbar -mx-4 -my-1.5 flex items-center gap-2 overflow-x-auto px-4 py-2"
-        >
-          <button
-            type="button"
-            role="tab"
-            aria-selected={activeFolder === FOLDER_FILTER_ALL}
-            data-active={activeFolder === FOLDER_FILTER_ALL}
-            onClick={() => {
-              if (activeFolder !== FOLDER_FILTER_ALL) {
-                void haptics.selection();
-                setActiveFolder(FOLDER_FILTER_ALL);
-              }
-            }}
-            className="lg-chip shrink-0 px-3 py-1.5 text-[12px] font-semibold"
-          >
-            <span>全部来源</span>
-            {allQuestions.length > 0 && (
-              <span
-                className={`rounded-full px-1.5 py-0.5 text-[10px] leading-none ${
-                  activeFolder === FOLDER_FILTER_ALL
-                    ? 'bg-white/25 text-white'
-                    : 'bg-[var(--lg-surface-tertiary)] text-[var(--lg-text-secondary)]'
-                }`}
-              >
-                {allQuestions.length}
-              </span>
-            )}
-          </button>
-
-          <button
-            type="button"
-            role="tab"
-            aria-selected={activeFolder === FOLDER_FILTER_UNCATEGORIZED}
-            data-active={activeFolder === FOLDER_FILTER_UNCATEGORIZED}
-            onClick={() => {
-              if (activeFolder !== FOLDER_FILTER_UNCATEGORIZED) {
-                void haptics.selection();
-                setActiveFolder(FOLDER_FILTER_UNCATEGORIZED);
-              }
-            }}
-            className="lg-chip shrink-0 px-3 py-1.5 text-[12px] font-semibold"
-          >
-            <span>未分类</span>
-            {uncategorizedCount > 0 && (
-              <span
-                className={`rounded-full px-1.5 py-0.5 text-[10px] leading-none ${
-                  activeFolder === FOLDER_FILTER_UNCATEGORIZED
-                    ? 'bg-white/25 text-white'
-                    : 'bg-[var(--lg-surface-tertiary)] text-[var(--lg-text-secondary)]'
-                }`}
-              >
-                {uncategorizedCount}
-              </span>
-            )}
-          </button>
-
-          {activeFolders.map((folder) => {
-            const isActive = activeFolder === folder.id;
-            const count = folderCounts[folder.id] ?? 0;
-            return (
-              <button
-                key={folder.id}
-                type="button"
-                role="tab"
-                aria-selected={isActive}
-                data-active={isActive}
-                onClick={() => {
-                  if (!isActive) {
-                    void haptics.selection();
-                    setActiveFolder(folder.id);
-                  }
-                }}
-                className="lg-chip shrink-0 px-3 py-1.5 text-[12px] font-semibold"
-              >
-                <span
-                  className="h-2 w-2 shrink-0 rounded-full"
-                  style={{
-                    backgroundColor: isActive
-                      ? '#ffffff'
-                      : folder.color || FOLDER_COLOR_PRESETS[0],
-                  }}
-                />
-                <span className="max-w-[132px] truncate">{folder.name}</span>
-                {count > 0 && (
-                  <span
-                    className={`rounded-full px-1.5 py-0.5 text-[10px] leading-none ${
-                      isActive
-                        ? 'bg-white/25 text-white'
-                        : 'bg-[var(--lg-surface-tertiary)] text-[var(--lg-text-secondary)]'
-                    }`}
-                  >
-                    {count}
-                  </span>
-                )}
-              </button>
-            );
-          })}
-
-          <button
-            type="button"
-            onClick={() => {
-              void haptics.impactLight();
-              setFolderManageOpen(true);
-            }}
-            className="inline-flex shrink-0 items-center gap-1 rounded-full border border-dashed border-[var(--lg-accent)]/50 bg-[var(--lg-accent-soft)]/70 px-3 py-1.5 text-[12px] font-semibold text-[var(--lg-accent)] active:scale-95"
-          >
-            <FolderCog className="h-3.5 w-3.5" />
-            <span>管理 / + 新建</span>
-          </button>
-        </div>
-
-        {/* 横向滑动液态玻璃学科药丸 */}
+        {/* 单排中性灰学科切换 */}
         <div
           role="tablist"
           aria-label="按学科筛选"
-          className="no-scrollbar -mx-4 -my-1.5 flex gap-2 overflow-x-auto px-4 py-2"
+          className="no-scrollbar -mx-4 flex gap-1.5 overflow-x-auto px-4 py-0.5"
         >
           {FILTER_SUBJECTS.map((subj) => {
             const isActive = activeSubject === subj;
@@ -454,22 +517,23 @@ export function LibraryPage({
                 type="button"
                 role="tab"
                 aria-selected={isActive}
-                data-active={isActive}
                 onClick={() => {
                   if (activeSubject !== subj) {
                     void haptics.selection();
                     setActiveSubject(subj);
                   }
                 }}
-                className="lg-chip shrink-0 px-3.5 py-1.5 text-[12px] font-semibold"
+                className={`inline-flex shrink-0 items-center gap-1 rounded-full px-3 py-1 text-[12px] font-medium transition-colors active:scale-95 ${
+                  isActive
+                    ? 'bg-[var(--lg-text)] text-[var(--lg-surface)]'
+                    : 'bg-[var(--lg-surface-secondary)] text-[var(--lg-text-secondary)]'
+                }`}
               >
                 <span>{subj}</span>
                 {count > 0 && (
                   <span
-                    className={`rounded-full px-1.5 py-0.5 text-[10px] leading-none ${
-                      isActive
-                        ? 'bg-white/25 text-white'
-                        : 'bg-[var(--lg-surface-tertiary)] text-[var(--lg-text-secondary)]'
+                    className={`text-[10px] ${
+                      isActive ? 'opacity-75' : 'text-[var(--lg-text-tertiary)]'
                     }`}
                   >
                     {count}
@@ -496,21 +560,15 @@ export function LibraryPage({
 
         {/* 统计与批量勾选栏 */}
         {!isLoading && allQuestions.length > 0 && (
-          <div className="flex items-center justify-between px-1 pt-0.5 text-[12px] text-[var(--lg-text-secondary)]">
+          <div className="flex items-center justify-between px-1 text-[12px] text-[var(--lg-text-tertiary)]">
             <span className="min-w-0 truncate">
-              共{' '}
-              <strong className="font-semibold text-[var(--lg-text)]">
-                {filteredQuestions.length}
-              </strong>{' '}
-              道错题
-              {activeFolderLabel ? ` · ${activeFolderLabel}` : ''}
-              {activeSubject !== '全部' ? ` · ${activeSubject}` : ''}
+              {filteredQuestions.length} 道错题
             </span>
             {filteredQuestions.length > 0 && (
               <button
                 type="button"
                 onClick={handleToggleSelectFiltered}
-                className="inline-flex shrink-0 items-center gap-1 rounded-full px-2.5 py-1 text-[12px] font-semibold text-[var(--lg-accent)] active:bg-[var(--lg-accent-soft)]"
+                className="inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-[12px] font-medium text-[var(--lg-accent)] active:bg-[var(--lg-accent-soft)]"
               >
                 {allFilteredSelected ? (
                   <>
@@ -520,7 +578,7 @@ export function LibraryPage({
                 ) : (
                   <>
                     <Square className="h-3.5 w-3.5" />
-                    全选当前
+                    全选
                   </>
                 )}
               </button>
@@ -529,15 +587,15 @@ export function LibraryPage({
         )}
       </div>
 
-      {/* 错题列表区域（内容阅读层：高对比度纯洁卡片） */}
+      {/* 错题列表区域 */}
       <div className="flex-1 space-y-3 px-4 pt-3">
         {isLoading ? (
           <div className="space-y-3">
             {[1, 2, 3].map((idx) => (
               <div key={idx} className="lg-card h-32 animate-pulse p-4">
                 <div className="mb-3 flex gap-2">
-                  <div className="h-5 w-12 rounded-full bg-[var(--lg-surface-tertiary)]" />
-                  <div className="h-5 w-16 rounded-full bg-[var(--lg-surface-secondary)]" />
+                  <div className="h-5 w-12 rounded-md bg-[var(--lg-surface-tertiary)]" />
+                  <div className="h-5 w-16 rounded-md bg-[var(--lg-surface-secondary)]" />
                 </div>
                 <div className="space-y-2">
                   <div className="h-3.5 w-full rounded bg-[var(--lg-surface-secondary)]" />
@@ -548,23 +606,20 @@ export function LibraryPage({
           </div>
         ) : allQuestions.length === 0 ? (
           <div className="lg-card mt-8 flex flex-col items-center justify-center border-dashed px-6 py-12 text-center">
-            <div className="mb-3 flex h-12 w-12 items-center justify-center rounded-2xl bg-[var(--lg-accent-soft)] text-[var(--lg-accent)]">
+            <div className="mb-3 flex h-12 w-12 items-center justify-center rounded-2xl bg-[var(--lg-surface-secondary)] text-[var(--lg-text-tertiary)]">
               <BookOpen className="h-6 w-6" />
             </div>
             <h3 className="text-[15px] font-semibold text-[var(--lg-text)]">
-              错题本还是空的
+              还没有错题
             </h3>
-            <p className="mt-1.5 text-[12px] leading-relaxed text-[var(--lg-text-secondary)]">
-              切换到下方「拍题」标签页，拍照识别试卷错题后将自动归档到这里。
+            <p className="mt-1 text-[12px] text-[var(--lg-text-secondary)]">
+              前往「拍题」拍下试卷即可自动收录
             </p>
           </div>
         ) : filteredQuestions.length === 0 ? (
           <div className="lg-card mt-8 flex flex-col items-center justify-center border-dashed px-6 py-10 text-center">
             <p className="text-[15px] font-semibold text-[var(--lg-text)]">
-              没有找到匹配的错题
-            </p>
-            <p className="mt-1 text-[12px] text-[var(--lg-text-secondary)]">
-              试试更换关键词、来源文件夹或切换回「全部」学科查看
+              没有匹配的错题
             </p>
             <button
               type="button"
@@ -574,24 +629,27 @@ export function LibraryPage({
                 setActiveSubject('全部');
                 setSearchKeyword('');
               }}
-              className="lg-pill-btn mt-4 h-9 px-4 text-[12px] font-semibold"
+              className="lg-pill-btn mt-4 h-9 px-4 text-[12px] font-medium"
             >
               <RotateCcw className="h-3.5 w-3.5" />
-              重置筛选条件
+              重置筛选
             </button>
           </div>
         ) : (
           <>
-            {visibleQuestions.map((question) => (
-              <QuestionCard
-                key={question.id}
-                question={question}
-                folder={question.folderId ? folderMap.get(question.folderId) : undefined}
-                selected={selectedSet.has(question.id)}
-                onToggleSelect={onToggleSelect}
-                onEdit={handleEditQuestion}
-              />
-            ))}
+            {visibleQuestions.map((question) => {
+              const fid = question.folderId?.trim();
+              return (
+                <QuestionCard
+                  key={question.id}
+                  question={question}
+                  folder={fid ? folderMap.get(fid) : undefined}
+                  selected={selectedSet.has(question.id)}
+                  onToggleSelect={onToggleSelect}
+                  onEdit={handleEditQuestion}
+                />
+              );
+            })}
 
             {remainingCount > 0 && (
               <div className="flex justify-center pt-2">

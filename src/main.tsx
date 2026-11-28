@@ -4,8 +4,19 @@ import { createRoot } from 'react-dom/client';
 import './index.css';
 import './styles/liquid-glass.css';
 import { App } from './App';
-import { exportBackupZip } from './services/sync/zipBackup';
-import { appLogger } from './utils/appLogger';
+import {
+  cleanupExpiredBackupCacheFiles,
+  exportBackupZip,
+} from './services/sync/zipBackup';
+import {
+  appLogger,
+  cleanupExpiredLogCacheFiles,
+  redactSensitiveText,
+} from './utils/appLogger';
+
+// 原生端启动时静默清理超过 24 小时的分享缓存文件（替代不安全的 30s 定时删文件）
+void cleanupExpiredLogCacheFiles();
+void cleanupExpiredBackupCacheFiles();
 
 interface ErrorBoundaryState {
   error: Error | null;
@@ -61,7 +72,7 @@ class AppErrorBoundary extends Component<{ children: ReactNode }, ErrorBoundaryS
     if (componentStack) {
       lines.push('', '--- Component Stack ---', componentStack);
     }
-    return lines.join('\n');
+    return redactSensitiveText(lines.join('\n'));
   }
 
   private handleCopyDetails = async () => {

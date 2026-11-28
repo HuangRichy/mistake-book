@@ -3,6 +3,8 @@ import type { PointerEvent as ReactPointerEvent } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
 import {
   Check,
+  ChevronDown,
+  ChevronUp,
   Code2,
   Eye,
   FileText,
@@ -54,26 +56,52 @@ export function QuestionEditSheet({
       : 30;
   const initialCropCleanMode: CleanMode = question.cropCleanMode ?? 'remove_red_blue';
   const initialFolderId = question.folderId?.trim() || '';
+  const initialTags = Array.isArray(question.tags)
+    ? Array.from(new Set(question.tags.map((t) => t.trim()).filter(Boolean)))
+    : [];
+  const initialFigures = Array.isArray(question.figures)
+    ? question.figures.map((f) => ({ ...f }))
+    : [];
 
-  const [markdownContent, setMarkdownContent] = useState(question.markdownContent ?? '');
-  const [subject, setSubject] = useState(question.subject || '其他');
-  const [folderId, setFolderId] = useState(initialFolderId);
-  const [tags, setTags] = useState<string[]>(
-    Array.isArray(question.tags) ? [...question.tags] : [],
+  // 锁定打开抽屉时的初始快照，防止后台云同步刷新 question prop 导致误判 isDirty 或静默覆盖远端修改
+  const initialSnapshotRef = useRef({
+    updatedAt: question.updatedAt,
+    markdownContent: question.markdownContent ?? '',
+    subject: question.subject || '其他',
+    folderId: initialFolderId,
+    tags: initialTags,
+    userNote: question.userNote ?? '',
+    aiAnalysis: question.aiAnalysis ?? '',
+    answerSpaceMm: initialAnswerSpaceMm,
+    renderMode: (question.renderMode ?? 'hybrid') as 'hybrid' | 'crop_only',
+    croppedQuestionBlobKey: question.croppedQuestionBlobKey,
+    cropCleanMode: initialCropCleanMode,
+    figures: initialFigures,
+  });
+
+  const [markdownContent, setMarkdownContent] = useState(
+    initialSnapshotRef.current.markdownContent,
   );
+  const [subject, setSubject] = useState(initialSnapshotRef.current.subject);
+  const [folderId, setFolderId] = useState(initialSnapshotRef.current.folderId);
+  const [tags, setTags] = useState<string[]>(() => [...initialSnapshotRef.current.tags]);
   const [tagInput, setTagInput] = useState('');
-  const [userNote, setUserNote] = useState(question.userNote ?? '');
-  const [aiAnalysis, setAiAnalysis] = useState(question.aiAnalysis ?? '');
-  const [answerSpaceMm, setAnswerSpaceMm] = useState(initialAnswerSpaceMm);
+  const [userNote, setUserNote] = useState(initialSnapshotRef.current.userNote);
+  const [aiAnalysis, setAiAnalysis] = useState(initialSnapshotRef.current.aiAnalysis);
+  const [answerSpaceMm, setAnswerSpaceMm] = useState(
+    initialSnapshotRef.current.answerSpaceMm,
+  );
   const [renderMode, setRenderMode] = useState<'hybrid' | 'crop_only'>(
-    question.renderMode ?? 'hybrid',
+    initialSnapshotRef.current.renderMode,
   );
   const [croppedQuestionBlobKey, setCroppedQuestionBlobKey] = useState<string | undefined>(
-    question.croppedQuestionBlobKey,
+    initialSnapshotRef.current.croppedQuestionBlobKey,
   );
-  const [cropCleanMode, setCropCleanMode] = useState<CleanMode>(initialCropCleanMode);
-  const [figures, setFigures] = useState<FigureItem[]>(
-    Array.isArray(question.figures) ? question.figures.map((f) => ({ ...f })) : [],
+  const [cropCleanMode, setCropCleanMode] = useState<CleanMode>(
+    initialSnapshotRef.current.cropCleanMode,
+  );
+  const [figures, setFigures] = useState<FigureItem[]>(() =>
+    initialSnapshotRef.current.figures.map((f) => ({ ...f })),
   );
 
   // 读取未删除来源文件夹供草稿切换
@@ -92,16 +120,23 @@ export function QuestionEditSheet({
   );
 
   // 若题目引用了远端已被软删除的失效 folderId，自动回退显示「未分类」且不写回脏引用
+  const snapshotFolderId = initialSnapshotRef.current.folderId;
   const initialEffectiveFolderId =
-    foldersQuery !== undefined && initialFolderId && !activeFolderIdSet.has(initialFolderId)
+    foldersQuery !== undefined && snapshotFolderId && !activeFolderIdSet.has(snapshotFolderId)
       ? ''
-      : initialFolderId;
+      : snapshotFolderId;
 
   useEffect(() => {
     if (foldersQuery !== undefined && folderId && !activeFolderIdSet.has(folderId)) {
       setFolderId('');
     }
   }, [foldersQuery, folderId, activeFolderIdSet]);
+
+  // 挂载态、同步并发锁与异步裁剪/净化序列号，防止抽屉关闭或快速连切净化模式导致内存泄漏与竞态覆盖
+  const mountedRef = useRef(true);
+  const cropInFlightRef = useRef(false);
+  const cropReqSeqRef = useRef(0);
+  const figReqSeqRef = useRef<Record<string, number>>({});
 
   // 草稿图片暂存在内存中（点「保存」才写入 IndexedDB，点「取消」不污染原题也不留孤儿图）
   const draftBlobsRef = useRef<Map<string, { blob: Blob; url: string }>>(new Map());
@@ -111,12 +146,14 @@ export function QuestionEditSheet({
 
   const [previewMarkdown, setPreviewMarkdown] = useState(false);
   const [previewAnalysis, setPreviewAnalysis] = useState(false);
+  const [layoutOptionsOpen, setLayoutOptionsOpen] = useState(false);
   const [isGeneratingCrop, setIsGeneratingCrop] = useState(false);
   const [processingFigId, setProcessingFigId] = useState<string | null>(null);
   const [isSaving, setIsSaving] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [confirmDiscard, setConfirmDiscard] = useState(false);
   const [statusError, setStatusError] = useState<string | null>(null);
+  const [remoteConflictUpdatedAt, setRemoteConflictUpdatedAt] = useState<number | null>(null);
 
   // iOS 27 顶部下拉跟手关闭手势状态
   const [dragOffsetY, setDragOffsetY] = useState(0);
@@ -136,10 +173,12 @@ export function QuestionEditSheet({
     };
   }, []);
 
-  // 卸载时释放所有未落盘的草稿 ObjectURL
+  // 卸载时标记失效并释放所有未落盘的草稿 ObjectURL
   useEffect(() => {
+    mountedRef.current = true;
     const draftMap = draftBlobsRef.current;
     return () => {
+      mountedRef.current = false;
       draftMap.forEach((entry) => {
         URL.revokeObjectURL(entry.url);
       });
@@ -147,9 +186,35 @@ export function QuestionEditSheet({
     };
   }, []);
 
-  // 注册草稿图片 Blob 及其临时预览 URL
-  const registerDraftBlob = (key: string, blob: Blob) => {
+  // 立即释放被替换或移除的草稿 ObjectURL，杜绝多次切换净化模式产生 URL 泄漏
+  const revokeDraftBlob = (key?: string) => {
+    if (!key) return;
+    const existing = draftBlobsRef.current.get(key);
+    if (!existing) return;
+    URL.revokeObjectURL(existing.url);
+    draftBlobsRef.current.delete(key);
+    setDraftBlobUrls((prev) => {
+      if (!(key in prev)) return prev;
+      const next = { ...prev };
+      delete next[key];
+      return next;
+    });
+  };
+
+  // 注册草稿图片 Blob 及其临时预览 URL（自动撤销被替换的旧草稿 key）
+  const registerDraftBlob = (key: string, blob: Blob, replaceOldKey?: string) => {
+    if (replaceOldKey && replaceOldKey !== key) {
+      revokeDraftBlob(replaceOldKey);
+    }
+    const prevEntry = draftBlobsRef.current.get(key);
+    if (prevEntry) {
+      URL.revokeObjectURL(prevEntry.url);
+    }
     const url = URL.createObjectURL(blob);
+    if (!mountedRef.current) {
+      URL.revokeObjectURL(url);
+      return;
+    }
     draftBlobsRef.current.set(key, { blob, url });
     setDraftBlobUrls((prev) => ({ ...prev, [key]: url }));
   };
@@ -197,25 +262,26 @@ export function QuestionEditSheet({
     [previewAnalysis, aiAnalysis, figureUrlMap],
   );
 
-  // 对比当前草稿与原始题目，判断是否有未保存的改动
+  // 对比当前草稿与打开抽屉时的初始快照，判断是否有未保存的改动（不受后台云同步刷新 prop 干扰）
   const isDirty = useMemo(() => {
-    if (markdownContent !== (question.markdownContent ?? '')) return true;
-    if (subject !== (question.subject || '其他')) return true;
+    const snap = initialSnapshotRef.current;
+    if (markdownContent !== snap.markdownContent) return true;
+    if (subject !== snap.subject) return true;
     if (folderId !== initialEffectiveFolderId) return true;
-    if (userNote !== (question.userNote ?? '')) return true;
-    if (aiAnalysis !== (question.aiAnalysis ?? '')) return true;
-    if (answerSpaceMm !== initialAnswerSpaceMm) return true;
-    if (renderMode !== (question.renderMode ?? 'hybrid')) return true;
-    if (croppedQuestionBlobKey !== question.croppedQuestionBlobKey) return true;
-    if (cropCleanMode !== initialCropCleanMode) return true;
+    if (userNote !== snap.userNote) return true;
+    if (aiAnalysis !== snap.aiAnalysis) return true;
+    if (answerSpaceMm !== snap.answerSpaceMm) return true;
+    if (renderMode !== snap.renderMode) return true;
+    if (croppedQuestionBlobKey !== snap.croppedQuestionBlobKey) return true;
+    if (cropCleanMode !== snap.cropCleanMode) return true;
     if (tagInput.trim().length > 0) return true;
 
-    const origTags = Array.isArray(question.tags) ? question.tags : [];
+    const origTags = snap.tags;
     if (tags.length !== origTags.length || tags.some((t, i) => t !== origTags[i])) {
       return true;
     }
 
-    const origFigs = Array.isArray(question.figures) ? question.figures : [];
+    const origFigs = snap.figures;
     if (figures.length !== origFigs.length) return true;
     for (let i = 0; i < figures.length; i += 1) {
       const a = figures[i];
@@ -234,15 +300,12 @@ export function QuestionEditSheet({
     userNote,
     aiAnalysis,
     answerSpaceMm,
-    initialAnswerSpaceMm,
     renderMode,
     croppedQuestionBlobKey,
     cropCleanMode,
-    initialCropCleanMode,
     tagInput,
     tags,
     figures,
-    question,
   ]);
 
   // 统一关闭请求：存在未保存改动时先弹出放弃确认
@@ -312,35 +375,58 @@ export function QuestionEditSheet({
     }
   };
 
-  // 生成整题裁剪图（仅写入草稿态，点击「保存修改」时才落库）
-  const generateQuestionCrop = async (mode: CleanMode): Promise<string | null> => {
+  // 内部整题裁剪实现（要求调用方已持有 cropInFlightRef 锁）
+  const runQuestionCropLocked = async (mode: CleanMode): Promise<string | null> => {
+    const seq = ++cropReqSeqRef.current;
     setStatusError(null);
     setIsGeneratingCrop(true);
     try {
       const sourceBlob = await getBlob(question.sourceBlobKey);
+      if (!mountedRef.current || seq !== cropReqSeqRef.current) return null;
       if (!sourceBlob) {
         setStatusError('未找到原图数据，无法现场生成整题裁剪图');
         return null;
       }
 
       const croppedBlob = await cropAndCleanBBox(sourceBlob, question.questionBBox, mode);
+      if (!mountedRef.current || seq !== cropReqSeqRef.current) return null;
       // 每次重新生成都使用全新 blobKey（时间戳 + 随机后缀），保证增量同步能检测到并上传
       const nextKey = createVersionedBlobKey(`crop_${question.id}_${mode}`);
-      registerDraftBlob(nextKey, croppedBlob);
+      const prevDraftKey =
+        croppedQuestionBlobKey && draftBlobsRef.current.has(croppedQuestionBlobKey)
+          ? croppedQuestionBlobKey
+          : undefined;
+      registerDraftBlob(nextKey, croppedBlob, prevDraftKey);
 
       setCroppedQuestionBlobKey(nextKey);
       setCropCleanMode(mode);
       return nextKey;
     } catch (err) {
-      setStatusError(err instanceof Error ? err.message : '生成整题裁剪图失败');
+      if (mountedRef.current && seq === cropReqSeqRef.current) {
+        setStatusError(err instanceof Error ? err.message : '生成整题裁剪图失败');
+      }
       return null;
     } finally {
-      setIsGeneratingCrop(false);
+      if (mountedRef.current && seq === cropReqSeqRef.current) {
+        setIsGeneratingCrop(false);
+      }
     }
   };
 
-  // 一键切换 hybrid / crop_only（草稿态，不直接写库）
+  // 生成整题裁剪图（仅写入草稿态，点击「保存修改」时才落库；带同步并发锁、卸载保护与旧草稿 URL 及时回收）
+  const generateQuestionCrop = async (mode: CleanMode): Promise<string | null> => {
+    if (cropInFlightRef.current) return null;
+    cropInFlightRef.current = true;
+    try {
+      return await runQuestionCropLocked(mode);
+    } finally {
+      cropInFlightRef.current = false;
+    }
+  };
+
+  // 一键切换 hybrid / crop_only（草稿态，不直接写库；全程受 cropInFlightRef 保护防快速连点竞态）
   const handleSwitchRenderMode = async (nextMode: 'hybrid' | 'crop_only') => {
+    if (cropInFlightRef.current) return;
     if (nextMode === renderMode && (nextMode === 'hybrid' || croppedQuestionBlobKey)) {
       return;
     }
@@ -351,43 +437,55 @@ export function QuestionEditSheet({
       return;
     }
 
-    // 切换到 crop_only：检查草稿池或本地库是否已有有效的整题裁剪图
-    const hasDraftBlob = croppedQuestionBlobKey
-      ? draftBlobsRef.current.has(croppedQuestionBlobKey)
-      : false;
-    const existingBlob =
-      !hasDraftBlob && croppedQuestionBlobKey
-        ? await getBlob(croppedQuestionBlobKey)
-        : undefined;
+    cropInFlightRef.current = true;
+    try {
+      // 切换到 crop_only：检查草稿池或本地库是否已有有效的整题裁剪图
+      const hasDraftBlob = croppedQuestionBlobKey
+        ? draftBlobsRef.current.has(croppedQuestionBlobKey)
+        : false;
+      const existingBlob =
+        !hasDraftBlob && croppedQuestionBlobKey
+          ? await getBlob(croppedQuestionBlobKey)
+          : undefined;
+      if (!mountedRef.current) return;
 
-    if ((hasDraftBlob || existingBlob) && croppedQuestionBlobKey) {
-      setRenderMode('crop_only');
-      return;
-    }
+      if ((hasDraftBlob || existingBlob) && croppedQuestionBlobKey) {
+        setRenderMode('crop_only');
+        return;
+      }
 
-    const generatedKey = await generateQuestionCrop(cropCleanMode);
-    if (generatedKey) {
-      setRenderMode('crop_only');
+      const generatedKey = await runQuestionCropLocked(cropCleanMode);
+      if (generatedKey && mountedRef.current) {
+        setRenderMode('crop_only');
+      }
+    } finally {
+      cropInFlightRef.current = false;
     }
   };
 
-  // 切换单张插图的净化模式（草稿态，点击「保存修改」时才落库）
+  // 切换单张插图的净化模式（草稿态，点击「保存修改」时才落库；带同步并发锁、卸载保护与旧草稿 URL 及时回收）
   const handleChangeFigureCleanMode = async (fig: FigureItem, nextMode: CleanMode) => {
-    if (processingFigId) return;
+    if (cropInFlightRef.current || processingFigId) return;
     if (fig.cleanMode === nextMode && resolvedBlobUrlMap[fig.blobKey]) return;
 
+    cropInFlightRef.current = true;
+    const seq = (figReqSeqRef.current[fig.id] ?? 0) + 1;
+    figReqSeqRef.current[fig.id] = seq;
     setStatusError(null);
     setProcessingFigId(fig.id);
     try {
       const sourceBlob = await getBlob(question.sourceBlobKey);
+      if (!mountedRef.current || figReqSeqRef.current[fig.id] !== seq) return;
       if (!sourceBlob) {
         setStatusError('未找到原图数据，无法重新净化插图');
         return;
       }
 
       const cleanedBlob = await cropAndCleanBBox(sourceBlob, fig.bbox, nextMode);
+      if (!mountedRef.current || figReqSeqRef.current[fig.id] !== seq) return;
       const nextBlobKey = createVersionedBlobKey(`fig_${question.id}_${fig.id}_${nextMode}`);
-      registerDraftBlob(nextBlobKey, cleanedBlob);
+      const prevDraftKey = draftBlobsRef.current.has(fig.blobKey) ? fig.blobKey : undefined;
+      registerDraftBlob(nextBlobKey, cleanedBlob, prevDraftKey);
 
       setFigures((prev) =>
         prev.map((item) =>
@@ -401,9 +499,14 @@ export function QuestionEditSheet({
         ),
       );
     } catch (err) {
-      setStatusError(err instanceof Error ? err.message : '插图净化处理失败');
+      if (mountedRef.current && figReqSeqRef.current[fig.id] === seq) {
+        setStatusError(err instanceof Error ? err.message : '插图净化处理失败');
+      }
     } finally {
-      setProcessingFigId(null);
+      cropInFlightRef.current = false;
+      if (mountedRef.current && figReqSeqRef.current[fig.id] === seq) {
+        setProcessingFigId(null);
+      }
     }
   };
 
@@ -436,6 +539,10 @@ export function QuestionEditSheet({
   // 移除单张插图并同步清理题干中对应的 {{FIG_X}} 占位符（草稿态，保存后生效）
   const handleRemoveFigure = (figId: string) => {
     void haptics.impactLight();
+    const removed = figures.find((item) => item.id === figId);
+    if (removed && draftBlobsRef.current.has(removed.blobKey)) {
+      revokeDraftBlob(removed.blobKey);
+    }
     setFigures((prev) => prev.filter((item) => item.id !== figId));
     const escaped = figId.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     const placeholderRegex = new RegExp(`\\n?\\{\\{${escaped}\\}\\}\\n?`, 'g');
@@ -464,7 +571,7 @@ export function QuestionEditSheet({
     setTags((prev) => prev.filter((item) => item !== target));
   };
 
-  // 保存全部编辑字段（草稿图片与题目更新在单个事务内落盘）
+  // 保存全部编辑字段（在单事务内校验是否已被远端删除或并发更新，避免静默覆盖）
   const handleSave = async () => {
     setIsSaving(true);
     setStatusError(null);
@@ -494,7 +601,23 @@ export function QuestionEditSheet({
         }
       }
 
+      let detectedConflictTs: number | null = null;
+      let missingOrDeleted = false;
+
       await db.transaction('rw', [db.questions, db.blobs, db.folders], async () => {
+        const latest = await db.questions.get(question.id);
+        if (!latest || latest.deleted === true) {
+          missingOrDeleted = true;
+          return;
+        }
+        if (
+          latest.updatedAt > initialSnapshotRef.current.updatedAt &&
+          remoteConflictUpdatedAt !== latest.updatedAt
+        ) {
+          detectedConflictTs = latest.updatedAt;
+          return;
+        }
+
         const trimmedFolderId = folderId.trim();
         let resolvedFolderId: string | undefined;
         if (trimmedFolderId) {
@@ -518,37 +641,65 @@ export function QuestionEditSheet({
           croppedQuestionBlobKey,
           cropCleanMode,
           figures,
-          updatedAt: nextUpdatedAt(question.updatedAt),
+          updatedAt: nextUpdatedAt(latest.updatedAt),
         });
       });
 
+      if (!mountedRef.current) return;
+
+      if (missingOrDeleted) {
+        void haptics.notifyWarning();
+        setStatusError('该题已在其他设备同步删除，无法保存修改。');
+        return;
+      }
+
+      if (detectedConflictTs !== null) {
+        void haptics.notifyWarning();
+        setRemoteConflictUpdatedAt(detectedConflictTs);
+        setStatusError(
+          '检测到该题在编辑期间被其他设备或后台任务更新，再次点击「覆盖保存」将覆盖远端版本。',
+        );
+        return;
+      }
+
+      setRemoteConflictUpdatedAt(null);
       void haptics.notifySuccess();
       onClose();
     } catch (err) {
+      if (!mountedRef.current) return;
       void haptics.notifyWarning();
       setStatusError(err instanceof Error ? err.message : '保存失败，请重试');
     } finally {
-      setIsSaving(false);
+      if (mountedRef.current) {
+        setIsSaving(false);
+      }
     }
   };
 
-  // 软删除错题（使用 try...finally 彻底消除 isSaving 永久锁死）
+  // 软删除错题（在事务内读取最新 updatedAt 保证单调递增，并使用 try...finally 消除 isSaving 锁死）
   const handleSoftDelete = async () => {
     setIsSaving(true);
     setStatusError(null);
     try {
-      await db.questions.update(question.id, {
-        deleted: true,
-        updatedAt: nextUpdatedAt(question.updatedAt),
+      await db.transaction('rw', db.questions, async () => {
+        const latest = await db.questions.get(question.id);
+        await db.questions.update(question.id, {
+          deleted: true,
+          updatedAt: nextUpdatedAt(latest?.updatedAt ?? initialSnapshotRef.current.updatedAt),
+        });
       });
+      if (!mountedRef.current) return;
       void haptics.notifyWarning();
       onDeleted?.(question.id);
       onClose();
     } catch (err) {
+      if (!mountedRef.current) return;
       void haptics.notifyWarning();
       setStatusError(err instanceof Error ? err.message : '删除失败，请重试');
     } finally {
-      setIsSaving(false);
+      if (mountedRef.current) {
+        setIsSaving(false);
+      }
     }
   };
 
@@ -585,12 +736,7 @@ export function QuestionEditSheet({
         >
           <div className="mx-auto mb-2.5 h-1.5 w-10 rounded-full bg-[var(--lg-text-tertiary)]/40" />
           <div className="flex items-center justify-between">
-            <div>
-              <h3 className="lg-nav-title">编辑错题</h3>
-              <p className="text-[11px] text-[var(--lg-text-secondary)]">
-                下拉顶部可快速收起 · 修改需点击保存生效
-              </p>
-            </div>
+            <h3 className="lg-nav-title">编辑错题</h3>
             <button
               type="button"
               onPointerDown={(e) => e.stopPropagation()}
@@ -604,7 +750,7 @@ export function QuestionEditSheet({
           </div>
         </div>
 
-        {/* 中部可滚动表单区域 */}
+        {/* 中部可滚动表单区域：聚焦题干、文件夹、学科、标签与笔记，排版选项折叠收束 */}
         <div className="no-scrollbar flex-1 space-y-5 overflow-y-auto px-4 py-4">
           {statusError && (
             <div className="rounded-2xl border border-[var(--lg-red)]/30 bg-[var(--lg-red-soft)] px-3.5 py-2.5 text-[12px] font-medium text-[var(--lg-red)]">
@@ -612,105 +758,53 @@ export function QuestionEditSheet({
             </div>
           )}
 
-          {/* 1. 渲染模式一键切换 */}
+          {/* 1. 题干内容 */}
           <section className="space-y-2">
             <div className="flex items-center justify-between">
-              <label className="lg-section-label">排版呈现模式</label>
-              {isGeneratingCrop && (
-                <span className="inline-flex items-center gap-1 text-[11px] font-medium text-[var(--lg-accent)]">
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                  正在裁剪原图...
-                </span>
-              )}
+              <label htmlFor="edit-markdown" className="lg-section-label">
+                题干内容
+              </label>
+              <button
+                type="button"
+                onClick={() => {
+                  void haptics.selection();
+                  setPreviewMarkdown((v) => !v);
+                }}
+                className="inline-flex items-center gap-1 rounded-full bg-[var(--lg-surface-secondary)] px-2.5 py-1 text-[11px] font-medium text-[var(--lg-accent)] active:opacity-75"
+              >
+                <Eye className="h-3 w-3" />
+                {previewMarkdown ? '编辑' : '预览'}
+              </button>
             </div>
-            <LiquidSegmented<'hybrid' | 'crop_only'>
-              ariaLabel="排版呈现模式"
-              size="sm"
-              value={renderMode}
-              onChange={(mode) => void handleSwitchRenderMode(mode)}
-              options={[
-                {
-                  value: 'hybrid',
-                  label: '图文混排',
-                  icon: <FileText className="h-3.5 w-3.5" />,
-                  disabled: isGeneratingCrop,
-                },
-                {
-                  value: 'crop_only',
-                  label: '整题裁剪图',
-                  icon: <ImageIcon className="h-3.5 w-3.5" />,
-                  disabled: isGeneratingCrop,
-                },
-              ]}
-            />
-
-            {renderMode === 'crop_only' && (
-              <div className="space-y-2.5 rounded-[20px] border border-[var(--lg-card-border)] bg-[var(--lg-surface)] p-3">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-[12px] font-medium text-[var(--lg-text-secondary)]">
-                    整题图净化
-                  </span>
-                  <div className="w-52">
-                    <LiquidSegmented<CleanMode>
-                      ariaLabel="整题图净化方式"
-                      size="xs"
-                      value={cropCleanMode}
-                      onChange={(mode) => void generateQuestionCrop(mode)}
-                      options={CLEAN_MODE_OPTIONS.map((opt) => ({
-                        ...opt,
-                        disabled: isGeneratingCrop,
-                      }))}
-                    />
-                  </div>
-                </div>
-                {cropPreviewUrl ? (
-                  <div className="overflow-hidden rounded-[14px] border border-[var(--lg-card-border)] bg-white p-2">
-                    <img
-                      src={cropPreviewUrl}
-                      alt="整题裁剪图预览"
-                      className="max-h-56 w-full object-contain"
-                    />
-                  </div>
-                ) : (
-                  <div className="flex h-24 items-center justify-center rounded-[14px] border border-dashed border-[var(--lg-separator)] bg-[var(--lg-surface-secondary)] text-[12px] text-[var(--lg-text-tertiary)]">
-                    {isGeneratingCrop ? '正在生成裁剪图...' : '暂无裁剪图预览'}
-                  </div>
-                )}
-              </div>
+            {previewMarkdown ? (
+              <div
+                className="min-h-[112px] overflow-x-auto rounded-[18px] border border-[var(--lg-card-border)] bg-[var(--lg-surface)] p-3.5 text-[14px] leading-relaxed text-[var(--lg-text)]"
+                dangerouslySetInnerHTML={{
+                  __html:
+                    renderedMarkdownHtml ||
+                    '<p class="opacity-50">暂无题干内容</p>',
+                }}
+              />
+            ) : (
+              <textarea
+                ref={markdownTextareaRef}
+                id="edit-markdown"
+                rows={5}
+                value={markdownContent}
+                onChange={(e) => setMarkdownContent(e.target.value)}
+                placeholder="输入题干文本或公式…"
+                className="lg-input p-3 font-mono text-[12px] leading-relaxed"
+              />
             )}
           </section>
 
-          {/* 2. 学科选择 */}
-          <section className="space-y-2">
-            <label className="lg-section-label">所属学科</label>
-            <div className="flex flex-wrap gap-2">
-              {SUBJECT_OPTIONS.map((item) => {
-                const active = subject === item;
-                return (
-                  <button
-                    key={item}
-                    type="button"
-                    data-active={active}
-                    onClick={() => {
-                      void haptics.selection();
-                      setSubject(item);
-                    }}
-                    className="lg-chip px-3.5 py-1.5 text-[12px] font-semibold"
-                  >
-                    {item}
-                  </button>
-                );
-              })}
-            </div>
-          </section>
-
-          {/* 2.5 来源文件夹选择（草稿态，保存后生效） */}
+          {/* 2. 来源文件夹 */}
           <section className="space-y-2">
             <div className="flex items-center gap-1.5">
-              <Folder className="h-3.5 w-3.5 text-[var(--lg-accent)]" />
-              <label className="lg-section-label">来源文件夹</label>
+              <Folder className="h-3.5 w-3.5 text-[var(--lg-text-tertiary)]" />
+              <label className="lg-section-label">文件夹</label>
             </div>
-            <div className="flex flex-wrap gap-2">
+            <div className="flex flex-wrap gap-1.5">
               <button
                 type="button"
                 data-active={!folderId}
@@ -718,7 +812,7 @@ export function QuestionEditSheet({
                   void haptics.selection();
                   setFolderId('');
                 }}
-                className="lg-chip px-3.5 py-1.5 text-[12px] font-semibold"
+                className="lg-chip px-3 py-1.5 text-[12px] font-medium"
               >
                 未分类
               </button>
@@ -733,7 +827,7 @@ export function QuestionEditSheet({
                       void haptics.selection();
                       setFolderId(folder.id);
                     }}
-                    className="lg-chip px-3 py-1.5 text-[12px] font-semibold"
+                    className="lg-chip px-3 py-1.5 text-[12px] font-medium"
                   >
                     <span
                       className="h-2 w-2 shrink-0 rounded-full"
@@ -750,145 +844,49 @@ export function QuestionEditSheet({
             </div>
           </section>
 
-          {/* 3. 题干 Markdown / LaTeX 内容 */}
+          {/* 3. 学科选择 */}
           <section className="space-y-2">
-            <div className="flex items-center justify-between">
-              <label htmlFor="edit-markdown" className="lg-section-label">
-                题干内容（Markdown / LaTeX）
-              </label>
-              <button
-                type="button"
-                onClick={() => {
-                  void haptics.selection();
-                  setPreviewMarkdown((v) => !v);
-                }}
-                className="inline-flex items-center gap-1 rounded-full bg-[var(--lg-surface-secondary)] px-2.5 py-1 text-[11px] font-semibold text-[var(--lg-accent)] active:opacity-75"
-              >
-                <Eye className="h-3 w-3" />
-                {previewMarkdown ? '返回编辑' : '预览排版'}
-              </button>
+            <label className="lg-section-label">学科</label>
+            <div className="flex flex-wrap gap-1.5">
+              {SUBJECT_OPTIONS.map((item) => {
+                const active = subject === item;
+                return (
+                  <button
+                    key={item}
+                    type="button"
+                    data-active={active}
+                    onClick={() => {
+                      void haptics.selection();
+                      setSubject(item);
+                    }}
+                    className="lg-chip px-3 py-1.5 text-[12px] font-medium"
+                  >
+                    {item}
+                  </button>
+                );
+              })}
             </div>
-            {previewMarkdown ? (
-              <div
-                className="min-h-[120px] overflow-x-auto rounded-[20px] border border-[var(--lg-card-border)] bg-[var(--lg-surface)] p-3.5 text-[14px] leading-relaxed text-[var(--lg-text)]"
-                dangerouslySetInnerHTML={{
-                  __html:
-                    renderedMarkdownHtml ||
-                    '<p class="opacity-50">暂无题干内容</p>',
-                }}
-              />
-            ) : (
-              <textarea
-                ref={markdownTextareaRef}
-                id="edit-markdown"
-                rows={5}
-                value={markdownContent}
-                onChange={(e) => setMarkdownContent(e.target.value)}
-                placeholder="输入题干文本，支持 $LaTeX$ 公式及 {{FIG_0}} 插图占位符"
-                className="lg-input p-3 font-mono text-[12px] leading-relaxed"
-              />
-            )}
           </section>
 
-          {/* 4. 插图净化模式切换、占位符插入与移除 */}
-          {figures.length > 0 && (
-            <section className="space-y-2.5">
-              <div className="flex items-center gap-1.5">
-                <Sparkles className="h-3.5 w-3.5 text-[var(--lg-accent)]" />
-                <label className="lg-section-label">
-                  插图净化与管理（{figures.length} 张）
-                </label>
-              </div>
-              <div className="space-y-2.5">
-                {figures.map((fig) => {
-                  const figUrl = resolvedBlobUrlMap[fig.blobKey];
-                  const isBusy = processingFigId === fig.id;
-                  const placeholder = `{{${fig.id}}}`;
-                  const isReferencedInText = markdownContent.includes(placeholder);
-                  return (
-                    <div
-                      key={fig.id}
-                      className="rounded-[20px] border border-[var(--lg-card-border)] bg-[var(--lg-surface)] p-3"
-                    >
-                      <div className="mb-2 flex items-center justify-between gap-2">
-                        <div className="flex items-center gap-1.5">
-                          <span className="rounded-lg bg-[var(--lg-surface-secondary)] px-2 py-0.5 font-mono text-[11px] font-semibold text-[var(--lg-text-secondary)]">
-                            {placeholder}
-                          </span>
-                          {!isReferencedInText && (
-                            <span className="text-[10px] font-medium text-[var(--lg-orange)]">
-                              未引用
-                            </span>
-                          )}
-                        </div>
-                        <div className="flex items-center gap-1.5">
-                          <button
-                            type="button"
-                            disabled={Boolean(processingFigId)}
-                            onClick={() => handleInsertFigurePlaceholder(fig.id)}
-                            className="inline-flex items-center gap-1 rounded-full bg-[var(--lg-accent-soft)] px-2.5 py-1 text-[11px] font-semibold text-[var(--lg-accent)] active:opacity-75 disabled:opacity-50"
-                          >
-                            <Code2 className="h-3 w-3" />
-                            <span>{isReferencedInText ? '再次插入' : '插入占位'}</span>
-                          </button>
-                          <button
-                            type="button"
-                            disabled={Boolean(processingFigId)}
-                            onClick={() => handleRemoveFigure(fig.id)}
-                            aria-label={`移除插图 ${fig.id}`}
-                            className="inline-flex items-center gap-1 rounded-full bg-[var(--lg-red-soft)] px-2.5 py-1 text-[11px] font-semibold text-[var(--lg-red)] active:opacity-75 disabled:opacity-50"
-                          >
-                            <Trash2 className="h-3 w-3" />
-                            <span>移除</span>
-                          </button>
-                        </div>
-                      </div>
+          {/* 4. 错因笔记 */}
+          <section className="space-y-2">
+            <label htmlFor="edit-user-note" className="lg-section-label">
+              错因笔记
+            </label>
+            <textarea
+              id="edit-user-note"
+              rows={3}
+              value={userNote}
+              onChange={(e) => setUserNote(e.target.value)}
+              placeholder="记录错因、关键思路或提醒…"
+              className="lg-input p-3 text-[13px] leading-relaxed"
+            />
+          </section>
 
-                      <div className="mb-2.5 flex justify-end">
-                        <div className="w-52">
-                          <LiquidSegmented<CleanMode>
-                            ariaLabel={`${fig.id} 净化模式`}
-                            size="xs"
-                            value={fig.cleanMode}
-                            onChange={(mode) => void handleChangeFigureCleanMode(fig, mode)}
-                            options={CLEAN_MODE_OPTIONS.map((opt) => ({
-                              ...opt,
-                              disabled: Boolean(processingFigId),
-                            }))}
-                          />
-                        </div>
-                      </div>
-
-                      <div className="relative flex min-h-[72px] items-center justify-center overflow-hidden rounded-[14px] border border-[var(--lg-card-border)] bg-white p-2">
-                        {figUrl ? (
-                          <img
-                            src={figUrl}
-                            alt={fig.id}
-                            className="max-h-36 max-w-full object-contain"
-                          />
-                        ) : (
-                          <span className="text-[12px] text-slate-400">暂无插图缓存</span>
-                        )}
-                        {isBusy && (
-                          <div className="absolute inset-0 flex items-center justify-center bg-white/80">
-                            <span className="inline-flex items-center gap-1.5 text-[12px] font-semibold text-[var(--lg-accent)]">
-                              <Loader2 className="h-4 w-4 animate-spin" />
-                              正在净化...
-                            </span>
-                          </div>
-                        )}
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            </section>
-          )}
-
-          {/* 5. 标签编辑 */}
+          {/* 5. 知识点标签 */}
           <section className="space-y-2">
             <label htmlFor="edit-tag-input" className="lg-section-label">
-              知识点标签
+              标签
             </label>
             <div className="flex gap-2">
               <input
@@ -902,15 +900,15 @@ export function QuestionEditSheet({
                     handleAddTags();
                   }
                 }}
-                placeholder="输入标签后回车，如：二次函数、易错点"
+                placeholder="输入标签后回车"
                 className="lg-input flex-1 px-3 py-2 text-[13px]"
               />
               <button
                 type="button"
                 onClick={handleAddTags}
-                className="lg-pill-btn shrink-0 px-3.5 py-2 text-[12px] font-semibold"
+                className="lg-pill-btn shrink-0 px-3.5 py-2 text-[12px] font-medium"
               >
-                <Plus className="h-3.5 w-3.5 text-[var(--lg-accent)]" />
+                <Plus className="h-3.5 w-3.5" />
                 添加
               </button>
             </div>
@@ -919,14 +917,14 @@ export function QuestionEditSheet({
                 {tags.map((tag) => (
                   <span
                     key={tag}
-                    className="inline-flex items-center gap-1 rounded-full bg-[var(--lg-accent-soft)] px-2.5 py-1 text-[12px] font-medium text-[var(--lg-accent)]"
+                    className="inline-flex items-center gap-1 rounded-full bg-[var(--lg-surface-secondary)] px-2.5 py-1 text-[12px] font-medium text-[var(--lg-text-secondary)]"
                   >
                     #{tag}
                     <button
                       type="button"
                       onClick={() => handleRemoveTag(tag)}
                       aria-label={`移除标签 ${tag}`}
-                      className="rounded-full p-0.5 active:bg-white/20"
+                      className="rounded-full p-0.5 active:opacity-70"
                     >
                       <X className="h-3 w-3" />
                     </button>
@@ -936,67 +934,11 @@ export function QuestionEditSheet({
             )}
           </section>
 
-          {/* 6. 打印留白高度 0–100mm */}
-          <section className="space-y-2.5 rounded-[20px] border border-[var(--lg-card-border)] bg-[var(--lg-surface)] p-3.5">
-            <div className="flex items-center justify-between">
-              <label htmlFor="edit-answer-space" className="lg-section-label">
-                打印作答留白高度
-              </label>
-              <span className="rounded-full bg-[var(--lg-accent-soft)] px-2.5 py-0.5 font-mono text-[12px] font-semibold text-[var(--lg-accent)]">
-                {answerSpaceMm} mm
-              </span>
-            </div>
-            <input
-              id="edit-answer-space"
-              type="range"
-              min={0}
-              max={100}
-              step={5}
-              value={answerSpaceMm}
-              onChange={(e) => setAnswerSpaceMm(Number(e.target.value))}
-              className="h-2 w-full cursor-pointer accent-[var(--lg-accent)]"
-            />
-            <div className="flex items-center justify-between gap-1.5">
-              {ANSWER_SPACE_PRESETS.map((mm) => (
-                <button
-                  key={mm}
-                  type="button"
-                  onClick={() => {
-                    void haptics.selection();
-                    setAnswerSpaceMm(mm);
-                  }}
-                  className={`flex-1 rounded-full py-1.5 text-[11px] font-semibold transition-all ${
-                    answerSpaceMm === mm
-                      ? 'bg-[var(--lg-accent)] text-white shadow-sm'
-                      : 'bg-[var(--lg-surface-secondary)] text-[var(--lg-text-secondary)] active:opacity-75'
-                  }`}
-                >
-                  {mm === 0 ? '无留白' : `${mm}mm`}
-                </button>
-              ))}
-            </div>
-          </section>
-
-          {/* 7. 错因笔记 */}
-          <section className="space-y-2">
-            <label htmlFor="edit-user-note" className="lg-section-label">
-              错因笔记 / 复盘反思
-            </label>
-            <textarea
-              id="edit-user-note"
-              rows={3}
-              value={userNote}
-              onChange={(e) => setUserNote(e.target.value)}
-              placeholder="记录当时为什么做错、关键思路或避坑提醒..."
-              className="lg-input p-3 text-[13px] leading-relaxed"
-            />
-          </section>
-
-          {/* 8. 题目解析 */}
+          {/* 6. 参考答案与解析 */}
           <section className="space-y-2">
             <div className="flex items-center justify-between">
               <label htmlFor="edit-ai-analysis" className="lg-section-label">
-                参考答案与解析（Markdown / LaTeX）
+                参考解析
               </label>
               <button
                 type="button"
@@ -1004,15 +946,15 @@ export function QuestionEditSheet({
                   void haptics.selection();
                   setPreviewAnalysis((v) => !v);
                 }}
-                className="inline-flex items-center gap-1 rounded-full bg-[var(--lg-surface-secondary)] px-2.5 py-1 text-[11px] font-semibold text-[var(--lg-accent)] active:opacity-75"
+                className="inline-flex items-center gap-1 rounded-full bg-[var(--lg-surface-secondary)] px-2.5 py-1 text-[11px] font-medium text-[var(--lg-accent)] active:opacity-75"
               >
                 <Eye className="h-3 w-3" />
-                {previewAnalysis ? '返回编辑' : '预览解析'}
+                {previewAnalysis ? '编辑' : '预览'}
               </button>
             </div>
             {previewAnalysis ? (
               <div
-                className="min-h-[96px] overflow-x-auto rounded-[20px] border border-[var(--lg-card-border)] bg-[var(--lg-surface)] p-3.5 text-[13px] leading-relaxed text-[var(--lg-text)]"
+                className="min-h-[96px] overflow-x-auto rounded-[18px] border border-[var(--lg-card-border)] bg-[var(--lg-surface)] p-3.5 text-[13px] leading-relaxed text-[var(--lg-text)]"
                 dangerouslySetInnerHTML={{
                   __html:
                     renderedAnalysisHtml ||
@@ -1025,9 +967,245 @@ export function QuestionEditSheet({
                 rows={4}
                 value={aiAnalysis}
                 onChange={(e) => setAiAnalysis(e.target.value)}
-                placeholder="填写解析步骤与标准答案，打印时可选择紧跟题下或附在卷尾"
+                placeholder="填写解析步骤与答案…"
                 className="lg-input p-3 font-mono text-[12px] leading-relaxed"
               />
+            )}
+          </section>
+
+          {/* 7. 折叠收束：更多排版选项（渲染模式 / 插图净化 / 打印留白） */}
+          <section className="overflow-hidden rounded-[20px] border border-[var(--lg-card-border)] bg-[var(--lg-surface)]">
+            <button
+              type="button"
+              aria-expanded={layoutOptionsOpen}
+              onClick={() => {
+                void haptics.selection();
+                setLayoutOptionsOpen((v) => !v);
+              }}
+              className="flex w-full items-center justify-between gap-2 px-3.5 py-3 text-left"
+            >
+              <div className="min-w-0">
+                <span className="block text-[13px] font-semibold text-[var(--lg-text)]">
+                  更多排版选项
+                </span>
+                {!layoutOptionsOpen && (
+                  <span className="mt-0.5 block truncate text-[11px] text-[var(--lg-text-tertiary)]">
+                    {renderMode === 'crop_only' ? '整题裁剪图' : '图文混排'}
+                    {figures.length > 0 ? ` · ${figures.length} 张插图` : ''}
+                    {` · 留白 ${answerSpaceMm}mm`}
+                  </span>
+                )}
+              </div>
+              {layoutOptionsOpen ? (
+                <ChevronUp className="h-4 w-4 shrink-0 text-[var(--lg-text-tertiary)]" />
+              ) : (
+                <ChevronDown className="h-4 w-4 shrink-0 text-[var(--lg-text-tertiary)]" />
+              )}
+            </button>
+
+            {layoutOptionsOpen && (
+              <div className="space-y-4 border-t border-[var(--lg-separator)] p-3.5">
+                {/* 呈现模式 */}
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between">
+                    <label className="lg-section-label">呈现模式</label>
+                    {isGeneratingCrop && (
+                      <span className="inline-flex items-center gap-1 text-[11px] font-medium text-[var(--lg-accent)]">
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        正在裁剪…
+                      </span>
+                    )}
+                  </div>
+                  <LiquidSegmented<'hybrid' | 'crop_only'>
+                    ariaLabel="排版呈现模式"
+                    size="sm"
+                    value={renderMode}
+                    onChange={(mode) => void handleSwitchRenderMode(mode)}
+                    options={[
+                      {
+                        value: 'hybrid',
+                        label: '图文混排',
+                        icon: <FileText className="h-3.5 w-3.5" />,
+                        disabled: isGeneratingCrop,
+                      },
+                      {
+                        value: 'crop_only',
+                        label: '整题裁剪图',
+                        icon: <ImageIcon className="h-3.5 w-3.5" />,
+                        disabled: isGeneratingCrop,
+                      },
+                    ]}
+                  />
+
+                  {renderMode === 'crop_only' && (
+                    <div className="space-y-2.5 pt-1">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[12px] text-[var(--lg-text-secondary)]">
+                          原图净化
+                        </span>
+                        <div className="w-52">
+                          <LiquidSegmented<CleanMode>
+                            ariaLabel="整题图净化方式"
+                            size="xs"
+                            value={cropCleanMode}
+                            onChange={(mode) => void generateQuestionCrop(mode)}
+                            options={CLEAN_MODE_OPTIONS.map((opt) => ({
+                              ...opt,
+                              disabled: isGeneratingCrop,
+                            }))}
+                          />
+                        </div>
+                      </div>
+                      {cropPreviewUrl ? (
+                        <div className="overflow-hidden rounded-xl border border-[var(--lg-card-border)] bg-white p-2">
+                          <img
+                            src={cropPreviewUrl}
+                            alt="整题裁剪图预览"
+                            className="max-h-56 w-full object-contain"
+                          />
+                        </div>
+                      ) : (
+                        <div className="flex h-20 items-center justify-center rounded-xl border border-dashed border-[var(--lg-separator)] bg-[var(--lg-surface-secondary)] text-[12px] text-[var(--lg-text-tertiary)]">
+                          {isGeneratingCrop ? '正在生成裁剪图…' : '暂无裁剪图'}
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+
+                {/* 插图净化与管理 */}
+                {figures.length > 0 && (
+                  <div className="space-y-2.5 border-t border-[var(--lg-separator)] pt-3.5">
+                    <div className="flex items-center gap-1.5">
+                      <Sparkles className="h-3.5 w-3.5 text-[var(--lg-text-tertiary)]" />
+                      <label className="lg-section-label">
+                        插图净化（{figures.length} 张）
+                      </label>
+                    </div>
+                    <div className="space-y-2.5">
+                      {figures.map((fig) => {
+                        const figUrl = resolvedBlobUrlMap[fig.blobKey];
+                        const isBusy = processingFigId === fig.id;
+                        const placeholder = `{{${fig.id}}}`;
+                        const isReferencedInText = markdownContent.includes(placeholder);
+                        return (
+                          <div
+                            key={fig.id}
+                            className="space-y-2 border-t border-[var(--lg-separator)] pt-2.5 first:border-t-0 first:pt-0"
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <div className="flex items-center gap-1.5">
+                                <span className="rounded-md bg-[var(--lg-surface-secondary)] px-2 py-0.5 font-mono text-[11px] font-medium text-[var(--lg-text-secondary)]">
+                                  {placeholder}
+                                </span>
+                                {!isReferencedInText && (
+                                  <span className="text-[10px] text-[var(--lg-orange)]">
+                                    未引用
+                                  </span>
+                                )}
+                              </div>
+                              <div className="flex items-center gap-1.5">
+                                <button
+                                  type="button"
+                                  disabled={Boolean(processingFigId)}
+                                  onClick={() => handleInsertFigurePlaceholder(fig.id)}
+                                  className="inline-flex items-center gap-1 rounded-full bg-[var(--lg-accent-soft)] px-2.5 py-1 text-[11px] font-medium text-[var(--lg-accent)] active:opacity-75 disabled:opacity-50"
+                                >
+                                  <Code2 className="h-3 w-3" />
+                                  <span>{isReferencedInText ? '再次插入' : '插入占位'}</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={Boolean(processingFigId)}
+                                  onClick={() => handleRemoveFigure(fig.id)}
+                                  aria-label={`移除插图 ${fig.id}`}
+                                  className="inline-flex items-center gap-1 rounded-full bg-[var(--lg-red-soft)] px-2.5 py-1 text-[11px] font-medium text-[var(--lg-red)] active:opacity-75 disabled:opacity-50"
+                                >
+                                  <Trash2 className="h-3 w-3" />
+                                  <span>移除</span>
+                                </button>
+                              </div>
+                            </div>
+
+                            <div className="flex items-center gap-2.5">
+                              <div className="relative flex h-16 w-24 shrink-0 items-center justify-center overflow-hidden rounded-xl border border-[var(--lg-card-border)] bg-white p-1">
+                                {figUrl ? (
+                                  <img
+                                    src={figUrl}
+                                    alt={fig.id}
+                                    className="max-h-full max-w-full object-contain"
+                                  />
+                                ) : (
+                                  <span className="text-[10px] text-slate-400">暂无</span>
+                                )}
+                                {isBusy && (
+                                  <div className="absolute inset-0 flex items-center justify-center bg-white/80">
+                                    <Loader2 className="h-4 w-4 animate-spin text-[var(--lg-accent)]" />
+                                  </div>
+                                )}
+                              </div>
+
+                              <div className="flex-1">
+                                <LiquidSegmented<CleanMode>
+                                  ariaLabel={`${fig.id} 净化模式`}
+                                  size="xs"
+                                  value={fig.cleanMode}
+                                  onChange={(mode) => void handleChangeFigureCleanMode(fig, mode)}
+                                  options={CLEAN_MODE_OPTIONS.map((opt) => ({
+                                    ...opt,
+                                    disabled: Boolean(processingFigId),
+                                  }))}
+                                />
+                              </div>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+
+                {/* 打印留白高度 */}
+                <div className="space-y-2.5 border-t border-[var(--lg-separator)] pt-3.5">
+                  <div className="flex items-center justify-between">
+                    <label htmlFor="edit-answer-space" className="lg-section-label">
+                      打印留白高度
+                    </label>
+                    <span className="font-mono text-[12px] font-semibold text-[var(--lg-accent)]">
+                      {answerSpaceMm} mm
+                    </span>
+                  </div>
+                  <input
+                    id="edit-answer-space"
+                    type="range"
+                    min={0}
+                    max={100}
+                    step={5}
+                    value={answerSpaceMm}
+                    onChange={(e) => setAnswerSpaceMm(Number(e.target.value))}
+                    className="h-2 w-full cursor-pointer accent-[var(--lg-accent)]"
+                  />
+                  <div className="flex items-center justify-between gap-1.5">
+                    {ANSWER_SPACE_PRESETS.map((mm) => (
+                      <button
+                        key={mm}
+                        type="button"
+                        onClick={() => {
+                          void haptics.selection();
+                          setAnswerSpaceMm(mm);
+                        }}
+                        className={`flex-1 rounded-full py-1.5 text-[11px] font-medium transition-all ${
+                          answerSpaceMm === mm
+                            ? 'bg-[var(--lg-accent)] text-white shadow-sm'
+                            : 'bg-[var(--lg-surface-secondary)] text-[var(--lg-text-secondary)] active:opacity-75'
+                        }`}
+                      >
+                        {mm === 0 ? '无留白' : `${mm}mm`}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
             )}
           </section>
         </div>
@@ -1121,7 +1299,7 @@ export function QuestionEditSheet({
               ) : (
                 <Check className="h-4 w-4" />
               )}
-              保存修改
+              {remoteConflictUpdatedAt !== null ? '覆盖保存' : '保存修改'}
             </button>
           </div>
         </div>

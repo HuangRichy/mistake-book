@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { App as CapacitorApp } from '@capacitor/app';
 import { Capacitor } from '@capacitor/core';
-import { BookOpen, Camera, Printer, Settings } from 'lucide-react';
+import { BookOpen, Camera, Settings } from 'lucide-react';
 import { isNativeIOSPlatform, NativeIOSKit } from 'native-ios-kit';
 import { CapturePage } from './features/capture/CapturePage';
 import { useHasCapturePages } from './features/capture/captureStore';
@@ -20,28 +20,24 @@ const NAV_TABS: Array<{
   key: NavTabKey;
   label: string;
   pageTitle: string;
-  subtitle: string;
   icon: typeof Camera;
 }> = [
   {
     key: 'capture',
     label: '拍题',
-    pageTitle: '拍题录错',
-    subtitle: '整页识别 · 手指擦笔迹 · 多图并行',
+    pageTitle: '拍题',
     icon: Camera,
   },
   {
     key: 'library',
     label: '错题本',
     pageTitle: '错题本',
-    subtitle: '按学科检索与勾选组卷',
     icon: BookOpen,
   },
   {
     key: 'settings',
     label: '设置',
     pageTitle: '设置',
-    subtitle: '外观、模型、云同步与离线备份',
     icon: Settings,
   },
 ];
@@ -273,6 +269,8 @@ export function App() {
           glassStyle: glassStyleRef.current,
         }).catch(() => undefined);
       }
+      // 通知拍题页按当前状态恢复原生液态玻璃悬浮保存栏
+      window.dispatchEvent(new CustomEvent('mistake-book:afterprint-restore'));
     };
 
     window.addEventListener('beforeprint', handleBeforePrint);
@@ -336,13 +334,9 @@ export function App() {
 
           {/* 顶部悬浮动态收敛导航栏：下滑后中央浮现紧凑液态玻璃标题胶囊（拍题工作台态自动避让） */}
           <header
-            className="no-print pointer-events-none fixed left-1/2 top-0 z-30 flex w-full max-w-md -translate-x-1/2 items-center justify-between px-4"
+            className="no-print pointer-events-none fixed left-1/2 top-0 z-30 flex w-full max-w-md -translate-x-1/2 items-center justify-center px-4"
             style={{ paddingTop: 'calc(env(safe-area-inset-top) + 10px)' }}
           >
-            {/* 左侧视觉平衡占位 */}
-            <div className="w-20 shrink-0" />
-
-            {/* 中央紧凑液态玻璃标题胶囊（向下滚动超过阈值后以弹性动画收敛浮现） */}
             <button
               type="button"
               onClick={() => {
@@ -364,20 +358,6 @@ export function App() {
                 {currentTabMeta.pageTitle}
               </span>
             </button>
-
-            {/* 右侧待打印快捷胶囊（已勾选题目时展示） */}
-            <div className="flex w-20 shrink-0 justify-end">
-              {selectedPrintIds.length > 0 && (
-                <button
-                  type="button"
-                  onClick={() => switchTab('print')}
-                  className="lg-pill-btn pointer-events-auto h-8 px-2.5 text-[12px] font-semibold text-[var(--lg-accent)]"
-                >
-                  <Printer className="h-3.5 w-3.5" />
-                  <span>{selectedPrintIds.length}</span>
-                </button>
-              )}
-            </div>
           </header>
         </>
       )}
@@ -390,23 +370,22 @@ export function App() {
             : 'flex-1 pb-[calc(6.25rem+env(safe-area-inset-bottom))]'
         }
       >
-        {/* iOS 动态收敛大标题头部（非打印页且非拍题工作台态时自然排布，避免与拍题工作台工具栏冲突） */}
-        {!isPrintPreview && !(activeTab === 'capture' && hasCapturePages) && (
-          <div
-            className="no-print px-5 pb-2 transition-all duration-200"
-            style={{
-              paddingTop: 'calc(env(safe-area-inset-top) + 18px)',
-              opacity: isScrolled ? 0.18 : 1,
-              transform: isScrolled ? 'translateY(-4px) scale(0.985)' : 'translateY(0) scale(1)',
-              transformOrigin: 'left center',
-            }}
-          >
-            <h1 className="lg-large-title">{currentTabMeta.pageTitle}</h1>
-            <p className="mt-0.5 text-[12px] text-[var(--lg-text-secondary)]">
-              {currentTabMeta.subtitle}
-            </p>
-          </div>
-        )}
+        {/* iOS 动态收敛大标题头部（错题本由 LibraryPage 内嵌带文件夹下拉菜单的大标题接管，拍题工作台态自动隐藏） */}
+        {!isPrintPreview &&
+          activeTab !== 'library' &&
+          !(activeTab === 'capture' && hasCapturePages) && (
+            <div
+              className="no-print px-5 pb-2 transition-all duration-200"
+              style={{
+                paddingTop: 'calc(env(safe-area-inset-top) + 18px)',
+                opacity: isScrolled ? 0.18 : 1,
+                transform: isScrolled ? 'translateY(-4px) scale(0.985)' : 'translateY(0) scale(1)',
+                transformOrigin: 'left center',
+              }}
+            >
+              <h1 className="lg-large-title">{currentTabMeta.pageTitle}</h1>
+            </div>
+          )}
 
         {activeTab === 'capture' && (
           <CapturePage
@@ -417,6 +396,7 @@ export function App() {
         {activeTab === 'library' && (
           <LibraryPage
             selectedIds={selectedPrintIds}
+            isScrolled={isScrolled}
             onToggleSelect={handleToggleSelect}
             onSetSelectedIds={setSelectedPrintIds}
             onGoPrint={handleGoPrint}

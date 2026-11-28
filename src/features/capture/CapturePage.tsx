@@ -34,12 +34,12 @@ import {
 } from '../../utils/nativeTabBar';
 import { BBoxEditor } from './BBoxEditor';
 import { CaptureEmptyState } from './CaptureEmptyState';
-import { CaptureInlineSaveButton, CaptureSaveBar } from './CaptureSaveBar';
+import { CaptureSaveBar } from './CaptureSaveBar';
 import {
-  CAPTURE_CONCURRENCY,
   addFigureToQuestion,
   addManualQuestionToPage,
   cancelCapturePageRecognition,
+  clearCaptureSaveError,
   clearCaptureSaveNotice,
   closeApiKeyDialog,
   deleteFigureFromQuestion,
@@ -57,7 +57,6 @@ import {
   setActiveCapturePage,
   setAllQuestionsSelectedInPage,
   setCaptureTargetFolderId,
-  setQuestionRenderModeInPage,
   toggleQuestionSelectedInPage,
   updateFigureBBoxInPage,
   updateQuestionBBoxInPage,
@@ -86,7 +85,9 @@ export function CapturePage({ onSaved, onOpenSettings }: CapturePageProps) {
     saveNotice,
   } = useCaptureStore();
 
-  useHideNativeTabBar(apiKeyDialog.open);
+  const [folderPickerOpen, setFolderPickerOpen] = useState(false);
+
+  useHideNativeTabBar(apiKeyDialog.open || folderPickerOpen);
   useBackHandler(apiKeyDialog.open, () => {
     const dialog = apiKeyDialogRef.current;
     if (dialog?.open) {
@@ -94,6 +95,14 @@ export function CapturePage({ onSaved, onOpenSettings }: CapturePageProps) {
     } else {
       closeApiKeyDialog();
     }
+    return true;
+  });
+  useBackHandler(folderPickerOpen && !apiKeyDialog.open, () => {
+    if (saving) return true;
+    void haptics.impactLight();
+    setFolderPickerOpen(false);
+    setCreatingFolder(false);
+    setFolderError(null);
     return true;
   });
 
@@ -104,7 +113,6 @@ export function CapturePage({ onSaved, onOpenSettings }: CapturePageProps) {
   const [newFolderName, setNewFolderName] = useState('');
   const [newFolderColor, setNewFolderColor] = useState<string>(FOLDER_COLOR_PRESETS[0]);
   const [folderError, setFolderError] = useState<string | null>(null);
-  const folderBarRef = useRef<HTMLDivElement | null>(null);
   const cameraInputRef = useRef<HTMLInputElement | null>(null);
   const albumInputRef = useRef<HTMLInputElement | null>(null);
   const apiKeyDialogRef = useRef<HTMLDialogElement | null>(null);
@@ -159,7 +167,7 @@ export function CapturePage({ onSaved, onOpenSettings }: CapturePageProps) {
     if (saving) return;
     const trimmed = newFolderName.trim();
     if (!trimmed) {
-      setFolderError('请输入来源文件夹名称');
+      setFolderError('请输入文件夹名称');
       return;
     }
     setFolderError(null);
@@ -168,6 +176,7 @@ export function CapturePage({ onSaved, onOpenSettings }: CapturePageProps) {
       setCaptureTargetFolderId(created.id);
       setNewFolderName('');
       setCreatingFolder(false);
+      setFolderPickerOpen(false);
       void haptics.notifySuccess();
     } catch (err) {
       void haptics.notifyWarning();
@@ -293,10 +302,11 @@ export function CapturePage({ onSaved, onOpenSettings }: CapturePageProps) {
     () => (activePage ? activePage.questions.filter((q) => q.isMarked).length : 0),
     [activePage],
   );
+  const activePageOcrRunningCount = useMemo(
+    () => (activePage ? activePage.questions.filter((q) => q.recognizing).length : 0),
+    [activePage],
+  );
 
-  const activePageIndex = activePage
-    ? pages.findIndex((p) => p.id === activePage.id)
-    : -1;
   const activePageCanSave = Boolean(
     activePage &&
       activePage.status === 'ready' &&
@@ -305,13 +315,40 @@ export function CapturePage({ onSaved, onOpenSettings }: CapturePageProps) {
       !activePage.saved,
   );
 
+  // 顶栏极简进行态文案（仅在排队/处理/定位/识字进行中显示，完成后自动消失）
+  const activeTopStatusLabel = useMemo(() => {
+    if (!activePage) return null;
+    if (activePage.status === 'queued') return '排队中';
+    if (activePage.status === 'normalizing') return '处理图片…';
+    if (activePage.status === 'recognizing') {
+      return activePage.pipelineMode === 'two_stage' ? '正在定位题目…' : '正在识别题目…';
+    }
+    if (activePage.status === 'ready' && activePageOcrRunningCount > 0) {
+      return `正在识别 ${activePageOcrRunningCount} 题…`;
+    }
+    return null;
+  }, [activePage, activePageOcrRunningCount]);
+
   // iOS 原生端：仅当拍题工作台存在页面且无任何全屏弹窗/抽屉打开时，交由真·原生液态玻璃悬浮保存栏接管
   const shouldUseNativeFloatingBar = Boolean(
-    isNativeIOS && activePage && !isOverlayOpen && !apiKeyDialog.open,
+    isNativeIOS && activePage && !isOverlayOpen && !apiKeyDialog.open && !folderPickerOpen,
   );
+  const [printRestoreTick, setPrintRestoreTick] = useState(0);
 
   const onSavedRef = useRef(onSaved);
   onSavedRef.current = onSaved;
+
+  // 监听 App.tsx 在 afterprint 派发的恢复事件，确保打印返回后立即重新同步原生悬浮保存栏
+  useEffect(() => {
+    if (!isNativeIOS) return;
+    const handleAfterPrintRestore = () => {
+      setPrintRestoreTick((n) => n + 1);
+    };
+    window.addEventListener('mistake-book:afterprint-restore', handleAfterPrintRestore);
+    return () => {
+      window.removeEventListener('mistake-book:afterprint-restore', handleAfterPrintRestore);
+    };
+  }, [isNativeIOS]);
 
   // 监听原生悬浮保存栏点击事件 -> 触发保存全部已勾选错题
   useEffect(() => {
@@ -350,37 +387,76 @@ export function CapturePage({ onSaved, onOpenSettings }: CapturePageProps) {
       return;
     }
 
+    const isActivePageBusy =
+      activePage.status === 'queued' ||
+      activePage.status === 'normalizing' ||
+      activePage.status === 'recognizing';
+    const ocrBusySelectedCount = activePage.questions.filter(
+      (q) => q.selected && q.renderMode !== 'crop_only' && Boolean(q.recognizing),
+    ).length;
+
     const totalForTitle =
       pages.length > 1 ? queueStats.unsavedTotalQuestionCount : activePage.questions.length;
     const selectedForTitle =
       pages.length > 1 ? queueStats.unsavedQuestionCount : activePageSelectedCount;
 
-    const title = saving
-      ? saveProgress || '正在存入错题本...'
-      : activePage.saved && queueStats.unsavedQuestionCount === 0
-        ? `已保存 ${activePage.savedIds.length} 道错题`
-        : `已选 ${selectedForTitle} / 共 ${totalForTitle} 题`;
+    let title: string;
+    let subtitle: string;
+    let buttonTitle: string;
+    let disabled: boolean;
+    let loading = false;
 
-    const subtitle = saving ? `目标：${targetFolderName}` : `存入：${targetFolderName}`;
-
-    const buttonTitle = saving
-      ? '保存中...'
-      : activePage.saved && queueStats.unsavedQuestionCount === 0
-        ? '已保存'
-        : '存入错题本';
-
-    const disabled = saving || queueStats.unsavedQuestionCount === 0;
+    if (saving) {
+      title = saveProgress || '正在保存…';
+      subtitle = `存入：${targetFolderName}`;
+      buttonTitle = '保存中…';
+      disabled = true;
+      loading = true;
+    } else if (isActivePageBusy && queueStats.unsavedQuestionCount === 0) {
+      title =
+        activePage.status === 'queued'
+          ? '排队中'
+          : activePage.status === 'normalizing'
+            ? '处理图片…'
+            : activePage.pipelineMode === 'two_stage'
+              ? '正在定位题目…'
+              : '正在识别题目…';
+      subtitle = `存入：${targetFolderName}`;
+      buttonTitle = '处理中…';
+      disabled = true;
+      loading = true;
+    } else if (activePage.status === 'error' && queueStats.unsavedQuestionCount === 0) {
+      title = '识别未完成';
+      subtitle = '可重试或手动框选';
+      buttonTitle = '存入错题本';
+      disabled = true;
+    } else if (activePage.saved && queueStats.unsavedQuestionCount === 0) {
+      title = `已保存 ${activePage.savedIds.length} 题`;
+      subtitle = `存入：${targetFolderName}`;
+      buttonTitle = '已保存';
+      disabled = true;
+    } else {
+      title = `已选 ${selectedForTitle} / 共 ${totalForTitle} 题`;
+      subtitle =
+        ocrBusySelectedCount > 0
+          ? `正在识别 ${ocrBusySelectedCount} 题…`
+          : `存入：${targetFolderName}`;
+      buttonTitle = ocrBusySelectedCount > 0 ? '识别中…' : '存入错题本';
+      disabled = queueStats.unsavedQuestionCount === 0;
+      loading = ocrBusySelectedCount > 0;
+    }
 
     void NativeIOSKit.showFloatingActionBar({
       title,
       subtitle,
       buttonTitle,
       disabled,
-      loading: saving,
+      loading,
     }).catch(() => undefined);
   }, [
     isNativeIOS,
     shouldUseNativeFloatingBar,
+    printRestoreTick,
     activePage,
     pages.length,
     activePageSelectedCount,
@@ -422,9 +498,39 @@ export function CapturePage({ onSaved, onOpenSettings }: CapturePageProps) {
     }
   };
 
+  const openFolderPicker = () => {
+    if (saving) return;
+    void haptics.impactLight();
+    setFolderError(null);
+    setFolderPickerOpen(true);
+  };
+
   return (
     <div className="flex min-h-full flex-col">
-      {/* 隐藏文件选择控件：拍照录题支持连续追加，相册选图支持 multiple 多选 */}
+      {/* 顶部悬浮保存报错 Toast */}
+      {saveError && (
+        <div
+          role="alert"
+          className="fixed left-1/2 top-[calc(env(safe-area-inset-top)+0.75rem)] z-50 w-[calc(100%-1.75rem)] max-w-md -translate-x-1/2"
+        >
+          <div className="flex items-start gap-2.5 rounded-[20px] border border-[var(--lg-red)]/35 bg-[var(--lg-surface)]/95 px-3.5 py-3 text-[12px] font-medium text-[var(--lg-red)] shadow-[0_14px_34px_rgba(0,0,0,0.22)] backdrop-blur-xl">
+            <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+            <span className="min-w-0 flex-1 whitespace-pre-line break-words leading-snug">
+              {saveError}
+            </span>
+            <button
+              type="button"
+              onClick={clearCaptureSaveError}
+              aria-label="关闭保存错误提示"
+              className="shrink-0 rounded-full p-1 text-[var(--lg-text-tertiary)] active:bg-[var(--lg-surface-tertiary)]"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* 隐藏文件选择控件 */}
       <input
         ref={cameraInputRef}
         type="file"
@@ -442,7 +548,7 @@ export function CapturePage({ onSaved, onOpenSettings }: CapturePageProps) {
         className="hidden"
       />
 
-      {/* 未配置 API Key 时的液态玻璃原生模态弹窗 */}
+      {/* 未配置 API Key 模态弹窗 */}
       <dialog
         ref={apiKeyDialogRef}
         aria-labelledby={dialogTitleId}
@@ -456,12 +562,12 @@ export function CapturePage({ onSaved, onOpenSettings }: CapturePageProps) {
             <KeyRound className="h-5 w-5" />
           </div>
           <h2 id={dialogTitleId} className="lg-nav-title">
-            尚未配置视觉大模型 API Key
+            未配置模型 API Key
           </h2>
           <p className="mt-1.5 text-[13px] leading-relaxed text-[var(--lg-text-secondary)]">
             {apiKeyDialog.reason === 'entry'
-              ? '原图已完成归一化处理，但未检测到 API Key，暂时无法自动识别错题。你可以前往设置页配置 OpenAI 或 Gemini API Key，也可以直接手动补画题框并仅裁剪入库。'
-              : 'AI 识别需要有效的 OpenAI 或 Gemini API Key，请先前往设置页面完成配置。'}
+              ? '前往设置填写 API Key 后可自动识别错题；你也可以先手动框选原图保存。'
+              : '自动识别需要配置 OpenAI 或 Gemini API Key。'}
           </p>
           <form method="dialog" className="mt-5 flex flex-col gap-2">
             <button
@@ -471,38 +577,37 @@ export function CapturePage({ onSaved, onOpenSettings }: CapturePageProps) {
               className="lg-primary-pill h-11 w-full text-[14px] font-semibold"
             >
               <Settings className="h-4 w-4" />
-              前往设置配置 API Key
+              前往设置
             </button>
             <button
               type="submit"
               value="manual"
               className="lg-pill-btn h-10 w-full text-[13px] font-medium"
             >
-              {pages.length > 0 ? '稍后配置，先手动框选裁剪' : '我知道了'}
+              {pages.length > 0 ? '先手动框选' : '取消'}
             </button>
           </form>
         </div>
       </dialog>
 
-      {/* 阶段一：空态首页引导 */}
+      {/* 阶段一：极简空态首页 */}
       {!activePage ? (
         <CaptureEmptyState
           configLoaded={configLoaded}
           hasApiKey={hasApiKey}
-          vlmConfig={vlmConfig}
           onOpenCamera={() => cameraInputRef.current?.click()}
           onOpenAlbum={() => albumInputRef.current?.click()}
           onOpenSettings={onOpenSettings}
         />
       ) : (
-        /* 阶段二：多图队列工作台（顶部补足 iOS 安全区避让灵动岛/状态栏；底部留足安全区避让原生保存栏与底栏） */
+        /* 阶段二：多图队列工作台 */
         <div className="flex flex-1 flex-col pb-[calc(11.5rem+env(safe-area-inset-bottom))]">
-          {/* 顶部液态玻璃快捷操作栏（完整位于系统状态栏/灵动岛下方） */}
+          {/* 顶部紧凑液态玻璃操作栏（含瞬态识别状态指示） */}
           <div
             className="px-3.5 pb-2"
             style={{ paddingTop: 'calc(env(safe-area-inset-top) + 10px)' }}
           >
-            <div className="lg-bar flex flex-wrap items-center justify-between gap-2 rounded-full px-2.5 py-2">
+            <div className="lg-bar flex items-center justify-between gap-2 rounded-full px-2.5 py-2">
               <div className="flex items-center gap-1.5">
                 <button
                   type="button"
@@ -514,7 +619,7 @@ export function CapturePage({ onSaved, onOpenSettings }: CapturePageProps) {
                   className="inline-flex h-8 items-center gap-1 rounded-full bg-[var(--lg-accent-soft)] px-3 text-[12px] font-semibold text-[var(--lg-accent)] active:scale-95 disabled:opacity-50"
                 >
                   <Camera className="h-3.5 w-3.5" />
-                  + 拍照
+                  拍照
                 </button>
 
                 <button
@@ -527,63 +632,56 @@ export function CapturePage({ onSaved, onOpenSettings }: CapturePageProps) {
                   className="lg-pill-btn h-8 px-2.5 text-[12px] font-medium"
                 >
                   <ImagePlus className="h-3.5 w-3.5" />
-                  + 加图
+                  加图
                 </button>
 
                 <button
                   type="button"
                   disabled={saving}
                   onClick={resetAllCapturePages}
-                  title="清空全部图片重来"
-                  className="inline-flex h-8 items-center gap-1 rounded-full px-2.5 text-[12px] font-medium text-[var(--lg-text-secondary)] active:bg-[var(--lg-surface-tertiary)] disabled:opacity-50"
+                  title="清空全部图片"
+                  className="inline-flex h-8 items-center gap-1 rounded-full px-2 text-[12px] font-medium text-[var(--lg-text-secondary)] active:bg-[var(--lg-surface-tertiary)] disabled:opacity-50"
                 >
                   <RotateCcw className="h-3.5 w-3.5" />
-                  {pages.length === 1 ? '重拍' : '清空'}
+                  <span className="hidden xs:inline sm:inline">
+                    {pages.length === 1 ? '重拍' : '清空'}
+                  </span>
                 </button>
               </div>
 
-              <div className="flex items-center gap-2 pr-0.5">
-                <span className="hidden text-[11px] text-[var(--lg-text-secondary)] sm:inline">
-                  {pages.length > 1
-                    ? `${activePageIndex + 1}/${pages.length} 页${
-                        queueStats.processingCount > 0
-                          ? ` · ${queueStats.processingCount} 处理中`
-                          : ''
-                      }`
-                    : activePage.normalizedImage
-                      ? `${activePage.normalizedImage.width}×${activePage.normalizedImage.height}`
-                      : activePage.fileName}
-                </span>
-
-                <button
-                  type="button"
-                  disabled={
-                    saving ||
-                    activePage.status === 'queued' ||
-                    activePage.status === 'normalizing' ||
-                    activePage.status === 'recognizing'
-                  }
-                  onClick={() => void retryCapturePage(activePage.id, true)}
-                  className="inline-flex h-8 items-center gap-1 rounded-full bg-[var(--lg-accent-soft)] px-3 text-[12px] font-semibold text-[var(--lg-accent)] active:scale-95 disabled:opacity-50"
-                >
-                  {activePage.status === 'normalizing' ||
-                  activePage.status === 'recognizing' ? (
-                    <>
-                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                      处理中
-                    </>
-                  ) : activePage.status === 'queued' ? (
-                    <>
-                      <Clock className="h-3.5 w-3.5" />
-                      排队中
-                    </>
-                  ) : (
-                    <>
-                      <RefreshCw className="h-3.5 w-3.5" />
-                      {activePage.status === 'error' ? '重试' : '重识别'}
-                    </>
-                  )}
-                </button>
+              <div className="flex min-w-0 items-center gap-1.5 pr-0.5">
+                {activeTopStatusLabel ? (
+                  <>
+                    <span className="inline-flex min-w-0 items-center gap-1.5 rounded-full bg-[var(--lg-accent-soft)] px-2.5 py-1 text-[11px] font-semibold text-[var(--lg-accent)]">
+                      {activePage.status === 'queued' ? (
+                        <Clock className="h-3 w-3 shrink-0" />
+                      ) : (
+                        <Loader2 className="h-3 w-3 shrink-0 animate-spin" />
+                      )}
+                      <span className="truncate">{activeTopStatusLabel}</span>
+                    </span>
+                    {(activePage.status === 'queued' || activePage.status === 'recognizing') && (
+                      <button
+                        type="button"
+                        disabled={saving}
+                        onClick={() => cancelCapturePageRecognition(activePage.id)}
+                        className="inline-flex h-7 shrink-0 items-center rounded-full bg-[var(--lg-surface-secondary)] px-2.5 text-[11px] font-medium text-[var(--lg-text-secondary)] active:scale-95 disabled:opacity-40"
+                      >
+                        取消
+                      </button>
+                    )}
+                  </>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={saving}
+                    onClick={() => void retryCapturePage(activePage.id, true)}
+                    className="inline-flex h-8 shrink-0 items-center gap-1 rounded-full bg-[var(--lg-surface-secondary)] px-3 text-[12px] font-medium text-[var(--lg-text)] active:scale-95 disabled:opacity-50"
+                  >
+                    <RefreshCw className="h-3.5 w-3.5 text-[var(--lg-accent)]" />
+                    {activePage.status === 'error' ? '重试' : '重识别'}
+                  </button>
+                )}
               </div>
             </div>
           </div>
@@ -655,7 +753,7 @@ export function CapturePage({ onSaved, onOpenSettings }: CapturePageProps) {
                             }`}
                           >
                             {page.status === 'queued' && <span>排队</span>}
-                            {page.status === 'normalizing' && <span>预处理</span>}
+                            {page.status === 'normalizing' && <span>处理</span>}
                             {page.status === 'recognizing' && <span>识别中</span>}
                             {page.status === 'error' && (
                               <>
@@ -718,7 +816,7 @@ export function CapturePage({ onSaved, onOpenSettings }: CapturePageProps) {
               <div className="flex items-center justify-between gap-2 rounded-2xl border border-[var(--lg-green)]/30 bg-[var(--lg-green-soft)] px-3.5 py-2 text-[12px] font-medium text-[var(--lg-green)]">
                 <span className="inline-flex items-center gap-1.5">
                   <CheckCircle2 className="h-4 w-4 shrink-0" />
-                  本页已入库 {activePage.savedIds.length} 道错题（避免重复保存）
+                  本页已保存 {activePage.savedIds.length} 题
                 </span>
                 {pages.length > 1 && queueStats.unsavedReadyPageCount > 0 && (
                   <span className="text-[11px] opacity-90">
@@ -754,7 +852,7 @@ export function CapturePage({ onSaved, onOpenSettings }: CapturePageProps) {
                   <div className="flex items-start gap-2 text-[var(--lg-red)]">
                     <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
                     <p className="min-w-0 flex-1 whitespace-pre-line break-words text-[12px] font-medium leading-relaxed">
-                      {activePage.errorMessage || '图片预处理失败'}
+                      {activePage.errorMessage || '图片处理失败'}
                     </p>
                   </div>
                   <div className="flex flex-wrap gap-2">
@@ -765,7 +863,7 @@ export function CapturePage({ onSaved, onOpenSettings }: CapturePageProps) {
                       className="inline-flex h-8 items-center gap-1 rounded-full bg-[var(--lg-red)] px-3.5 text-[12px] font-semibold text-white active:opacity-85 disabled:opacity-50"
                     >
                       <RefreshCw className="h-3.5 w-3.5" />
-                      重试解码
+                      重试
                     </button>
                     <button
                       type="button"
@@ -774,110 +872,26 @@ export function CapturePage({ onSaved, onOpenSettings }: CapturePageProps) {
                       className="lg-pill-btn h-8 px-3.5 text-[12px] font-medium text-[var(--lg-red)]"
                     >
                       <Trash2 className="h-3.5 w-3.5" />
-                      移除此页
+                      移除
                     </button>
                   </div>
                 </div>
               ) : (
-                <div className="lg-card flex flex-col items-center gap-3 px-6 py-8">
+                <div className="flex flex-col items-center gap-3 px-6 py-8">
                   {activePage.status === 'queued' ? (
-                    <Clock className="h-7 w-7 text-[var(--lg-text-tertiary)]" />
+                    <Clock className="h-6 w-6 text-[var(--lg-text-tertiary)]" />
                   ) : (
-                    <Loader2 className="h-7 w-7 animate-spin text-[var(--lg-accent)]" />
+                    <Loader2 className="h-6 w-6 animate-spin text-[var(--lg-accent)]" />
                   )}
-                  <div className="space-y-1">
-                    <p className="text-[14px] font-semibold text-[var(--lg-text)]">
-                      {activePage.status === 'queued'
-                        ? '正在排队等待处理...'
-                        : '正在解码并归一化图片...'}
-                    </p>
-                    <p className="max-w-xs truncate text-[12px] text-[var(--lg-text-secondary)]">
-                      {activePage.fileName}
-                    </p>
-                    <p className="text-[11px] text-[var(--lg-text-tertiary)]">
-                      {activePage.status === 'queued'
-                        ? `为保护内存与接口限流，最多同时处理 ${CAPTURE_CONCURRENCY} 张照片`
-                        : 'HEIC 照片首次在桌面端转码可能需要数秒，请稍候'}
-                    </p>
-                  </div>
+                  <p className="text-[13px] font-medium text-[var(--lg-text-secondary)]">
+                    {activePage.status === 'queued' ? '排队中…' : '正在处理图片…'}
+                  </p>
                 </div>
               )}
             </div>
           ) : (
-            /* 情况 B：已完成归一化，显示选框编辑器与题目核对列表 */
+            /* 情况 B：聚焦主画布与单层题目卡片 */
             <>
-              {(activePage.status === 'recognizing' || activePage.status === 'queued') && (
-                <div className="px-3.5 pb-2">
-                  <div className="flex items-center justify-between gap-3 rounded-[20px] border border-[var(--lg-accent-border)] bg-[var(--lg-accent-soft)] px-3.5 py-3">
-                    <div className="flex items-center gap-2.5">
-                      {activePage.status === 'queued' ? (
-                        <Clock className="h-4 w-4 shrink-0 text-[var(--lg-accent)]" />
-                      ) : (
-                        <Loader2 className="h-4 w-4 shrink-0 animate-spin text-[var(--lg-accent)]" />
-                      )}
-                      <div>
-                        <p className="text-[12px] font-semibold text-[var(--lg-text)]">
-                          {activePage.status === 'queued'
-                            ? '本页已加入识别队列，等待空位开始 AI 识别...'
-                            : activePage.pipelineMode === 'two_stage'
-                              ? '正在极速定位整页题框与圈画标记...'
-                              : '正在识别图中标记的印刷体错题与公式...'}
-                        </p>
-                        <p className="text-[11px] text-[var(--lg-text-secondary)]">
-                          {activePage.pipelineMode === 'two_stage'
-                            ? '阶段一通常仅需 2–4 秒，定位完成后将自动并发识字已选错题'
-                            : '高清整页识别通常需要 5–15 秒，可先切换顶部缩略图查看其他页'}
-                        </p>
-                      </div>
-                    </div>
-                    <button
-                      type="button"
-                      disabled={saving}
-                      onClick={() => cancelCapturePageRecognition(activePage.id)}
-                      className="lg-pill-btn h-8 shrink-0 px-3 text-[12px] font-semibold"
-                    >
-                      取消
-                    </button>
-                  </div>
-                </div>
-              )}
-
-              {activePage.status === 'ready' &&
-                activePage.questions.length > 0 &&
-                typeof activePage.layoutDurationMs === 'number' && (() => {
-                  const ocrRunningCount = activePage.questions.filter((q) => q.recognizing).length;
-                  const layoutSec = (activePage.layoutDurationMs / 1000).toFixed(1);
-                  const ocrSec =
-                    typeof activePage.ocrDurationMs === 'number'
-                      ? (activePage.ocrDurationMs / 1000).toFixed(1)
-                      : null;
-                  return (
-                    <div className="px-3.5 pb-1.5">
-                      <div className="flex items-center justify-between gap-2 rounded-full border border-[var(--lg-card-border)] bg-[var(--lg-surface-secondary)]/85 px-3.5 py-1.5 text-[11px] font-medium text-[var(--lg-text-secondary)]">
-                        <span className="inline-flex items-center gap-1.5">
-                          {ocrRunningCount > 0 ? (
-                            <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-[var(--lg-accent)]" />
-                          ) : (
-                            <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-[var(--lg-green)]" />
-                          )}
-                          <span>
-                            {ocrRunningCount > 0
-                              ? `已定位 ${activePage.questions.length} 题 (${layoutSec}s) · 并发识别 ${ocrRunningCount} 题中…`
-                              : activePage.pipelineMode === 'two_stage'
-                                ? ocrSec
-                                  ? `完成（定位 ${layoutSec}s + 识字 ${ocrSec}s）`
-                                  : `已定位 ${activePage.questions.length} 题（${layoutSec}s）`
-                                : `整页识别完成（${layoutSec}s）`}
-                          </span>
-                        </span>
-                        <span className="shrink-0 rounded-full bg-[var(--lg-surface-tertiary)] px-2 py-0.5 text-[10px] font-semibold text-[var(--lg-text-tertiary)]">
-                          {activePage.pipelineMode === 'two_stage' ? '两段极速' : '单次整页'}
-                        </span>
-                      </div>
-                    </div>
-                  );
-                })()}
-
               {activePage.status === 'error' && activePage.errorMessage && (
                 <div className="px-3.5 pb-2">
                   <div className="rounded-[20px] border border-[var(--lg-red)]/30 bg-[var(--lg-red-soft)] px-3.5 py-3">
@@ -895,7 +909,7 @@ export function CapturePage({ onSaved, onOpenSettings }: CapturePageProps) {
                             className="inline-flex h-8 items-center gap-1 rounded-full bg-[var(--lg-red)] px-3 text-[12px] font-semibold text-white active:opacity-85 disabled:opacity-50"
                           >
                             <Sparkles className="h-3.5 w-3.5" />
-                            重试 AI 识别
+                            重试识别
                           </button>
                           {!hasApiKey && (
                             <button
@@ -904,15 +918,15 @@ export function CapturePage({ onSaved, onOpenSettings }: CapturePageProps) {
                               className="lg-pill-btn h-8 px-3 text-[12px] font-medium text-[var(--lg-red)]"
                             >
                               <Settings className="h-3.5 w-3.5" />
-                              检查 API 设置
+                              去设置
                             </button>
                           )}
                         </div>
 
                         {activePage.rawVlmOutput && (
-                          <details className="rounded-2xl border border-[var(--lg-red)]/25 bg-[var(--lg-surface)] text-[12px]">
+                          <details className="rounded-xl border border-[var(--lg-red)]/25 bg-[var(--lg-surface)] text-[12px]">
                             <summary className="flex cursor-pointer list-none items-center justify-between px-3 py-2 font-medium text-[var(--lg-red)]">
-                              <span>展开查看模型原始返回文本</span>
+                              <span>查看模型原始返回</span>
                               <ChevronDown className="h-3.5 w-3.5" />
                             </summary>
                             <div className="border-t border-[var(--lg-separator)] p-2.5">
@@ -930,7 +944,7 @@ export function CapturePage({ onSaved, onOpenSettings }: CapturePageProps) {
                                   ) : (
                                     <>
                                       <Copy className="h-3 w-3" />
-                                      复制原文
+                                      复制
                                     </>
                                   )}
                                 </button>
@@ -951,17 +965,15 @@ export function CapturePage({ onSaved, onOpenSettings }: CapturePageProps) {
                 activePage.status === 'ready' &&
                 !activePage.errorMessage && (
                   <div className="px-3.5 pb-2">
-                    <div className="rounded-[20px] border border-[var(--lg-orange)]/30 bg-[var(--lg-orange-soft)] px-3.5 py-3 text-[12px] text-[var(--lg-text)]">
-                      <p className="font-semibold text-[var(--lg-orange)]">
-                        本页未自动检测到完整的印刷体题目
-                      </p>
-                      <p className="mt-0.5 leading-relaxed text-[var(--lg-text-secondary)]">
-                        如果画面倾斜或光线较暗，可直接点击下方「+ 题框」手动框选题目，再点「AI 识别此题」或直接按原图裁剪保存。
+                    <div className="rounded-[20px] border border-[var(--lg-orange)]/30 bg-[var(--lg-orange-soft)] px-3.5 py-2.5 text-[12px] text-[var(--lg-text)]">
+                      <p className="font-semibold text-[var(--lg-orange)]">未检测到题目</p>
+                      <p className="mt-0.5 text-[var(--lg-text-secondary)]">
+                        可点击「+ 题框」手动框选题目。
                       </p>
                       {activePage.rawVlmOutput && (
                         <details className="mt-2 rounded-xl border border-[var(--lg-orange)]/25 bg-[var(--lg-surface)]">
                           <summary className="cursor-pointer px-2.5 py-1.5 text-[11px] font-medium text-[var(--lg-orange)]">
-                            查看模型原始返回文本
+                            查看模型原始返回
                           </summary>
                           <pre className="no-scrollbar max-h-40 overflow-auto whitespace-pre-wrap break-all border-t border-[var(--lg-separator)] bg-[#0D111A] p-2 font-mono text-[11px] text-slate-100">
                             {activePage.rawVlmOutput}
@@ -979,7 +991,7 @@ export function CapturePage({ onSaved, onOpenSettings }: CapturePageProps) {
                 imageHeight={activePage.normalizedImage.height}
                 questions={activePage.questions}
                 selectedQuestionId={activePage.selectedQuestionId}
-                disabled={saving}
+                disabled={saving || activePage.saved}
                 onSelectQuestion={(tempId) => selectQuestionInPage(activePage.id, tempId)}
                 onToggleQuestionSelected={(tempId) =>
                   toggleQuestionSelectedInPage(activePage.id, tempId)
@@ -996,69 +1008,72 @@ export function CapturePage({ onSaved, onOpenSettings }: CapturePageProps) {
                 onDeleteFigure={(qId, figId) =>
                   deleteFigureFromQuestion(activePage.id, qId, figId)
                 }
-                onSetRenderMode={(tempId, mode) =>
-                  setQuestionRenderModeInPage(activePage.id, tempId, mode)
-                }
-                onReRecognizeQuestion={(tempId) =>
-                  void reRecognizeQuestionInPage(activePage.id, tempId)
-                }
               />
 
-              <section aria-label="错题核对预览" className="space-y-3 px-3.5 pt-4">
-                <div className="space-y-2 px-1">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
+              <section aria-label="错题列表" className="space-y-3 px-3.5 pt-4">
+                {/* 紧凑控制行：已选计数 + 来源文件夹选择器胶囊 + 快捷勾选 */}
+                <div className="space-y-2 px-0.5">
+                  <div className="flex items-center justify-between gap-2">
                     <h3 className="text-[14px] font-semibold text-[var(--lg-text)]">
-                      核对预览（已选 {activePageSelectedCount} / 共 {activePage.questions.length} 题）
+                      已选 {activePageSelectedCount} / {activePage.questions.length} 题
                     </h3>
-                    {activePage.questions.length > 0 && (
-                      <span className="text-[11px] text-[var(--lg-text-secondary)]">
-                        点击题框或卡片勾选存入
-                      </span>
-                    )}
+
+                    <button
+                      type="button"
+                      disabled={saving}
+                      onClick={openFolderPicker}
+                      className="inline-flex h-7 max-w-[170px] items-center gap-1.5 rounded-full bg-[var(--lg-surface-secondary)] px-2.5 text-[11px] font-medium text-[var(--lg-text-secondary)] active:scale-95 disabled:opacity-50"
+                    >
+                      <Folder
+                        className="h-3 w-3 shrink-0"
+                        style={
+                          selectedFolder?.color ? { color: selectedFolder.color } : undefined
+                        }
+                      />
+                      <span className="truncate">{targetFolderName}</span>
+                      <ChevronDown className="h-3 w-3 shrink-0 opacity-60" />
+                    </button>
                   </div>
 
-                  {/* 一键快捷筛选按钮组：自动选圈画题 / 全选 / 清空 */}
                   {activePage.questions.length > 0 && (
                     <div className="flex flex-wrap items-center gap-1.5">
                       <button
                         type="button"
-                        disabled={saving}
+                        disabled={saving || activePage.saved}
                         onClick={() => {
                           const res = selectOnlyMarkedQuestionsInPage(activePage.id);
                           if (res.markedCount === 0) {
-                            showTempFilterHint(
-                              '本页未检测到圈画或错题标记，已保留当前勾选，可手动点选题目',
-                            );
+                            showTempFilterHint('未检测到圈画标记，已保留当前勾选');
                           } else {
-                            showTempFilterHint(
-                              `已自动勾选本页 ${res.markedCount} 道圈画/标记错题`,
-                            );
+                            showTempFilterHint(`已勾选 ${res.markedCount} 道圈画题`);
                           }
                         }}
-                        className={`inline-flex h-7 items-center gap-1 rounded-full px-2.5 text-[11px] font-semibold transition-all active:scale-95 disabled:opacity-45 ${
+                        className={`inline-flex h-7 items-center gap-1 rounded-full px-2.5 text-[11px] font-medium transition-all active:scale-95 disabled:opacity-45 ${
                           activePageMarkedCount > 0
                             ? 'bg-[var(--lg-orange-soft)] text-[var(--lg-orange)]'
                             : 'bg-[var(--lg-surface-secondary)] text-[var(--lg-text-secondary)]'
                         }`}
                       >
                         <Star className="h-3 w-3 fill-current" />
-                        <span>自动选圈画题 ({activePageMarkedCount})</span>
+                        <span>圈画题 ({activePageMarkedCount})</span>
                       </button>
 
                       <button
                         type="button"
                         disabled={
-                          saving || activePageSelectedCount === activePage.questions.length
+                          saving ||
+                          activePage.saved ||
+                          activePageSelectedCount === activePage.questions.length
                         }
                         onClick={() => setAllQuestionsSelectedInPage(activePage.id, true)}
-                        className="inline-flex h-7 items-center rounded-full bg-[var(--lg-accent-soft)] px-2.5 text-[11px] font-semibold text-[var(--lg-accent)] transition-all active:scale-95 disabled:opacity-40"
+                        className="inline-flex h-7 items-center rounded-full bg-[var(--lg-surface-secondary)] px-2.5 text-[11px] font-medium text-[var(--lg-text-secondary)] transition-all active:scale-95 disabled:opacity-40"
                       >
                         全选
                       </button>
 
                       <button
                         type="button"
-                        disabled={saving || activePageSelectedCount === 0}
+                        disabled={saving || activePage.saved || activePageSelectedCount === 0}
                         onClick={() => setAllQuestionsSelectedInPage(activePage.id, false)}
                         className="inline-flex h-7 items-center rounded-full bg-[var(--lg-surface-secondary)] px-2.5 text-[11px] font-medium text-[var(--lg-text-secondary)] transition-all active:scale-95 disabled:opacity-40"
                       >
@@ -1068,177 +1083,27 @@ export function CapturePage({ onSaved, onOpenSettings }: CapturePageProps) {
                   )}
 
                   {filterHint && (
-                    <div className="rounded-xl border border-[var(--lg-accent-border)] bg-[var(--lg-accent-soft)] px-3 py-1.5 text-[11px] font-medium text-[var(--lg-accent)]">
+                    <div className="rounded-xl bg-[var(--lg-surface-secondary)] px-3 py-1.5 text-[11px] font-medium text-[var(--lg-text-secondary)]">
                       {filterHint}
                     </div>
                   )}
                 </div>
 
-                {/* 紧凑「存入来源文件夹」胶囊条（记忆上次选择 + 一键新建） */}
-                <div
-                  ref={folderBarRef}
-                  className="lg-card space-y-2 rounded-[20px] p-3"
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="inline-flex items-center gap-1.5 text-[12px] font-semibold text-[var(--lg-text)]">
-                      <Folder
-                        className="h-3.5 w-3.5 shrink-0 text-[var(--lg-accent)]"
-                        style={
-                          selectedFolder?.color ? { color: selectedFolder.color } : undefined
-                        }
-                      />
-                      存入来源文件夹
-                    </span>
-                    <button
-                      type="button"
-                      disabled={saving}
-                      onClick={() => {
-                        void haptics.impactLight();
-                        setFolderError(null);
-                        setCreatingFolder((v) => !v);
-                      }}
-                      className="inline-flex items-center gap-1 rounded-full bg-[var(--lg-accent-soft)] px-2.5 py-1 text-[11px] font-semibold text-[var(--lg-accent)] active:scale-95 disabled:opacity-50"
-                    >
-                      <FolderPlus className="h-3 w-3" />
-                      {creatingFolder ? '收起' : '+ 新建来源'}
-                    </button>
-                  </div>
-
-                  <div className="no-scrollbar -mx-3 -my-2 flex items-center gap-2 overflow-x-auto px-3 py-2.5">
-                    <button
-                      type="button"
-                      disabled={saving}
-                      data-active={!selectedFolder}
-                      onClick={() => {
-                        void haptics.selection();
-                        setCaptureTargetFolderId(undefined);
-                      }}
-                      className={`lg-chip shrink-0 appearance-none px-3 py-1.5 text-[12px] font-semibold outline-none focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--lg-accent)]/40 ${
-                        !selectedFolder
-                          ? '!border-transparent !shadow-[0_2px_8px_rgba(0,122,255,0.22)]'
-                          : '!shadow-none'
-                      }`}
-                    >
-                      未分类
-                    </button>
-                    {activeFolders.map((folder) => {
-                      const active = selectedFolder?.id === folder.id;
-                      return (
-                        <button
-                          key={folder.id}
-                          type="button"
-                          disabled={saving}
-                          data-active={active}
-                          onClick={() => {
-                            void haptics.selection();
-                            setCaptureTargetFolderId(folder.id);
-                          }}
-                          className={`lg-chip shrink-0 appearance-none px-3 py-1.5 text-[12px] font-semibold outline-none focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--lg-accent)]/40 ${
-                            active
-                              ? '!border-transparent !shadow-[0_2px_8px_rgba(0,122,255,0.22)]'
-                              : '!shadow-none'
-                          }`}
-                        >
-                          <span
-                            className="h-2 w-2 shrink-0 rounded-full"
-                            style={{
-                              backgroundColor: active
-                                ? '#ffffff'
-                                : folder.color || FOLDER_COLOR_PRESETS[0],
-                            }}
-                          />
-                          <span className="max-w-[140px] truncate">{folder.name}</span>
-                        </button>
-                      );
-                    })}
-                  </div>
-
-                  {creatingFolder && (
-                    <div className="space-y-2 rounded-2xl border border-[var(--lg-card-border)] bg-[var(--lg-surface-secondary)] p-2.5">
-                      <div className="flex items-center gap-1.5">
-                        <input
-                          type="text"
-                          disabled={saving}
-                          value={newFolderName}
-                          onChange={(e) => {
-                            setNewFolderName(e.target.value);
-                            if (folderError) setFolderError(null);
-                          }}
-                          onKeyDown={(e) => {
-                            if (e.key === 'Enter') {
-                              e.preventDefault();
-                              void handleQuickCreateFolder();
-                            }
-                          }}
-                          placeholder="如：高三一模、解三角形讲义"
-                          maxLength={32}
-                          className="lg-input h-8 min-w-0 flex-1 px-2.5 text-[12px] disabled:opacity-60"
-                        />
-                        <button
-                          type="button"
-                          disabled={saving}
-                          onClick={() => void handleQuickCreateFolder()}
-                          className="lg-primary-pill h-8 shrink-0 whitespace-nowrap px-3 text-[12px] font-semibold"
-                        >
-                          创建
-                        </button>
-                      </div>
-                      <div className="flex items-center gap-2 px-0.5">
-                        <span className="text-[11px] text-[var(--lg-text-secondary)]">
-                          颜色：
-                        </span>
-                        <div className="flex items-center gap-1.5">
-                          {FOLDER_COLOR_PRESETS.map((color) => (
-                            <button
-                              key={color}
-                              type="button"
-                              disabled={saving}
-                              aria-label={`选择颜色 ${color}`}
-                              onClick={() => {
-                                void haptics.selection();
-                                setNewFolderColor(color);
-                              }}
-                              className={`h-4 w-4 rounded-full transition-transform disabled:opacity-40 ${
-                                newFolderColor === color
-                                  ? 'scale-125 ring-2 ring-[var(--lg-text)]/40 ring-offset-1'
-                                  : 'opacity-75'
-                              }`}
-                              style={{ backgroundColor: color }}
-                            />
-                          ))}
-                        </div>
-                      </div>
-                      {folderError && (
-                        <p className="text-[11px] font-medium text-[var(--lg-red)]">
-                          {folderError}
-                        </p>
-                      )}
-                    </div>
-                  )}
-                </div>
-
-                {saveError && (
-                  <div className="flex items-start gap-2 rounded-2xl border border-[var(--lg-red)]/30 bg-[var(--lg-red-soft)] p-3 text-[12px] text-[var(--lg-red)]">
-                    <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
-                    <span className="min-w-0 flex-1 whitespace-pre-line break-words">
-                      {saveError}
-                    </span>
-                  </div>
-                )}
-
                 {activePage.questions.length === 0 ? (
                   <div className="lg-card border-dashed px-4 py-8 text-center">
-                    <p className="text-[14px] font-semibold text-[var(--lg-text)]">
-                      本页暂无待入库错题
-                    </p>
-                    <p className="mt-1 text-[12px] text-[var(--lg-text-secondary)]">
+                    <p className="text-[14px] font-medium text-[var(--lg-text)]">
                       {activePage.status === 'recognizing' || activePage.status === 'queued'
-                        ? '正在等待 AI 返回识别结果...'
-                        : '点击上方「+ 题框」手动框选，或点右上角「重识别」'}
+                        ? '正在识别题目…'
+                        : '暂无题目'}
                     </p>
+                    {activePage.status !== 'recognizing' && activePage.status !== 'queued' && (
+                      <p className="mt-1 text-[12px] text-[var(--lg-text-secondary)]">
+                        可点击「+ 题框」手动框选
+                      </p>
+                    )}
                   </div>
                 ) : (
-                  <div className="space-y-3.5">
+                  <div className="space-y-3">
                     {activePage.questions.map((q, idx) => (
                       <QuestionReviewCard
                         key={q.tempId}
@@ -1246,7 +1111,7 @@ export function CapturePage({ onSaved, onOpenSettings }: CapturePageProps) {
                         question={q}
                         sourceBlob={activePage.normalizedImage!.blob}
                         isSelected={q.tempId === activePage.selectedQuestionId}
-                        disabled={saving}
+                        disabled={saving || activePage.saved}
                         onSelect={() => selectQuestionInPage(activePage.id, q.tempId)}
                         onToggleSelected={() =>
                           toggleQuestionSelectedInPage(activePage.id, q.tempId)
@@ -1263,26 +1128,13 @@ export function CapturePage({ onSaved, onOpenSettings }: CapturePageProps) {
                         }
                       />
                     ))}
-
-                    {/* 文档流内全宽保存按钮（滚至底部直接触达） */}
-                    <CaptureInlineSaveButton
-                      pageCount={pages.length}
-                      activePage={activePage}
-                      activePageSelectedCount={activePageSelectedCount}
-                      activePageCanSave={activePageCanSave}
-                      unsavedQuestionCount={queueStats.unsavedQuestionCount}
-                      saving={saving}
-                      targetFolderName={targetFolderName}
-                      onSaveCurrent={() => void saveCapturePages('current', onSaved)}
-                      onSaveAll={() => void saveCapturePages('all', onSaved)}
-                    />
                   </div>
                 )}
               </section>
             </>
           )}
 
-          {/* 底部悬浮保存胶囊：iOS 原生端由真·原生 Liquid Glass 悬浮栏接管，Web / Android 保留通透 HTML 胶囊 */}
+          {/* 底部悬浮保存胶囊（iOS 原生端由真·原生 Liquid Glass 悬浮栏接管） */}
           {!shouldUseNativeFloatingBar && (
             <CaptureSaveBar
               pageCount={pages.length}
@@ -1294,14 +1146,168 @@ export function CapturePage({ onSaved, onOpenSettings }: CapturePageProps) {
               saveProgress={saveProgress}
               targetFolderName={targetFolderName}
               targetFolderColor={selectedFolder?.color}
-              onOpenFolderPicker={() => {
-                void haptics.impactLight();
-                folderBarRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-              }}
+              onOpenFolderPicker={openFolderPicker}
               onSaveCurrent={() => void saveCapturePages('current', onSaved)}
               onSaveAll={() => void saveCapturePages('all', onSaved)}
             />
           )}
+        </div>
+      )}
+
+      {/* 来源文件夹选择抽屉（轻点来源胶囊或底栏「存入：…」弹出） */}
+      {folderPickerOpen && (
+        <div
+          className="no-print lg-animate-backdrop fixed inset-0 z-50 flex items-end justify-center bg-black/45 p-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] backdrop-blur-[3px]"
+          role="dialog"
+          aria-modal="true"
+          aria-label="选择来源文件夹"
+          onClick={(e) => {
+            if (e.target === e.currentTarget && !saving) {
+              void haptics.impactLight();
+              setFolderPickerOpen(false);
+              setCreatingFolder(false);
+            }
+          }}
+        >
+          <div className="lg-sheet lg-animate-sheet flex max-h-[75dvh] w-full max-w-md flex-col overflow-hidden">
+            <div className="shrink-0 border-b border-[var(--lg-separator)] px-4 pb-3 pt-2.5">
+              <div className="mx-auto mb-2.5 h-1.5 w-10 rounded-full bg-[var(--lg-text-tertiary)]/40" />
+              <div className="flex items-center justify-between">
+                <h3 className="lg-nav-title">存入文件夹</h3>
+                <button
+                  type="button"
+                  onClick={() => {
+                    void haptics.impactLight();
+                    setFolderPickerOpen(false);
+                    setCreatingFolder(false);
+                  }}
+                  aria-label="关闭"
+                  className="lg-pill-btn h-8 w-8 p-0"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+            </div>
+
+            <div className="no-scrollbar flex-1 space-y-2 overflow-y-auto px-4 py-3.5">
+              <button
+                type="button"
+                disabled={saving}
+                onClick={() => {
+                  void haptics.selection();
+                  setCaptureTargetFolderId(undefined);
+                  setFolderPickerOpen(false);
+                }}
+                className="lg-card flex w-full items-center justify-between px-3.5 py-2.5 text-left active:scale-[0.99]"
+              >
+                <span className="inline-flex items-center gap-2.5 text-[13px] font-medium text-[var(--lg-text)]">
+                  <Folder className="h-4 w-4 text-[var(--lg-text-tertiary)]" />
+                  未分类
+                </span>
+                {!selectedFolder && <Check className="h-4 w-4 text-[var(--lg-accent)]" />}
+              </button>
+
+              {activeFolders.map((folder) => {
+                const active = selectedFolder?.id === folder.id;
+                return (
+                  <button
+                    key={folder.id}
+                    type="button"
+                    disabled={saving}
+                    onClick={() => {
+                      void haptics.selection();
+                      setCaptureTargetFolderId(folder.id);
+                      setFolderPickerOpen(false);
+                    }}
+                    className="lg-card flex w-full items-center justify-between px-3.5 py-2.5 text-left active:scale-[0.99]"
+                  >
+                    <span className="inline-flex min-w-0 items-center gap-2.5 text-[13px] font-medium text-[var(--lg-text)]">
+                      <span
+                        className="h-2.5 w-2.5 shrink-0 rounded-full"
+                        style={{ backgroundColor: folder.color || FOLDER_COLOR_PRESETS[0] }}
+                      />
+                      <span className="truncate">{folder.name}</span>
+                    </span>
+                    {active && <Check className="h-4 w-4 shrink-0 text-[var(--lg-accent)]" />}
+                  </button>
+                );
+              })}
+
+              <div className="border-t border-[var(--lg-separator)] pt-2.5">
+                {!creatingFolder ? (
+                  <button
+                    type="button"
+                    disabled={saving}
+                    onClick={() => {
+                      void haptics.impactLight();
+                      setFolderError(null);
+                      setCreatingFolder(true);
+                    }}
+                    className="flex w-full items-center justify-center gap-1.5 rounded-2xl border border-dashed border-[var(--lg-separator)] py-2.5 text-[12px] font-semibold text-[var(--lg-accent)] active:bg-[var(--lg-surface-secondary)]"
+                  >
+                    <FolderPlus className="h-3.5 w-3.5" />
+                    新建文件夹
+                  </button>
+                ) : (
+                  <div className="space-y-2.5 rounded-2xl bg-[var(--lg-surface-secondary)] p-3">
+                    <div className="flex items-center gap-1.5">
+                      <input
+                        type="text"
+                        disabled={saving}
+                        value={newFolderName}
+                        onChange={(e) => {
+                          setNewFolderName(e.target.value);
+                          if (folderError) setFolderError(null);
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            e.preventDefault();
+                            void handleQuickCreateFolder();
+                          }
+                        }}
+                        placeholder="文件夹名称"
+                        maxLength={32}
+                        className="lg-input h-8 min-w-0 flex-1 px-2.5 text-[12px] disabled:opacity-60"
+                      />
+                      <button
+                        type="button"
+                        disabled={saving}
+                        onClick={() => void handleQuickCreateFolder()}
+                        className="lg-primary-pill h-8 shrink-0 px-3 text-[12px] font-semibold"
+                      >
+                        创建
+                      </button>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      {FOLDER_COLOR_PRESETS.map((color) => (
+                        <button
+                          key={color}
+                          type="button"
+                          disabled={saving}
+                          aria-label={`颜色 ${color}`}
+                          onClick={() => {
+                            void haptics.selection();
+                            setNewFolderColor(color);
+                          }}
+                          className={`h-4 w-4 rounded-full transition-transform ${
+                            newFolderColor === color
+                              ? 'scale-125 ring-2 ring-[var(--lg-text)]/40 ring-offset-1'
+                              : 'opacity-75'
+                          }`}
+                          style={{ backgroundColor: color }}
+                        />
+                      ))}
+                    </div>
+                    {folderError && (
+                      <p className="text-[11px] font-medium text-[var(--lg-red)]">
+                        {folderError}
+                      </p>
+                    )}
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
         </div>
       )}
     </div>

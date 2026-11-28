@@ -5,7 +5,6 @@ import {
   ArrowDown,
   ArrowLeft,
   ArrowUp,
-  CheckCircle2,
   ChevronDown,
   ChevronUp,
   Columns2,
@@ -34,7 +33,6 @@ import {
   executePrint,
   exportMistakePdf,
   isNativeAndroidPlatform,
-  isNativePrintPlatform,
 } from './printAdapter';
 import {
   buildExplicitPrintSheets,
@@ -158,10 +156,11 @@ export function PrintPage({ questionIds, onBack }: PrintPageProps) {
   const [docTitle, setDocTitle] = useState<string>(initialSettings.docTitle);
   const [docDate, setDocDate] = useState<string>(getTodayDateString);
 
-  // AI 详解批量生成状态与取消控制器
+  // AI 详解批量生成状态、同步重入锁与取消控制器
   const [analysisBatch, setAnalysisBatch] =
     useState<AnalysisBatchState>(INITIAL_ANALYSIS_BATCH);
   const analysisAbortRef = useRef<AbortController | null>(null);
+  const analysisRunningRef = useRef(false);
 
   useEffect(() => {
     return () => {
@@ -196,6 +195,7 @@ export function PrintPage({ questionIds, onBack }: PrintPageProps) {
 
   // 悬浮参数浮层默认收起，让洁白纸张预览始终作为主角
   const [controlsOpen, setControlsOpen] = useState<boolean>(false);
+  const [drawerTab, setDrawerTab] = useState<'layout' | 'content'>('layout');
   const [orderPanelOpen, setOrderPanelOpen] = useState<boolean>(false);
   const [isPrinting, setIsPrinting] = useState<boolean>(false);
   const [isExportingPdf, setIsExportingPdf] = useState<boolean>(false);
@@ -392,10 +392,10 @@ export function PrintPage({ questionIds, onBack }: PrintPageProps) {
     setAnalysisPosition(nextPos);
   };
 
-  // 一键并发批量生成 AI 错题详解（2 并发、支持实时进度、取消与单题失败容错）
+  // 一键并发批量生成 AI 错题详解（2 并发、同步 ref 防重入、支持实时进度、取消与单题失败容错）
   const handleBatchGenerateAnalysis = useCallback(
     async (mode: 'missing' | 'all') => {
-      if (analysisBatch.running) return;
+      if (analysisRunningRef.current || analysisBatch.running) return;
       const targets =
         mode === 'missing'
           ? missingAnalysisEntries
@@ -403,123 +403,128 @@ export function PrintPage({ questionIds, onBack }: PrintPageProps) {
 
       if (targets.length === 0) return;
 
-      void haptics.impactMedium();
-
-      // 先校验有效详解模型配置，避免缺少 API Key 时空转
-      let effectiveConfig;
+      analysisRunningRef.current = true;
+      let controller: AbortController | null = null;
       try {
-        effectiveConfig = await resolveEffectiveAnalysisConfig();
-      } catch (err) {
-        void haptics.notifyWarning();
-        setAnalysisBatch({
-          ...INITIAL_ANALYSIS_BATCH,
-          configError: err instanceof Error ? err.message : '读取 AI 详解模型配置失败',
-        });
-        return;
-      }
+        void haptics.impactMedium();
 
-      if (!effectiveConfig.apiKey?.trim()) {
-        void haptics.notifyWarning();
-        setAnalysisBatch({
-          ...INITIAL_ANALYSIS_BATCH,
-          configError:
-            effectiveConfig.mode === 'custom'
-              ? '尚未配置专用 AI 详解模型的 API Key，请前往「设置」页填写后再生成。'
-              : '尚未配置 AI 视觉模型的 API Key，请前往「设置」页填写后再生成。',
-        });
-        return;
-      }
-
-      if (!effectiveConfig.model?.trim()) {
-        void haptics.notifyWarning();
-        setAnalysisBatch({
-          ...INITIAL_ANALYSIS_BATCH,
-          configError:
-            effectiveConfig.mode === 'custom'
-              ? '尚未填写专用 AI 详解模型的 Model Name，请前往「设置」页补充。'
-              : '尚未填写 AI 视觉模型的 Model Name，请前往「设置」页补充。',
-        });
-        return;
-      }
-
-      const controller = new AbortController();
-      analysisAbortRef.current = controller;
-
-      setAnalysisBatch({
-        running: true,
-        total: targets.length,
-        completed: 0,
-        succeeded: 0,
-        failed: 0,
-        cancelled: false,
-        errors: [],
-        configError: null,
-      });
-
-      let nextCursor = 0;
-      let succeededCount = 0;
-      let failedCount = 0;
-
-      const runWorker = async () => {
-        while (!controller.signal.aborted) {
-          const currentIdx = nextCursor;
-          nextCursor += 1;
-          if (currentIdx >= targets.length) break;
-
-          const item = targets[currentIdx];
-          try {
-            await generateQuestionAnalysis(
-              item.question,
-              effectiveConfig,
-              controller.signal,
-            );
-            if (controller.signal.aborted) break;
-            succeededCount += 1;
-            setAnalysisBatch((prev) => ({
-              ...prev,
-              completed: prev.completed + 1,
-              succeeded: prev.succeeded + 1,
-            }));
-          } catch (err) {
-            const isAbortError =
-              controller.signal.aborted ||
-              (err instanceof DOMException && err.name === 'AbortError') ||
-              (err instanceof Error && err.name === 'AbortError');
-            if (isAbortError) {
-              break;
-            }
-            failedCount += 1;
-            const message = err instanceof Error ? err.message : '生成详解失败';
-            setAnalysisBatch((prev) => ({
-              ...prev,
-              completed: prev.completed + 1,
-              failed: prev.failed + 1,
-              errors: [...prev.errors, { questionIndex: item.index, message }],
-            }));
-          }
+        // 先校验有效详解模型配置，避免缺少 API Key 时空转
+        let effectiveConfig;
+        try {
+          effectiveConfig = await resolveEffectiveAnalysisConfig();
+        } catch (err) {
+          void haptics.notifyWarning();
+          setAnalysisBatch({
+            ...INITIAL_ANALYSIS_BATCH,
+            configError: err instanceof Error ? err.message : '读取 AI 详解模型配置失败',
+          });
+          return;
         }
-      };
 
-      const workerCount = Math.min(ANALYSIS_CONCURRENCY, targets.length);
-      await Promise.all(Array.from({ length: workerCount }, () => runWorker()));
+        if (!effectiveConfig.apiKey?.trim()) {
+          void haptics.notifyWarning();
+          setAnalysisBatch({
+            ...INITIAL_ANALYSIS_BATCH,
+            configError:
+              effectiveConfig.mode === 'custom'
+                ? '尚未配置专用 AI 详解模型的 API Key，请前往「设置」页填写后再生成。'
+                : '尚未配置 AI 视觉模型的 API Key，请前往「设置」页填写后再生成。',
+          });
+          return;
+        }
 
-      if (analysisAbortRef.current === controller) {
-        analysisAbortRef.current = null;
-      }
+        if (!effectiveConfig.model?.trim()) {
+          void haptics.notifyWarning();
+          setAnalysisBatch({
+            ...INITIAL_ANALYSIS_BATCH,
+            configError:
+              effectiveConfig.mode === 'custom'
+                ? '尚未填写专用 AI 详解模型的 Model Name，请前往「设置」页补充。'
+                : '尚未填写 AI 视觉模型的 Model Name，请前往「设置」页补充。',
+          });
+          return;
+        }
 
-      const wasCancelled = controller.signal.aborted;
-      setAnalysisBatch((prev) => ({
-        ...prev,
-        running: false,
-        cancelled: wasCancelled,
-      }));
+        controller = new AbortController();
+        analysisAbortRef.current = controller;
 
-      if (wasCancelled) {
-        void haptics.impactLight();
-      } else if (failedCount === 0 && succeededCount > 0) {
-        void haptics.notifySuccess();
-      } else if (failedCount > 0) {
-        void haptics.notifyWarning();
+        setAnalysisBatch({
+          running: true,
+          total: targets.length,
+          completed: 0,
+          succeeded: 0,
+          failed: 0,
+          cancelled: false,
+          errors: [],
+          configError: null,
+        });
+
+        let nextCursor = 0;
+        let succeededCount = 0;
+        let failedCount = 0;
+
+        const runWorker = async () => {
+          while (controller && !controller.signal.aborted) {
+            const currentIdx = nextCursor;
+            nextCursor += 1;
+            if (currentIdx >= targets.length) break;
+
+            const item = targets[currentIdx];
+            try {
+              await generateQuestionAnalysis(
+                item.question,
+                effectiveConfig,
+                controller.signal,
+              );
+              if (controller.signal.aborted) break;
+              succeededCount += 1;
+              setAnalysisBatch((prev) => ({
+                ...prev,
+                completed: prev.completed + 1,
+                succeeded: prev.succeeded + 1,
+              }));
+            } catch (err) {
+              const isAbortError =
+                controller.signal.aborted ||
+                (err instanceof DOMException && err.name === 'AbortError') ||
+                (err instanceof Error && err.name === 'AbortError');
+              if (isAbortError) {
+                break;
+              }
+              failedCount += 1;
+              const message = err instanceof Error ? err.message : '生成详解失败';
+              setAnalysisBatch((prev) => ({
+                ...prev,
+                completed: prev.completed + 1,
+                failed: prev.failed + 1,
+                errors: [...prev.errors, { questionIndex: item.index, message }],
+              }));
+            }
+          }
+        };
+
+        const workerCount = Math.min(ANALYSIS_CONCURRENCY, targets.length);
+        await Promise.all(Array.from({ length: workerCount }, () => runWorker()));
+
+        const wasCancelled = controller.signal.aborted;
+        setAnalysisBatch((prev) => ({
+          ...prev,
+          running: false,
+          cancelled: wasCancelled,
+        }));
+
+        if (wasCancelled) {
+          void haptics.impactLight();
+        } else if (failedCount === 0 && succeededCount > 0) {
+          void haptics.notifySuccess();
+        } else if (failedCount > 0) {
+          void haptics.notifyWarning();
+        }
+      } finally {
+        if (controller && analysisAbortRef.current === controller) {
+          analysisAbortRef.current = null;
+        }
+        analysisRunningRef.current = false;
       }
     },
     [analysisBatch.running, missingAnalysisEntries, printQuestions],
@@ -1182,37 +1187,33 @@ export function PrintPage({ questionIds, onBack }: PrintPageProps) {
         </div>
       )}
 
-      {/* 顶部轻量悬浮液态玻璃工具栏（打印时自动隐藏） */}
+      {/* 顶部极简液态玻璃导航栏：返回 | 纸张·页数 | 排版 + 导出/打印 */}
       <header
         className="no-print pointer-events-none fixed inset-x-0 top-0 z-30 flex justify-center px-3"
         style={{ paddingTop: 'calc(env(safe-area-inset-top) + 10px)' }}
       >
-        <div className="pointer-events-auto flex w-full max-w-2xl items-center justify-between gap-2">
+        <div className="pointer-events-auto flex w-full max-w-2xl items-center justify-between gap-1.5">
           <button
             type="button"
             onClick={onBack}
             aria-label="返回"
-            className="lg-pill-btn h-10 shrink-0 px-3 text-[13px] font-medium"
+            className="lg-pill-btn h-9 shrink-0 px-2.5 text-[12px] font-medium sm:h-10 sm:px-3 sm:text-[13px]"
           >
             <ArrowLeft className="h-4 w-4" />
-            <span className="hidden xs:inline sm:inline">返回</span>
+            <span>返回</span>
           </button>
 
-          <div className="lg-capsule hidden min-w-0 items-center gap-1.5 px-3.5 py-2 sm:flex">
-            <span className="truncate text-[13px] font-semibold text-[var(--lg-text)]">
-              {paperSpec.label}
-            </span>
+          <div className="lg-capsule flex min-w-0 items-center gap-1 px-3 py-1.5 text-[12px] font-medium text-[var(--lg-text)]">
+            <span className="truncate font-semibold">{paperSpec.label}</span>
             <span className="text-[var(--lg-text-tertiary)]">·</span>
-            <span className="shrink-0 text-[12px] font-medium text-[var(--lg-text-secondary)]">
-              {printQuestions.length} 题
+            <span className="shrink-0 text-[var(--lg-text-secondary)]">
               {!paperSpec.isThermal && effectiveSheets.length > 0
-                ? ` · ${effectiveSheets.length} 页`
-                : ''}
-              {isNativePrintPlatform() ? ' · 原生' : ''}
+                ? `${effectiveSheets.length} 页`
+                : `${printQuestions.length} 题`}
             </span>
           </div>
 
-          <div className="flex shrink-0 items-center gap-1.5">
+          <div className="flex shrink-0 items-center gap-1">
             <button
               type="button"
               onClick={() => {
@@ -1220,12 +1221,12 @@ export function PrintPage({ questionIds, onBack }: PrintPageProps) {
                 setControlsOpen((v) => !v);
               }}
               aria-expanded={controlsOpen}
-              className={`lg-pill-btn h-10 whitespace-nowrap px-3 text-[12px] font-medium sm:text-[13px] ${
+              className={`lg-pill-btn h-9 whitespace-nowrap px-2.5 text-[12px] font-medium sm:h-10 sm:px-3 sm:text-[13px] ${
                 controlsOpen ? 'text-[var(--lg-accent)] ring-1 ring-[var(--lg-accent-border)]' : ''
               }`}
             >
               <SlidersHorizontal className="h-3.5 w-3.5 shrink-0" />
-              <span>参数</span>
+              <span>排版</span>
             </button>
 
             <button
@@ -1237,26 +1238,29 @@ export function PrintPage({ questionIds, onBack }: PrintPageProps) {
                   ? '请在系统打印面板顶部选择“另存为 PDF”'
                   : '导出 PDF'
               }
-              className="lg-pill-btn h-10 whitespace-nowrap px-3 text-[12px] font-semibold text-[var(--lg-accent)] sm:text-[13px]"
+              aria-label="导出 PDF"
+              className="lg-pill-btn h-9 whitespace-nowrap px-2.5 text-[12px] font-semibold text-[var(--lg-accent)] sm:h-10 sm:px-3 sm:text-[13px]"
             >
               {isExportingPdf ? (
                 <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" />
               ) : (
                 <FileDown className="h-3.5 w-3.5 shrink-0" />
               )}
-              <span>{isExportingPdf ? '生成中' : '导出 PDF'}</span>
+              <span className="hidden xs:inline sm:inline">
+                {isExportingPdf ? '生成中' : 'PDF'}
+              </span>
             </button>
 
             <button
               type="button"
               disabled={printQuestions.length === 0 || isPrinting || isExportingPdf}
               onClick={handlePrint}
-              className="lg-primary-pill h-10 whitespace-nowrap px-3.5 text-[12px] font-semibold sm:text-[13px]"
+              className="lg-primary-pill h-9 whitespace-nowrap px-3 text-[12px] font-semibold sm:h-10 sm:px-3.5 sm:text-[13px]"
             >
               {isPrinting ? (
-                <Loader2 className="h-4 w-4 shrink-0 animate-spin" />
+                <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" />
               ) : (
-                <Printer className="h-4 w-4 shrink-0" />
+                <Printer className="h-3.5 w-3.5 shrink-0" />
               )}
               <span>打印</span>
             </button>
@@ -1264,13 +1268,13 @@ export function PrintPage({ questionIds, onBack }: PrintPageProps) {
         </div>
       </header>
 
-      {/* 紧凑悬浮液态玻璃参数浮层（严格固定视口居中并锁死防横拖，打印时自动隐藏） */}
+      {/* 双 Tab 排版参数抽屉：版式 / 内容（锁死视口防横拖，打印时自动隐藏） */}
       {controlsOpen && (
         <div
           className="no-print print-params-backdrop lg-animate-backdrop fixed inset-0 z-40 bg-black/30 backdrop-blur-[2px]"
           role="dialog"
           aria-modal="true"
-          aria-label="排版打印参数"
+          aria-label="排版设置"
           onClick={(e) => {
             if (e.target === e.currentTarget) {
               void haptics.impactLight();
@@ -1282,437 +1286,445 @@ export function PrintPage({ questionIds, onBack }: PrintPageProps) {
             className="lg-sheet print-params-sheet lg-animate-sheet fixed inset-x-3 bottom-[max(0.75rem,env(safe-area-inset-bottom))] mx-auto flex max-h-[80dvh] w-auto max-w-md flex-col overflow-hidden sm:bottom-auto sm:top-[calc(env(safe-area-inset-top)+64px)]"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="shrink-0 border-b border-[var(--lg-separator)] px-4 py-3">
+            <div className="shrink-0 space-y-2.5 border-b border-[var(--lg-separator)] px-4 py-3">
               <div className="flex min-w-0 items-center justify-between gap-2">
-                <div className="min-w-0">
-                  <h3 className="truncate text-[15px] font-semibold text-[var(--lg-text)]">
-                    排版参数
-                  </h3>
-                  <p className="truncate text-[11px] text-[var(--lg-text-secondary)]">
-                    实时显式分页 · 参数自动记忆不丢失
-                  </p>
-                </div>
+                <h3 className="truncate text-[15px] font-semibold text-[var(--lg-text)]">
+                  排版设置
+                </h3>
                 <button
                   type="button"
                   onClick={() => {
                     void haptics.impactLight();
                     setControlsOpen(false);
                   }}
-                  aria-label="收起参数浮层"
+                  aria-label="关闭排版设置"
                   className="lg-pill-btn h-8 shrink-0 px-3 text-[12px] font-semibold text-[var(--lg-accent)]"
                 >
                   完成
                 </button>
               </div>
+
+              <LiquidSegmented<'layout' | 'content'>
+                ariaLabel="排版设置分类"
+                size="sm"
+                className="w-full min-w-0 max-w-full"
+                value={drawerTab}
+                onChange={setDrawerTab}
+                options={[
+                  { value: 'layout', label: '版式' },
+                  { value: 'content', label: '内容' },
+                ]}
+              />
             </div>
 
             <div className="no-scrollbar print-params-scroll min-w-0 max-w-full flex-1 space-y-4 overflow-x-hidden overflow-y-auto overscroll-contain px-4 py-3.5 pb-[max(1rem,env(safe-area-inset-bottom))]">
-              {/* 1. 纸张规格 */}
-              <div className="min-w-0 max-w-full space-y-1.5">
-                <span className="lg-section-label block">纸张规格</span>
-                <LiquidSegmented
-                  ariaLabel="纸张规格"
-                  size="sm"
-                  className="w-full min-w-0 max-w-full"
-                  options={PAPER_OPTIONS}
-                  value={paperType}
-                  onChange={handleSelectPaper}
-                />
-              </div>
-
-              {/* 2. 版式栏数 */}
-              <div className="min-w-0 max-w-full space-y-1.5">
-                <div className="flex min-w-0 items-center justify-between gap-2">
-                  <span className="lg-section-label">版式栏数</span>
-                  {paperSpec.isThermal && (
-                    <span className="shrink-0 text-[10px] font-medium text-[var(--lg-orange)]">
-                      热敏仅单栏
-                    </span>
-                  )}
-                </div>
-                <LiquidSegmented
-                  ariaLabel="版式栏数"
-                  size="sm"
-                  className="w-full min-w-0 max-w-full"
-                  value={effectiveColumns}
-                  onChange={setColumnLayout}
-                  options={[
-                    {
-                      value: 'single',
-                      label: '单栏',
-                      icon: <FileText className="h-3.5 w-3.5" />,
-                    },
-                    {
-                      value: 'double',
-                      label: '双栏',
-                      icon: <Columns2 className="h-3.5 w-3.5" />,
-                      disabled: paperSpec.isThermal,
-                    },
-                  ]}
-                />
-              </div>
-
-              {/* 3. 字号大小（5 档大跨度独占一行，防止小屏挤压） */}
-              <div className="min-w-0 max-w-full space-y-1.5">
-                <div className="flex min-w-0 items-center justify-between gap-2">
-                  <span className="lg-section-label">字号大小</span>
-                  <span className="shrink-0 text-[10px] text-[var(--lg-text-tertiary)]">
-                    5 档字号 · 同步缩放公式
-                  </span>
-                </div>
-                <LiquidSegmented<FontSizeLevel>
-                  ariaLabel="字号大小"
-                  size="xs"
-                  className="w-full min-w-0 max-w-full"
-                  value={fontSize}
-                  onChange={setFontSize}
-                  options={FONT_SIZE_OPTIONS}
-                />
-              </div>
-
-              {/* 4. 作答留白设置 */}
-              <div className="min-w-0 max-w-full space-y-2.5 rounded-[20px] border border-[var(--lg-card-border)] bg-[var(--lg-surface)]/80 p-3">
-                <div className="flex min-w-0 flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
-                  <span className="lg-section-label min-w-0">作答留白高度</span>
-                  <div className="w-full min-w-0 sm:w-44 sm:shrink-0">
+              {drawerTab === 'layout' ? (
+                <>
+                  {/* 1. 纸张规格 */}
+                  <div className="min-w-0 max-w-full space-y-1.5">
+                    <span className="lg-section-label block">纸张</span>
                     <LiquidSegmented
-                      ariaLabel="作答留白模式"
-                      size="xs"
+                      ariaLabel="纸张规格"
+                      size="sm"
                       className="w-full min-w-0 max-w-full"
-                      value={spaceMode}
-                      onChange={setSpaceMode}
+                      options={PAPER_OPTIONS}
+                      value={paperType}
+                      onChange={handleSelectPaper}
+                    />
+                  </div>
+
+                  {/* 2. 分栏 */}
+                  <div className="min-w-0 max-w-full space-y-1.5">
+                    <div className="flex min-w-0 items-center justify-between gap-2">
+                      <span className="lg-section-label">分栏</span>
+                      {paperSpec.isThermal && (
+                        <span className="shrink-0 text-[10px] font-medium text-[var(--lg-text-tertiary)]">
+                          热敏仅单栏
+                        </span>
+                      )}
+                    </div>
+                    <LiquidSegmented
+                      ariaLabel="版式栏数"
+                      size="sm"
+                      className="w-full min-w-0 max-w-full"
+                      value={effectiveColumns}
+                      onChange={setColumnLayout}
                       options={[
-                        { value: 'per_question', label: '按单题' },
-                        { value: 'global', label: '全局统一' },
+                        {
+                          value: 'single',
+                          label: '单栏',
+                          icon: <FileText className="h-3.5 w-3.5" />,
+                        },
+                        {
+                          value: 'double',
+                          label: '双栏',
+                          icon: <Columns2 className="h-3.5 w-3.5" />,
+                          disabled: paperSpec.isThermal,
+                        },
                       ]}
                     />
                   </div>
-                </div>
 
-                {spaceMode === 'global' && (
-                  <div className="flex min-w-0 items-center gap-2.5 pt-0.5">
-                    <input
-                      type="range"
-                      min={0}
-                      max={100}
-                      step={5}
-                      value={globalSpaceMm}
-                      onChange={(e) => setGlobalSpaceMm(Number(e.target.value))}
-                      aria-label="全局作答留白高度"
-                      className="h-1.5 min-w-0 flex-1 cursor-pointer accent-[var(--lg-accent)]"
+                  {/* 3. 5 档字号 */}
+                  <div className="min-w-0 max-w-full space-y-1.5">
+                    <span className="lg-section-label block">字号</span>
+                    <LiquidSegmented<FontSizeLevel>
+                      ariaLabel="字号大小"
+                      size="xs"
+                      className="w-full min-w-0 max-w-full"
+                      value={fontSize}
+                      onChange={setFontSize}
+                      options={FONT_SIZE_OPTIONS}
                     />
-                    <span className="w-12 shrink-0 text-right font-mono text-[12px] font-semibold text-[var(--lg-accent)]">
-                      {globalSpaceMm}mm
-                    </span>
                   </div>
-                )}
 
-                {!paperSpec.isThermal && (
-                  <div className="flex min-w-0 flex-col gap-2 border-t border-[var(--lg-separator)] pt-2 sm:flex-row sm:items-center sm:justify-between">
-                    <span className="lg-section-label min-w-0">
-                      留白区辅助线（8.5mm 固定行距）
-                    </span>
-                    <div className="w-full min-w-0 sm:w-40 sm:shrink-0">
-                      <LiquidSegmented
-                        ariaLabel="留白辅助线样式"
-                        size="xs"
-                        className="w-full min-w-0 max-w-full"
-                        value={spaceStyle}
-                        onChange={setSpaceStyle}
-                        options={[
-                          { value: 'dotted', label: '点状横线' },
-                          { value: 'blank', label: '纯净空白' },
-                        ]}
+                  {/* 4. 作答留白 */}
+                  <div className="min-w-0 max-w-full space-y-2.5 rounded-[20px] border border-[var(--lg-card-border)] bg-[var(--lg-surface)]/80 p-3">
+                    <div className="flex min-w-0 flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+                      <span className="lg-section-label min-w-0">作答留白</span>
+                      <div className="w-full min-w-0 sm:w-44 sm:shrink-0">
+                        <LiquidSegmented
+                          ariaLabel="作答留白模式"
+                          size="xs"
+                          className="w-full min-w-0 max-w-full"
+                          value={spaceMode}
+                          onChange={setSpaceMode}
+                          options={[
+                            { value: 'per_question', label: '按单题' },
+                            { value: 'global', label: '全局统一' },
+                          ]}
+                        />
+                      </div>
+                    </div>
+
+                    {spaceMode === 'global' && (
+                      <div className="flex min-w-0 items-center gap-2.5 pt-0.5">
+                        <input
+                          type="range"
+                          min={0}
+                          max={100}
+                          step={5}
+                          value={globalSpaceMm}
+                          onChange={(e) => setGlobalSpaceMm(Number(e.target.value))}
+                          aria-label="全局作答留白高度"
+                          className="h-1.5 min-w-0 flex-1 cursor-pointer accent-[var(--lg-accent)]"
+                        />
+                        <span className="w-12 shrink-0 text-right font-mono text-[12px] font-semibold text-[var(--lg-accent)]">
+                          {globalSpaceMm}mm
+                        </span>
+                      </div>
+                    )}
+
+                    {!paperSpec.isThermal && (
+                      <div className="flex min-w-0 flex-col gap-2 border-t border-[var(--lg-separator)] pt-2 sm:flex-row sm:items-center sm:justify-between">
+                        <span className="lg-section-label min-w-0">留白样式</span>
+                        <div className="w-full min-w-0 sm:w-40 sm:shrink-0">
+                          <LiquidSegmented
+                            ariaLabel="留白辅助线样式"
+                            size="xs"
+                            className="w-full min-w-0 max-w-full"
+                            value={spaceStyle}
+                            onChange={setSpaceStyle}
+                            options={[
+                              { value: 'dotted', label: '点状横线' },
+                              { value: 'blank', label: '空白' },
+                            ]}
+                          />
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                </>
+              ) : (
+                <>
+                  {/* 1. AI 错题详解与排布位置 */}
+                  <div className="min-w-0 max-w-full space-y-2.5 rounded-[20px] border border-[var(--lg-card-border)] bg-[var(--lg-surface)]/80 p-3">
+                    <div className="flex min-w-0 items-center justify-between gap-2">
+                      <div className="min-w-0">
+                        <span className="flex items-center gap-1.5 text-[13px] font-semibold text-[var(--lg-text)]">
+                          <Sparkles className="h-3.5 w-3.5 shrink-0 text-[var(--lg-accent)]" />
+                          <span className="truncate">包含 AI 详解</span>
+                        </span>
+                        <p className="mt-0.5 text-[11px] text-[var(--lg-text-secondary)]">
+                          {includeAnalysis
+                            ? missingAnalysisEntries.length > 0
+                              ? `${missingAnalysisEntries.length} / ${printQuestions.length} 题暂无详解`
+                              : printQuestions.length > 0
+                                ? `全部 ${printQuestions.length} 题已有详解`
+                                : '已开启参考解析'
+                            : '仅打印题目与留白'}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-checked={includeAnalysis}
+                        aria-label="打印时包含 AI 详解"
+                        onClick={() => handleToggleIncludeAnalysis(!includeAnalysis)}
+                        className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors duration-200 ${
+                          includeAnalysis
+                            ? 'bg-[var(--lg-accent)]'
+                            : 'bg-[var(--lg-surface-tertiary)]'
+                        }`}
+                      >
+                        <span
+                          className={`inline-block h-[18px] w-[18px] transform rounded-full bg-white shadow transition-transform duration-200 ${
+                            includeAnalysis ? 'translate-x-[23px]' : 'translate-x-[3px]'
+                          }`}
+                        />
+                      </button>
+                    </div>
+
+                    {includeAnalysis && (
+                      <div className="min-w-0 max-w-full space-y-2.5 border-t border-[var(--lg-separator)] pt-2.5">
+                        <div className="flex min-w-0 items-center justify-between gap-2">
+                          <span className="lg-section-label">详解位置</span>
+                          <label className="inline-flex shrink-0 cursor-pointer items-center gap-1.5 text-[12px] text-[var(--lg-text-secondary)]">
+                            <input
+                              type="checkbox"
+                              checked={showUserNote}
+                              onChange={(e) => {
+                                void haptics.selection();
+                                setShowUserNote(e.target.checked);
+                              }}
+                              className="h-3.5 w-3.5 rounded accent-[var(--lg-accent)]"
+                            />
+                            <span>附带错因笔记</span>
+                          </label>
+                        </div>
+
+                        <LiquidSegmented<'inline' | 'end'>
+                          ariaLabel="AI 详解排布位置"
+                          size="sm"
+                          className="w-full min-w-0 max-w-full"
+                          value={preferredAnalysisPos}
+                          onChange={handleSelectAnalysisPosition}
+                          options={[
+                            { value: 'inline', label: '紧跟题下' },
+                            { value: 'end', label: '卷尾答案页' },
+                          ]}
+                        />
+
+                        {printQuestions.length > 0 && (
+                          <div className="min-w-0 max-w-full space-y-2 pt-0.5">
+                            {analysisBatch.running ? (
+                              <div className="flex min-w-0 items-center justify-between gap-2 rounded-2xl border border-[var(--lg-accent-border)] bg-[var(--lg-accent-soft)] px-3 py-2">
+                                <div className="flex min-w-0 items-center gap-2 text-[12px] font-medium text-[var(--lg-accent)]">
+                                  <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" />
+                                  <span className="truncate">
+                                    正在生成{' '}
+                                    {Math.min(
+                                      analysisBatch.completed + 1,
+                                      analysisBatch.total,
+                                    )}
+                                    /{analysisBatch.total}…
+                                  </span>
+                                </div>
+                                <button
+                                  type="button"
+                                  onClick={handleCancelBatchAnalysis}
+                                  className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[var(--lg-red-soft)] px-2.5 py-1 text-[11px] font-semibold text-[var(--lg-red)] active:opacity-75"
+                                >
+                                  <Square className="h-2.5 w-2.5 fill-current" />
+                                  <span>取消</span>
+                                </button>
+                              </div>
+                            ) : missingAnalysisEntries.length > 0 ? (
+                              <button
+                                type="button"
+                                onClick={() => void handleBatchGenerateAnalysis('missing')}
+                                className="lg-primary-pill min-h-[38px] w-full max-w-full px-3 text-[12px] font-semibold"
+                              >
+                                <Sparkles className="h-3.5 w-3.5 shrink-0" />
+                                <span className="truncate">
+                                  生成缺失详解 ({missingAnalysisEntries.length} 题)
+                                </span>
+                              </button>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => void handleBatchGenerateAnalysis('all')}
+                                className="flex min-h-[34px] w-full max-w-full items-center justify-center gap-1.5 rounded-full bg-[var(--lg-surface-secondary)] px-3 text-[12px] font-medium text-[var(--lg-text-secondary)] transition active:opacity-75"
+                              >
+                                <RefreshCw className="h-3.5 w-3.5 shrink-0" />
+                                <span className="truncate">重新生成全部详解</span>
+                              </button>
+                            )}
+
+                            {analysisBatch.cancelled && !analysisBatch.running && (
+                              <p className="text-[11px] text-[var(--lg-orange)]">
+                                已取消（已缓存 {analysisBatch.succeeded} 题）
+                              </p>
+                            )}
+
+                            {analysisBatch.configError && (
+                              <div className="rounded-xl border border-[var(--lg-red)]/30 bg-[var(--lg-red-soft)] px-2.5 py-2 text-[11px] leading-relaxed text-[var(--lg-red)]">
+                                {analysisBatch.configError}
+                              </div>
+                            )}
+
+                            {analysisBatch.errors.length > 0 && (
+                              <div className="space-y-1 rounded-xl border border-[var(--lg-orange)]/30 bg-[var(--lg-orange-soft)] px-2.5 py-2 text-[11px] leading-relaxed text-[var(--lg-orange)]">
+                                <div className="font-semibold">
+                                  部分题目生成失败（{analysisBatch.errors.length} 题）：
+                                </div>
+                                {analysisBatch.errors.map((errItem, idx) => (
+                                  <div key={`${errItem.questionIndex}-${idx}`} className="break-words">
+                                    · 第 {errItem.questionIndex} 题：{errItem.message}
+                                  </div>
+                                ))}
+                              </div>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+
+                  {/* 2. 试卷抬头与日期 */}
+                  <div className="grid min-w-0 max-w-full grid-cols-1 gap-2.5 sm:grid-cols-5">
+                    <div className="min-w-0 max-w-full space-y-1 sm:col-span-3">
+                      <label htmlFor="print-doc-title" className="lg-section-label block">
+                        试卷抬头
+                      </label>
+                      <input
+                        id="print-doc-title"
+                        type="text"
+                        value={docTitle}
+                        onChange={(e) => setDocTitle(e.target.value)}
+                        placeholder="错题巩固练习卷"
+                        className="lg-input block h-9 w-full min-w-0 max-w-full px-3 text-[13px]"
+                      />
+                    </div>
+                    <div className="min-w-0 max-w-full space-y-1 sm:col-span-2">
+                      <label htmlFor="print-doc-date" className="lg-section-label block">
+                        日期
+                      </label>
+                      <input
+                        id="print-doc-date"
+                        type="date"
+                        value={docDate}
+                        onChange={(e) => setDocDate(e.target.value)}
+                        className="lg-input block h-9 w-full min-w-0 max-w-full px-2.5 text-[12px]"
                       />
                     </div>
                   </div>
-                )}
-              </div>
 
-              {/* 5. AI 错题详解与答案位置 */}
-              <div className="min-w-0 max-w-full space-y-2.5 rounded-[20px] border border-[var(--lg-card-border)] bg-[var(--lg-surface)]/80 p-3">
-                <div className="flex min-w-0 items-center justify-between gap-2">
-                  <div className="min-w-0">
-                    <span className="flex items-center gap-1.5 text-[13px] font-semibold text-[var(--lg-text)]">
-                      <Sparkles className="h-3.5 w-3.5 shrink-0 text-[var(--lg-accent)]" />
-                      <span className="truncate">打印时包含 AI 详解</span>
-                    </span>
-                    <p className="mt-0.5 text-[11px] text-[var(--lg-text-secondary)]">
-                      {includeAnalysis
-                        ? missingAnalysisEntries.length > 0
-                          ? `当前有 ${missingAnalysisEntries.length}/${printQuestions.length} 题尚无 AI 详解`
-                          : printQuestions.length > 0
-                            ? `当前 ${printQuestions.length} 题均已有 AI 详解（已缓存）`
-                            : '开启后自动排版参考解析'
-                        : '关闭后仅打印原题与作答留白区'}
-                    </p>
-                  </div>
-                  <button
-                    type="button"
-                    role="switch"
-                    aria-checked={includeAnalysis}
-                    aria-label="打印时包含 AI 详解"
-                    onClick={() => handleToggleIncludeAnalysis(!includeAnalysis)}
-                    className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors duration-200 ${
-                      includeAnalysis
-                        ? 'bg-[var(--lg-accent)]'
-                        : 'bg-[var(--lg-surface-tertiary)]'
-                    }`}
-                  >
-                    <span
-                      className={`inline-block h-[18px] w-[18px] transform rounded-full bg-white shadow transition-transform duration-200 ${
-                        includeAnalysis ? 'translate-x-[23px]' : 'translate-x-[3px]'
-                      }`}
-                    />
-                  </button>
-                </div>
+                  {/* 3. 组卷题序调整 */}
+                  <div className="min-w-0 max-w-full overflow-hidden rounded-[20px] border border-[var(--lg-card-border)] bg-[var(--lg-surface)]/85">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        void haptics.selection();
+                        setOrderPanelOpen((v) => !v);
+                      }}
+                      className="flex w-full min-w-0 max-w-full items-center justify-between gap-2 px-3.5 py-2.5 text-left text-[13px] font-semibold text-[var(--lg-text)]"
+                    >
+                      <span className="inline-flex min-w-0 items-center gap-1.5">
+                        <ListOrdered className="h-4 w-4 shrink-0 text-[var(--lg-text-tertiary)]" />
+                        <span className="truncate">
+                          题序调整（{printQuestions.length} 题）
+                        </span>
+                      </span>
+                      {orderPanelOpen ? (
+                        <ChevronUp className="h-4 w-4 shrink-0 text-[var(--lg-text-tertiary)]" />
+                      ) : (
+                        <ChevronDown className="h-4 w-4 shrink-0 text-[var(--lg-text-tertiary)]" />
+                      )}
+                    </button>
 
-                {includeAnalysis && (
-                  <div className="min-w-0 max-w-full space-y-2.5 border-t border-[var(--lg-separator)] pt-2.5">
-                    <div className="flex min-w-0 items-center justify-between gap-2">
-                      <span className="lg-section-label">详解排布位置</span>
-                      <label className="inline-flex shrink-0 cursor-pointer items-center gap-1.5 text-[12px] text-[var(--lg-text-secondary)]">
-                        <input
-                          type="checkbox"
-                          checked={showUserNote}
-                          onChange={(e) => {
-                            void haptics.selection();
-                            setShowUserNote(e.target.checked);
-                          }}
-                          className="h-3.5 w-3.5 rounded accent-[var(--lg-accent)]"
-                        />
-                        <span>附带错因笔记</span>
-                      </label>
-                    </div>
-
-                    <LiquidSegmented<'inline' | 'end'>
-                      ariaLabel="AI 详解排布位置"
-                      size="sm"
-                      className="w-full min-w-0 max-w-full"
-                      value={preferredAnalysisPos}
-                      onChange={handleSelectAnalysisPosition}
-                      options={[
-                        { value: 'inline', label: '紧跟每题下方' },
-                        { value: 'end', label: '统一附在卷尾答案页' },
-                      ]}
-                    />
-
-                    {/* 一键批量生成详解操作区 */}
-                    {printQuestions.length > 0 && (
-                      <div className="min-w-0 max-w-full space-y-2 pt-0.5">
-                        {analysisBatch.running ? (
-                          <div className="flex min-w-0 items-center justify-between gap-2 rounded-2xl border border-[var(--lg-accent-border)] bg-[var(--lg-accent-soft)] px-3 py-2">
-                            <div className="flex min-w-0 items-center gap-2 text-[12px] font-medium text-[var(--lg-accent)]">
-                              <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" />
-                              <span className="truncate">
-                                正在生成{' '}
-                                {Math.min(
-                                  analysisBatch.completed + 1,
-                                  analysisBatch.total,
-                                )}
-                                /{analysisBatch.total}…
-                              </span>
-                            </div>
-                            <button
-                              type="button"
-                              onClick={handleCancelBatchAnalysis}
-                              className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[var(--lg-red-soft)] px-2.5 py-1 text-[11px] font-semibold text-[var(--lg-red)] active:opacity-75"
-                            >
-                              <Square className="h-2.5 w-2.5 fill-current" />
-                              <span>取消</span>
-                            </button>
+                    {orderPanelOpen && (
+                      <div className="min-w-0 max-w-full border-t border-[var(--lg-separator)] p-2.5">
+                        {printQuestions.length === 0 ? (
+                          <div className="flex min-w-0 items-center justify-between gap-2 px-2 py-2 text-[12px] text-[var(--lg-text-secondary)]">
+                            <span className="truncate">当前列表为空</span>
+                            {defaultIds.length > 0 && (
+                              <button
+                                type="button"
+                                onClick={handleResetOrder}
+                                className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[var(--lg-accent-soft)] px-2.5 py-1 text-[11px] font-semibold text-[var(--lg-accent)]"
+                              >
+                                <RotateCcw className="h-3 w-3" />
+                                重新载入
+                              </button>
+                            )}
                           </div>
-                        ) : missingAnalysisEntries.length > 0 ? (
-                          <button
-                            type="button"
-                            onClick={() => void handleBatchGenerateAnalysis('missing')}
-                            className="lg-primary-pill min-h-[38px] w-full max-w-full px-3 text-[12px] font-semibold"
-                          >
-                            <Sparkles className="h-3.5 w-3.5 shrink-0" />
-                            <span className="truncate">
-                              一键生成缺失详解 ({missingAnalysisEntries.length} 题)
-                            </span>
-                          </button>
                         ) : (
-                          <button
-                            type="button"
-                            onClick={() => void handleBatchGenerateAnalysis('all')}
-                            className="flex min-h-[34px] w-full max-w-full items-center justify-center gap-1.5 rounded-full bg-[var(--lg-surface-secondary)] px-3 text-[12px] font-medium text-[var(--lg-text-secondary)] transition active:opacity-75"
-                          >
-                            <RefreshCw className="h-3.5 w-3.5 shrink-0" />
-                            <span className="truncate">重新生成全部详解</span>
-                          </button>
-                        )}
-
-                        {analysisBatch.configError && (
-                          <div className="rounded-xl border border-[var(--lg-red)]/30 bg-[var(--lg-red-soft)] px-2.5 py-2 text-[11px] leading-relaxed text-[var(--lg-red)]">
-                            {analysisBatch.configError}
-                          </div>
-                        )}
-
-                        {analysisBatch.errors.length > 0 && (
-                          <div className="space-y-1 rounded-xl border border-[var(--lg-orange)]/30 bg-[var(--lg-orange-soft)] px-2.5 py-2 text-[11px] leading-relaxed text-[var(--lg-orange)]">
-                            <div className="font-semibold">
-                              部分题目生成失败（{analysisBatch.errors.length} 题）：
-                            </div>
-                            {analysisBatch.errors.map((errItem, idx) => (
-                              <div key={`${errItem.questionIndex}-${idx}`} className="break-words">
-                                · 第 {errItem.questionIndex} 题：{errItem.message}
+                          <div className="min-w-0 max-w-full space-y-1.5">
+                            {printQuestions.map((q, index) => (
+                              <div
+                                key={q.id}
+                                className="flex min-w-0 max-w-full items-center justify-between gap-2 rounded-xl bg-[var(--lg-surface-secondary)] px-2.5 py-1.5 text-[12px]"
+                              >
+                                <div className="flex min-w-0 flex-1 items-center gap-1.5">
+                                  <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-md bg-[var(--lg-surface-tertiary)] font-mono text-[11px] font-semibold text-[var(--lg-text-secondary)]">
+                                    {index + 1}
+                                  </span>
+                                  <span className="min-w-0 flex-1 truncate text-[var(--lg-text)]">
+                                    {summarizeQuestionText(q)}
+                                  </span>
+                                </div>
+                                <div className="flex shrink-0 items-center gap-0.5">
+                                  <button
+                                    type="button"
+                                    disabled={index === 0}
+                                    onClick={() => handleMoveUp(index)}
+                                    aria-label={`将第 ${index + 1} 题上移`}
+                                    className="flex h-7 w-7 items-center justify-center rounded-full text-[var(--lg-text-secondary)] active:bg-[var(--lg-surface-tertiary)] disabled:opacity-30"
+                                  >
+                                    <ArrowUp className="h-3.5 w-3.5" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={index === printQuestions.length - 1}
+                                    onClick={() => handleMoveDown(index)}
+                                    aria-label={`将第 ${index + 1} 题下移`}
+                                    className="flex h-7 w-7 items-center justify-center rounded-full text-[var(--lg-text-secondary)] active:bg-[var(--lg-surface-tertiary)] disabled:opacity-30"
+                                  >
+                                    <ArrowDown className="h-3.5 w-3.5" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleRemoveQuestion(q.id)}
+                                    aria-label={`将第 ${index + 1} 题移出`}
+                                    className="flex h-7 w-7 items-center justify-center rounded-full text-[var(--lg-red)] active:bg-[var(--lg-red-soft)]"
+                                  >
+                                    <Trash2 className="h-3.5 w-3.5" />
+                                  </button>
+                                </div>
                               </div>
                             ))}
+
+                            {orderedIds.join(',') !== defaultIdsKey && defaultIds.length > 0 && (
+                              <div className="flex justify-end pt-1">
+                                <button
+                                  type="button"
+                                  onClick={handleResetOrder}
+                                  className="inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-medium text-[var(--lg-accent)] active:bg-[var(--lg-accent-soft)]"
+                                >
+                                  <RotateCcw className="h-3 w-3" />
+                                  恢复初始顺序
+                                </button>
+                              </div>
+                            )}
                           </div>
                         )}
                       </div>
                     )}
                   </div>
-                )}
-              </div>
-
-              {/* 6. 自定义抬头标题与日期（小屏自动折行避免 <input type="date"> 撑破宽度） */}
-              <div className="grid min-w-0 max-w-full grid-cols-1 gap-2.5 sm:grid-cols-5">
-                <div className="min-w-0 max-w-full space-y-1 sm:col-span-3">
-                  <label htmlFor="print-doc-title" className="lg-section-label block">
-                    试卷抬头标题
-                  </label>
-                  <input
-                    id="print-doc-title"
-                    type="text"
-                    value={docTitle}
-                    onChange={(e) => setDocTitle(e.target.value)}
-                    placeholder="例如：高一数学周测错题卷"
-                    className="lg-input block h-9 w-full min-w-0 max-w-full px-3 text-[13px]"
-                  />
-                </div>
-                <div className="min-w-0 max-w-full space-y-1 sm:col-span-2">
-                  <label htmlFor="print-doc-date" className="lg-section-label block">
-                    日期
-                  </label>
-                  <input
-                    id="print-doc-date"
-                    type="date"
-                    value={docDate}
-                    onChange={(e) => setDocDate(e.target.value)}
-                    className="lg-input block h-9 w-full min-w-0 max-w-full px-2.5 text-[12px]"
-                  />
-                </div>
-              </div>
-
-              {/* 7. 题目顺序管理折叠列表 */}
-              <div className="min-w-0 max-w-full overflow-hidden rounded-[20px] border border-[var(--lg-card-border)] bg-[var(--lg-surface)]/85">
-                <button
-                  type="button"
-                  onClick={() => {
-                    void haptics.selection();
-                    setOrderPanelOpen((v) => !v);
-                  }}
-                  className="flex w-full min-w-0 max-w-full items-center justify-between gap-2 px-3.5 py-2.5 text-left text-[13px] font-semibold text-[var(--lg-text)]"
-                >
-                  <span className="inline-flex min-w-0 items-center gap-1.5">
-                    <ListOrdered className="h-4 w-4 shrink-0 text-[var(--lg-accent)]" />
-                    <span className="truncate">
-                      组卷题序管理（{printQuestions.length} 题）
-                    </span>
-                  </span>
-                  {orderPanelOpen ? (
-                    <ChevronUp className="h-4 w-4 shrink-0 text-[var(--lg-text-tertiary)]" />
-                  ) : (
-                    <ChevronDown className="h-4 w-4 shrink-0 text-[var(--lg-text-tertiary)]" />
-                  )}
-                </button>
-
-                {orderPanelOpen && (
-                  <div className="min-w-0 max-w-full border-t border-[var(--lg-separator)] p-2.5">
-                    {printQuestions.length === 0 ? (
-                      <div className="flex min-w-0 items-center justify-between gap-2 px-2 py-2 text-[12px] text-[var(--lg-text-secondary)]">
-                        <span className="truncate">当前组卷列表为空</span>
-                        {defaultIds.length > 0 && (
-                          <button
-                            type="button"
-                            onClick={handleResetOrder}
-                            className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[var(--lg-accent-soft)] px-2.5 py-1 text-[11px] font-semibold text-[var(--lg-accent)]"
-                          >
-                            <RotateCcw className="h-3 w-3" />
-                            重新载入
-                          </button>
-                        )}
-                      </div>
-                    ) : (
-                      <div className="min-w-0 max-w-full space-y-1.5">
-                        {printQuestions.map((q, index) => (
-                          <div
-                            key={q.id}
-                            className="flex min-w-0 max-w-full items-center justify-between gap-2 rounded-xl bg-[var(--lg-surface-secondary)] px-2.5 py-1.5 text-[12px]"
-                          >
-                            <div className="flex min-w-0 flex-1 items-center gap-1.5">
-                              <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-md bg-[var(--lg-accent-soft)] font-mono text-[11px] font-semibold text-[var(--lg-accent)]">
-                                {index + 1}
-                              </span>
-                              <span className="shrink-0 rounded-md bg-[var(--lg-surface-tertiary)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--lg-text-secondary)]">
-                                {q.subject || '其他'}
-                              </span>
-                              <span className="min-w-0 flex-1 truncate text-[var(--lg-text)]">
-                                {summarizeQuestionText(q)}
-                              </span>
-                            </div>
-                            <div className="flex shrink-0 items-center gap-0.5">
-                              <button
-                                type="button"
-                                disabled={index === 0}
-                                onClick={() => handleMoveUp(index)}
-                                aria-label={`将第 ${index + 1} 题上移`}
-                                className="flex h-7 w-7 items-center justify-center rounded-full text-[var(--lg-text-secondary)] active:bg-[var(--lg-surface-tertiary)] disabled:opacity-30"
-                              >
-                                <ArrowUp className="h-3.5 w-3.5" />
-                              </button>
-                              <button
-                                type="button"
-                                disabled={index === printQuestions.length - 1}
-                                onClick={() => handleMoveDown(index)}
-                                aria-label={`将第 ${index + 1} 题下移`}
-                                className="flex h-7 w-7 items-center justify-center rounded-full text-[var(--lg-text-secondary)] active:bg-[var(--lg-surface-tertiary)] disabled:opacity-30"
-                              >
-                                <ArrowDown className="h-3.5 w-3.5" />
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => handleRemoveQuestion(q.id)}
-                                aria-label={`将第 ${index + 1} 题移出本次组卷`}
-                                className="flex h-7 w-7 items-center justify-center rounded-full text-[var(--lg-red)] active:bg-[var(--lg-red-soft)]"
-                              >
-                                <Trash2 className="h-3.5 w-3.5" />
-                              </button>
-                            </div>
-                          </div>
-                        ))}
-
-                        {orderedIds.join(',') !== defaultIdsKey && defaultIds.length > 0 && (
-                          <div className="flex justify-end pt-1">
-                            <button
-                              type="button"
-                              onClick={handleResetOrder}
-                              className="inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-medium text-[var(--lg-accent)] active:bg-[var(--lg-accent-soft)]"
-                            >
-                              <RotateCcw className="h-3 w-3" />
-                              恢复初始题序
-                            </button>
-                          </div>
-                        )}
-                      </div>
-                    )}
-                  </div>
-                )}
-              </div>
+                </>
+              )}
             </div>
           </div>
         </div>
       )}
 
-      {/* 纸张预览工作台（屏幕下等比缩放适配手机宽度，打印时 100% 物理尺寸显式分页输出） */}
+      {/* 全屏纸张预览工作台（清空顶部统计胶囊与重复 AI 条，将空间完全还给纸张） */}
       <div ref={stageRef} className="print-preview-stage flex-1">
         {!isLoading && isFallbackMode && activeQuestions.length > 0 && (
           <div className="no-print lg-bar mb-3 flex w-full max-w-md items-center justify-between gap-2 rounded-2xl px-3.5 py-2 text-[12px] text-[var(--lg-text-secondary)]">
             <span className="truncate">
-              未勾选特定错题，已自动载入最近 {Math.min(10, activeQuestions.length)} 题
+              已载入最近 {Math.min(10, activeQuestions.length)} 题
             </span>
             <button
               type="button"
@@ -1757,14 +1769,14 @@ export function PrintPage({ questionIds, onBack }: PrintPageProps) {
             <div className="flex min-w-0 items-start gap-2">
               <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
               <span className="leading-relaxed">
-                有 {oversizedPageCount} 页包含超高单题，已自动放宽页高防截断与压盖页脚；建议适当调小该题留白
-                {effectiveColumns === 'double' ? '或切换单栏排版' : ''}。
+                有 {oversizedPageCount} 页包含超高题目，已自动放宽页高；可调小留白
+                {effectiveColumns === 'double' ? '或切换单栏' : ''}。
               </span>
             </div>
             <button
               type="button"
               onClick={() => setOversizedTipDismissed(true)}
-              aria-label="忽略超高题目提示"
+              aria-label="关闭提示"
               className="shrink-0 rounded-full p-1"
             >
               <X className="h-3.5 w-3.5" />
@@ -1772,150 +1784,22 @@ export function PrintPage({ questionIds, onBack }: PrintPageProps) {
           </div>
         )}
 
-        {/* 屏幕预览缩放与页数信息胶囊（打印时自动隐藏） */}
-        {printQuestions.length > 0 && (
-          <div className="no-print lg-capsule mb-2.5 flex max-w-full flex-wrap items-center justify-center gap-x-2 gap-y-0.5 px-3.5 py-1 text-[11px] font-medium text-[var(--lg-text-secondary)]">
+        {/* 仅在后台批量生成 AI 详解进行中且参数抽屉收起时展示紧凑进度胶囊，完成后自动消失 */}
+        {analysisBatch.running && !controlsOpen && (
+          <div className="no-print lg-capsule mb-3 flex items-center gap-2.5 px-3.5 py-1.5 text-[12px] font-medium text-[var(--lg-accent)]">
+            <Loader2 className="h-3.5 w-3.5 animate-spin" />
             <span>
-              {paperSpec.label} ({paperSpec.widthMm}mm · 边距 {paperSpec.marginMm}mm)
+              正在生成详解{' '}
+              {Math.min(analysisBatch.completed + 1, analysisBatch.total)}/
+              {analysisBatch.total}…
             </span>
-            <span className="opacity-40">·</span>
-            <span>{effectiveColumns === 'double' ? '显式双栏' : '单栏'}</span>
-            {!paperSpec.isThermal && (
-              <>
-                <span className="opacity-40">·</span>
-                <span>共 {effectiveSheets.length} 页</span>
-              </>
-            )}
-            <span className="opacity-40">·</span>
-            <span>缩放 {Math.round(previewScale * 100)}%</span>
-          </div>
-        )}
-
-        {/* 打印控制区 AI 详解快捷勾选与一键批量生成条（打印时自动隐藏） */}
-        {!isLoading && printQuestions.length > 0 && (
-          <div className="no-print lg-bar mb-3 w-full max-w-md space-y-2 rounded-2xl px-3.5 py-2.5">
-            <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
-              <label className="inline-flex min-w-0 cursor-pointer items-center gap-2 text-[12px] font-medium text-[var(--lg-text)]">
-                <input
-                  type="checkbox"
-                  checked={includeAnalysis}
-                  onChange={(e) => handleToggleIncludeAnalysis(e.target.checked)}
-                  className="h-4 w-4 shrink-0 rounded accent-[var(--lg-accent)]"
-                />
-                <span className="truncate">打印含 AI 详解</span>
-                {includeAnalysis && (
-                  <span className="shrink-0 rounded-full bg-[var(--lg-surface-secondary)] px-2 py-0.5 text-[10px] text-[var(--lg-text-secondary)]">
-                    {preferredAnalysisPos === 'inline' ? '紧跟题下' : '附在卷尾'}
-                  </span>
-                )}
-              </label>
-
-              {includeAnalysis && (
-                <div className="flex shrink-0 items-center gap-1.5">
-                  {analysisBatch.running ? (
-                    <>
-                      <span className="inline-flex items-center gap-1 text-[11px] font-medium text-[var(--lg-accent)]">
-                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                        正在生成{' '}
-                        {Math.min(analysisBatch.completed + 1, analysisBatch.total)}/
-                        {analysisBatch.total}…
-                      </span>
-                      <button
-                        type="button"
-                        onClick={handleCancelBatchAnalysis}
-                        className="inline-flex items-center gap-1 rounded-full bg-[var(--lg-red-soft)] px-2.5 py-1 text-[11px] font-semibold text-[var(--lg-red)] active:opacity-75"
-                      >
-                        <Square className="h-2.5 w-2.5 fill-current" />
-                        取消
-                      </button>
-                    </>
-                  ) : missingAnalysisEntries.length > 0 ? (
-                    <button
-                      type="button"
-                      onClick={() => void handleBatchGenerateAnalysis('missing')}
-                      className="lg-primary-pill h-7 px-3 text-[11px] font-semibold"
-                    >
-                      <Sparkles className="h-3 w-3 shrink-0" />
-                      <span>一键生成缺失详解 ({missingAnalysisEntries.length} 题)</span>
-                    </button>
-                  ) : (
-                    <button
-                      type="button"
-                      onClick={() => void handleBatchGenerateAnalysis('all')}
-                      className="inline-flex h-7 items-center gap-1 rounded-full bg-[var(--lg-surface-secondary)] px-2.5 text-[11px] font-medium text-[var(--lg-text-secondary)] active:opacity-75"
-                    >
-                      <RefreshCw className="h-3 w-3 shrink-0" />
-                      <span>重新生成全部详解</span>
-                    </button>
-                  )}
-                </div>
-              )}
-            </div>
-
-            {includeAnalysis && (
-              <div className="flex min-w-0 items-center justify-between gap-2 text-[11px] text-[var(--lg-text-secondary)]">
-                <span className="inline-flex min-w-0 items-center gap-1 truncate">
-                  {missingAnalysisEntries.length === 0 ? (
-                    <>
-                      <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-[var(--lg-green)]" />
-                      <span className="truncate">
-                        全部 {printQuestions.length} 题均已有 AI 详解，可直接导出或打印
-                      </span>
-                    </>
-                  ) : (
-                    <span className="truncate">
-                      当前有 {missingAnalysisEntries.length}/{printQuestions.length} 题尚无 AI 详解
-                    </span>
-                  )}
-                </span>
-                {analysisBatch.cancelled && !analysisBatch.running && (
-                  <span className="shrink-0 text-[10px] font-medium text-[var(--lg-orange)]">
-                    已取消（已缓存 {analysisBatch.succeeded} 题）
-                  </span>
-                )}
-              </div>
-            )}
-
-            {includeAnalysis && analysisBatch.configError && (
-              <div className="flex items-start justify-between gap-2 rounded-xl border border-[var(--lg-red)]/30 bg-[var(--lg-red-soft)] px-2.5 py-1.5 text-[11px] leading-relaxed text-[var(--lg-red)]">
-                <span className="break-words">{analysisBatch.configError}</span>
-                <button
-                  type="button"
-                  onClick={() =>
-                    setAnalysisBatch((prev) => ({ ...prev, configError: null }))
-                  }
-                  aria-label="关闭配置错误提示"
-                  className="shrink-0 rounded-full p-0.5"
-                >
-                  <X className="h-3 w-3" />
-                </button>
-              </div>
-            )}
-
-            {includeAnalysis && analysisBatch.errors.length > 0 && (
-              <div className="space-y-1 rounded-xl border border-[var(--lg-orange)]/30 bg-[var(--lg-orange-soft)] px-2.5 py-1.5 text-[11px] leading-relaxed text-[var(--lg-orange)]">
-                <div className="flex items-center justify-between gap-2 font-semibold">
-                  <span>
-                    以下 {analysisBatch.errors.length} 题生成失败（其余题已完成缓存）：
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setAnalysisBatch((prev) => ({ ...prev, errors: [] }))
-                    }
-                    aria-label="清除失败记录"
-                    className="shrink-0 rounded-full p-0.5"
-                  >
-                    <X className="h-3 w-3" />
-                  </button>
-                </div>
-                {analysisBatch.errors.map((errItem, idx) => (
-                  <div key={`${errItem.questionIndex}-${idx}`} className="break-words">
-                    · 第 {errItem.questionIndex} 题：{errItem.message}
-                  </div>
-                ))}
-              </div>
-            )}
+            <button
+              type="button"
+              onClick={handleCancelBatchAnalysis}
+              className="rounded-full bg-[var(--lg-red-soft)] px-2 py-0.5 text-[11px] font-semibold text-[var(--lg-red)]"
+            >
+              取消
+            </button>
           </div>
         )}
 

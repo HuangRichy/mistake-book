@@ -329,6 +329,20 @@ export class WebDavSyncProvider implements ExtendedSyncProvider {
   }
 
   /**
+   * 剥离 URL 内嵌账密与查询参数，避免异常消息或日志泄露凭证
+   */
+  private sanitizeUrlForError(rawUrl: string): string {
+    try {
+      const parsed = new URL(rawUrl);
+      return `${parsed.protocol}//${parsed.host}${parsed.pathname}`;
+    } catch {
+      return rawUrl
+        .replace(/(\b[a-z][a-z0-9+.-]*:\/\/)([^/\s:@]+):([^/\s@]+)@/gi, '$1***REDACTED***@')
+        .split('?')[0];
+    }
+  }
+
+  /**
    * 创建单个远端目录，已存在（405 / 301 / 302）视作成功；
    * Android 原生 HttpURLConnection 不支持 MKCOL 时安全跳过，由后续 PUT 校验远端目录是否存在
    */
@@ -354,7 +368,7 @@ export class WebDavSyncProvider implements ExtendedSyncProvider {
     if (res.status === 401 || res.status === 403) {
       throw new Error(`WebDAV 认证或权限失败（HTTP ${res.status}），请检查账号与应用密码`);
     }
-    throw new Error(`创建远端目录失败（${url}，HTTP ${res.status}）`);
+    throw new Error(`创建远端目录失败（${this.sanitizeUrlForError(url)}，HTTP ${res.status}）`);
   }
 
   /**
@@ -393,8 +407,9 @@ export class WebDavSyncProvider implements ExtendedSyncProvider {
     }
 
     try {
-      // 先探测根路径认证是否有效（Android HttpURLConnection 不支持 PROPFIND 时自动降级为 OPTIONS/HEAD）
+      // 先探测认证是否有效（Android HttpURLConnection 不支持 PROPFIND 时降级为 GET/HEAD 探测 manifest.json）
       let probeRes: UnifiedHttpResponse;
+      let usedFallbackProbe = false;
       try {
         probeRes = await this.sendRequest({
           url: `${this.baseUrl}/`,
@@ -410,11 +425,22 @@ export class WebDavSyncProvider implements ExtendedSyncProvider {
         if (!isAndroidUnsupportedMethodError(err)) {
           throw err;
         }
+        usedFallbackProbe = true;
+        const probeTarget = this.buildUrl(['manifest.json']);
         probeRes = await this.sendRequest({
-          url: `${this.baseUrl}/`,
-          method: 'OPTIONS',
+          url: probeTarget,
+          method: 'HEAD',
           responseType: 'text',
         });
+        // 若服务端不允许 HEAD，降级用 GET 探测 manifest.json（严禁将 405 误判为认证成功）
+        if (probeRes.status === 405) {
+          probeRes = await this.sendRequest({
+            url: probeTarget,
+            method: 'GET',
+            headers: { 'Cache-Control': 'no-cache' },
+            responseType: 'text',
+          });
+        }
       }
 
       if (probeRes.status === 401 || probeRes.status === 403) {
@@ -424,7 +450,17 @@ export class WebDavSyncProvider implements ExtendedSyncProvider {
         };
       }
 
-      if (probeRes.status >= 400 && probeRes.status !== 405) {
+      if (usedFallbackProbe) {
+        // Android 降级 GET/HEAD 探测：仅 2xx（存在）或 404（鉴权通过但尚未首次同步）视为认证成功
+        const fallbackOk =
+          (probeRes.status >= 200 && probeRes.status < 300) || probeRes.status === 404;
+        if (!fallbackOk) {
+          return {
+            ok: false,
+            message: `服务器返回异常状态码 HTTP ${probeRes.status}，请确认 WebDAV 地址与权限正确`,
+          };
+        }
+      } else if (probeRes.status >= 400) {
         return {
           ok: false,
           message: `服务器返回异常状态码 HTTP ${probeRes.status}，请确认 WebDAV 地址正确`,

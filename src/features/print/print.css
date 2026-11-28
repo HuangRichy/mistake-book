@@ -388,8 +388,10 @@
   margin-bottom: 0;
 }
 
-.paper-thermal80 .print-question-item,
-.paper-thermal58 .print-question-item {
+.print-sheet.paper-thermal80 .print-question-item,
+.print-sheet.paper-thermal58 .print-question-item,
+.print-sheet.paper-thermal80.font-mini .print-question-item,
+.print-sheet.paper-thermal58.font-mini .print-question-item {
   margin-bottom: 3mm;
   padding-bottom: 2.5mm;
   border-bottom: 0.75pt dashed #000000;
@@ -459,6 +461,11 @@
   color: #64748b;
 }
 
+.paper-thermal80 .print-question-tag,
+.paper-thermal58 .print-question-tag {
+  color: #000000;
+}
+
 /* 题干排版 */
 .print-question-body {
   min-width: 0;
@@ -498,6 +505,13 @@
 .print-question-body td {
   border: 0.5pt solid #64748b;
   padding: 1mm 1.5mm;
+}
+
+.paper-thermal80 .print-question-body th,
+.paper-thermal80 .print-question-body td,
+.paper-thermal58 .print-question-body th,
+.paper-thermal58 .print-question-body td {
+  border-color: #000000;
 }
 
 .print-question-body .mistake-fig {
@@ -546,6 +560,11 @@
   border-bottom: 0.6pt dotted #cbd5e1;
 }
 
+.paper-thermal80 .print-answer-dotted-line,
+.paper-thermal58 .print-answer-dotted-line {
+  border-bottom: 0.75pt dotted #000000;
+}
+
 /* 紧跟每题下方的解析框 */
 .print-inline-analysis {
   margin-top: 2.5mm;
@@ -575,6 +594,13 @@
   margin-top: 1.5mm;
   font-size: 0.88em;
   color: #334155;
+}
+
+.paper-thermal80 .print-analysis-label,
+.paper-thermal58 .print-analysis-label,
+.paper-thermal80 .print-note-box,
+.paper-thermal58 .print-note-box {
+  color: #000000;
 }
 
 /* 卷尾答案解析页抬头与条目 */
@@ -609,6 +635,11 @@
   border-bottom: 0.5pt dashed #cbd5e1;
   break-inside: avoid;
   page-break-inside: avoid;
+}
+
+.paper-thermal80 .print-answer-item,
+.paper-thermal58 .print-answer-item {
+  border-bottom: 0.75pt dashed #000000;
 }
 
 .print-explicit-col > .print-answer-item:last-child,
@@ -789,19 +820,35 @@
     break-after: auto !important;
   }
 
-  /* A4 / B5 普通页高度留 1mm 防子像素溢出产生空白页 */
-  .print-sheet-page.paper-a4 {
+  /* iOS 原生矢量 PDF 导出态：由 Swift printableRect 精确对齐物理纸张高度 */
+  :root.native-pdf-export .print-sheet-page.paper-a4 {
     height: 272mm !important;
   }
 
-  .print-sheet-page.paper-b5 {
+  :root.native-pdf-export .print-sheet-page.paper-b5 {
     height: 229mm !important;
   }
 
-  /* 超高单题页：取消固定页高与裁剪，放开题内留白与解析的自然分页，避免压盖页脚或截断 */
-  .print-sheet-page.is-oversized {
+  /* Web / Android 系统打印：放宽固定页高为 height: auto + max-height，避免硬件打印机边距差异顶出空白尾页 */
+  :root:not(.native-pdf-export) .print-sheet-page.paper-a4 {
     height: auto !important;
     min-height: 0 !important;
+    max-height: 272mm !important;
+  }
+
+  :root:not(.native-pdf-export) .print-sheet-page.paper-b5 {
+    height: auto !important;
+    min-height: 0 !important;
+    max-height: 229mm !important;
+  }
+
+  /* 超高单题页：切换为 display: block 打破 flex 分页阻断，取消固定页高与上限约束，允许题内自然跨页 */
+  :root .print-sheet-page.is-oversized,
+  .print-sheet-page.is-oversized {
+    display: block !important;
+    height: auto !important;
+    min-height: 0 !important;
+    max-height: none !important;
     overflow: visible !important;
   }
 
@@ -813,15 +860,29 @@
     page-break-inside: auto !important;
   }
 
-  /* 热敏卷纸：100% 填满可打印宽度，高度随内容自适应 */
+  /* 热敏卷纸：高度随内容自适应；iOS 原生导出由 Swift 设定物理卷纸宽度，Web/Android 打印锁定 80mm/58mm 防拉宽铺满 A4 */
   .print-sheet.paper-thermal80,
   .print-sheet.paper-thermal58 {
-    width: 100% !important;
-    max-width: 100% !important;
     box-sizing: border-box !important;
     min-height: auto !important;
     height: auto !important;
     padding: 0 !important;
+  }
+
+  :root.native-pdf-export .print-sheet.paper-thermal80,
+  :root.native-pdf-export .print-sheet.paper-thermal58 {
+    width: 100% !important;
+    max-width: 100% !important;
+  }
+
+  :root:not(.native-pdf-export) .print-sheet.paper-thermal80 {
+    width: 80mm !important;
+    max-width: 80mm !important;
+  }
+
+  :root:not(.native-pdf-export) .print-sheet.paper-thermal58 {
+    width: 58mm !important;
+    max-width: 58mm !important;
   }
 
   /* iOS 原生矢量 PDF 导出态：配合临时 @page { margin: 0 !important }，确保页面容器零额外边距 */

@@ -1,24 +1,8 @@
 import { memo, useEffect, useMemo, useRef, useState } from 'react';
-import {
-  Check,
-  FileText,
-  Folder,
-  Image as ImageIcon,
-  NotebookPen,
-  PencilLine,
-} from 'lucide-react';
+import { Check, Folder } from 'lucide-react';
 import type { FolderItem, MistakeQuestion } from '../../types/schema';
 import { useBlobUrls } from '../../utils/blobUrlPool';
 import { renderMistakeHtml } from '../../utils/markdown';
-
-const SUBJECT_BADGE_MAP: Record<string, string> = {
-  数学: 'bg-blue-500/12 text-blue-600 dark:text-blue-400',
-  物理: 'bg-indigo-500/12 text-indigo-600 dark:text-indigo-400',
-  化学: 'bg-emerald-500/12 text-emerald-600 dark:text-emerald-400',
-  英语: 'bg-amber-500/15 text-amber-700 dark:text-amber-400',
-  语文: 'bg-rose-500/12 text-rose-600 dark:text-rose-400',
-  其他: 'bg-slate-500/12 text-slate-600 dark:text-slate-300',
-};
 
 function formatShortDate(ts: number): string {
   const date = new Date(ts);
@@ -110,9 +94,6 @@ export const QuestionCard = memo(function QuestionCard({
     return () => observer.disconnect();
   }, [question.renderMode, renderedHtml]);
 
-  const subjectClass =
-    SUBJECT_BADGE_MAP[question.subject] ?? SUBJECT_BADGE_MAP['其他'];
-
   return (
     <article
       onClick={() => onEdit(question)}
@@ -120,9 +101,9 @@ export const QuestionCard = memo(function QuestionCard({
         selected ? 'ring-2 ring-[var(--lg-accent)]' : ''
       }`}
     >
-      {/* 卡片顶部元信息栏 + iOS 圆形勾选框 */}
-      <div className="mb-3 flex items-center justify-between gap-2">
-        <div className="flex min-w-0 items-center gap-1.5">
+      {/* 卡片顶部元信息栏：勾选框 + 中性灰学科微字 + 来源文件夹 + 时间 */}
+      <div className="mb-2.5 flex items-center justify-between gap-2">
+        <div className="flex min-w-0 items-center gap-2">
           <button
             type="button"
             role="checkbox"
@@ -132,23 +113,21 @@ export const QuestionCard = memo(function QuestionCard({
               e.stopPropagation();
               onToggleSelect(question.id);
             }}
-            className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-full border transition-all duration-200 active:scale-90 ${
+            className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-full border transition-all duration-200 active:scale-90 ${
               selected
                 ? 'border-[var(--lg-accent)] bg-[var(--lg-accent)] text-white shadow-sm'
-                : 'border-[var(--lg-text-tertiary)]/50 bg-[var(--lg-surface-secondary)] text-transparent'
+                : 'border-[var(--lg-text-tertiary)]/50 bg-transparent text-transparent'
             }`}
           >
-            <Check className="h-3.5 w-3.5" strokeWidth={2.75} />
+            <Check className="h-3 w-3" strokeWidth={2.75} />
           </button>
 
-          <span
-            className={`shrink-0 rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${subjectClass}`}
-          >
+          <span className="shrink-0 rounded-md bg-[var(--lg-surface-secondary)] px-2 py-0.5 text-[11px] font-medium text-[var(--lg-text-secondary)]">
             {question.subject || '其他'}
           </span>
 
           {folder && (
-            <span className="inline-flex min-w-0 max-w-[110px] items-center gap-1 rounded-full bg-[var(--lg-surface-secondary)] px-2 py-0.5 text-[11px] font-medium text-[var(--lg-text-secondary)]">
+            <span className="inline-flex min-w-0 max-w-[120px] items-center gap-1 text-[11px] text-[var(--lg-text-tertiary)]">
               <Folder
                 className="h-3 w-3 shrink-0"
                 style={folder.color ? { color: folder.color } : undefined}
@@ -156,37 +135,16 @@ export const QuestionCard = memo(function QuestionCard({
               <span className="truncate">{folder.name}</span>
             </span>
           )}
-
-          <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[var(--lg-surface-secondary)] px-2 py-0.5 text-[11px] font-medium text-[var(--lg-text-secondary)]">
-            {question.renderMode === 'crop_only' ? (
-              <>
-                <ImageIcon className="h-3 w-3" />
-                整题图
-              </>
-            ) : (
-              <>
-                <FileText className="h-3 w-3" />
-                图文
-              </>
-            )}
-          </span>
-
-          {question.answerSpaceMm > 0 && (
-            <span className="hidden text-[11px] text-[var(--lg-text-tertiary)] sm:inline">
-              留白 {question.answerSpaceMm}mm
-            </span>
-          )}
         </div>
 
-        <div className="flex shrink-0 items-center gap-1.5 text-[11px] text-[var(--lg-text-tertiary)]">
-          <span>{formatShortDate(question.createdAt)}</span>
-          <PencilLine className="h-3.5 w-3.5 transition-colors group-hover:text-[var(--lg-accent)]" />
-        </div>
+        <span className="shrink-0 text-[11px] text-[var(--lg-text-tertiary)]">
+          {formatShortDate(question.createdAt)}
+        </span>
       </div>
 
-      {/* 题目内容主体（高对比度纯净阅读区） */}
+      {/* 题目内容主体 */}
       {question.renderMode === 'crop_only' ? (
-        <div className="overflow-hidden rounded-[18px] border border-[var(--lg-card-border)] bg-white p-2">
+        <div className="overflow-hidden rounded-xl bg-white p-1.5">
           {cropUrl ? (
             <img
               src={cropUrl}
@@ -195,14 +153,9 @@ export const QuestionCard = memo(function QuestionCard({
               className="max-h-64 w-full object-contain"
             />
           ) : (
-            <div className="flex h-28 items-center justify-center text-[12px] text-slate-400">
-              正在加载裁剪图或暂无原图缓存
+            <div className="flex h-24 items-center justify-center text-[12px] text-slate-400">
+              正在加载裁剪图…
             </div>
-          )}
-          {!question.croppedQuestionBlobKey && (
-            <p className="mt-1 text-center text-[11px] text-amber-600">
-              尚未生成整题裁剪图，点击卡片可一键裁剪净化
-            </p>
           )}
         </div>
       ) : (
@@ -212,7 +165,7 @@ export const QuestionCard = memo(function QuestionCard({
             dangerouslySetInnerHTML={{
               __html:
                 renderedHtml ||
-                '<p class="text-xs opacity-50">（空白题干，点击卡片编辑）</p>',
+                '<p class="text-xs opacity-50">（空白题干）</p>',
             }}
           />
           {isContentOverflowing && (
@@ -227,36 +180,40 @@ export const QuestionCard = memo(function QuestionCard({
         </div>
       )}
 
-      {/* 标签与错因笔记摘要 */}
-      {((question.tags && question.tags.length > 0) || question.userNote) && (
-        <div className="mt-3 space-y-2 border-t border-[var(--lg-separator)] pt-2.5">
-          {question.tags && question.tags.length > 0 && (
-            <div className="flex flex-wrap gap-1.5">
-              {question.tags.slice(0, 5).map((tag) => (
-                <span
-                  key={tag}
-                  className="rounded-full bg-[var(--lg-surface-secondary)] px-2 py-0.5 text-[11px] font-medium text-[var(--lg-text-secondary)]"
-                >
-                  #{tag}
-                </span>
-              ))}
-              {question.tags.length > 5 && (
-                <span className="rounded-full bg-[var(--lg-surface-secondary)] px-2 py-0.5 text-[11px] text-[var(--lg-text-tertiary)]">
-                  +{question.tags.length - 5}
-                </span>
-              )}
-            </div>
-          )}
-          {question.userNote && (
-            <div className="flex items-start gap-2 rounded-[16px] bg-[var(--lg-orange-soft)] px-3 py-2 text-[12px] text-[var(--lg-text)]">
-              <NotebookPen className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--lg-orange)]" />
-              <p className="line-clamp-2 leading-snug text-[var(--lg-text-secondary)]">
-                {question.userNote}
+      {/* 标签与克制 1 行错因笔记摘要 */}
+      {(() => {
+        const uniqueTags = Array.isArray(question.tags)
+          ? Array.from(new Set(question.tags.map((t) => t.trim()).filter(Boolean)))
+          : [];
+        const note = question.userNote?.trim();
+        if (uniqueTags.length === 0 && !note) return null;
+        return (
+          <div className="mt-3 space-y-2 border-t border-[var(--lg-separator)] pt-2.5">
+            {uniqueTags.length > 0 && (
+              <div className="flex flex-wrap gap-1.5">
+                {uniqueTags.slice(0, 5).map((tag) => (
+                  <span
+                    key={tag}
+                    className="text-[11px] text-[var(--lg-text-tertiary)]"
+                  >
+                    #{tag}
+                  </span>
+                ))}
+                {uniqueTags.length > 5 && (
+                  <span className="text-[11px] text-[var(--lg-text-tertiary)]">
+                    +{uniqueTags.length - 5}
+                  </span>
+                )}
+              </div>
+            )}
+            {note && (
+              <p className="truncate border-l-2 border-[var(--lg-separator)] pl-2.5 text-[12px] text-[var(--lg-text-secondary)]">
+                {note}
               </p>
-            </div>
-          )}
-        </div>
-      )}
+            )}
+          </div>
+        );
+      })()}
     </article>
   );
 });

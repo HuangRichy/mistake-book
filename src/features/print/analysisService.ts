@@ -1,14 +1,17 @@
-import { db, getBlob, nextUpdatedAt, type EffectiveAnalysisConfig } from '../../db';
+import { db, getBlob, type EffectiveAnalysisConfig } from '../../db';
 import {
   extractGeminiUsage,
   extractOpenAiMessageText,
   extractOpenAiUsage,
+  isMaxTokensOrTempRejectedError,
+  isOpenAiReasoningTokenParamModel,
   type VlmUsageSummary,
 } from '../../services/ai/thinkingDialect';
 import type { MistakeQuestion } from '../../types/schema';
 import { appLogger } from '../../utils/appLogger';
 
 const ANALYSIS_TIMEOUT_MS = 60_000;
+const ANALYSIS_MAX_OUTPUT_TOKENS = 8192;
 const MAX_RETRY_ATTEMPTS = 2;
 const RETRY_BACKOFF_MS = [1000, 2500] as const;
 const MAX_ATTACHED_IMAGES = 4;
@@ -102,56 +105,144 @@ function cleanQuestionMarkdown(
     .trim();
 }
 
-/**
- * 将 Blob 转为 Base64 Data URL（超大图像自动在离屏 Canvas 等比缩放，防止超载超时）
- */
-async function blobToDataUrl(blob: Blob): Promise<string> {
-  const rawDataUrl = await new Promise<string>((resolve, reject) => {
+function createAbortError(): Error {
+  return new DOMException('Aborted', 'AbortError');
+}
+
+function readBlobAsDataUrl(blob: Blob, signal?: AbortSignal): Promise<string> {
+  return new Promise<string>((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(createAbortError());
+      return;
+    }
     const reader = new FileReader();
+    const cleanup = () => {
+      signal?.removeEventListener('abort', onAbort);
+    };
+    const onAbort = () => {
+      cleanup();
+      try {
+        reader.abort();
+      } catch {
+        // 忽略已结束的 FileReader 取消异常
+      }
+      reject(createAbortError());
+    };
+    signal?.addEventListener('abort', onAbort, { once: true });
     reader.onload = () => {
+      cleanup();
       if (typeof reader.result === 'string') {
         resolve(reader.result);
       } else {
         reject(new Error('图片编码失败'));
       }
     };
-    reader.onerror = () => reject(new Error('读取本地图片失败'));
+    reader.onerror = () => {
+      cleanup();
+      reject(new Error('读取本地图片失败'));
+    };
+    reader.onabort = () => {
+      cleanup();
+      reject(createAbortError());
+    };
     reader.readAsDataURL(blob);
   });
+}
 
-  if (typeof document === 'undefined' || blob.size < 450 * 1024) {
-    return rawDataUrl;
+function loadImageElement(src: string, signal?: AbortSignal): Promise<HTMLImageElement> {
+  return new Promise<HTMLImageElement>((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(createAbortError());
+      return;
+    }
+    const el = new Image();
+    const cleanup = () => {
+      signal?.removeEventListener('abort', onAbort);
+      el.onload = null;
+      el.onerror = null;
+    };
+    const onAbort = () => {
+      cleanup();
+      el.src = '';
+      reject(createAbortError());
+    };
+    signal?.addEventListener('abort', onAbort, { once: true });
+    el.onload = () => {
+      cleanup();
+      resolve(el);
+    };
+    el.onerror = () => {
+      cleanup();
+      reject(new Error('图片解码失败'));
+    };
+    el.src = src;
+  });
+}
+
+/**
+ * 将 Blob 转为 Base64 Data URL（始终经 ObjectURL 检查真实像素尺寸并在超限时等比缩放，避免长条黑白 PNG 绕过缩放并及时释放 Canvas 显存）
+ */
+async function blobToDataUrl(blob: Blob, signal?: AbortSignal): Promise<string> {
+  if (signal?.aborted) {
+    throw createAbortError();
   }
 
+  if (
+    typeof document === 'undefined' ||
+    typeof URL === 'undefined' ||
+    typeof URL.createObjectURL !== 'function'
+  ) {
+    return readBlobAsDataUrl(blob, signal);
+  }
+
+  const objectUrl = URL.createObjectURL(blob);
+  let canvas: HTMLCanvasElement | null = null;
   try {
-    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
-      const el = new Image();
-      el.onload = () => resolve(el);
-      el.onerror = () => reject(new Error('图片解码失败'));
-      el.src = rawDataUrl;
-    });
+    const img = await loadImageElement(objectUrl, signal);
+    if (signal?.aborted) {
+      throw createAbortError();
+    }
 
     const maxEdge = Math.max(img.naturalWidth, img.naturalHeight);
     if (maxEdge <= MAX_IMAGE_EDGE_PX) {
-      return rawDataUrl;
+      return await readBlobAsDataUrl(blob, signal);
     }
 
     const ratio = MAX_IMAGE_EDGE_PX / maxEdge;
     const targetW = Math.max(1, Math.round(img.naturalWidth * ratio));
     const targetH = Math.max(1, Math.round(img.naturalHeight * ratio));
 
-    const canvas = document.createElement('canvas');
+    canvas = document.createElement('canvas');
     canvas.width = targetW;
     canvas.height = targetH;
     const ctx = canvas.getContext('2d');
-    if (!ctx) return rawDataUrl;
+    if (!ctx) {
+      return await readBlobAsDataUrl(blob, signal);
+    }
 
     ctx.fillStyle = '#ffffff';
     ctx.fillRect(0, 0, targetW, targetH);
     ctx.drawImage(img, 0, 0, targetW, targetH);
+
+    if (signal?.aborted) {
+      throw createAbortError();
+    }
     return canvas.toDataURL('image/jpeg', 0.88);
-  } catch {
-    return rawDataUrl;
+  } catch (err) {
+    if (
+      signal?.aborted ||
+      (err instanceof DOMException && err.name === 'AbortError') ||
+      (err instanceof Error && err.name === 'AbortError')
+    ) {
+      throw err;
+    }
+    return readBlobAsDataUrl(blob, signal);
+  } finally {
+    if (canvas) {
+      canvas.width = 0;
+      canvas.height = 0;
+    }
+    URL.revokeObjectURL(objectUrl);
   }
 }
 
@@ -251,7 +342,7 @@ function sleepWithAbort(ms: number, signal: AbortSignal): Promise<void> {
 }
 
 /**
- * 调用 OpenAI 兼容接口生成详解（显式设置 max_tokens: 4096；纯文本时直接传 string 兼容纯文本推理模型）
+ * 调用 OpenAI 兼容接口生成详解（输出上限 8192；推理模型自动使用 max_completion_tokens 且遇 400 自动降级重试，并严格检测 finish_reason 截断）
  */
 async function requestOpenAiAnalysis(
   userPrompt: string,
@@ -274,34 +365,63 @@ async function requestOpenAiAnalysis(
           })),
         ];
 
-  const response = await fetch(endpoint, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${config.apiKey.trim()}`,
-    },
-    body: JSON.stringify({
-      model: config.model.trim(),
-      max_tokens: 4096,
+  const trimmedModel = config.model.trim();
+  const buildBody = (useMaxCompletionTokens: boolean) =>
+    JSON.stringify({
+      model: trimmedModel,
+      ...(useMaxCompletionTokens
+        ? { max_completion_tokens: ANALYSIS_MAX_OUTPUT_TOKENS }
+        : { max_tokens: ANALYSIS_MAX_OUTPUT_TOKENS }),
       messages: [
         { role: 'system', content: ANALYSIS_SYSTEM_PROMPT },
         { role: 'user', content: userContent },
       ],
-    }),
-    signal,
-  });
+    });
+
+  let useMaxCompletionTokens = isOpenAiReasoningTokenParamModel(trimmedModel);
+  const sendRequest = (useCompletionParam: boolean) =>
+    fetch(endpoint, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${config.apiKey.trim()}`,
+      },
+      body: buildBody(useCompletionParam),
+      signal,
+    });
+
+  let response = await sendRequest(useMaxCompletionTokens);
 
   if (!response.ok) {
-    const detail = await extractHttpErrorDetail(response);
-    const msg = `模型接口请求失败（HTTP ${response.status}）：${detail}`;
-    if (isRetryableStatus(response.status)) {
-      throw new RetryableHttpError(msg, response.status);
+    let detail = await extractHttpErrorDetail(response);
+    // 若非预设推理模型名却被接口以 400 拒收 max_tokens，自动降级改用 max_completion_tokens 重试一次
+    if (
+      response.status === 400 &&
+      !useMaxCompletionTokens &&
+      isMaxTokensOrTempRejectedError(detail)
+    ) {
+      useMaxCompletionTokens = true;
+      appLogger.info('analysis', 'OpenAI 兼容接口拒收 max_tokens，自动降级为 max_completion_tokens 重试', {
+        model: trimmedModel,
+      });
+      response = await sendRequest(true);
+      if (!response.ok) {
+        detail = await extractHttpErrorDetail(response);
+      }
     }
-    throw new Error(msg);
+
+    if (!response.ok) {
+      const msg = `模型接口请求失败（HTTP ${response.status}）：${detail}`;
+      if (isRetryableStatus(response.status)) {
+        throw new RetryableHttpError(msg, response.status);
+      }
+      throw new Error(msg);
+    }
   }
 
   let data: {
     choices?: Array<{
+      finish_reason?: string | null;
       message?: {
         content?: string | Array<{ type?: string; text?: string }>;
       };
@@ -314,14 +434,21 @@ async function requestOpenAiAnalysis(
     throw new Error('模型接口返回了非法的 JSON 响应，请检查 Base URL 配置');
   }
 
+  const firstChoice = data.choices?.[0];
+  if (firstChoice?.finish_reason === 'length') {
+    throw new Error(
+      '模型输出达到长度上限被截断，已放弃写入残缺解析，请重试或更换输出上限更高的模型。',
+    );
+  }
+
   return {
-    text: extractOpenAiMessageText(data.choices?.[0]?.message),
+    text: extractOpenAiMessageText(firstChoice?.message),
     usage: extractOpenAiUsage(data),
   };
 }
 
 /**
- * 调用 Gemini Native generateContent 接口生成详解（密钥走 x-goog-api-key 请求头，保持模型默认深度推理能力）
+ * 调用 Gemini Native generateContent 接口生成详解（输出上限 8192，密钥走 x-goog-api-key 请求头，严格检测 MAX_TOKENS 截断）
  */
 async function requestGeminiAnalysis(
   userPrompt: string,
@@ -363,7 +490,7 @@ async function requestGeminiAnalysis(
       ],
       generationConfig: {
         temperature: 0.2,
-        maxOutputTokens: 4096,
+        maxOutputTokens: ANALYSIS_MAX_OUTPUT_TOKENS,
       },
     }),
     signal,
@@ -380,6 +507,7 @@ async function requestGeminiAnalysis(
 
   let data: {
     candidates?: Array<{
+      finishReason?: string;
       content?: {
         parts?: Array<{
           text?: string;
@@ -396,7 +524,14 @@ async function requestGeminiAnalysis(
   }
 
   const usage = extractGeminiUsage(data);
-  const responseParts = data.candidates?.[0]?.content?.parts;
+  const firstCandidate = data.candidates?.[0];
+  if (firstCandidate?.finishReason === 'MAX_TOKENS') {
+    throw new Error(
+      'Gemini 输出达到长度上限被截断，已放弃写入残缺解析，请重试或更换输出上限更高的模型。',
+    );
+  }
+
+  const responseParts = firstCandidate?.content?.parts;
   if (!Array.isArray(responseParts)) {
     return { text: '', usage };
   }
@@ -411,12 +546,17 @@ async function requestGeminiAnalysis(
 }
 
 /**
- * 组装单道错题的提示词与所需附带图片（自动适配文字题、插图题与仅裁剪原图题）
+ * 组装单道错题的提示词与所需附带图片（自动适配文字题、插图题与仅裁剪原图题，支持中途取消）
  */
 async function buildQuestionPayload(
   question: MistakeQuestion,
   includeImages: boolean,
+  signal?: AbortSignal,
 ): Promise<{ userPrompt: string; images: AttachedImage[] }> {
+  if (signal?.aborted) {
+    throw createAbortError();
+  }
+
   const images: AttachedImage[] = [];
   const attachedFigIds = new Set<string>();
   const hasText = hasSubstantialText(question.markdownContent || '');
@@ -429,22 +569,31 @@ async function buildQuestionPayload(
     }
     const cropKey = question.croppedQuestionBlobKey || question.sourceBlobKey;
     const blob = cropKey ? await getBlob(cropKey) : undefined;
+    if (signal?.aborted) {
+      throw createAbortError();
+    }
     if (!blob) {
       throw new Error('本地未找到该题的原题图片，请先完成同步或检查本地缓存后重试。');
     }
     images.push({
       label: '原题裁剪图',
-      dataUrl: await blobToDataUrl(blob),
+      dataUrl: await blobToDataUrl(blob, signal),
     });
   } else {
     if (includeImages) {
       for (const fig of (question.figures ?? []).slice(0, MAX_ATTACHED_IMAGES)) {
+        if (signal?.aborted) {
+          throw createAbortError();
+        }
         if (!fig?.blobKey) continue;
         const blob = await getBlob(fig.blobKey);
+        if (signal?.aborted) {
+          throw createAbortError();
+        }
         if (!blob) continue;
         images.push({
           label: `插图 ${fig.id}`,
-          dataUrl: await blobToDataUrl(blob),
+          dataUrl: await blobToDataUrl(blob, signal),
         });
         attachedFigIds.add(fig.id);
       }
@@ -453,10 +602,13 @@ async function buildQuestionPayload(
       if (!hasText && images.length === 0) {
         const fallbackKey = question.croppedQuestionBlobKey || question.sourceBlobKey;
         const blob = fallbackKey ? await getBlob(fallbackKey) : undefined;
+        if (signal?.aborted) {
+          throw createAbortError();
+        }
         if (blob) {
           images.push({
             label: '原题图片',
-            dataUrl: await blobToDataUrl(blob),
+            dataUrl: await blobToDataUrl(blob, signal),
           });
         }
       }
@@ -516,7 +668,7 @@ async function buildQuestionPayload(
 }
 
 /**
- * 为单道错题调用配置好的 AI 模型生成结构化详解，并立即写入本地 Dexie 永久缓存
+ * 为单道错题调用配置好的 AI 模型生成结构化详解，并在事务保护下安全写入本地 Dexie 永久缓存
  */
 export async function generateQuestionAnalysis(
   question: MistakeQuestion,
@@ -539,14 +691,19 @@ export async function generateQuestionAnalysis(
   }
 
   if (signal?.aborted) {
-    throw new DOMException('Aborted', 'AbortError');
+    throw createAbortError();
   }
 
   const startedAt = performance.now();
   const { userPrompt, images } = await buildQuestionPayload(
     question,
     config.includeImages,
+    signal,
   );
+
+  if (signal?.aborted) {
+    throw createAbortError();
+  }
 
   const controller = new AbortController();
   let timedOut = false;
@@ -596,28 +753,46 @@ export async function generateQuestionAnalysis(
       }
     }
 
+    if (controller.signal.aborted || signal?.aborted) {
+      throw createAbortError();
+    }
+
     const aiAnalysis = sanitizeAnalysisMarkdown(rawOutput);
     if (!aiAnalysis) {
       throw new Error('模型返回的详解内容为空，请重试或检查模型配置。');
     }
 
-    // 立即写回本地 Dexie 数据库实现永久缓存，并推进单调 updatedAt 便于云同步
-    const latest = await db.questions.get(question.id);
-    await db.questions.update(question.id, {
-      aiAnalysis,
-      updatedAt: nextUpdatedAt(latest?.updatedAt ?? question.updatedAt),
+    // 在读写事务内校验题目未被软删除且请求未被取消，严格单调推进 updatedAt 后落盘
+    let written = false;
+    await db.transaction('rw', db.questions, async () => {
+      if (controller.signal.aborted || signal?.aborted) return;
+      const latest = await db.questions.get(question.id);
+      if (!latest || latest.deleted === true) return;
+      const nextTs = Math.max(Date.now(), (Number(latest.updatedAt) || 0) + 1);
+      await db.questions.update(question.id, {
+        aiAnalysis,
+        updatedAt: nextTs,
+      });
+      written = true;
     });
+
+    if (controller.signal.aborted || signal?.aborted) {
+      throw createAbortError();
+    }
 
     const durationMs = Math.round(performance.now() - startedAt);
     appLogger.info(
       'analysis',
-      `错题详解生成成功 (${(durationMs / 1000).toFixed(2)}s)`,
+      written
+        ? `错题详解生成成功 (${(durationMs / 1000).toFixed(2)}s)`
+        : `错题详解生成完成但题目已被删除，已跳过落盘 (${(durationMs / 1000).toFixed(2)}s)`,
       {
         provider: config.provider,
         mode: config.mode,
         model: config.model,
         imagesCount: images.length,
         durationMs,
+        written,
         ...(usage ? { usage } : {}),
       },
       { alwaysRecord: true },

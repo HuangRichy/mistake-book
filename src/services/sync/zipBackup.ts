@@ -10,13 +10,22 @@ import type {
   MistakeQuestion,
   SyncManifest,
 } from '../../types/schema';
-import { appLogger } from '../../utils/appLogger';
+import { appLogger, cleanupExpiredCacheFiles } from '../../utils/appLogger';
 import { isValidBlobKey } from '../../utils/id';
 import {
   collectReferencedBlobKeys,
   mergeFolderLists,
   mergeQuestionLists,
 } from './syncEngine';
+
+const BACKUP_CACHE_PREFIX = 'mistake-book-backup-';
+
+/**
+ * 清理原生缓存目录中超过 24 小时的旧 ZIP 备份临时文件
+ */
+export function cleanupExpiredBackupCacheFiles(): Promise<void> {
+  return cleanupExpiredCacheFiles(BACKUP_CACHE_PREFIX);
+}
 
 export interface ExportBackupResult {
   fileName: string;
@@ -362,6 +371,7 @@ export async function exportBackupZip(
   let sizeBytes = 0;
 
   if (Capacitor.isNativePlatform()) {
+    await cleanupExpiredBackupCacheFiles();
     onProgress?.('正在生成 ZIP 并写入临时缓存...');
     const zipBytes = await zip.generateAsync({ type: 'uint8array' });
     sizeBytes = zipBytes.byteLength;
@@ -406,16 +416,8 @@ export async function exportBackupZip(
         dialogTitle: '存储错题本备份包',
       });
     } finally {
-      const cleanup = () => {
-        void Filesystem.deleteFile({
-          path: fileName,
-          directory: Directory.Cache,
-        }).catch(() => undefined);
-      };
-      // Android 分享面板返回后，目标 App 可能仍在异步读取 FileProvider 临时文件，延迟清理避免读空
-      if (Capacitor.getPlatform() === 'android') {
-        window.setTimeout(cleanup, 30_000);
-      } else {
+      // iOS 分享结束后立即删除缓存；Android 由下次导出/应用启动清理超 24 小时旧缓存，避免目标 App 慢读时读空
+      if (Capacitor.getPlatform() !== 'android') {
         await Filesystem.deleteFile({
           path: fileName,
           directory: Directory.Cache,

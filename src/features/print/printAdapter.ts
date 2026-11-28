@@ -147,7 +147,6 @@ export async function exportMistakePdf(
   if (isNativeIOSPlatform()) {
     await waitForPrintAssetsReady(options.onBeforeCapture);
 
-    const measuredContentHeightMm = options.measureContentHeightMm?.();
     const savedScrollX = window.scrollX;
     const savedScrollY = window.scrollY;
     const rootEl = document.documentElement;
@@ -160,9 +159,11 @@ export async function exportMistakePdf(
     window.scrollTo(0, 0);
 
     try {
-      // 连续两帧确保 WKWebView 提交 @page 边距覆盖与滚动归零
+      // 连续两帧确保 WKWebView 提交 .native-pdf-export、@page 边距覆盖与滚动归零后再测量热敏内容高度
       await nextAnimationFrame();
       await nextAnimationFrame();
+
+      const measuredContentHeightMm = options.measureContentHeightMm?.();
 
       const res = await NativeIOSKit.exportPdf({
         filename: safeTitle,

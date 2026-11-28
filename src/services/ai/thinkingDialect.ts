@@ -34,7 +34,9 @@ export interface VlmUsageSummary {
 }
 
 /**
- * 识别当前模型所属厂商的思考控制方言
+ * 识别当前模型所属厂商的思考控制方言：
+ * - 官方与聚合网关域名（OpenRouter / 百炼 / DeepSeek / 智谱 / Kimi / 火山方舟 / MiniMax）严格优先于模型名启发式正则，
+ *   防止通过 OpenRouter 等聚合网关中转国产模型时误发原生厂商私有字段。
  */
 export function detectThinkingDialect(
   provider: VlmConfig['provider'],
@@ -54,41 +56,42 @@ export function detectThinkingDialect(
     return { dialectId: 'gemini_3_other', label: 'Gemini 3 / 通用' };
   }
 
-  // OpenAI 兼容协议多厂商匹配
-  if (
-    urlLower.includes('dashscope') ||
-    urlLower.includes('aliyuncs') ||
-    /(?:^|\/)qwen|qwq/.test(modelLower)
-  ) {
+  // 一、优先按明确的聚合网关 / 官方域名判定（绝对优先于模型名）
+  if (urlLower.includes('openrouter.ai')) {
+    return { dialectId: 'openrouter', label: 'OpenRouter' };
+  }
+  if (urlLower.includes('dashscope') || urlLower.includes('aliyuncs')) {
     return { dialectId: 'dashscope', label: '阿里云百炼 / Qwen' };
   }
-
-  if (urlLower.includes('deepseek') || modelLower.includes('deepseek')) {
+  if (urlLower.includes('deepseek')) {
     return { dialectId: 'deepseek', label: 'DeepSeek' };
   }
-
   if (
     urlLower.includes('bigmodel') ||
     urlLower.includes('zhipu') ||
     urlLower.includes('moonshot') ||
     urlLower.includes('kimi') ||
     urlLower.includes('volces') ||
-    urlLower.includes('ark.') ||
-    /(?:^|\/)(?:glm|kimi|doubao|ep-)/.test(modelLower)
+    urlLower.includes('ark.')
   ) {
     return { dialectId: 'zhipu_kimi_ark', label: '智谱 GLM / Kimi / 火山方舟' };
   }
-
-  if (
-    urlLower.includes('minimax') ||
-    urlLower.includes('minimaxi') ||
-    modelLower.includes('minimax')
-  ) {
+  if (urlLower.includes('minimax') || urlLower.includes('minimaxi')) {
     return { dialectId: 'minimax', label: 'MiniMax' };
   }
 
-  if (urlLower.includes('openrouter.ai')) {
-    return { dialectId: 'openrouter', label: 'OpenRouter' };
+  // 二、自定义中转站未命中已知域名时，回退至模型名启发式识别
+  if (/(?:^|\/)(?:qwen|qwq)/.test(modelLower)) {
+    return { dialectId: 'dashscope', label: '阿里云百炼 / Qwen' };
+  }
+  if (modelLower.includes('deepseek')) {
+    return { dialectId: 'deepseek', label: 'DeepSeek' };
+  }
+  if (/(?:^|\/)(?:glm|kimi|doubao|ep-)/.test(modelLower)) {
+    return { dialectId: 'zhipu_kimi_ark', label: '智谱 GLM / Kimi / 火山方舟' };
+  }
+  if (modelLower.includes('minimax')) {
+    return { dialectId: 'minimax', label: 'MiniMax' };
   }
 
   return { dialectId: 'openai_generic', label: 'OpenAI 兼容通用' };
@@ -162,10 +165,10 @@ export function buildThinkingPatchCandidates(
     case 'minimax':
       return {
         ...info,
+        // off 模式不误传 reasoning_split: true，避免在部分端点触发开启思考或参数拒绝
         candidates: isOff
           ? [
               { label: 'thinking:disabled', patch: { thinking: { type: 'disabled' } } },
-              { label: 'reasoning_split:true', patch: { reasoning_split: true } },
               { label: 'fallback_none', patch: {} },
             ]
           : [
@@ -198,6 +201,7 @@ export function buildThinkingPatchCandidates(
         candidates: isOff
           ? [
               { label: 'reasoning_effort:none', patch: { reasoning_effort: 'none' } },
+              { label: 'reasoning_effort:low', patch: { reasoning_effort: 'low' } },
               { label: 'thinking:disabled', patch: { thinking: { type: 'disabled' } } },
               { label: 'fallback_none', patch: {} },
             ]
@@ -210,9 +214,11 @@ export function buildThinkingPatchCandidates(
     case 'gemini_25':
       return {
         ...info,
+        // 兼容 gemini-2.5-pro 拒收 thinkingBudget: 0 的情况，自动降级至最低思考预算 128 再回退默认
         candidates: isOff
           ? [
               { label: 'thinkingBudget:0', patch: { thinkingConfig: { thinkingBudget: 0 } } },
+              { label: 'thinkingBudget:128', patch: { thinkingConfig: { thinkingBudget: 128 } } },
               { label: 'fallback_none', patch: {} },
             ]
           : [
@@ -254,6 +260,54 @@ export function buildThinkingPatchCandidates(
             ],
       };
   }
+}
+
+/**
+ * 判断 OpenAI 推理模型系列（o1 / o3 / o4 / gpt-5）：此类模型通常要求使用 max_completion_tokens 且拒收非默认 temperature
+ */
+export function isOpenAiReasoningTokenParamModel(model: string): boolean {
+  const m = (model || '').trim().toLowerCase();
+  return /(?:^|\/)(?:o1|o3|o4|gpt-5)(?:$|[.-])/.test(m);
+}
+
+/**
+ * 判断 HTTP 400 报错是否源于 max_tokens / temperature 参数不被推理模型支持
+ */
+export function isMaxTokensOrTempRejectedError(detail: string): boolean {
+  const lower = (detail || '').toLowerCase();
+  return (
+    (lower.includes('max_tokens') &&
+      (lower.includes('max_completion_tokens') ||
+        lower.includes('unsupported') ||
+        lower.includes('not supported') ||
+        lower.includes('unknown'))) ||
+    (lower.includes('temperature') &&
+      (lower.includes('unsupported') ||
+        lower.includes('not supported') ||
+        lower.includes('only the default') ||
+        lower.includes('does not support')))
+  );
+}
+
+/**
+ * 判断 HTTP 400 / 422 报错是否属于非思考参数类的确定性错误（欠费、模型不存在、上下文超限、内容审查、鉴权/图片损坏），
+ * 命中时应立即终止，绝不重复传大图做无意义的思考参数降级。
+ */
+export function isNonParamHttp400Error(detail: string): boolean {
+  const lower = (detail || '').toLowerCase();
+  return (
+    /insufficient[_\s-]?(?:quota|balance|credit|funds)|billing|arrears|overdue|余额不足|欠费|配额/.test(
+      lower,
+    ) ||
+    /model[_\s-]?not[_\s-]?found|does not exist|no such model|invalid model|unknown model|模型不存在|未开通/.test(
+      lower,
+    ) ||
+    /context[_\s-]?length|maximum context|too many tokens|prompt is too long|输入过长|超出最大长度/.test(
+      lower,
+    ) ||
+    /content[_\s-]?(?:policy|filter|moderation)|safety|unsafe|敏感内容|违规/.test(lower) ||
+    /invalid[_\s-]?api[_\s-]?key|unauthorized|permission denied|access denied/.test(lower)
+  );
 }
 
 /**

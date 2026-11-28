@@ -63,10 +63,13 @@ jobs:
           npx cap sync android
           npx cap ls android
 
-      - name: 设置应用名称为「错题本」并补齐 AndroidManifest 权限与明文流量配置
+      - name: 设置应用名称为「错题本」并补齐 AndroidManifest 权限与网络安全配置
+        env:
+          CAP_SERVER_URL: ${{ inputs.server_url }}
         run: |
           node -e '
             const fs = require("fs");
+            const path = require("path");
 
             // 1. 更新 strings.xml 中的应用名称与主 Activity 标题
             const stringsPath = "android/app/src/main/res/values/strings.xml";
@@ -81,14 +84,57 @@ jobs:
             );
             fs.writeFileSync(stringsPath, stringsXml, "utf8");
 
-            // 2. 更新 AndroidManifest.xml：补齐相机、新旧版本相册读取权限及局域网明文流量支持
+            // 2. 生成分层 network_security_config.xml：
+            //    - main (Release 生效)：全局禁止明文 HTTP，仅放行本地回环与（若显式指定的）CAP_SERVER_URL 调试主机；
+            //    - debug (Debug 生效)：允许局域网/本地调试明文流量，彻底避免 Release 全局 usesCleartextTraffic="true"。
+            const localDomains = ["localhost", "127.0.0.1", "10.0.2.2"];
+            const rawServerUrl = (process.env.CAP_SERVER_URL || "").trim();
+            if (rawServerUrl) {
+              try {
+                const parsedUrl = new URL(rawServerUrl);
+                if (parsedUrl.protocol === "http:" && parsedUrl.hostname && !localDomains.includes(parsedUrl.hostname)) {
+                  localDomains.push(parsedUrl.hostname);
+                }
+              } catch {
+                // 忽略非法 URL
+              }
+            }
+
+            const domainXml = localDomains
+              .map((host) => `        <domain includeSubdomains="false">${host}</domain>`)
+              .join("\n");
+
+            const releaseNetSecXml = `<?xml version="1.0" encoding="utf-8"?>
+<network-security-config>
+    <base-config cleartextTrafficPermitted="false" />
+    <domain-config cleartextTrafficPermitted="true">
+${domainXml}
+    </domain-config>
+</network-security-config>
+`;
+            const debugNetSecXml = `<?xml version="1.0" encoding="utf-8"?>
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true" />
+</network-security-config>
+`;
+
+            const mainXmlDir = "android/app/src/main/res/xml";
+            const debugXmlDir = "android/app/src/debug/res/xml";
+            fs.mkdirSync(mainXmlDir, { recursive: true });
+            fs.mkdirSync(debugXmlDir, { recursive: true });
+            fs.writeFileSync(path.join(mainXmlDir, "network_security_config.xml"), releaseNetSecXml, "utf8");
+            fs.writeFileSync(path.join(debugXmlDir, "network_security_config.xml"), debugNetSecXml, "utf8");
+
+            // 3. 更新 AndroidManifest.xml：绑定 networkSecurityConfig 并补齐相机与相册权限
             const manifestPath = "android/app/src/main/AndroidManifest.xml";
             let manifestXml = fs.readFileSync(manifestPath, "utf8");
 
-            if (!manifestXml.includes("android:usesCleartextTraffic")) {
+            // 清理可能由模板带来的全局明文开关，统一改走 networkSecurityConfig
+            manifestXml = manifestXml.replace(/\s*android:usesCleartextTraffic="true"/g, "");
+            if (!manifestXml.includes("android:networkSecurityConfig")) {
               manifestXml = manifestXml.replace(
                 "<application",
-                "<application\n        android:usesCleartextTraffic=\"true\""
+                "<application\n        android:networkSecurityConfig=\"@xml/network_security_config\""
               );
             }
 
@@ -121,7 +167,7 @@ jobs:
             }
 
             fs.writeFileSync(manifestPath, manifestXml, "utf8");
-            console.log("已更新 strings.xml 与 AndroidManifest.xml");
+            console.log("已更新 strings.xml、network_security_config.xml 与 AndroidManifest.xml");
           '
 
       - name: 校验原生插件已正确链接到 Android 工程
@@ -191,25 +237,47 @@ jobs:
               const gradlePath = "android/app/build.gradle";
               let gradle = fs.readFileSync(gradlePath, "utf8");
 
-              const signingBlock = `
-                  signingConfigs {
-                      release {
-                          storeFile file("release.keystore")
-                          storePassword System.getenv("ANDROID_KEYSTORE_PASSWORD")
-                          keyAlias System.getenv("ANDROID_KEY_ALIAS")
-                          keyPassword System.getenv("ANDROID_KEY_PASSWORD")
-                      }
-                  }
-              `;
+              const signingBlock = [
+                "    signingConfigs {",
+                "        release {",
+                "            storeFile file(\"release.keystore\")",
+                "            storePassword System.getenv(\"ANDROID_KEYSTORE_PASSWORD\")",
+                "            keyAlias System.getenv(\"ANDROID_KEY_ALIAS\")",
+                "            keyPassword System.getenv(\"ANDROID_KEY_PASSWORD\")",
+                "        }",
+                "    }",
+              ].join("\n");
 
-              gradle = gradle.replace(
-                /(buildTypes\s*\{\s*release\s*\{)/,
-                "$1\n            signingConfig signingConfigs.release"
-              );
-              if (!gradle.includes("signingConfigs")) {
-                gradle = gradle.replace("    buildTypes {", `${signingBlock}\n    buildTypes {`);
+              // 1. 先检测并注入 signingConfigs { release { ... } } 定义块
+              if (!/signingConfigs\s*\{/.test(gradle)) {
+                if (!/buildTypes\s*\{/.test(gradle)) {
+                  console.error("::error::build.gradle 中未找到 buildTypes 块，无法注入 signingConfigs");
+                  process.exit(1);
+                }
+                gradle = gradle.replace(/^([ \t]*)buildTypes\s*\{/m, `${signingBlock}\n$1buildTypes {`);
               }
+
+              // 2. 再向 buildTypes { release { ... } } 注入 signingConfig signingConfigs.release
+              if (!/signingConfig\s+signingConfigs\.release/.test(gradle)) {
+                gradle = gradle.replace(
+                  /(buildTypes\s*\{\s*release\s*\{)/,
+                  "$1\n            signingConfig signingConfigs.release"
+                );
+              }
+
+              // 3. 强断言两段签名配置均已完整写入，缺一即立即失败
+              const hasSigningDef = /signingConfigs\s*\{[\s\S]*?release\s*\{[\s\S]*?release\.keystore/.test(gradle);
+              const hasSigningRef = /buildTypes\s*\{\s*release\s*\{[\s\S]*?signingConfig\s+signingConfigs\.release/.test(gradle);
+              if (!hasSigningDef || !hasSigningRef) {
+                console.error("::error::Android Release 签名配置注入校验失败", {
+                  hasSigningDef,
+                  hasSigningRef,
+                });
+                process.exit(1);
+              }
+
               fs.writeFileSync(gradlePath, gradle, "utf8");
+              console.log("已校验并写入 signingConfigs.release 定义与引用");
             '
 
             (cd android && ./gradlew assembleRelease --no-daemon)

@@ -624,12 +624,18 @@ async function executePageTask(pageId: string): Promise<void> {
       errorMessage: message,
     }));
   } finally {
-    if (pageAbortControllers.get(pageId) === controller) {
+    const isOwner = pageAbortControllers.get(pageId) === controller;
+    if (isOwner) {
       pageAbortControllers.delete(pageId);
+      inFlightPageIds.delete(pageId);
     }
-    inFlightPageIds.delete(pageId);
     pumpQueue();
   }
+}
+
+export function clearCaptureSaveError(): void {
+  if (state.saveError === null) return;
+  setState({ saveError: null });
 }
 
 /**
@@ -698,6 +704,8 @@ export async function retryCapturePage(
   updatePageById(pageId, (page) => ({
     ...page,
     status: 'queued',
+    saved: false,
+    savedIds: [],
     layoutDurationMs: undefined,
     ocrDurationMs: undefined,
     errorStage: null,
@@ -832,8 +840,18 @@ function updatePageQuestions(
   });
 }
 
+function isPageEditLocked(pageId: string): boolean {
+  if (state.saving) return true;
+  const page = state.pages.find((p) => p.id === pageId);
+  return Boolean(page?.saved);
+}
+
+function sameBBox(a: BBox, b: BBox): boolean {
+  return a[0] === b[0] && a[1] === b[1] && a[2] === b[2] && a[3] === b[3];
+}
+
 export function addManualQuestionToPage(pageId: string, bbox: BBox): void {
-  if (state.saving) return;
+  if (isPageEditLocked(pageId)) return;
   const nextDraft: DraftQuestion = {
     tempId: generateLocalId('manual'),
     questionBBox: bbox,
@@ -859,12 +877,54 @@ export function addManualQuestionToPage(pageId: string, bbox: BBox): void {
 }
 
 export function updateQuestionBBoxInPage(pageId: string, tempId: string, bbox: BBox): void {
-  if (state.saving) return;
+  if (isPageEditLocked(pageId)) return;
+  const pageBefore = state.pages.find((p) => p.id === pageId);
+  const qBefore = pageBefore?.questions.find((q) => q.tempId === tempId);
+  if (!qBefore || sameBBox(qBefore.questionBBox, bbox)) return;
+
+  const lockKey = `${pageId}:${tempId}`;
+  const wasOcrActive =
+    Boolean(qBefore.recognizing) ||
+    qBefore.ocrStatus === 'recognizing' ||
+    inFlightOcrKeys.has(lockKey) ||
+    singleRecControllers.has(lockKey) ||
+    pendingOcrQueue.some((t) => t.pageId === pageId && t.tempId === tempId);
+
+  if (wasOcrActive) {
+    cancelQuestionOcr(pageId, tempId);
+  }
+
+  const shouldRequeueOcr =
+    Boolean(pageBefore?.normalizedImage) &&
+    qBefore.renderMode !== 'crop_only' &&
+    qBefore.selected &&
+    (wasOcrActive ||
+      (pageBefore?.pipelineMode === 'two_stage' &&
+        !qBefore.isManual &&
+        !qBefore.markdownContent.trim()));
+
   updatePageQuestions(pageId, (prev) => ({
     questions: prev.map((q) =>
-      q.tempId === tempId ? { ...q, questionBBox: bbox, customCropBlob: undefined } : q,
+      q.tempId === tempId
+        ? {
+            ...q,
+            questionBBox: bbox,
+            customCropBlob: undefined,
+            ...(wasOcrActive
+              ? {
+                  recognizing: false,
+                  ocrStatus: q.markdownContent.trim() ? 'done' : 'idle',
+                  recognizeError: null,
+                }
+              : {}),
+          }
+        : q,
     ),
   }));
+
+  if (shouldRequeueOcr) {
+    enqueueOcrTasksForPage(pageId, [tempId]);
+  }
 }
 
 function cancelQuestionOcr(pageId: string, tempId: string): void {
@@ -884,7 +944,7 @@ function cancelQuestionOcr(pageId: string, tempId: string): void {
 }
 
 export function deleteQuestionFromPage(pageId: string, tempId: string): void {
-  if (state.saving) return;
+  if (isPageEditLocked(pageId)) return;
   cancelQuestionOcr(pageId, tempId);
 
   updatePageQuestions(pageId, (prev, page) => {
@@ -903,7 +963,7 @@ export function addFigureToQuestion(
   questionTempId: string,
   bbox: BBox,
 ): void {
-  if (state.saving) return;
+  if (isPageEditLocked(pageId)) return;
   updatePageQuestions(pageId, (prev) => ({
     questions: prev.map((q) => {
       if (q.tempId !== questionTempId) return q;
@@ -937,7 +997,7 @@ export function updateFigureBBoxInPage(
   figureId: string,
   bbox: BBox,
 ): void {
-  if (state.saving) return;
+  if (isPageEditLocked(pageId)) return;
   updatePageQuestions(pageId, (prev) => ({
     questions: prev.map((q) => {
       if (q.tempId !== questionTempId) return q;
@@ -956,7 +1016,7 @@ export function deleteFigureFromQuestion(
   questionTempId: string,
   figureId: string,
 ): void {
-  if (state.saving) return;
+  if (isPageEditLocked(pageId)) return;
   updatePageQuestions(pageId, (prev) => ({
     questions: prev.map((q) => {
       if (q.tempId !== questionTempId) return q;
@@ -973,7 +1033,7 @@ export function setQuestionRenderModeInPage(
   tempId: string,
   renderMode: 'hybrid' | 'crop_only',
 ): void {
-  if (state.saving) return;
+  if (isPageEditLocked(pageId)) return;
   if (renderMode === 'crop_only') {
     cancelQuestionOcr(pageId, tempId);
     updatePageQuestions(pageId, (prev) => ({
@@ -1017,13 +1077,14 @@ export function selectQuestionInPage(pageId: string, tempId: string): void {
 }
 
 /**
- * 切换单道题的存入勾选状态（并支持联动聚焦；两段式下勾选未识字题目自动静默补做阶段二识字）
+ * 切换单道题的存入勾选状态（并支持联动聚焦；两段式下勾选未识字题目自动静默补做阶段二识字，取消勾选尚无正文的在途识字题立即中止止损）
  */
 export function toggleQuestionSelectedInPage(pageId: string, tempId: string): void {
-  if (state.saving) return;
+  if (isPageEditLocked(pageId)) return;
   void haptics.selection();
 
   let shouldTriggerOcr = false;
+  let shouldCancelOcr = false;
   updatePageById(pageId, (page) => ({
     ...page,
     selectedQuestionId: tempId,
@@ -1039,12 +1100,26 @@ export function toggleQuestionSelectedInPage(pageId: string, tempId: string): vo
         (q.ocrStatus === 'idle' || q.ocrStatus === undefined)
       ) {
         shouldTriggerOcr = true;
+      } else if (
+        !nextSelected &&
+        !q.markdownContent.trim() &&
+        (q.recognizing || q.ocrStatus === 'recognizing')
+      ) {
+        shouldCancelOcr = true;
+        return {
+          ...q,
+          selected: false,
+          recognizing: false,
+          ocrStatus: 'idle',
+        };
       }
       return { ...q, selected: nextSelected };
     }),
   }));
 
-  if (shouldTriggerOcr) {
+  if (shouldCancelOcr) {
+    cancelQuestionOcr(pageId, tempId);
+  } else if (shouldTriggerOcr) {
     enqueueOcrTasksForPage(pageId, [tempId]);
   }
 }
@@ -1056,7 +1131,7 @@ export function selectOnlyMarkedQuestionsInPage(
   pageId: string,
 ): { markedCount: number; totalCount: number } {
   const page = state.pages.find((p) => p.id === pageId);
-  if (!page || state.saving) {
+  if (!page || isPageEditLocked(pageId)) {
     return { markedCount: 0, totalCount: 0 };
   }
   const markedQuestions = page.questions.filter((q) => q.isMarked);
@@ -1066,14 +1141,30 @@ export function selectOnlyMarkedQuestionsInPage(
   }
 
   void haptics.selection();
+  const toCancelIds: string[] = [];
   updatePageById(pageId, (curr) => ({
     ...curr,
     selectedQuestionId: markedQuestions[0]?.tempId ?? curr.selectedQuestionId,
-    questions: curr.questions.map((q) => ({
-      ...q,
-      selected: q.isMarked,
-    })),
+    questions: curr.questions.map((q) => {
+      if (!q.isMarked && !q.markdownContent.trim() && (q.recognizing || q.ocrStatus === 'recognizing')) {
+        toCancelIds.push(q.tempId);
+        return {
+          ...q,
+          selected: false,
+          recognizing: false,
+          ocrStatus: 'idle',
+        };
+      }
+      return {
+        ...q,
+        selected: q.isMarked,
+      };
+    }),
   }));
+
+  for (const tempId of toCancelIds) {
+    cancelQuestionOcr(pageId, tempId);
+  }
 
   if (page.pipelineMode === 'two_stage') {
     const needOcrIds = markedQuestions
@@ -1094,17 +1185,32 @@ export function selectOnlyMarkedQuestionsInPage(
 }
 
 /**
- * 一键全选或清空本页全部题目的存入勾选状态（全选时为未识字题目自动静默触发阶段二并发识字）
+ * 一键全选或清空本页全部题目的存入勾选状态（全选时触发阶段二并发识字；清空时立即取消尚无正文的在途 OCR 停止烧 Token）
  */
 export function setAllQuestionsSelectedInPage(pageId: string, selected: boolean): void {
-  if (state.saving) return;
+  if (isPageEditLocked(pageId)) return;
   void haptics.selection();
+
+  const toCancelIds: string[] = [];
   updatePageById(pageId, (page) => ({
     ...page,
-    questions: page.questions.map((q) =>
-      q.selected === selected ? q : { ...q, selected },
-    ),
+    questions: page.questions.map((q) => {
+      if (!selected && !q.markdownContent.trim() && (q.recognizing || q.ocrStatus === 'recognizing')) {
+        toCancelIds.push(q.tempId);
+        return {
+          ...q,
+          selected: false,
+          recognizing: false,
+          ocrStatus: 'idle',
+        };
+      }
+      return q.selected === selected ? q : { ...q, selected };
+    }),
   }));
+
+  for (const tempId of toCancelIds) {
+    cancelQuestionOcr(pageId, tempId);
+  }
 
   if (selected) {
     const page = state.pages.find((p) => p.id === pageId);
@@ -1144,7 +1250,7 @@ export function patchQuestionInPage(
   tempId: string,
   updater: (prev: DraftQuestion) => DraftQuestion,
 ): void {
-  if (state.saving) return;
+  if (isPageEditLocked(pageId)) return;
   const beforePage = state.pages.find((p) => p.id === pageId);
   const beforeQ = beforePage?.questions.find((q) => q.tempId === tempId);
 
@@ -1192,7 +1298,7 @@ async function runSingleQuestionOcr(
 
   const pageSnapshot = state.pages.find((p) => p.id === pageId);
   const target = pageSnapshot?.questions.find((q) => q.tempId === tempId);
-  if (!pageSnapshot?.normalizedImage || !target) {
+  if (!pageSnapshot?.normalizedImage || !target || pageSnapshot.saved) {
     if (isStage2Batch) {
       inFlightOcrKeys.delete(lockKey);
       checkPageOcrBatchSettled(pageId);
@@ -1201,14 +1307,20 @@ async function runSingleQuestionOcr(
     return;
   }
 
+  const startBBox: BBox = [...target.questionBBox] as BBox;
   const controller = new AbortController();
   singleRecControllers.set(lockKey, controller);
 
-  const stillAlive = () =>
-    !controller.signal.aborted &&
-    state.pages.some(
-      (p) => p.id === pageId && p.questions.some((q) => q.tempId === tempId),
-    );
+  const stillAlive = () => {
+    if (controller.signal.aborted) return false;
+    if (singleRecControllers.get(lockKey) !== controller) return false;
+    const currPage = state.pages.find((p) => p.id === pageId);
+    if (!currPage || currPage.saved) return false;
+    const currQ = currPage.questions.find((q) => q.tempId === tempId);
+    if (!currQ) return false;
+    // 校验题框未被用户拖动修改，防止旧框识别出的错位插图坐标覆写新框
+    return sameBBox(currQ.questionBBox, startBBox);
+  };
 
   applyQuestionPatch(pageId, tempId, (q) => ({
     ...q,
@@ -1240,7 +1352,7 @@ async function runSingleQuestionOcr(
     // 从本地 2048 高清原图裁剪单题，再按清晰度档位压缩送图，坐标尺寸 100% 同源
     const croppedBlob = await cropAndCleanBBox(
       pageSnapshot.normalizedImage.blob,
-      target.questionBBox,
+      startBBox,
       'original',
     );
     if (!stillAlive()) return;
@@ -1250,7 +1362,7 @@ async function runSingleQuestionOcr(
 
     const result = await recognizeSingleQuestionCrop(
       preparedCrop.dataUrl,
-      target.questionBBox,
+      startBBox,
       cfg,
       controller.signal,
       { width: preparedCrop.width, height: preparedCrop.height },
@@ -1281,6 +1393,9 @@ async function runSingleQuestionOcr(
       void haptics.notifySuccess();
     }
     applyQuestionPatch(pageId, tempId, (q) => {
+      if (!sameBBox(q.questionBBox, startBBox)) {
+        return q;
+      }
       // 阶段二若检测到精确插图框则采用映射结果；若未返回但阶段一已检出插图框则保留阶段一插图框
       const nextFigures =
         recognized.figures.length > 0
@@ -1321,27 +1436,35 @@ async function runSingleQuestionOcr(
       recognizeError: msg,
     }));
   } finally {
-    if (singleRecControllers.get(lockKey) === controller) {
+    // 严格校验并发锁所有权，避免已被新任务取代的旧请求在 finally 中误删新任务的锁与运行态
+    const isOwner = singleRecControllers.get(lockKey) === controller;
+    if (isOwner) {
       singleRecControllers.delete(lockKey);
-    }
-    if (
-      state.pages.some(
-        (p) => p.id === pageId && p.questions.some((q) => q.tempId === tempId && q.recognizing),
-      )
-    ) {
-      applyQuestionPatch(pageId, tempId, (q) =>
-        q.recognizing
-          ? {
-              ...q,
-              recognizing: false,
-              ocrStatus: q.markdownContent.trim() ? 'done' : q.ocrStatus === 'error' ? 'error' : 'idle',
-            }
-          : q,
-      );
+      if (
+        state.pages.some(
+          (p) => p.id === pageId && p.questions.some((q) => q.tempId === tempId && q.recognizing),
+        )
+      ) {
+        applyQuestionPatch(pageId, tempId, (q) =>
+          q.recognizing
+            ? {
+                ...q,
+                recognizing: false,
+                ocrStatus: q.markdownContent.trim()
+                  ? 'done'
+                  : q.ocrStatus === 'error'
+                    ? 'error'
+                    : 'idle',
+              }
+            : q,
+        );
+      }
+      if (isStage2Batch) {
+        inFlightOcrKeys.delete(lockKey);
+        checkPageOcrBatchSettled(pageId);
+      }
     }
     if (isStage2Batch) {
-      inFlightOcrKeys.delete(lockKey);
-      checkPageOcrBatchSettled(pageId);
       pumpOcrQueue();
     }
   }
@@ -1354,7 +1477,7 @@ export async function reRecognizeQuestionInPage(
   pageId: string,
   tempId: string,
 ): Promise<void> {
-  if (state.saving) return;
+  if (isPageEditLocked(pageId)) return;
   removePendingOcrForQuestion(pageId, tempId);
   await runSingleQuestionOcr(pageId, tempId, false);
 }

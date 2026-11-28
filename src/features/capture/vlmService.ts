@@ -4,6 +4,9 @@ import {
   extractGeminiUsage,
   extractOpenAiMessageText,
   extractOpenAiUsage,
+  isMaxTokensOrTempRejectedError,
+  isNonParamHttp400Error,
+  isOpenAiReasoningTokenParamModel,
   type VlmUsageSummary,
 } from '../../services/ai/thinkingDialect';
 import { appLogger } from '../../utils/appLogger';
@@ -1076,6 +1079,15 @@ function safeParseLayoutJson(
     });
   }
 
+  if (options?.truncated && items.length === 0) {
+    return {
+      ok: false,
+      error: '版面定位输出达到长度上限被截断，未能提取到完整题框，请重试或切换单次整页模式。',
+      rawText,
+      durationMs,
+    };
+  }
+
   return {
     ok: true,
     items,
@@ -1177,6 +1189,16 @@ class ThinkingPatchRejectedError extends Error {
   }
 }
 
+class MaxTokensOrTempRejectedError extends Error {
+  constructor(
+    message: string,
+    readonly status: number,
+  ) {
+    super(message);
+    this.name = 'MaxTokensOrTempRejectedError';
+  }
+}
+
 interface VlmInvokeOutput {
   rawText: string;
   truncated: boolean;
@@ -1189,6 +1211,19 @@ const PAGE_VLM_TIMEOUT_MS = 90_000;
 const SINGLE_VLM_TIMEOUT_MS = 60_000;
 const MAX_RETRY_ATTEMPTS = 2;
 const RETRY_BACKOFF_MS = [1000, 2500] as const;
+
+// 内存缓存已验证可用的思考候选索引（key = provider|baseUrl|model|thinkingMode），避免阶段二多题并发反复踩 400 传大图
+const verifiedThinkingCandidateCache = new Map<string, number>();
+// 内存缓存要求 max_completion_tokens 且拒收 temperature 的 OpenAI 兼容模型（key = baseUrl|model）
+const maxCompletionTokensModelCache = new Map<string, boolean>();
+
+function buildThinkingCacheKey(config: VlmConfig, thinkingMode: ThinkingPreference): string {
+  return `${config.provider}|${config.baseUrl.trim().toLowerCase()}|${config.model.trim().toLowerCase()}|${thinkingMode}`;
+}
+
+function buildModelParamCacheKey(config: VlmConfig): string {
+  return `${config.baseUrl.trim().toLowerCase()}|${config.model.trim().toLowerCase()}`;
+}
 
 function isRetryableStatus(status: number): boolean {
   return status === 429 || (status >= 500 && status <= 599);
@@ -1213,7 +1248,7 @@ function sleepWithAbort(ms: number, signal: AbortSignal): Promise<void> {
 }
 
 /**
- * 调用 OpenAI 兼容多模态 /chat/completions 接口（支持思考参数补丁、自动跳过 reasoning_content 并提取 Token 统计）
+ * 调用 OpenAI 兼容多模态 /chat/completions 接口（支持思考参数补丁、o1/o3/gpt-5 max_completion_tokens 适配、自动跳过 reasoning_content 并提取 Token 统计）
  */
 async function requestOpenAiVlm(
   imageDataUrl: string,
@@ -1223,9 +1258,14 @@ async function requestOpenAiVlm(
   signal: AbortSignal,
   thinkingPatch: Record<string, unknown>,
   maxTokens: number,
+  useMaxCompletionTokens: boolean,
 ): Promise<{ rawText: string; truncated: boolean; usage?: VlmUsageSummary }> {
   const endpoint = buildOpenAiEndpoint(config.baseUrl);
   const hasPatch = Object.keys(thinkingPatch).length > 0;
+  const tokenAndTempFields: Record<string, unknown> = useMaxCompletionTokens
+    ? { max_completion_tokens: maxTokens }
+    : { temperature: 0.1, max_tokens: maxTokens };
+
   const response = await fetch(endpoint, {
     method: 'POST',
     headers: {
@@ -1234,8 +1274,7 @@ async function requestOpenAiVlm(
     },
     body: JSON.stringify({
       model: config.model.trim() || 'gpt-4o',
-      temperature: 0.1,
-      max_tokens: maxTokens,
+      ...tokenAndTempFields,
       ...thinkingPatch,
       messages: [
         { role: 'system', content: systemPrompt },
@@ -1260,8 +1299,17 @@ async function requestOpenAiVlm(
   if (!response.ok) {
     const detail = await extractHttpErrorDetail(response);
     const msg = `OpenAI 接口请求失败（${response.status}）：${detail}`;
-    if (hasPatch && (response.status === 400 || response.status === 422)) {
-      throw new ThinkingPatchRejectedError(msg, response.status);
+    if (response.status === 400 || response.status === 422) {
+      // 欠费 / 模型不存在 / 上下文超限 / 内容审核等非参数型 400 立即失败，禁止做无效降级重试
+      if (isNonParamHttp400Error(detail)) {
+        throw new Error(msg);
+      }
+      if (!useMaxCompletionTokens && isMaxTokensOrTempRejectedError(detail)) {
+        throw new MaxTokensOrTempRejectedError(msg, response.status);
+      }
+      if (hasPatch) {
+        throw new ThinkingPatchRejectedError(msg, response.status);
+      }
     }
     if (isRetryableStatus(response.status)) {
       throw new RetryableHttpError(msg, response.status);
@@ -1347,8 +1395,13 @@ async function requestGeminiVlm(
   if (!response.ok) {
     const detail = await extractHttpErrorDetail(response);
     const msg = `Gemini 接口请求失败（${response.status}）：${detail}`;
-    if (hasPatch && (response.status === 400 || response.status === 422)) {
-      throw new ThinkingPatchRejectedError(msg, response.status);
+    if (response.status === 400 || response.status === 422) {
+      if (isNonParamHttp400Error(detail)) {
+        throw new Error(msg);
+      }
+      if (hasPatch) {
+        throw new ThinkingPatchRejectedError(msg, response.status);
+      }
     }
     if (isRetryableStatus(response.status)) {
       throw new RetryableHttpError(msg, response.status);
@@ -1403,9 +1456,9 @@ interface InvokeVlmOptions {
 /**
  * 统一调用多模态视觉模型入口：
  * - 组合外部 AbortSignal 与硬超时（超时自动 abort() 释放并发槽）
- * - 按厂商方言注入思考控制参数，遇 HTTP 400 / 422 自动降级至候选链下一项，直至无参数透传
+ * - 按厂商方言注入思考控制参数并缓存已验证可用的候选索引，遇参数型 HTTP 400 / 422 自动降级，非参数型 400 立即中止
+ * - 自动兼容 OpenAI 推理模型拒收 max_tokens / temperature 的 400 报错（切 max_completion_tokens 并省略 temperature）
  * - 对 429 / 5xx 执行轻量指数退避重试（最多 2 次）
- * - 自动将耗时、思考参数降级与 Token 消耗写入脱敏诊断日志
  */
 async function invokeVlm(
   imageDataUrl: string,
@@ -1428,6 +1481,17 @@ async function invokeVlm(
     config.model,
     thinkingMode,
   );
+  const thinkingCacheKey = buildThinkingCacheKey(config, thinkingMode);
+  const modelParamCacheKey = buildModelParamCacheKey(config);
+  const cachedCandIdx = verifiedThinkingCandidateCache.get(thinkingCacheKey);
+  const startCandIdx =
+    cachedCandIdx !== undefined && cachedCandIdx >= 0 && cachedCandIdx < plan.candidates.length
+      ? cachedCandIdx
+      : 0;
+  let useMaxCompletionTokens =
+    maxCompletionTokensModelCache.get(modelParamCacheKey) ??
+    isOpenAiReasoningTokenParamModel(config.model);
+
   const startedAt = performance.now();
   const resolution =
     options.imageSize && options.imageSize.width > 0 && options.imageSize.height > 0
@@ -1451,12 +1515,13 @@ async function invokeVlm(
     controller.abort();
   }, timeoutMs);
 
-  let downgraded = false;
+  let downgraded = startCandIdx > 0;
 
   try {
-    for (let candIdx = 0; candIdx < plan.candidates.length; candIdx += 1) {
+    for (let candIdx = startCandIdx; candIdx < plan.candidates.length; candIdx += 1) {
       const candidate = plan.candidates[candIdx];
       let shouldMoveToNextCandidate = false;
+      let switchedTokenParamThisCandidate = false;
 
       for (let attempt = 0; attempt <= MAX_RETRY_ATTEMPTS; attempt += 1) {
         try {
@@ -1479,7 +1544,11 @@ async function invokeVlm(
                   controller.signal,
                   candidate.patch,
                   maxTokens,
+                  useMaxCompletionTokens,
                 );
+
+          // 缓存已验证成功的思考参数候选索引，供后续阶段二并发小图直接命中
+          verifiedThinkingCandidateCache.set(thinkingCacheKey, candIdx);
 
           const durationMs = Math.round(performance.now() - startedAt);
           appLogger.info(
@@ -1492,6 +1561,8 @@ async function invokeVlm(
               model: config.model,
               thinkingMode,
               appliedPatch: candidate.label,
+              cachedCandidate: startCandIdx > 0 && candIdx === startCandIdx,
+              useMaxCompletionTokens: config.provider === 'openai' ? useMaxCompletionTokens : undefined,
               downgraded,
               resolution,
               ...(options.imageSizeKb ? { imageKb: options.imageSizeKb } : {}),
@@ -1518,11 +1589,31 @@ async function invokeVlm(
             throw err;
           }
           if (
+            err instanceof MaxTokensOrTempRejectedError &&
+            !useMaxCompletionTokens &&
+            !switchedTokenParamThisCandidate
+          ) {
+            useMaxCompletionTokens = true;
+            switchedTokenParamThisCandidate = true;
+            maxCompletionTokensModelCache.set(modelParamCacheKey, true);
+            appLogger.warn('vlm', '模型拒收 max_tokens/temperature，自动切换 max_completion_tokens 重试', {
+              stage: options.stage,
+              dialect: plan.dialectId,
+              model: config.model,
+              status: err.status,
+              detail: err.message,
+            });
+            attempt -= 1;
+            continue;
+          }
+          if (
             err instanceof ThinkingPatchRejectedError &&
             candIdx < plan.candidates.length - 1
           ) {
             const nextCandidate = plan.candidates[candIdx + 1];
             downgraded = true;
+            // 若当前命中的是旧缓存候选，顺延记录降级后的目标索引
+            verifiedThinkingCandidateCache.set(thinkingCacheKey, candIdx + 1);
             appLogger.warn('vlm', '思考控制参数不被当前接口支持，自动降级重试', {
               stage: options.stage,
               dialect: plan.dialectId,

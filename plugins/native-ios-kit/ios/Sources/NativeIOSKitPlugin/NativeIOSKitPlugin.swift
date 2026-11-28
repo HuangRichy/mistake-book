@@ -22,7 +22,7 @@ public class NativeIOSKitPlugin: CAPPlugin, CAPBridgedPlugin {
         CAPPluginMethod(name: "hideFloatingActionBar", returnType: CAPPluginReturnPromise)
     ]
 
-    @MainActor private var tabBarCoordinator: NativeTabBarCoordinator?
+    private var tabBarCoordinator: NativeTabBarCoordinator?
     private var accessibilityObservers: [NSObjectProtocol] = []
     @MainActor private var lastReportedReduceTransparency: Bool?
     @MainActor private var lastReportedIncreaseContrast: Bool?
@@ -60,6 +60,10 @@ public class NativeIOSKitPlugin: CAPPlugin, CAPBridgedPlugin {
             center.removeObserver(observer)
         }
         accessibilityObservers.removeAll()
+        let coordinator = tabBarCoordinator
+        Task { @MainActor in
+            coordinator?.teardown()
+        }
     }
 
     @MainActor
@@ -469,10 +473,16 @@ private final class NativeTabBarCoordinator: NSObject, UITabBarControllerDelegat
     private var floatingBarHostController: UIHostingController<FloatingActionBarView>?
     private let floatingBarModel = FloatingActionBarModel()
     private var isProgrammaticSelection = false
-    private var isVisible = false
+    private var isTabBarVisible = false
     private var visibilityTransitionToken = 0
     private var isFloatingBarVisible = false
     private var floatingBarTransitionToken = 0
+
+    private var overlayConstraints: [NSLayoutConstraint] = []
+    private var floatingBarConstraints: [NSLayoutConstraint] = []
+    private var floatingBarBottomConstraint: NSLayoutConstraint?
+    private var keyboardObservers: [NSObjectProtocol] = []
+    private var currentKeyboardEndFrame: CGRect = .zero
 
     init(
         onSelect: @escaping (Int) -> Void,
@@ -484,6 +494,46 @@ private final class NativeTabBarCoordinator: NSObject, UITabBarControllerDelegat
         self.floatingBarModel.onPress = { [weak self] in
             self?.onFloatingActionPress()
         }
+        setupKeyboardObservers()
+    }
+
+    func teardown() {
+        let center = NotificationCenter.default
+        for observer in keyboardObservers {
+            center.removeObserver(observer)
+        }
+        keyboardObservers.removeAll()
+
+        NSLayoutConstraint.deactivate(floatingBarConstraints)
+        floatingBarConstraints.removeAll()
+        floatingBarBottomConstraint = nil
+
+        NSLayoutConstraint.deactivate(overlayConstraints)
+        overlayConstraints.removeAll()
+
+        if let hostVC = floatingBarHostController {
+            hostVC.willMove(toParent: nil)
+            hostVC.view.removeFromSuperview()
+            hostVC.removeFromParent()
+            floatingBarHostController = nil
+        }
+
+        if let tabVC = tabBarController {
+            tabVC.delegate = nil
+            tabVC.willMove(toParent: nil)
+            tabVC.view.removeFromSuperview()
+            tabVC.removeFromParent()
+            tabBarController = nil
+        }
+
+        tabBarOverlayView?.targetTabBar = nil
+        tabBarOverlayView?.targetFloatingBarView = nil
+        tabBarOverlayView?.removeFromSuperview()
+        tabBarOverlayView = nil
+
+        isTabBarVisible = false
+        isFloatingBarVisible = false
+        currentKeyboardEndFrame = .zero
     }
 
     func show(in parentVC: UIViewController, activeIndex: Int?) {
@@ -503,51 +553,65 @@ private final class NativeTabBarCoordinator: NSObject, UITabBarControllerDelegat
         }
 
         visibilityTransitionToken += 1
-        let wasHidden = !isVisible || overlay.isHidden || overlay.alpha < 0.05
-        isVisible = true
+        let wasHidden = !isTabBarVisible || tabVC.view.isHidden || tabVC.view.alpha < 0.05
+        isTabBarVisible = true
 
-        overlay.isHidden = false
-        overlay.isUserInteractionEnabled = true
+        syncOverlayVisibility()
+        tabVC.view.isHidden = false
+        tabVC.view.isUserInteractionEnabled = true
+
+        // 若悬浮保存栏已挂载，同步将其底部锚点切回 tabBar.topAnchor
+        if let barView = floatingBarHostController?.view {
+            activateFloatingBarConstraints(barView: barView, overlay: overlay, tabBar: tabVC.tabBar)
+        }
 
         if wasHidden {
-            overlay.alpha = 0
+            tabVC.view.alpha = 0
             UIView.animate(
                 withDuration: 0.28,
                 delay: 0,
                 options: [.beginFromCurrentState, .curveEaseOut, .allowUserInteraction]
             ) {
-                overlay.alpha = 1
+                tabVC.view.alpha = 1
             }
         } else {
-            overlay.alpha = 1
+            tabVC.view.alpha = 1
         }
     }
 
     func hide() {
-        guard let overlay = tabBarOverlayView else {
+        guard let overlay = tabBarOverlayView,
+              let tabVC = tabBarController else {
+            isTabBarVisible = false
             return
         }
 
         visibilityTransitionToken += 1
         let token = visibilityTransitionToken
-        isVisible = false
+        isTabBarVisible = false
 
-        // 立刻禁用穿透拦截，避免淡出期间挡住打印页或底部抽屉触控
-        overlay.isUserInteractionEnabled = false
+        // 仅隐藏底栏自身，绝不误伤独立可见的悬浮保存栏
+        tabVC.view.isUserInteractionEnabled = false
+        if !isFloatingBarVisible {
+            overlay.isUserInteractionEnabled = false
+        } else if let barView = floatingBarHostController?.view {
+            activateFloatingBarConstraints(barView: barView, overlay: overlay, tabBar: tabVC.tabBar)
+        }
 
         UIView.animate(
             withDuration: 0.2,
             delay: 0,
             options: [.beginFromCurrentState, .curveEaseInOut]
         ) {
-            overlay.alpha = 0
+            tabVC.view.alpha = 0
         } completion: { [weak self] _ in
             guard let self = self,
                   self.visibilityTransitionToken == token,
-                  !self.isVisible else {
+                  !self.isTabBarVisible else {
                 return
             }
-            overlay.isHidden = true
+            tabVC.view.isHidden = true
+            self.syncOverlayVisibility()
         }
     }
 
@@ -589,8 +653,10 @@ private final class NativeTabBarCoordinator: NSObject, UITabBarControllerDelegat
         let wasHidden = !isFloatingBarVisible || barView.isHidden || barView.alpha < 0.05
         isFloatingBarVisible = true
 
+        syncOverlayVisibility()
         barView.isHidden = false
         barView.isUserInteractionEnabled = true
+        applyKeyboardOffsetToFloatingBar(animated: false, duration: 0, curveRawValue: 0)
 
         if wasHidden {
             barView.alpha = 0
@@ -612,6 +678,7 @@ private final class NativeTabBarCoordinator: NSObject, UITabBarControllerDelegat
     func hideFloatingActionBar() {
         guard let barView = floatingBarHostController?.view else {
             isFloatingBarVisible = false
+            syncOverlayVisibility()
             return
         }
 
@@ -619,6 +686,10 @@ private final class NativeTabBarCoordinator: NSObject, UITabBarControllerDelegat
         let token = floatingBarTransitionToken
         isFloatingBarVisible = false
         barView.isUserInteractionEnabled = false
+
+        if !isTabBarVisible {
+            tabBarOverlayView?.isUserInteractionEnabled = false
+        }
 
         UIView.animate(
             withDuration: 0.18,
@@ -635,6 +706,101 @@ private final class NativeTabBarCoordinator: NSObject, UITabBarControllerDelegat
             }
             barView.isHidden = true
             barView.transform = .identity
+            self.syncOverlayVisibility()
+        }
+    }
+
+    // 父容器可见性与底栏/悬浮保存栏完全解耦：任一可见即保持父层显示与透传交互
+    private func syncOverlayVisibility() {
+        guard let overlay = tabBarOverlayView else { return }
+        let anyVisible = isTabBarVisible || isFloatingBarVisible
+        if anyVisible {
+            overlay.isHidden = false
+            overlay.alpha = 1
+            overlay.isUserInteractionEnabled = true
+        } else {
+            overlay.isUserInteractionEnabled = false
+            let tabHidden = tabBarController?.view.isHidden ?? true
+            let floatingHidden = floatingBarHostController?.view.isHidden ?? true
+            if tabHidden && floatingHidden {
+                overlay.isHidden = true
+            }
+        }
+    }
+
+    private func setupKeyboardObservers() {
+        let center = NotificationCenter.default
+        let willChangeObserver = center.addObserver(
+            forName: UIResponder.keyboardWillChangeFrameNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] notification in
+            guard let self = self else { return }
+            let endFrame = (notification.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? NSValue)?.cgRectValue ?? .zero
+            let duration = (notification.userInfo?[UIResponder.keyboardAnimationDurationUserInfoKey] as? Double) ?? 0.25
+            let curveRaw = (notification.userInfo?[UIResponder.keyboardAnimationCurveUserInfoKey] as? UInt) ?? 7
+            Task { @MainActor in
+                self.currentKeyboardEndFrame = endFrame
+                self.applyKeyboardOffsetToFloatingBar(animated: true, duration: duration, curveRawValue: curveRaw)
+            }
+        }
+        let willHideObserver = center.addObserver(
+            forName: UIResponder.keyboardWillHideNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] notification in
+            guard let self = self else { return }
+            let duration = (notification.userInfo?[UIResponder.keyboardAnimationDurationUserInfoKey] as? Double) ?? 0.22
+            let curveRaw = (notification.userInfo?[UIResponder.keyboardAnimationCurveUserInfoKey] as? UInt) ?? 7
+            Task { @MainActor in
+                self.currentKeyboardEndFrame = .zero
+                self.applyKeyboardOffsetToFloatingBar(animated: true, duration: duration, curveRawValue: curveRaw)
+            }
+        }
+        keyboardObservers = [willChangeObserver, willHideObserver]
+    }
+
+    private func applyKeyboardOffsetToFloatingBar(
+        animated: Bool,
+        duration: Double,
+        curveRawValue: UInt
+    ) {
+        guard let overlay = tabBarOverlayView,
+              let bottomConstraint = floatingBarBottomConstraint else {
+            return
+        }
+
+        let baseConstant: CGFloat = isTabBarVisible ? -10 : -12
+        var targetConstant = baseConstant
+
+        if currentKeyboardEndFrame.height > 1, overlay.bounds.height > 0 {
+            let converted = overlay.convert(currentKeyboardEndFrame, from: nil)
+            if converted.minY < overlay.bounds.maxY {
+                let anchorY: CGFloat
+                if isTabBarVisible, let tabBar = tabBarController?.tabBar {
+                    let tabFrameInOverlay = overlay.convert(tabBar.bounds, from: tabBar)
+                    anchorY = tabFrameInOverlay.minY
+                } else {
+                    anchorY = overlay.bounds.maxY - overlay.safeAreaInsets.bottom
+                }
+                let desiredBottomY = converted.minY - 10
+                let extraLift = max(0, (anchorY + baseConstant) - desiredBottomY)
+                targetConstant = baseConstant - extraLift
+            }
+        }
+
+        guard abs(bottomConstraint.constant - targetConstant) > 0.5 else {
+            return
+        }
+
+        bottomConstraint.constant = targetConstant
+        if animated && duration > 0 {
+            let options = UIView.AnimationOptions(rawValue: (curveRawValue << 16) | UIView.AnimationOptions.beginFromCurrentState.rawValue)
+            UIView.animate(withDuration: duration, delay: 0, options: options) {
+                overlay.layoutIfNeeded()
+            }
+        } else {
+            overlay.layoutIfNeeded()
         }
     }
 
@@ -652,6 +818,9 @@ private final class NativeTabBarCoordinator: NSObject, UITabBarControllerDelegat
                 existingHost.didMove(toParent: parentVC)
             }
             if existingHost.view.superview !== overlay {
+                NSLayoutConstraint.deactivate(floatingBarConstraints)
+                floatingBarConstraints.removeAll()
+                floatingBarBottomConstraint = nil
                 existingHost.view.removeFromSuperview()
                 overlay.addSubview(existingHost.view)
                 activateFloatingBarConstraints(barView: existingHost.view, overlay: overlay, tabBar: tabVC.tabBar)
@@ -685,17 +854,32 @@ private final class NativeTabBarCoordinator: NSObject, UITabBarControllerDelegat
         overlay: UIView,
         tabBar: UITabBar
     ) {
-        let preferredWidth = barView.widthAnchor.constraint(equalTo: overlay.widthAnchor, constant: -24)
+        // 重挂或切换锚点前先彻底停用旧约束，防止约束冲突或重复堆积
+        NSLayoutConstraint.deactivate(floatingBarConstraints)
+        floatingBarConstraints.removeAll()
+        floatingBarBottomConstraint = nil
+
+        let safeGuide = overlay.safeAreaLayoutGuide
+        let preferredWidth = barView.widthAnchor.constraint(equalTo: safeGuide.widthAnchor, constant: -24)
         preferredWidth.priority = .defaultHigh
 
-        NSLayoutConstraint.activate([
-            barView.bottomAnchor.constraint(equalTo: tabBar.topAnchor, constant: -10),
-            barView.centerXAnchor.constraint(equalTo: overlay.centerXAnchor),
-            barView.leadingAnchor.constraint(greaterThanOrEqualTo: overlay.leadingAnchor, constant: 12),
-            barView.trailingAnchor.constraint(lessThanOrEqualTo: overlay.trailingAnchor, constant: -12),
+        let bottomConstraint = isTabBarVisible
+            ? barView.bottomAnchor.constraint(equalTo: tabBar.topAnchor, constant: -10)
+            : barView.bottomAnchor.constraint(equalTo: safeGuide.bottomAnchor, constant: -12)
+
+        let constraints: [NSLayoutConstraint] = [
+            bottomConstraint,
+            barView.heightAnchor.constraint(greaterThanOrEqualToConstant: 54),
+            barView.centerXAnchor.constraint(equalTo: safeGuide.centerXAnchor),
+            barView.leadingAnchor.constraint(greaterThanOrEqualTo: safeGuide.leadingAnchor, constant: 12),
+            barView.trailingAnchor.constraint(lessThanOrEqualTo: safeGuide.trailingAnchor, constant: -12),
             barView.widthAnchor.constraint(lessThanOrEqualToConstant: 448),
             preferredWidth
-        ])
+        ]
+        NSLayoutConstraint.activate(constraints)
+        floatingBarConstraints = constraints
+        floatingBarBottomConstraint = bottomConstraint
+        applyKeyboardOffsetToFloatingBar(animated: false, duration: 0, curveRawValue: 0)
     }
 
     // MARK: - UITabBarControllerDelegate
@@ -736,14 +920,18 @@ private final class NativeTabBarCoordinator: NSObject, UITabBarControllerDelegat
                 existingTabVC.didMove(toParent: parentVC)
             }
             if existingOverlay.superview !== parentView {
+                NSLayoutConstraint.deactivate(overlayConstraints)
+                overlayConstraints.removeAll()
                 existingOverlay.removeFromSuperview()
                 parentView.addSubview(existingOverlay)
-                NSLayoutConstraint.activate([
+                let newOverlayConstraints = [
                     existingOverlay.topAnchor.constraint(equalTo: parentView.topAnchor),
                     existingOverlay.bottomAnchor.constraint(equalTo: parentView.bottomAnchor),
                     existingOverlay.leadingAnchor.constraint(equalTo: parentView.leadingAnchor),
                     existingOverlay.trailingAnchor.constraint(equalTo: parentView.trailingAnchor)
-                ])
+                ]
+                NSLayoutConstraint.activate(newOverlayConstraints)
+                overlayConstraints = newOverlayConstraints
             }
             return
         }
@@ -755,6 +943,9 @@ private final class NativeTabBarCoordinator: NSObject, UITabBarControllerDelegat
         tabVC.view.translatesAutoresizingMaskIntoConstraints = false
         tabVC.view.backgroundColor = .clear
         tabVC.view.isOpaque = false
+        tabVC.view.isHidden = true
+        tabVC.view.alpha = 0
+        tabVC.view.isUserInteractionEnabled = false
 
         let placeholders: [UIViewController] = nativeTabDescriptors.map { item in
             let placeholderVC = TransparentTabPlaceholderViewController()
@@ -779,25 +970,28 @@ private final class NativeTabBarCoordinator: NSObject, UITabBarControllerDelegat
         overlay.backgroundColor = .clear
         overlay.isOpaque = false
         overlay.targetTabBar = tabVC.tabBar
+        overlay.targetTabBarContainerView = tabVC.view
         overlay.isHidden = true
-        overlay.alpha = 0
+        overlay.alpha = 1
         overlay.isUserInteractionEnabled = false
 
         parentVC.addChild(tabVC)
         overlay.addSubview(tabVC.view)
         parentView.addSubview(overlay)
 
-        NSLayoutConstraint.activate([
+        let mountedOverlayConstraints = [
             overlay.topAnchor.constraint(equalTo: parentView.topAnchor),
             overlay.bottomAnchor.constraint(equalTo: parentView.bottomAnchor),
             overlay.leadingAnchor.constraint(equalTo: parentView.leadingAnchor),
-            overlay.trailingAnchor.constraint(equalTo: parentView.trailingAnchor),
-
+            overlay.trailingAnchor.constraint(equalTo: parentView.trailingAnchor)
+        ]
+        NSLayoutConstraint.activate(mountedOverlayConstraints + [
             tabVC.view.topAnchor.constraint(equalTo: overlay.topAnchor),
             tabVC.view.bottomAnchor.constraint(equalTo: overlay.bottomAnchor),
             tabVC.view.leadingAnchor.constraint(equalTo: overlay.leadingAnchor),
             tabVC.view.trailingAnchor.constraint(equalTo: overlay.trailingAnchor)
         ])
+        overlayConstraints = mountedOverlayConstraints
 
         tabVC.didMove(toParent: parentVC)
 
@@ -824,10 +1018,11 @@ private final class TransparentEmptyView: UIView {
     }
 }
 
-// MARK: - 透传容器：仅在原生悬浮操作栏与系统 UITabBar 命中区内响应，其余区域 100% 穿透给 WKWebView
+// MARK: - 透传容器：仅在原生悬浮操作栏胶囊与系统 UITabBar 命中区内响应，其余区域 100% 穿透给 WKWebView
 
 private final class PassThroughTabOverlayView: UIView {
     weak var targetTabBar: UITabBar?
+    weak var targetTabBarContainerView: UIView?
     weak var targetFloatingBarView: UIView?
 
     override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
@@ -835,26 +1030,38 @@ private final class PassThroughTabOverlayView: UIView {
             return nil
         }
 
-        // 1. 悬浮操作栏可见时，将落在其 frame 内的触控事件交给悬浮操作栏
+        // 1. 悬浮操作栏可见时，仅胶囊命中区域内拦截事件，透明圆角外侧穿透给底层 WebView
         if let floatingBar = targetFloatingBarView,
            !floatingBar.isHidden,
            floatingBar.alpha > 0.01,
-           floatingBar.isUserInteractionEnabled {
+           floatingBar.isUserInteractionEnabled,
+           floatingBar.bounds.width > 0,
+           floatingBar.bounds.height > 0 {
             let pointInFloating = convert(point, to: floatingBar)
-            if floatingBar.bounds.contains(pointInFloating),
+            let radius = min(floatingBar.bounds.width, floatingBar.bounds.height) / 2.0
+            let capsulePath = UIBezierPath(roundedRect: floatingBar.bounds, cornerRadius: radius)
+            if capsulePath.contains(pointInFloating),
                let hitView = floatingBar.hitTest(pointInFloating, with: event) {
                 return hitView
             }
         }
 
-        // 2. 底栏区域交给系统 UITabBar（含 iOS 26/27 按住拖动时隆起放大的液态气泡）
+        // 2. 底栏可见时交给系统 UITabBar（向上命中扩展严格收窄至 6pt，避免覆盖上方悬浮保存栏）
+        if let container = targetTabBarContainerView,
+           (container.isHidden || container.alpha <= 0.01 || !container.isUserInteractionEnabled) {
+            return nil
+        }
         guard let tabBar = targetTabBar, !tabBar.isHidden, tabBar.alpha > 0.01 else {
             return nil
         }
 
         let pointInTabBar = convert(point, to: tabBar)
-        // 为 iOS 26/27 按住拖动时隆起放大的液态气泡预留上方与两侧命中区
-        let expandedBounds = tabBar.bounds.insetBy(dx: -12, dy: -20)
+        let expandedBounds = CGRect(
+            x: tabBar.bounds.minX - 10,
+            y: tabBar.bounds.minY - 6,
+            width: tabBar.bounds.width + 20,
+            height: tabBar.bounds.height + 16
+        )
         guard expandedBounds.contains(pointInTabBar) else {
             return nil
         }

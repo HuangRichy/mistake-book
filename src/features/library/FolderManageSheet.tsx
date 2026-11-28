@@ -48,10 +48,20 @@ export function FolderManageSheet({
   const [error, setError] = useState<string | null>(null);
 
   useBackHandler(true, () => {
-    if (!busy) {
+    if (busy) return true;
+    if (confirmDeleteId) {
       void haptics.impactLight();
-      onClose();
+      setConfirmDeleteId(null);
+      return true;
     }
+    if (editingId) {
+      void haptics.impactLight();
+      setEditingId(null);
+      setError(null);
+      return true;
+    }
+    void haptics.impactLight();
+    onClose();
     return true;
   });
 
@@ -429,6 +439,13 @@ export function BatchMoveFolderSheet({
       document.body.style.overflow = prevOverflow;
     };
   }, []);
+
+  // 若后台云同步删除导致已选目标题归零，自动关闭批量移动抽屉避免空操作死锁
+  useEffect(() => {
+    if (selectedIds.length === 0 && !busy) {
+      onClose();
+    }
+  }, [selectedIds.length, busy, onClose]);
 
   const handleMove = async (folderId: string | undefined, targetName: string) => {
     if (busy || selectedIds.length === 0) return;

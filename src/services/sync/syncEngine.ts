@@ -1,4 +1,11 @@
-import { db, getBlob, nextUpdatedAt, saveBlob, saveSyncConfig } from '../../db';
+import {
+  db,
+  getBlob,
+  getSyncConfig,
+  nextUpdatedAt,
+  saveBlob,
+  saveSyncConfig,
+} from '../../db';
 import type {
   FolderItem,
   MistakeQuestion,
@@ -658,8 +665,9 @@ export async function runSyncWithConfig(
   const startedAt = performance.now();
   try {
     const result = await runIncrementalSync(provider, onProgress);
+    const latestConfig = await getSyncConfig();
     await saveSyncConfig({
-      ...config,
+      ...latestConfig,
       lastSyncAt: result.syncedAt,
     });
     const durationMs = Math.round(performance.now() - startedAt);

@@ -2,13 +2,10 @@ import { useEffect, useRef, useState } from 'react';
 import type { PointerEvent as ReactPointerEvent } from 'react';
 import {
   Check,
-  Crop,
   ImagePlus,
   Loader2,
   PlusSquare,
-  Sparkles,
   Star,
-  Trash2,
   X,
 } from 'lucide-react';
 import type { BBox } from '../../types/schema';
@@ -31,8 +28,6 @@ export interface BBoxEditorProps {
   onAddFigure: (questionTempId: string, bbox: BBox) => void;
   onUpdateFigureBBox: (questionTempId: string, figureId: string, bbox: BBox) => void;
   onDeleteFigure: (questionTempId: string, figureId: string) => void;
-  onSetRenderMode: (tempId: string, mode: 'hybrid' | 'crop_only') => void;
-  onReRecognizeQuestion: (tempId: string) => void;
 }
 
 type CornerKey = 'nw' | 'ne' | 'sw' | 'se';
@@ -57,6 +52,7 @@ interface DragSession {
   originBBox: BBox;
   currentBBox: BBox | null;
   hasMoved: boolean;
+  wasFocusedBeforeDown?: boolean;
 }
 
 interface DraftEditState {
@@ -121,8 +117,6 @@ export function BBoxEditor({
   onAddFigure,
   onUpdateFigureBBox,
   onDeleteFigure,
-  onSetRenderMode,
-  onReRecognizeQuestion,
 }: BBoxEditorProps) {
   const overlayRef = useRef<HTMLDivElement | null>(null);
   const lensCanvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -165,8 +159,6 @@ export function BBoxEditor({
   const selectedQuestionIndex = questions.findIndex(
     (q) => q.tempId === effectiveSelectedQuestionId,
   );
-  const selectedQuestion =
-    selectedQuestionIndex >= 0 ? questions[selectedQuestionIndex] : null;
 
   // 若题目清空或进入禁用态，自动退出补画模式并中断未完成拖拽
   useEffect(() => {
@@ -376,6 +368,7 @@ export function BBoxEditor({
     e.currentTarget.setPointerCapture(e.pointerId);
 
     void haptics.selection();
+    const wasFocusedBeforeDown = questionTempId === effectiveSelectedQuestionId;
     onSelectQuestion(questionTempId);
     setActiveTarget({ kind, questionTempId, figureId });
 
@@ -392,6 +385,7 @@ export function BBoxEditor({
       originBBox,
       currentBBox: null,
       hasMoved: false,
+      wasFocusedBeforeDown,
     };
   };
 
@@ -587,9 +581,9 @@ export function BBoxEditor({
         session.kind === 'question' &&
         session.questionTempId
       ) {
-        // 轻点未勾选的题框本体时直接勾选存入；若原本已是当前聚焦题且已勾选，轻点切换勾选态
+        // 轻点未勾选的题框本体时直接勾选存入；若按下前原本就是当前聚焦题且已勾选，再次轻点才取消勾选（防轻点已选未聚焦题框被误取消）
         const tapped = questions.find((item) => item.tempId === session.questionTempId);
-        if (tapped && (!tapped.selected || tapped.tempId === effectiveSelectedQuestionId)) {
+        if (tapped && (!tapped.selected || Boolean(session.wasFocusedBeforeDown))) {
           onToggleQuestionSelected(tapped.tempId);
         }
       }
@@ -1032,98 +1026,6 @@ export function BBoxEditor({
             />
           )}
         </div>
-      </div>
-
-      {/* 底部选中题框悬浮液态玻璃工具胶囊 */}
-      <div className="lg-bar rounded-[24px] px-3.5 py-2.5">
-        {selectedQuestion ? (
-          <div className="flex flex-col gap-2">
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-1.5 text-[12px] font-medium text-[var(--lg-text)]">
-                <span className="inline-flex h-5 items-center rounded-full bg-[var(--lg-accent)] px-2 text-[11px] font-semibold text-white">
-                  题 {selectedQuestionIndex + 1}
-                </span>
-                {selectedQuestion.isManual && (
-                  <span className="rounded-full bg-[var(--lg-orange-soft)] px-2 py-0.5 text-[10px] font-semibold text-[var(--lg-orange)]">
-                    手动补画
-                  </span>
-                )}
-                <span className="text-[11px] text-[var(--lg-text-secondary)]">
-                  拖动四角可微调边界
-                </span>
-              </div>
-
-              <button
-                type="button"
-                disabled={disabled}
-                onClick={() => {
-                  void haptics.impactLight();
-                  onDeleteQuestion(selectedQuestion.tempId);
-                }}
-                className="inline-flex items-center gap-1 rounded-full px-2 py-1 text-[11px] font-semibold text-[var(--lg-red)] active:bg-[var(--lg-red-soft)] disabled:opacity-40"
-              >
-                <Trash2 className="h-3.5 w-3.5" />
-                删除
-              </button>
-            </div>
-
-            <div className="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                disabled={disabled}
-                onClick={() => {
-                  void haptics.selection();
-                  onSetRenderMode(
-                    selectedQuestion.tempId,
-                    selectedQuestion.renderMode === 'crop_only' ? 'hybrid' : 'crop_only',
-                  );
-                }}
-                className={`lg-pill-btn h-8 px-3 text-[11px] font-semibold ${
-                  selectedQuestion.renderMode === 'crop_only'
-                    ? 'text-[var(--lg-orange)]'
-                    : 'text-[var(--lg-text)]'
-                }`}
-              >
-                <Crop className="h-3.5 w-3.5" />
-                {selectedQuestion.renderMode === 'crop_only'
-                  ? '仅裁剪（点此切图文）'
-                  : '切为仅裁剪'}
-              </button>
-
-              <button
-                type="button"
-                disabled={disabled || Boolean(selectedQuestion.recognizing)}
-                onClick={() => {
-                  void haptics.impactMedium();
-                  onReRecognizeQuestion(selectedQuestion.tempId);
-                }}
-                className="lg-primary-pill h-8 px-3.5 text-[11px] font-semibold"
-              >
-                {selectedQuestion.recognizing ? (
-                  <>
-                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                    识别中...
-                  </>
-                ) : (
-                  <>
-                    <Sparkles className="h-3.5 w-3.5" />
-                    AI 识别此题
-                  </>
-                )}
-              </button>
-            </div>
-
-            {selectedQuestion.recognizeError && (
-              <p className="rounded-xl bg-[var(--lg-red-soft)] px-2.5 py-1.5 text-[11px] font-medium text-[var(--lg-red)]">
-                {selectedQuestion.recognizeError}
-              </p>
-            )}
-          </div>
-        ) : (
-          <p className="py-0.5 text-center text-[12px] text-[var(--lg-text-secondary)]">
-            暂无题框，点击上方「+ 题框」可在图上手动框选错题
-          </p>
-        )}
       </div>
     </section>
   );

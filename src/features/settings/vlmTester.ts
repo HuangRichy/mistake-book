@@ -1,5 +1,9 @@
 import type { VlmConfig } from '../../types/schema';
-import { detectThinkingDialect } from '../../services/ai/thinkingDialect';
+import {
+  detectThinkingDialect,
+  isMaxTokensOrTempRejectedError,
+  isOpenAiReasoningTokenParamModel,
+} from '../../services/ai/thinkingDialect';
 import { appLogger } from '../../utils/appLogger';
 
 export interface VlmTestResult {
@@ -108,26 +112,60 @@ export async function testVlmConnection(
             },
           ],
           generationConfig: {
-            maxOutputTokens: 64,
+            maxOutputTokens: 128,
           },
         }),
         signal: controller.signal,
       });
     } else {
       const endpoint = buildOpenAiChatUrl(baseUrl);
-      response = await fetch(endpoint, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${apiKey}`,
-        },
-        body: JSON.stringify({
-          model,
-          messages: [{ role: 'user', content: 'Reply OK' }],
-          max_tokens: 64,
-        }),
-        signal: controller.signal,
-      });
+      const sendOpenAiPing = (useMaxCompletionTokens: boolean) =>
+        fetch(endpoint, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${apiKey}`,
+          },
+          body: JSON.stringify({
+            model,
+            messages: [{ role: 'user', content: 'Reply OK' }],
+            ...(useMaxCompletionTokens
+              ? { max_completion_tokens: 256 }
+              : { max_tokens: 128 }),
+          }),
+          signal: controller.signal,
+        });
+
+      const preferCompletionTokens = isOpenAiReasoningTokenParamModel(model);
+      response = await sendOpenAiPing(preferCompletionTokens);
+
+      // 兼容 o1/o3/gpt-5 及部分代理模型拒收 max_tokens 时自动切为 max_completion_tokens 重试
+      if (!response.ok && response.status === 400 && !preferCompletionTokens) {
+        const firstDetail = await extractErrorDetail(response);
+        if (isMaxTokensOrTempRejectedError(firstDetail)) {
+          appLogger.warn('vlm', '连通性测试遇 max_tokens 不支持，自动改用 max_completion_tokens 重试', {
+            provider: config.provider,
+            dialect: dialect.dialectId,
+            model,
+          });
+          response = await sendOpenAiPing(true);
+        } else {
+          const latencyMs = Math.round(performance.now() - startedAt);
+          appLogger.error('vlm', '连通性测试失败', {
+            provider: config.provider,
+            dialect: dialect.dialectId,
+            model,
+            status: response.status,
+            latencyMs,
+            detail: firstDetail,
+          });
+          return {
+            ok: false,
+            message: `接口请求失败（HTTP ${response.status}）：${firstDetail}`,
+            latencyMs,
+          };
+        }
+      }
     }
 
     const latencyMs = Math.round(performance.now() - startedAt);

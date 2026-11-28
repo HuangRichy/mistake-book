@@ -22,8 +22,11 @@ export interface DiagnosticEnvSummary {
 
 const LOG_STORAGE_KEY = 'mistake_book_diagnostic_logs_v1';
 const ADVANCED_CONFIG_MIRROR_KEY = 'mistake_book_advanced_capture_config_v1';
+const LOG_CACHE_PREFIX = 'mistake-book-logs-';
+const CACHE_EXPIRE_MS = 24 * 60 * 60 * 1000;
 const MAX_LOG_ENTRIES = 150;
 const MAX_PERSISTED_CHARS = 60_000;
+const PERSIST_DEBOUNCE_MS = 300;
 const MAX_STRING_LEN = 420;
 const MAX_SANITIZE_DEPTH = 4;
 
@@ -32,30 +35,59 @@ const SENSITIVE_KEY_PATTERN =
   /api[_-]?key|secret|token|password|passwd|authorization|cookie|anon[_-]?key|access[_-]?key|private[_-]?key|bearer|credential/i;
 
 /**
- * 对任意文本执行强制敏感信息脱敏（Bearer / sk- / AIza / GitHub PAT / Basic / URL 查询参数密钥）
+ * 对任意文本执行强制敏感信息脱敏：
+ * - URL 内嵌账密（https://user:pass@host）
+ * - Bearer / Basic 授权头与扩展敏感请求头 / JSON 键值对（cookie、x-api-key、apikey、secret 等）
+ * - OpenAI / Gemini / GitHub / AWS / JWT 与常见非 sk- 前缀国产模型密钥（如智谱 32hex.suffix、ms-/ak-/api- 等）
+ * - URL 查询参数中的敏感字段
  */
 export function redactSensitiveText(input: string): string {
   if (!input) return input;
   let out = input;
-  // Bearer / Basic 授权头值
+
+  // 1. URL 内嵌账密（如 https://user:pass@dav.jianguoyun.com/...）
+  out = out.replace(/(\b[a-z][a-z0-9+.-]*:\/\/)([^/\s:@]+):([^/\s@]+)@/gi, '$1***REDACTED***@');
+
+  // 2. Bearer / Basic 授权头值
   out = out.replace(/(Bearer\s+)[A-Za-z0-9._~+/=-]{6,}/gi, '$1***REDACTED***');
   out = out.replace(/(Basic\s+)[A-Za-z0-9+/=]{6,}/gi, '$1***REDACTED***');
-  // 常见 API Key 前缀（OpenAI / DashScope / DeepSeek / Anthropic / Gemini / GitHub）
-  out = out.replace(/\b(?:sk|rk|pk)-[A-Za-z0-9_-]{8,}\b/g, '***REDACTED***');
+
+  // 3. 常见 API Key / Token 前缀与国产模型密钥模式
+  out = out.replace(/\b(?:sk|rk|pk|ms|ak)-[A-Za-z0-9_-]{8,}\b/g, '***REDACTED***');
   out = out.replace(/\bAIza[0-9A-Za-z_-]{10,}\b/g, '***REDACTED***');
   out = out.replace(/\bgh[pousr]_[A-Za-z0-9]{10,}\b/g, '***REDACTED***');
   out = out.replace(/\bgithub_pat_[A-Za-z0-9_]{10,}\b/g, '***REDACTED***');
-  out = out.replace(/\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{6,}\b/g, '***REDACTED_JWT***');
-  // URL 查询参数中的敏感字段（key/api_key/token/password/secret/auth 等）
+  out = out.replace(/\bAKIA[0-9A-Z]{16}\b/g, '***REDACTED***');
   out = out.replace(
-    /([?&](?:api[_-]?key|apikey|key|token|access_token|secret|password|passwd|auth|anon_key)=)[^&\s"'`]+/gi,
+    /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{6,}\b/g,
+    '***REDACTED_JWT***',
+  );
+  // 智谱 GLM 等 32 位十六进制 + 点号随机串格式（如 0123456789abcdef0123456789abcdef.AbCdEf123456）
+  out = out.replace(/\b[0-9a-f]{32}\.[A-Za-z0-9_-]{10,}\b/gi, '***REDACTED***');
+  // 火山方舟 / 通用 UUID 密钥在紧跟密钥语义标识时脱敏（不误伤普通题目 ID）
+  out = out.replace(
+    /((?:api[_-]?key|apikey|token|secret|password|passwd|auth)\s*[:=]\s*["']?)[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi,
     '$1***REDACTED***',
   );
-  // x-goog-api-key / Authorization 键值对文本形式
+
+  // 4. URL 查询参数中的敏感字段
   out = out.replace(
-    /((?:x-goog-api-key|authorization)\s*[:=]\s*["']?)[^\s"',}]+/gi,
+    /([?&](?:api[_-]?key|apikey|key|token|access_token|refresh_token|secret|password|passwd|auth|anon[_-]?key|signature|sig)=)[^&\s"'`]+/gi,
     '$1***REDACTED***',
   );
+
+  // 5. JSON 字符串键值对形式的敏感字段（"apiKey":"..."、"secret":"..."、"cookie":"..." 等）
+  out = out.replace(
+    /("(?:x-goog-api-key|x-api-key|api[_-]?key|apikey|authorization|proxy-authorization|cookie|set-cookie|secret|password|passwd|token|access_token|refresh_token|anon[_-]?key)"\s*:\s*")[^"]+(")/gi,
+    '$1***REDACTED***$2',
+  );
+
+  // 6. 请求头或普通键值对文本形式（x-api-key: xxx, Cookie: a=b, secret=xxx 等）
+  out = out.replace(
+    /(\b(?:x-goog-api-key|x-api-key|api[_-]?key|apikey|authorization|proxy-authorization|set-cookie|cookie|secret|password|passwd|access_token|refresh_token|anon[_-]?key)\s*[:=]\s*["']?)[^\s"',;}]+/gi,
+    '$1***REDACTED***',
+  );
+
   return out;
 }
 
@@ -106,7 +138,7 @@ function sanitizeUrlHost(rawUrl?: string): string {
   try {
     const u = new URL(trimmed);
     const cleanPath = u.pathname.replace(/\/+$/, '');
-    return `${u.protocol}//${u.host}${cleanPath || ''}`;
+    return redactSensitiveText(`${u.protocol}//${u.host}${cleanPath || ''}`);
   } catch {
     return redactSensitiveText(trimmed.split('?')[0] || trimmed);
   }
@@ -147,6 +179,7 @@ function loadInitialLogs(): AppLogEntry[] {
 
 let logs: AppLogEntry[] = loadInitialLogs();
 const listeners = new Set<() => void>();
+let persistTimer: number | null = null;
 
 function notifyListeners(): void {
   listeners.forEach((listener) => {
@@ -158,19 +191,55 @@ function notifyListeners(): void {
   });
 }
 
-function persistLogs(): void {
+function persistLogsNow(): void {
+  if (persistTimer !== null && typeof window !== 'undefined') {
+    window.clearTimeout(persistTimer);
+    persistTimer = null;
+  }
   try {
     if (typeof window === 'undefined' || !window.localStorage) return;
+    if (logs.length === 0) {
+      window.localStorage.removeItem(LOG_STORAGE_KEY);
+      return;
+    }
+
     let slice = logs.slice(-MAX_LOG_ENTRIES);
     let serialized = JSON.stringify(slice);
-    while (serialized.length > MAX_PERSISTED_CHARS && slice.length > 10) {
-      slice = slice.slice(Math.ceil(slice.length * 0.25));
+    while (serialized.length > MAX_PERSISTED_CHARS && slice.length > 1) {
+      slice = slice.slice(Math.max(1, Math.ceil(slice.length * 0.25)));
       serialized = JSON.stringify(slice);
     }
-    window.localStorage.setItem(LOG_STORAGE_KEY, serialized);
+
+    // 尝试落盘，若遇 QuotaExceededError 则继续折半裁剪直至最小 1 条
+    while (slice.length >= 1) {
+      try {
+        window.localStorage.setItem(LOG_STORAGE_KEY, serialized);
+        return;
+      } catch {
+        if (slice.length === 1) {
+          window.localStorage.removeItem(LOG_STORAGE_KEY);
+          return;
+        }
+        slice = slice.slice(Math.ceil(slice.length / 2));
+        serialized = JSON.stringify(slice);
+      }
+    }
   } catch {
-    // 忽略隐私模式或配额超限
+    // 忽略隐私模式或配额受限
   }
+}
+
+function schedulePersistLogs(): void {
+  if (typeof window === 'undefined') return;
+  if (persistTimer !== null) return;
+  persistTimer = window.setTimeout(() => {
+    persistTimer = null;
+    persistLogsNow();
+  }, PERSIST_DEBOUNCE_MS);
+}
+
+if (typeof window !== 'undefined') {
+  window.addEventListener('pagehide', persistLogsNow);
 }
 
 function appendEntry(
@@ -180,27 +249,31 @@ function appendEntry(
   data?: Record<string, unknown>,
   options?: { alwaysRecord?: boolean },
 ): void {
-  // 关闭详细日志时，仍强制记录 warn / error 与关键摘要事件，避免故障无迹可查
-  if (level === 'info' && !options?.alwaysRecord && !isVerboseLogEnabled()) {
-    return;
+  try {
+    // 关闭详细日志时，仍强制记录 warn / error 与关键摘要事件，避免故障无迹可查
+    if (level === 'info' && !options?.alwaysRecord && !isVerboseLogEnabled()) {
+      return;
+    }
+
+    const sanitizedData =
+      data && Object.keys(data).length > 0
+        ? (sanitizeLogValue(data) as Record<string, unknown>)
+        : undefined;
+
+    const entry: AppLogEntry = {
+      ts: Date.now(),
+      level,
+      category,
+      message: redactSensitiveText(String(message ?? '')).slice(0, MAX_STRING_LEN),
+      ...(sanitizedData ? { data: sanitizedData } : {}),
+    };
+
+    logs = [...logs.slice(-(MAX_LOG_ENTRIES - 1)), entry];
+    schedulePersistLogs();
+    notifyListeners();
+  } catch {
+    // 日志系统绝不允许反噬业务主链路
   }
-
-  const sanitizedData =
-    data && Object.keys(data).length > 0
-      ? (sanitizeLogValue(data) as Record<string, unknown>)
-      : undefined;
-
-  const entry: AppLogEntry = {
-    ts: Date.now(),
-    level,
-    category,
-    message: redactSensitiveText(message).slice(0, MAX_STRING_LEN),
-    ...(sanitizedData ? { data: sanitizedData } : {}),
-  };
-
-  logs = [...logs.slice(-(MAX_LOG_ENTRIES - 1)), entry];
-  persistLogs();
-  notifyListeners();
 }
 
 function formatIsoLocal(ts: number): string {
@@ -212,11 +285,69 @@ function formatIsoLocal(ts: number): string {
 function buildLogFileName(): string {
   const d = new Date();
   const pad = (n: number) => String(n).padStart(2, '0');
-  return `mistake-book-logs-${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}.txt`;
+  return `${LOG_CACHE_PREFIX}${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}.txt`;
+}
+
+function parseTimestampFromFileName(name: string, prefix: string): number | null {
+  if (!name.startsWith(prefix)) return null;
+  const match = name.match(/(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})(\d{2})/);
+  if (!match) return null;
+  const [, y, mo, d, h, mi, s] = match;
+  const ts = new Date(
+    Number(y),
+    Number(mo) - 1,
+    Number(d),
+    Number(h),
+    Number(mi),
+    Number(s),
+  ).getTime();
+  return Number.isFinite(ts) ? ts : null;
+}
+
+/**
+ * 清理原生缓存目录中超过 24 小时的过期临时文件（替代 Android 30s 定时删除，防止目标分享 App 慢读取读空）
+ */
+export async function cleanupExpiredCacheFiles(
+  prefix: string,
+  maxAgeMs = CACHE_EXPIRE_MS,
+): Promise<void> {
+  if (!Capacitor.isNativePlatform()) return;
+  try {
+    const dirResult = await Filesystem.readdir({
+      path: '',
+      directory: Directory.Cache,
+    });
+    const now = Date.now();
+    for (const file of dirResult.files) {
+      const name = typeof file === 'string' ? file : file.name;
+      if (!name || !name.startsWith(prefix)) continue;
+
+      let fileTs: number | null = null;
+      if (typeof file !== 'string' && typeof file.mtime === 'number' && file.mtime > 0) {
+        fileTs = file.mtime;
+      } else {
+        fileTs = parseTimestampFromFileName(name, prefix);
+      }
+
+      if (fileTs !== null && now - fileTs >= maxAgeMs) {
+        await Filesystem.deleteFile({
+          path: name,
+          directory: Directory.Cache,
+        }).catch(() => undefined);
+      }
+    }
+  } catch {
+    // 缓存清理失败静默忽略，不阻断主流程
+  }
+}
+
+export function cleanupExpiredLogCacheFiles(): Promise<void> {
+  return cleanupExpiredCacheFiles(LOG_CACHE_PREFIX);
 }
 
 /**
  * 导出完整脱敏纯文本诊断日志（含运行环境、当前模型/流水线配置、以及最近 150 条环形日志）
+ * 无论日志是否为空，统一经过末尾全量脱敏兜底
  */
 export function exportDiagnosticLogText(env?: DiagnosticEnvSummary): string {
   const platform = Capacitor.isNativePlatform() ? Capacitor.getPlatform() : 'web';
@@ -251,24 +382,25 @@ export function exportDiagnosticLogText(env?: DiagnosticEnvSummary): string {
   headerLines.push(`Entries: ${logs.length} / ${MAX_LOG_ENTRIES}`);
   headerLines.push('==============================================================', '');
 
-  if (logs.length === 0) {
-    headerLines.push('(暂无日志记录)');
-    return headerLines.join('\n');
-  }
+  const bodyLines =
+    logs.length === 0
+      ? ['(暂无日志记录)']
+      : logs.map((entry) => {
+          const levelTag = entry.level.toUpperCase().padEnd(5, ' ');
+          const catTag = entry.category.padEnd(8, ' ');
+          const dataText = entry.data ? ` | ${JSON.stringify(entry.data)}` : '';
+          return `[${formatIsoLocal(entry.ts)}] [${levelTag}] [${catTag}] ${entry.message}${dataText}`;
+        });
 
-  const bodyLines = logs.map((entry) => {
-    const levelTag = entry.level.toUpperCase().padEnd(5, ' ');
-    const catTag = entry.category.padEnd(8, ' ');
-    const dataText = entry.data ? ` | ${JSON.stringify(entry.data)}` : '';
-    return `[${formatIsoLocal(entry.ts)}] [${levelTag}] [${catTag}] ${entry.message}${dataText}`;
-  });
-
-  // 导出前再执行一遍全量字符串脱敏作为双重安全兜底
+  // 无论是否为空日志，导出前均执行全量字符串脱敏作为双重安全兜底
   return redactSensitiveText([...headerLines, ...bodyLines].join('\n'));
 }
 
 /**
- * 导出并分享/下载诊断日志 .txt 文件（原生 iOS/Android 走 Cache + Share 并在 finally 安全清理）
+ * 导出并分享/下载诊断日志 .txt 文件：
+ * - 原生 iOS：分享后在 finally 立即清理临时缓存；
+ * - 原生 Android：导出前清理超 24 小时旧缓存，不在分享后用 30s 定时器误删正在被目标 App 读取的文件；
+ * - Web 端：Blob 触发 .txt 下载。
  */
 export async function shareOrDownloadDiagnosticLogs(
   env?: DiagnosticEnvSummary,
@@ -277,6 +409,7 @@ export async function shareOrDownloadDiagnosticLogs(
   const content = exportDiagnosticLogText(env);
 
   if (Capacitor.isNativePlatform()) {
+    await cleanupExpiredLogCacheFiles();
     try {
       const written = await Filesystem.writeFile({
         path: fileName,
@@ -291,15 +424,7 @@ export async function shareOrDownloadDiagnosticLogs(
         dialogTitle: '分享错题本诊断日志',
       });
     } finally {
-      const cleanup = () => {
-        void Filesystem.deleteFile({
-          path: fileName,
-          directory: Directory.Cache,
-        }).catch(() => undefined);
-      };
-      if (Capacitor.getPlatform() === 'android') {
-        window.setTimeout(cleanup, 30_000);
-      } else {
+      if (Capacitor.getPlatform() !== 'android') {
         await Filesystem.deleteFile({
           path: fileName,
           directory: Directory.Cache,
@@ -373,17 +498,11 @@ export const appLogger = {
     appendEntry('error', category, message, data);
   },
   getLogs(): AppLogEntry[] {
-    return logs;
+    return logs.slice();
   },
   clearLogs(): void {
     logs = [];
-    try {
-      if (typeof window !== 'undefined' && window.localStorage) {
-        window.localStorage.removeItem(LOG_STORAGE_KEY);
-      }
-    } catch {
-      // 忽略
-    }
+    persistLogsNow();
     notifyListeners();
   },
   subscribe(listener: () => void): () => void {
