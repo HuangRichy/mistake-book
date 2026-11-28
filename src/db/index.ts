@@ -7,7 +7,7 @@ import type {
 } from '../types/schema';
 
 // 元数据配置表记录结构
-export interface MetaRecord {
+interface MetaRecord {
   key: string;
   value: unknown;
   updatedAt: number;
@@ -28,7 +28,7 @@ const DEFAULT_SYNC_CONFIG: SyncConfig = {
 };
 
 // 基于 Dexie 的本地错题本数据库
-export class MistakeBookDB extends Dexie {
+class MistakeBookDB extends Dexie {
   questions!: Table<MistakeQuestion, string>;
   blobs!: Table<BlobRecord, string>;
   meta!: Table<MetaRecord, string>;
@@ -44,6 +44,11 @@ export class MistakeBookDB extends Dexie {
 }
 
 export const db = new MistakeBookDB();
+
+// 静默申请持久化存储，降低浏览器/WebView 磁盘紧张时清空 IndexedDB 的风险
+if (typeof navigator !== 'undefined' && navigator.storage?.persist) {
+  void navigator.storage.persist().catch(() => undefined);
+}
 
 /**
  * 生成单调递增的更新时间戳，防止同一毫秒内或时钟回拨导致 LWW 合并被覆盖
@@ -151,31 +156,6 @@ export async function gcOrphanBlobs(): Promise<OrphanBlobGcResult> {
     deletedCount: orphanKeys.length,
     freedBytes,
   };
-}
-
-/**
- * 根据 key 读取本地 Blob 并转换为 Data URL
- */
-export async function getBlobDataUrl(key: string): Promise<string | null> {
-  const blob = await getBlob(key);
-  if (!blob) {
-    return null;
-  }
-
-  return new Promise<string>((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => {
-      if (typeof reader.result === 'string') {
-        resolve(reader.result);
-      } else {
-        reject(new Error('无法将 Blob 转换为 DataURL'));
-      }
-    };
-    reader.onerror = () => {
-      reject(reader.error ?? new Error('读取 Blob 失败'));
-    };
-    reader.readAsDataURL(blob);
-  });
 }
 
 /**

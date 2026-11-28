@@ -1,11 +1,103 @@
-import { StrictMode } from 'react';
+import { Component, StrictMode } from 'react';
+import type { ErrorInfo, ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import './index.css';
 import './styles/liquid-glass.css';
-import App from './App';
+import { App } from './App';
+import { exportBackupZip } from './services/sync/zipBackup';
+
+interface ErrorBoundaryState {
+  error: Error | null;
+  exporting: boolean;
+  exportMessage: string | null;
+}
+
+class AppErrorBoundary extends Component<{ children: ReactNode }, ErrorBoundaryState> {
+  state: ErrorBoundaryState = {
+    error: null,
+    exporting: false,
+    exportMessage: null,
+  };
+
+  static getDerivedStateFromError(error: Error): Partial<ErrorBoundaryState> {
+    return { error };
+  }
+
+  componentDidCatch(error: Error, info: ErrorInfo): void {
+    console.error('[AppErrorBoundary]', error, info.componentStack);
+  }
+
+  private handleEmergencyBackup = async () => {
+    if (this.state.exporting) return;
+    this.setState({ exporting: true, exportMessage: '正在打包本地错题与图片...' });
+    try {
+      const result = await exportBackupZip();
+      this.setState({
+        exporting: false,
+        exportMessage: `已导出 ${result.fileName}（${result.activeQuestions} 题 / ${result.blobCount} 图）`,
+      });
+    } catch (err) {
+      this.setState({
+        exporting: false,
+        exportMessage:
+          err instanceof Error ? `导出失败：${err.message}` : '紧急导出失败，请重试',
+      });
+    }
+  };
+
+  render(): ReactNode {
+    const { error, exporting, exportMessage } = this.state;
+    if (!error) {
+      return this.props.children;
+    }
+
+    return (
+      <div className="lg-canvas flex min-h-[100dvh] items-center justify-center px-5 py-10">
+        <div className="lg-card w-full max-w-sm space-y-4 p-5 text-[var(--lg-text)]">
+          <div className="space-y-1">
+            <h1 className="text-[17px] font-semibold">页面遇到异常</h1>
+            <p className="text-[12px] leading-relaxed text-[var(--lg-text-secondary)]">
+              本地错题数据库不受影响。你可以先重新加载页面，或紧急导出 ZIP 备份确保数据安全。
+            </p>
+          </div>
+
+          <pre className="max-h-36 overflow-auto whitespace-pre-wrap break-all rounded-2xl border border-[var(--lg-card-border)] bg-[var(--lg-surface-secondary)] p-3 font-mono text-[11px] text-[var(--lg-red)]">
+            {error.message || String(error)}
+          </pre>
+
+          {exportMessage && (
+            <p className="rounded-xl bg-[var(--lg-surface-secondary)] px-3 py-2 text-[12px] text-[var(--lg-text-secondary)]">
+              {exportMessage}
+            </p>
+          )}
+
+          <div className="flex flex-col gap-2">
+            <button
+              type="button"
+              onClick={() => window.location.reload()}
+              className="lg-primary-pill h-11 w-full text-[14px] font-semibold"
+            >
+              重新加载
+            </button>
+            <button
+              type="button"
+              disabled={exporting}
+              onClick={() => void this.handleEmergencyBackup()}
+              className="lg-pill-btn h-10 w-full text-[13px] font-semibold disabled:opacity-50"
+            >
+              {exporting ? '正在导出备份...' : '紧急导出 ZIP 备份'}
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+}
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
-    <App />
+    <AppErrorBoundary>
+      <App />
+    </AppErrorBoundary>
   </StrictMode>,
 );

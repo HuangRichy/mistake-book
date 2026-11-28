@@ -15,7 +15,7 @@ const HEX_CHARS = '0123456789abcdef';
 /**
  * 生成指定长度的十六进制随机串（任何环境下都不会抛错）
  */
-export function safeRandomHex(length = 32): string {
+function safeRandomHex(length = 32): string {
   const targetLength = Math.max(1, Math.floor(length));
 
   // 1) 优先使用 randomUUID（需安全上下文）
@@ -52,18 +52,6 @@ export function safeRandomHex(length = 32): string {
     out += HEX_CHARS[Math.floor(Math.random() * 16)];
   }
   return out;
-}
-
-/**
- * 生成 RFC 4122 v4 格式 UUID（randomUUID 的安全替代品）
- */
-export function safeRandomUUID(): string {
-  const hex = safeRandomHex(32).split('');
-  // 写入版本号 4 与变体位 10xx
-  hex[12] = '4';
-  hex[16] = HEX_CHARS[(parseInt(hex[16], 16) & 0x3) | 0x8];
-  const s = hex.join('');
-  return `${s.slice(0, 8)}-${s.slice(8, 12)}-${s.slice(12, 16)}-${s.slice(16, 20)}-${s.slice(20, 32)}`;
 }
 
 /**

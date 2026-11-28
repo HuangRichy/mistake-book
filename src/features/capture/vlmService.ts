@@ -4,7 +4,7 @@ import { clampCoord1000, normalizeBBox } from './types';
 /**
  * VLM 返回的单张插图结构
  */
-export interface VlmRecognizedFigure {
+interface VlmRecognizedFigure {
   id: string;
   bbox: BBox;
 }
@@ -115,15 +115,26 @@ const SINGLE_QUESTION_SYSTEM_PROMPT = `你是一位严谨的错题 OCR 专家。
 
 /**
  * 常见以 \n 开头的 LaTeX 命令后缀（防止将 \neq、\nabla、\notin 等误判为 JSON 换行符 \n）
+ * 仅在 $...$ / $$...$$ 数学公式内部生效，避免误杀公式外合法换行
  */
 const LATEX_N_COMMAND_PATTERN =
   /^(?:eq\b|e\b|u\b|abla\b|otin\b|ot\b|atural\b|eg\b|ewline\b|less\b|gtr\b|mid\b|parallel\b|sim\b|cong\b|subset|supset|vdash\b|rightarrow\b|leftarrow\b|leftrightarrow\b|Rightarrow\b|Leftarrow\b|exists\b|i\b|warrow\b|earrow\b|oindent\b|olimits\b|onumber\b|ormalsize\b|shortmid\b|shortparallel\b|triangleleft|triangleright)/;
 
 /**
- * 剥离 Markdown 代码块围栏（如 ```json ... ```），并提取最外层 JSON 片段
+ * 剥离推理模型输出的 <think>...</think> 思考过程标签（含未闭合尾部思考块）
+ */
+function stripReasoningThinkTags(rawText: string): string {
+  return rawText
+    .replace(/<think\b[^>]*>[\s\S]*?<\/think>/gi, '')
+    .replace(/<think\b[^>]*>[\s\S]*$/gi, '')
+    .trim();
+}
+
+/**
+ * 剥离推理标签与 Markdown 代码块围栏（如 ```json ... ```），并提取最外层 JSON 片段
  */
 function extractJsonCandidate(rawText: string): string {
-  const trimmed = rawText.trim();
+  const trimmed = stripReasoningThinkTags(rawText);
   if (!trimmed) return '';
 
   // 1. 优先匹配完整的 Markdown 代码块围栏
@@ -198,11 +209,13 @@ function extractJsonCandidate(rawText: string): string {
 
 /**
  * 修复 JSON 字符串中未正确双转义的 LaTeX 单反斜杠（如 \frac、\sqrt、\ce、\times、\beta、\right 等）
- * 以及字符串内裸换行符与对象/数组尾逗号，同时严格保护已正确双转义的 \\ 序列
+ * 以及字符串内裸换行符与对象/数组尾逗号，同时严格保护已正确双转义的 \\ 序列；
+ * LATEX_N_COMMAND_PATTERN 修复严格限制在 $...$ / $$...$$ 数学公式内部，避免误杀合法换行。
  */
 function repairJsonTextForLatex(input: string): string {
   let out = '';
   let inString = false;
+  let mathMode: null | '$' | '$$' = null;
   let i = 0;
   const len = input.length;
 
@@ -212,6 +225,7 @@ function repairJsonTextForLatex(input: string): string {
     if (!inString) {
       if (ch === '"') {
         inString = true;
+        mathMode = null;
       }
       out += ch;
       i += 1;
@@ -221,7 +235,30 @@ function repairJsonTextForLatex(input: string): string {
     // 处于双引号字符串内部
     if (ch === '"') {
       inString = false;
+      mathMode = null;
       out += ch;
+      i += 1;
+      continue;
+    }
+
+    // 跟踪字符串内部的 $...$ / $$...$$ 数学公式区间
+    if (ch === '$') {
+      if (input[i + 1] === '$') {
+        if (mathMode === '$$') {
+          mathMode = null;
+        } else if (mathMode === null) {
+          mathMode = '$$';
+        }
+        out += '$$';
+        i += 2;
+        continue;
+      }
+      if (mathMode === '$') {
+        mathMode = null;
+      } else if (mathMode === null) {
+        mathMode = '$';
+      }
+      out += '$';
       i += 1;
       continue;
     }
@@ -285,10 +322,10 @@ function repairJsonTextForLatex(input: string): string {
         continue;
       }
 
-      // 区分正常 JSON 换行 \n 与 LaTeX 的 \neq、\nabla、\notin 等命令
+      // 严格仅在 $...$ / $$...$$ 公式内部才把 \neq / \nabla / \notin 等修复为 \\n，公式外保留合法换行 \n
       if (next === 'n') {
         const restAfterN = input.slice(i + 2, i + 24);
-        if (LATEX_N_COMMAND_PATTERN.test(restAfterN)) {
+        if (mathMode !== null && LATEX_N_COMMAND_PATTERN.test(restAfterN)) {
           out += '\\\\n';
         } else {
           out += '\\n';
@@ -360,6 +397,11 @@ function stripTrailingCommasOutsideStrings(jsonText: string): string {
 
 const MIN_VALID_BBOX_EDGE = 15;
 
+export interface ImageDimensions {
+  width: number;
+  height: number;
+}
+
 /**
  * 识别模型误输出“无标记”否定举证的保守正则（仅用于整页模式二次过滤）
  */
@@ -367,9 +409,16 @@ const NEGATIVE_MARK_EVIDENCE_PATTERN =
   /^(?:无|没有|未见|未发现|无明显|不存在|无任何)(?:人工)?(?:错题)?(?:标记|圈画|批改|记号)?$|^none$|^null$|^n\/a$/i;
 
 /**
- * 严格解析 BBox 数组：返回 null 表示格式非法或宽/高 < minEdge（过滤异常极小框）
+ * 严格解析 BBox 数组，并自动适配不同模型的坐标系：
+ * - 0–1 小数归一化坐标：自动乘以 1000
+ * - > 1000 像素绝对坐标：按原图宽高 (width, height) 归一化到 0–1000
+ * 返回 null 表示格式非法或宽/高 < minEdge（过滤异常极小框）
  */
-function parseStrictBBox(raw: unknown, minEdge = MIN_VALID_BBOX_EDGE): BBox | null {
+function parseStrictBBox(
+  raw: unknown,
+  minEdge = MIN_VALID_BBOX_EDGE,
+  imageSize?: ImageDimensions,
+): BBox | null {
   if (!Array.isArray(raw) || raw.length < 4) {
     return null;
   }
@@ -378,10 +427,32 @@ function parseStrictBBox(raw: unknown, minEdge = MIN_VALID_BBOX_EDGE): BBox | nu
     return null;
   }
 
-  let y1 = clampCoord1000(nums[0]);
-  let x1 = clampCoord1000(nums[1]);
-  let y2 = clampCoord1000(nums[2]);
-  let x2 = clampCoord1000(nums[3]);
+  let [ry1, rx1, ry2, rx2] = nums;
+  const maxCoord = Math.max(Math.abs(ry1), Math.abs(rx1), Math.abs(ry2), Math.abs(rx2));
+
+  if (maxCoord > 0 && maxCoord <= 1) {
+    // 适配 0–1 小数坐标系
+    ry1 *= 1000;
+    rx1 *= 1000;
+    ry2 *= 1000;
+    rx2 *= 1000;
+  } else if (
+    maxCoord > 1000 &&
+    imageSize &&
+    imageSize.width > 0 &&
+    imageSize.height > 0
+  ) {
+    // 适配像素绝对坐标系
+    ry1 = (ry1 / imageSize.height) * 1000;
+    rx1 = (rx1 / imageSize.width) * 1000;
+    ry2 = (ry2 / imageSize.height) * 1000;
+    rx2 = (rx2 / imageSize.width) * 1000;
+  }
+
+  let y1 = clampCoord1000(ry1);
+  let x1 = clampCoord1000(rx1);
+  let y2 = clampCoord1000(ry2);
+  let x2 = clampCoord1000(rx2);
 
   if (y1 > y2) [y1, y2] = [y2, y1];
   if (x1 > x2) [x1, x2] = [x2, x1];
@@ -408,13 +479,14 @@ function hasMeaningfulMarkdownContent(markdown: string): boolean {
  */
 function normalizeRecognizedQuestion(
   item: unknown,
-  options?: { isSingleCrop?: boolean },
+  options?: { isSingleCrop?: boolean; imageSize?: ImageDimensions },
 ): VlmRecognizedQuestion | null {
   if (!item || typeof item !== 'object') {
     return null;
   }
   const obj = item as Record<string, unknown>;
   const isSingleCrop = Boolean(options?.isSingleCrop);
+  const imageSize = options?.imageSize;
 
   // 兼容解析可选的举证字段 mark_evidence
   const rawEvidence = obj.mark_evidence ?? obj.markEvidence ?? obj.evidence;
@@ -429,7 +501,7 @@ function normalizeRecognizedQuestion(
   }
 
   const rawBBox = obj.question_bbox ?? obj.questionBBox ?? obj.bbox;
-  const strictQuestionBBox = parseStrictBBox(rawBBox, MIN_VALID_BBOX_EDGE);
+  const strictQuestionBBox = parseStrictBBox(rawBBox, MIN_VALID_BBOX_EDGE, imageSize);
 
   // 整页识别中，缺失或宽/高 < 15 的异常题框直接过滤
   if (!isSingleCrop && !strictQuestionBBox) {
@@ -459,7 +531,7 @@ function normalizeRecognizedQuestion(
   rawFigures.forEach((fig, figIdx) => {
     if (!fig || typeof fig !== 'object') return;
     const fObj = fig as Record<string, unknown>;
-    const figBBox = parseStrictBBox(fObj.bbox, MIN_VALID_BBOX_EDGE);
+    const figBBox = parseStrictBBox(fObj.bbox, MIN_VALID_BBOX_EDGE, imageSize);
     if (!figBBox) return;
 
     let figId =
@@ -498,19 +570,21 @@ function normalizeRecognizedQuestion(
 
 /**
  * 容错解析视觉大模型返回的 JSON：
- * 1. 自动剥离 Markdown 代码块围栏与前后闲聊文字；
+ * 1. 自动剥离推理模型 <think>...</think> 标签、Markdown 代码块围栏与前后闲聊文字；
  * 2. 修复 LaTeX 单反斜杠（\frac、\sqrt、\ce、\times 等）导致的 JSON.parse 崩溃或控制字符吞字；
  * 3. 修复字符串内裸换行符与尾逗号；
- * 4. 校验并归一化返回结构，过滤空题干与宽/高 < 15 的异常极小框。
+ * 4. 校验并归一化返回结构（支持 0–1 小数与 >1000 像素坐标自动归一化）。
  */
-export function safeParseVlmJson(
+function safeParseVlmJson(
   rawText: string,
-  options?: { isSingleCrop?: boolean },
+  options?: { isSingleCrop?: boolean; imageSize?: ImageDimensions; truncated?: boolean },
 ): VlmParseResult {
   if (!rawText || !rawText.trim()) {
     return {
       ok: false,
-      error: '模型返回内容为空，请重试或检查模型配置。',
+      error: options?.truncated
+        ? '模型输出达到长度上限被截断且内容为空，请重试或改用单题框选识别。'
+        : '模型返回内容为空，请重试或检查模型配置。',
       rawText: rawText ?? '',
     };
   }
@@ -519,7 +593,9 @@ export function safeParseVlmJson(
   if (!candidate) {
     return {
       ok: false,
-      error: '未在模型返回中找到有效的 JSON 内容。',
+      error: options?.truncated
+        ? '模型输出达到长度上限被截断，未能生成完整 JSON，请重试或单题框选识别。'
+        : '未在模型返回中找到有效的 JSON 内容。',
       rawText,
     };
   }
@@ -539,9 +615,12 @@ export function safeParseVlmJson(
     } catch (fallbackErr) {
       const fallbackMsg =
         fallbackErr instanceof Error ? fallbackErr.message : lastErrorMessage;
+      const truncatedHint = options?.truncated
+        ? '（模型输出达到 max_tokens 上限被截断，建议重试或分题框选识别）'
+        : '';
       return {
         ok: false,
-        error: `JSON 解析失败：${fallbackMsg}`,
+        error: `JSON 解析失败${truncatedHint}：${fallbackMsg}`,
         rawText,
       };
     }
@@ -583,6 +662,14 @@ export function safeParseVlmJson(
     }
   });
 
+  if (options?.truncated && questions.length === 0) {
+    return {
+      ok: false,
+      error: '模型输出达到长度上限被截断，未能提取到完整错题，请重试或单题框选识别。',
+      rawText,
+    };
+  }
+
   return {
     ok: true,
     questions,
@@ -619,29 +706,22 @@ function buildOpenAiEndpoint(baseUrl: string): string {
 }
 
 /**
- * 拼接原生 Gemini generateContent 接口地址
+ * 拼接原生 Gemini generateContent 接口地址（鉴权改走 x-goog-api-key 请求头，不在 URL 中暴露密钥）
  */
-function buildGeminiEndpoint(baseUrl: string, model: string, apiKey: string): string {
+function buildGeminiEndpoint(baseUrl: string, model: string): string {
   const cleanedBase = (
     baseUrl.trim() || 'https://generativelanguage.googleapis.com'
   ).replace(/\/+$/, '');
   const trimmedModel = (model.trim() || 'gemini-2.5-flash').replace(/^\/+/, '');
   const modelPath = trimmedModel.includes('/') ? trimmedModel : `models/${trimmedModel}`;
 
-  let endpoint: string;
   if (cleanedBase.includes(':generateContent')) {
-    endpoint = cleanedBase;
-  } else if (/\/v1(?:beta|alpha)?$/i.test(cleanedBase)) {
-    endpoint = `${cleanedBase}/${modelPath}:generateContent`;
-  } else {
-    endpoint = `${cleanedBase}/v1beta/${modelPath}:generateContent`;
+    return cleanedBase;
   }
-
-  if (!/[?&]key=/.test(endpoint)) {
-    const sep = endpoint.includes('?') ? '&' : '?';
-    endpoint = `${endpoint}${sep}key=${encodeURIComponent(apiKey.trim())}`;
+  if (/\/v1(?:beta|alpha)?$/i.test(cleanedBase)) {
+    return `${cleanedBase}/${modelPath}:generateContent`;
   }
-  return endpoint;
+  return `${cleanedBase}/v1beta/${modelPath}:generateContent`;
 }
 
 /**
@@ -670,16 +750,58 @@ async function extractHttpErrorDetail(response: Response): Promise<string> {
   }
 }
 
+class RetryableHttpError extends Error {
+  constructor(
+    message: string,
+    readonly status: number,
+  ) {
+    super(message);
+    this.name = 'RetryableHttpError';
+  }
+}
+
+interface VlmInvokeOutput {
+  rawText: string;
+  truncated: boolean;
+}
+
+const PAGE_VLM_TIMEOUT_MS = 90_000;
+const SINGLE_VLM_TIMEOUT_MS = 60_000;
+const MAX_RETRY_ATTEMPTS = 2;
+const RETRY_BACKOFF_MS = [1000, 2500] as const;
+
+function isRetryableStatus(status: number): boolean {
+  return status === 429 || (status >= 500 && status <= 599);
+}
+
+function sleepWithAbort(ms: number, signal: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal.aborted) {
+      reject(new DOMException('Aborted', 'AbortError'));
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      signal.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      window.clearTimeout(timer);
+      reject(new DOMException('Aborted', 'AbortError'));
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
 /**
- * 调用 OpenAI 兼容多模态 /chat/completions 接口
+ * 调用 OpenAI 兼容多模态 /chat/completions 接口（显式传入 max_tokens: 8192 并检测截断）
  */
 async function requestOpenAiVlm(
   imageDataUrl: string,
   systemPrompt: string,
   userPrompt: string,
   config: VlmConfig,
-  signal?: AbortSignal,
-): Promise<string> {
+  signal: AbortSignal,
+): Promise<VlmInvokeOutput> {
   const endpoint = buildOpenAiEndpoint(config.baseUrl);
   const response = await fetch(endpoint, {
     method: 'POST',
@@ -690,6 +812,7 @@ async function requestOpenAiVlm(
     body: JSON.stringify({
       model: config.model.trim() || 'gpt-4o',
       temperature: 0.1,
+      max_tokens: 8192,
       messages: [
         { role: 'system', content: systemPrompt },
         {
@@ -712,47 +835,64 @@ async function requestOpenAiVlm(
 
   if (!response.ok) {
     const detail = await extractHttpErrorDetail(response);
-    throw new Error(`OpenAI 接口请求失败（${response.status}）：${detail}`);
+    const msg = `OpenAI 接口请求失败（${response.status}）：${detail}`;
+    if (isRetryableStatus(response.status)) {
+      throw new RetryableHttpError(msg, response.status);
+    }
+    throw new Error(msg);
   }
 
-  const data = (await response.json()) as {
+  let data: {
     choices?: Array<{
+      finish_reason?: string | null;
       message?: {
         content?: string | Array<{ type?: string; text?: string }>;
       };
     }>;
   };
+  try {
+    data = (await response.json()) as typeof data;
+  } catch {
+    throw new Error('OpenAI 接口返回了非法的 JSON 响应体，请检查 Base URL 配置');
+  }
 
-  const content = data.choices?.[0]?.message?.content;
+  const firstChoice = data.choices?.[0];
+  const truncated = firstChoice?.finish_reason === 'length';
+  const content = firstChoice?.message?.content;
+
   if (typeof content === 'string') {
-    return content;
+    return { rawText: content, truncated };
   }
   if (Array.isArray(content)) {
-    return content
-      .map((part) => (typeof part?.text === 'string' ? part.text : ''))
-      .join('\n')
-      .trim();
+    return {
+      rawText: content
+        .map((part) => (typeof part?.text === 'string' ? part.text : ''))
+        .join('\n')
+        .trim(),
+      truncated,
+    };
   }
-  return '';
+  return { rawText: '', truncated };
 }
 
 /**
- * 调用 Gemini 原生 generateContent 接口（使用 inline_data）
+ * 调用 Gemini 原生 generateContent 接口（改用 x-goog-api-key 请求头并校验合法 JSON）
  */
 async function requestGeminiVlm(
   imageDataUrl: string,
   systemPrompt: string,
   userPrompt: string,
   config: VlmConfig,
-  signal?: AbortSignal,
-): Promise<string> {
+  signal: AbortSignal,
+): Promise<VlmInvokeOutput> {
   const { mimeType, base64Data } = parseDataUrl(imageDataUrl);
-  const endpoint = buildGeminiEndpoint(config.baseUrl, config.model, config.apiKey);
+  const endpoint = buildGeminiEndpoint(config.baseUrl, config.model);
 
   const response = await fetch(endpoint, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
+      'x-goog-api-key': config.apiKey.trim(),
     },
     body: JSON.stringify({
       system_instruction: {
@@ -782,11 +922,16 @@ async function requestGeminiVlm(
 
   if (!response.ok) {
     const detail = await extractHttpErrorDetail(response);
-    throw new Error(`Gemini 接口请求失败（${response.status}）：${detail}`);
+    const msg = `Gemini 接口请求失败（${response.status}）：${detail}`;
+    if (isRetryableStatus(response.status)) {
+      throw new RetryableHttpError(msg, response.status);
+    }
+    throw new Error(msg);
   }
 
-  const data = (await response.json()) as {
+  let data: {
     candidates?: Array<{
+      finishReason?: string;
       content?: {
         parts?: Array<{
           text?: string;
@@ -795,59 +940,141 @@ async function requestGeminiVlm(
       };
     }>;
   };
-
-  const parts = data.candidates?.[0]?.content?.parts;
-  if (!Array.isArray(parts)) {
-    return '';
+  try {
+    data = (await response.json()) as typeof data;
+  } catch {
+    throw new Error('Gemini 接口返回了非法的 JSON 响应体，请检查 Base URL 配置');
   }
 
-  return parts
+  const candidate = data.candidates?.[0];
+  const truncated = candidate?.finishReason === 'MAX_TOKENS';
+  const parts = candidate?.content?.parts;
+  if (!Array.isArray(parts)) {
+    return { rawText: '', truncated };
+  }
+
+  const rawText = parts
     .filter((part) => !part.thought && typeof part.text === 'string')
     .map((part) => part.text ?? '')
     .join('\n')
     .trim();
+
+  return { rawText, truncated };
 }
 
 /**
- * 统一调用多模态视觉模型入口
+ * 统一调用多模态视觉模型入口：
+ * - 组合外部 AbortSignal 与硬超时（超时自动 abort() 释放并发槽）
+ * - 对 429 / 5xx 执行轻量指数退避重试（最多 2 次）
  */
 async function invokeVlm(
   imageDataUrl: string,
   systemPrompt: string,
   userPrompt: string,
   config: VlmConfig,
-  signal?: AbortSignal,
-): Promise<string> {
+  timeoutMs: number,
+  externalSignal?: AbortSignal,
+): Promise<VlmInvokeOutput> {
   if (!config.apiKey || !config.apiKey.trim()) {
     throw new Error('尚未配置视觉大模型 API Key，请先前往设置页面完成配置。');
   }
 
-  if (config.provider === 'gemini') {
-    return requestGeminiVlm(imageDataUrl, systemPrompt, userPrompt, config, signal);
+  const controller = new AbortController();
+  let timedOut = false;
+
+  const onExternalAbort = () => controller.abort();
+  if (externalSignal) {
+    if (externalSignal.aborted) {
+      controller.abort();
+    } else {
+      externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+    }
   }
-  return requestOpenAiVlm(imageDataUrl, systemPrompt, userPrompt, config, signal);
+
+  const timer = window.setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, timeoutMs);
+
+  try {
+    for (let attempt = 0; attempt <= MAX_RETRY_ATTEMPTS; attempt += 1) {
+      try {
+        if (config.provider === 'gemini') {
+          return await requestGeminiVlm(
+            imageDataUrl,
+            systemPrompt,
+            userPrompt,
+            config,
+            controller.signal,
+          );
+        }
+        return await requestOpenAiVlm(
+          imageDataUrl,
+          systemPrompt,
+          userPrompt,
+          config,
+          controller.signal,
+        );
+      } catch (err) {
+        if (timedOut) {
+          throw new Error(
+            `AI 识别超时（超过 ${Math.round(timeoutMs / 1000)} 秒），请检查网络或稍后重试。`,
+          );
+        }
+        if (controller.signal.aborted) {
+          throw err;
+        }
+        if (err instanceof RetryableHttpError && attempt < MAX_RETRY_ATTEMPTS) {
+          const delayMs = RETRY_BACKOFF_MS[attempt] ?? 2500;
+          await sleepWithAbort(delayMs, controller.signal);
+          continue;
+        }
+        throw err;
+      }
+    }
+
+    throw new Error('AI 识别请求失败，请重试。');
+  } catch (err) {
+    if (timedOut) {
+      throw new Error(
+        `AI 识别超时（超过 ${Math.round(timeoutMs / 1000)} 秒），请检查网络或稍后重试。`,
+      );
+    }
+    throw err;
+  } finally {
+    window.clearTimeout(timer);
+    if (externalSignal) {
+      externalSignal.removeEventListener('abort', onExternalAbort);
+    }
+  }
 }
 
 /**
- * 识别整张归一化原图中被人工标记的所有错题
+ * 识别整张归一化原图中被人工标记的所有错题（硬超时 90s）
  */
 export async function recognizeMistakesFromImage(
   imageDataUrl: string,
   config: VlmConfig,
   signal?: AbortSignal,
+  imageSize?: ImageDimensions,
 ): Promise<VlmParseResult> {
   const userPrompt =
     '请仔细检查图片中被人工标记的印刷体错题（画圈、框选、打叉、半勾、星号、括号、问号、高亮等）。每道题请先给出 mark_evidence 举证标记位置与形态；若标记在手写解答区请回溯到完整印刷体题干；严禁把手写步骤单独识别成题；请彻底剔除手写答案还原空白原题，并按 [ymin, xmin, ymax, xmax] 输出精准坐标与印刷配图位置。';
 
-  const rawText = await invokeVlm(
+  const { rawText, truncated } = await invokeVlm(
     imageDataUrl,
     PAGE_RECOGNITION_SYSTEM_PROMPT,
     userPrompt,
     config,
+    PAGE_VLM_TIMEOUT_MS,
     signal,
   );
 
-  return safeParseVlmJson(rawText, { isSingleCrop: false });
+  return safeParseVlmJson(rawText, {
+    isSingleCrop: false,
+    imageSize,
+    truncated,
+  });
 }
 
 /**
@@ -867,26 +1094,32 @@ function mapLocalBBoxToPage(localBBox: BBox, questionBBox: BBox): BBox {
 }
 
 /**
- * 对手动补画或调整后的单道题裁剪图执行单独 AI 重新识别
+ * 对手动补画或调整后的单道题裁剪图执行单独 AI 重新识别（硬超时 60s）
  */
 export async function recognizeSingleQuestionCrop(
   croppedDataUrl: string,
   questionBBox: BBox,
   config: VlmConfig,
   signal?: AbortSignal,
+  cropSize?: ImageDimensions,
 ): Promise<VlmParseResult> {
   const userPrompt =
     '请识别这张裁剪出的单道错题印刷体内容，彻底剔除手写答案和解题过程还原空白原题，输出学科、知识点标签、完整 LaTeX 题干（含 {{FIG_X}} 占位符）以及印刷配图坐标 [ymin, xmin, ymax, xmax]。';
 
-  const rawText = await invokeVlm(
+  const { rawText, truncated } = await invokeVlm(
     croppedDataUrl,
     SINGLE_QUESTION_SYSTEM_PROMPT,
     userPrompt,
     config,
+    SINGLE_VLM_TIMEOUT_MS,
     signal,
   );
 
-  const parsed = safeParseVlmJson(rawText, { isSingleCrop: true });
+  const parsed = safeParseVlmJson(rawText, {
+    isSingleCrop: true,
+    imageSize: cropSize,
+    truncated,
+  });
   if (!parsed.ok) {
     return parsed;
   }

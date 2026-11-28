@@ -494,6 +494,11 @@ body {
     var(--lg-fade-mid) 58%,
     transparent 100%
   );
+  transition: opacity 0.2s ease;
+}
+
+.lg-fade-top[data-hidden='true'] {
+  opacity: 0;
 }
 
 .lg-fade-bottom {

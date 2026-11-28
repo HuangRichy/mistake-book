@@ -45,6 +45,28 @@ export interface QuestionReviewCardProps {
   onReRecognize: () => void;
 }
 
+// 为手擦 Blob 分配稳定标识，避免相同字节大小的不同 Blob 被误判未变更
+const blobIdentityMap = new WeakMap<Blob, number>();
+let nextBlobIdentity = 1;
+function getBlobIdentity(blob?: Blob): number {
+  if (!blob) return 0;
+  let id = blobIdentityMap.get(blob);
+  if (!id) {
+    id = nextBlobIdentity++;
+    blobIdentityMap.set(blob, id);
+  }
+  return id;
+}
+
+function deferRevokeUrl(url: string): void {
+  if (!url) return;
+  if (typeof requestAnimationFrame === 'function') {
+    requestAnimationFrame(() => URL.revokeObjectURL(url));
+  } else {
+    window.setTimeout(() => URL.revokeObjectURL(url), 16);
+  }
+}
+
 export function QuestionReviewCard({
   index,
   question,
@@ -60,6 +82,7 @@ export function QuestionReviewCard({
   const [figureLoading, setFigureLoading] = useState(false);
   const [questionCropUrl, setQuestionCropUrl] = useState<string>('');
   const [questionCropLoading, setQuestionCropLoading] = useState(false);
+  const [cropError, setCropError] = useState<string | null>(null);
   const [editorExpanded, setEditorExpanded] = useState(
     () => !question.markdownContent && question.renderMode === 'hybrid',
   );
@@ -74,13 +97,23 @@ export function QuestionReviewCard({
   const baseFigureBlobsRef = useRef<Record<string, { sig: string; blob: Blob }>>({});
   const baseQuestionCropBlobRef = useRef<{ sig: string; blob: Blob } | null>(null);
 
-  // 生成用于触发防抖裁剪的稳定指纹（包含 customBlob 变更感知）
+  // 用 Ref 持有最新草稿引用，使裁剪 Effect 仅在坐标/净化模式/自定义图真正变化时触发，编辑文字零闪烁
+  const figuresRef = useRef(question.figures);
+  figuresRef.current = question.figures;
+  const questionBBoxRef = useRef(question.questionBBox);
+  questionBBoxRef.current = question.questionBBox;
+  const cropCleanModeRef = useRef(question.cropCleanMode);
+  cropCleanModeRef.current = question.cropCleanMode;
+  const customCropBlobRef = useRef(question.customCropBlob);
+  customCropBlobRef.current = question.customCropBlob;
+
+  // 生成用于触发防抖裁剪的稳定指纹（使用 Blob 引用身份，编辑文字不触发重算）
   const figuresSignature = useMemo(
     () =>
       question.figures
         .map(
           (f) =>
-            `${f.id}:${f.bbox.join(',')}:${f.cleanMode}:${f.customBlob ? f.customBlob.size : 0}`,
+            `${f.id}:${f.bbox.join(',')}:${f.cleanMode}:${getBlobIdentity(f.customBlob)}`,
         )
         .join('|'),
     [question.figures],
@@ -88,16 +121,17 @@ export function QuestionReviewCard({
 
   const questionBBoxSignature = useMemo(
     () =>
-      `${question.questionBBox.join(',')}:${question.cropCleanMode}:${
-        question.customCropBlob ? question.customCropBlob.size : 0
-      }`,
+      `${question.questionBBox.join(',')}:${question.cropCleanMode}:${getBlobIdentity(
+        question.customCropBlob,
+      )}`,
     [question.questionBBox, question.cropCleanMode, question.customCropBlob],
   );
 
   // 实时防抖裁剪与净化本题所有插图（若已有手擦 customBlob 则优先使用）
   useEffect(() => {
-    if (question.figures.length === 0) {
-      figureUrlsRef.current.forEach((url) => URL.revokeObjectURL(url));
+    const currentFigures = figuresRef.current;
+    if (currentFigures.length === 0) {
+      figureUrlsRef.current.forEach(deferRevokeUrl);
       figureUrlsRef.current = [];
       baseFigureBlobsRef.current = {};
       setFigureUrlMap({});
@@ -107,6 +141,7 @@ export function QuestionReviewCard({
 
     let cancelled = false;
     setFigureLoading(true);
+    setCropError(null);
 
     const timer = window.setTimeout(() => {
       void (async () => {
@@ -114,7 +149,7 @@ export function QuestionReviewCard({
         const createdUrls: string[] = [];
 
         try {
-          for (const fig of question.figures) {
+          for (const fig of figuresRef.current) {
             const sig = `${fig.bbox.join(',')}:${fig.cleanMode}`;
             let blob: Blob;
             if (fig.customBlob) {
@@ -145,9 +180,12 @@ export function QuestionReviewCard({
           const oldUrls = figureUrlsRef.current;
           figureUrlsRef.current = createdUrls;
           setFigureUrlMap(nextMap);
-          oldUrls.forEach((u) => URL.revokeObjectURL(u));
-        } catch {
+          oldUrls.forEach(deferRevokeUrl);
+        } catch (err) {
           createdUrls.forEach((u) => URL.revokeObjectURL(u));
+          if (!cancelled) {
+            setCropError(err instanceof Error ? err.message : '裁剪插图失败，请重试');
+          }
         } finally {
           if (!cancelled) {
             setFigureLoading(false);
@@ -160,34 +198,35 @@ export function QuestionReviewCard({
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [sourceBlob, figuresSignature, question.figures]);
+  }, [sourceBlob, figuresSignature]);
 
   // 仅裁剪模式下实时防抖裁剪并净化整道原题（若已有手擦 customCropBlob 则优先使用）
   useEffect(() => {
     if (question.renderMode !== 'crop_only') {
+      setQuestionCropLoading(false);
       return;
     }
 
     let cancelled = false;
     setQuestionCropLoading(true);
+    setCropError(null);
 
     const timer = window.setTimeout(() => {
       void (async () => {
         try {
-          const baseSig = `${question.questionBBox.join(',')}:${question.cropCleanMode}`;
+          const bbox = questionBBoxRef.current;
+          const cleanMode = cropCleanModeRef.current;
+          const customCropBlob = customCropBlobRef.current;
+          const baseSig = `${bbox.join(',')}:${cleanMode}`;
           let blob: Blob;
-          if (question.customCropBlob) {
-            blob = question.customCropBlob;
+          if (customCropBlob) {
+            blob = customCropBlob;
           } else {
             const cached = baseQuestionCropBlobRef.current;
             if (cached && cached.sig === baseSig) {
               blob = cached.blob;
             } else {
-              blob = await cropAndCleanBBox(
-                sourceBlob,
-                question.questionBBox,
-                question.cropCleanMode,
-              );
+              blob = await cropAndCleanBBox(sourceBlob, bbox, cleanMode);
               baseQuestionCropBlobRef.current = { sig: baseSig, blob };
             }
           }
@@ -197,7 +236,11 @@ export function QuestionReviewCard({
           questionCropUrlRef.current = nextUrl;
           setQuestionCropUrl(nextUrl);
           if (prevUrl) {
-            URL.revokeObjectURL(prevUrl);
+            deferRevokeUrl(prevUrl);
+          }
+        } catch (err) {
+          if (!cancelled) {
+            setCropError(err instanceof Error ? err.message : '生成原题裁剪图失败，请重试');
           }
         } finally {
           if (!cancelled) {
@@ -211,14 +254,7 @@ export function QuestionReviewCard({
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [
-    sourceBlob,
-    question.renderMode,
-    questionBBoxSignature,
-    question.questionBBox,
-    question.cropCleanMode,
-    question.customCropBlob,
-  ]);
+  }, [sourceBlob, question.renderMode, questionBBoxSignature]);
 
   // 切换源图时清空基准 Blob 缓存
   useEffect(() => {
@@ -229,10 +265,10 @@ export function QuestionReviewCard({
   // 组件卸载时彻底释放所有 Object URL
   useEffect(() => {
     return () => {
-      figureUrlsRef.current.forEach((url) => URL.revokeObjectURL(url));
+      figureUrlsRef.current.forEach(deferRevokeUrl);
       figureUrlsRef.current = [];
       if (questionCropUrlRef.current) {
-        URL.revokeObjectURL(questionCropUrlRef.current);
+        deferRevokeUrl(questionCropUrlRef.current);
         questionCropUrlRef.current = '';
       }
     };
@@ -253,11 +289,12 @@ export function QuestionReviewCard({
     }));
   };
 
-  // 打开原题裁剪图的「擦笔迹」画板
+  // 打开原题裁剪图的「擦笔迹」画板（补齐 catch，绝不永久转圈）
   const handleOpenCropEraser = async () => {
     if (preparingEraserKey) return;
     void haptics.impactLight();
     setPreparingEraserKey('crop');
+    setCropError(null);
     try {
       const baseSig = `${question.questionBBox.join(',')}:${question.cropCleanMode}`;
       let baseBlob =
@@ -278,12 +315,15 @@ export function QuestionReviewCard({
         baseBlob,
         initialBlob: question.customCropBlob ?? baseBlob,
       });
+    } catch (err) {
+      void haptics.notifyWarning();
+      setCropError(err instanceof Error ? err.message : '打开擦笔迹画板失败，请重试');
     } finally {
       setPreparingEraserKey(null);
     }
   };
 
-  // 打开单张插图的「擦笔迹」画板
+  // 打开单张插图的「擦笔迹」画板（补齐 catch，绝不永久转圈）
   const handleOpenFigureEraser = async (figureId: string) => {
     if (preparingEraserKey) return;
     const fig = question.figures.find((item) => item.id === figureId);
@@ -291,6 +331,7 @@ export function QuestionReviewCard({
 
     void haptics.impactLight();
     setPreparingEraserKey(`fig_${figureId}`);
+    setCropError(null);
     try {
       const sig = `${fig.bbox.join(',')}:${fig.cleanMode}`;
       let baseBlob =
@@ -308,6 +349,9 @@ export function QuestionReviewCard({
         baseBlob,
         initialBlob: fig.customBlob ?? baseBlob,
       });
+    } catch (err) {
+      void haptics.notifyWarning();
+      setCropError(err instanceof Error ? err.message : '打开插图擦除画板失败，请重试');
     } finally {
       setPreparingEraserKey(null);
     }
@@ -704,6 +748,24 @@ export function QuestionReviewCard({
                   </div>
                 </div>
               )}
+            </div>
+          )}
+
+          {/* 裁剪/打开擦笔迹画板错误反馈 */}
+          {cropError && (
+            <div className="flex items-center justify-between gap-2 rounded-[16px] border border-[var(--lg-red)]/30 bg-[var(--lg-red-soft)] px-3 py-2 text-[12px] font-medium text-[var(--lg-red)]">
+              <span className="min-w-0 flex-1 break-words">{cropError}</span>
+              <button
+                type="button"
+                aria-label="关闭裁剪错误提示"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setCropError(null);
+                }}
+                className="shrink-0 rounded-full p-0.5 active:bg-white/20"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
             </div>
           )}
 

@@ -9,7 +9,7 @@ const THEME_EVENT = 'mistake-book-theme-change';
 /**
  * 读取本地持久化的外观模式
  */
-export function getStoredThemeMode(): ThemeMode {
+function getStoredThemeMode(): ThemeMode {
   try {
     const raw = window.localStorage.getItem(STORAGE_KEY);
     if (raw === 'light' || raw === 'dark' || raw === 'system') {
@@ -24,7 +24,7 @@ export function getStoredThemeMode(): ThemeMode {
 /**
  * 解析当前生效的浅色/深色主题
  */
-export function resolveTheme(mode: ThemeMode): ResolvedTheme {
+function resolveTheme(mode: ThemeMode): ResolvedTheme {
   if (mode === 'dark') return 'dark';
   if (mode === 'light') return 'light';
   const prefersDark =
@@ -37,7 +37,7 @@ export function resolveTheme(mode: ThemeMode): ResolvedTheme {
 /**
  * 将主题状态无闪烁同步至根节点与状态栏 meta
  */
-export function applyThemeMode(mode: ThemeMode): ResolvedTheme {
+function applyThemeMode(mode: ThemeMode): ResolvedTheme {
   const resolved = resolveTheme(mode);
   if (typeof document !== 'undefined') {
     const root = document.documentElement;
@@ -56,7 +56,7 @@ export function applyThemeMode(mode: ThemeMode): ResolvedTheme {
 /**
  * 设置并持久化外观模式，同时通知全局监听者
  */
-export function setThemeMode(mode: ThemeMode): ResolvedTheme {
+function setThemeMode(mode: ThemeMode): ResolvedTheme {
   try {
     window.localStorage.setItem(STORAGE_KEY, mode);
   } catch {

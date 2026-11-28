@@ -51,7 +51,15 @@ interface DragSession {
   startNormX: number;
   startNormY: number;
   originBBox: BBox;
+  currentBBox: BBox | null;
   hasMoved: boolean;
+}
+
+interface DraftEditState {
+  kind: 'question' | 'figure';
+  questionTempId: string;
+  figureId?: string;
+  bbox: BBox;
 }
 
 interface MagnifierState {
@@ -117,6 +125,8 @@ export function BBoxEditor({
 
   const [drawMode, setDrawMode] = useState<DrawMode>('none');
   const [drawingBBox, setDrawingBBox] = useState<BBox | null>(null);
+  // 拖拽/缩放期间仅更新本地 draftEdit，松手再回调父组件，消除 60Hz 重渲染卡顿
+  const [draftEdit, setDraftEdit] = useState<DraftEditState | null>(null);
   const [activeTarget, setActiveTarget] = useState<ActiveTarget | null>(null);
   const [magnifier, setMagnifier] = useState<MagnifierState | null>(null);
   const [imgReady, setImgReady] = useState(false);
@@ -289,7 +299,7 @@ export function BBoxEditor({
     ctx.restore();
   }, [magnifier, imgReady]);
 
-  // 角点拖拽开始（触发原生轻触感）
+  // 角点拖拽开始（单指锁定，触发原生轻触感）
   const handleCornerPointerDown = (
     e: ReactPointerEvent<HTMLButtonElement>,
     kind: 'question' | 'figure',
@@ -299,7 +309,7 @@ export function BBoxEditor({
     labelPrefix: string,
     figureId?: string,
   ) => {
-    if (drawMode !== 'none') return;
+    if (drawMode !== 'none' || dragRef.current !== null) return;
     e.stopPropagation();
     e.preventDefault();
     e.currentTarget.setPointerCapture(e.pointerId);
@@ -320,6 +330,7 @@ export function BBoxEditor({
       startNormX: nx,
       startNormY: ny,
       originBBox,
+      currentBBox: null,
       hasMoved: false,
     };
 
@@ -334,7 +345,7 @@ export function BBoxEditor({
     });
   };
 
-  // 框体整体移动开始
+  // 框体整体移动开始（单指锁定）
   const handleBoxPointerDown = (
     e: ReactPointerEvent<HTMLDivElement>,
     kind: 'question' | 'figure',
@@ -343,7 +354,7 @@ export function BBoxEditor({
     labelPrefix: string,
     figureId?: string,
   ) => {
-    if (drawMode !== 'none') return;
+    if (drawMode !== 'none' || dragRef.current !== null) return;
     e.stopPropagation();
     e.currentTarget.setPointerCapture(e.pointerId);
 
@@ -362,13 +373,14 @@ export function BBoxEditor({
       startNormX: nx,
       startNormY: ny,
       originBBox,
+      currentBBox: null,
       hasMoved: false,
     };
   };
 
-  // 手动补画新框开始
+  // 手动补画新框开始（单指锁定）
   const handleOverlayPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
-    if (drawMode === 'none') return;
+    if (drawMode === 'none' || dragRef.current !== null) return;
     e.preventDefault();
     e.currentTarget.setPointerCapture(e.pointerId);
 
@@ -387,6 +399,7 @@ export function BBoxEditor({
       startNormX: nx,
       startNormY: ny,
       originBBox: initialBBox,
+      currentBBox: initialBBox,
       hasMoved: false,
     };
 
@@ -400,7 +413,7 @@ export function BBoxEditor({
     });
   };
 
-  // 统一处理拖拽过程
+  // 统一处理拖拽过程（仅更新本地 draftEdit，松手再通知父组件）
   const handlePointerMove = (e: ReactPointerEvent<HTMLElement>) => {
     const session = dragRef.current;
     if (!session || session.pointerId !== e.pointerId) return;
@@ -440,12 +453,15 @@ export function BBoxEditor({
         clampCoord1000(y2),
         clampCoord1000(x2),
       ];
+      session.hasMoved = true;
+      session.currentBBox = nextBBox;
 
-      if (session.kind === 'question') {
-        onUpdateQuestionBBox(session.questionTempId, nextBBox);
-      } else if (session.figureId) {
-        onUpdateFigureBBox(session.questionTempId, session.figureId, nextBBox);
-      }
+      setDraftEdit({
+        kind: session.kind,
+        questionTempId: session.questionTempId,
+        figureId: session.figureId,
+        bbox: nextBBox,
+      });
 
       const lensY = session.corner === 'nw' || session.corner === 'ne' ? nextBBox[0] : nextBBox[2];
       const lensX = session.corner === 'nw' || session.corner === 'sw' ? nextBBox[1] : nextBBox[3];
@@ -479,12 +495,14 @@ export function BBoxEditor({
         clampCoord1000(nextY1 + h),
         clampCoord1000(nextX1 + w),
       ];
+      session.currentBBox = nextBBox;
 
-      if (session.kind === 'question') {
-        onUpdateQuestionBBox(session.questionTempId, nextBBox);
-      } else if (session.figureId) {
-        onUpdateFigureBBox(session.questionTempId, session.figureId, nextBBox);
-      }
+      setDraftEdit({
+        kind: session.kind,
+        questionTempId: session.questionTempId,
+        figureId: session.figureId,
+        bbox: nextBBox,
+      });
       return;
     }
 
@@ -496,6 +514,7 @@ export function BBoxEditor({
         Math.max(session.startNormY, ny),
         Math.max(session.startNormX, nx),
       ];
+      session.currentBBox = nextBBox;
       setDrawingBBox(nextBBox);
       setMagnifier({
         normX: nx,
@@ -507,7 +526,7 @@ export function BBoxEditor({
     }
   };
 
-  // 结束拖拽或完成拉框（松手轻触感）
+  // 结束拖拽或完成拉框（松手时统一将最终坐标提交给父组件）
   const handlePointerEnd = (e: ReactPointerEvent<HTMLElement>) => {
     const session = dragRef.current;
     if (!session || session.pointerId !== e.pointerId) return;
@@ -535,11 +554,19 @@ export function BBoxEditor({
         setDrawMode('none');
       }
       setDrawingBBox(null);
-    } else if (session.action === 'resize') {
-      void haptics.selection();
+    } else if (session.hasMoved && session.currentBBox && session.questionTempId) {
+      if (session.kind === 'question') {
+        onUpdateQuestionBBox(session.questionTempId, session.currentBBox);
+      } else if (session.figureId) {
+        onUpdateFigureBBox(session.questionTempId, session.figureId, session.currentBBox);
+      }
+      if (session.action === 'resize') {
+        void haptics.selection();
+      }
     }
 
     dragRef.current = null;
+    setDraftEdit(null);
     setMagnifier(null);
   };
 
@@ -667,7 +694,7 @@ export function BBoxEditor({
         </div>
       )}
 
-      {/* 原图工作区（圆角容器保持高清原图清晰纯净无模糊） */}
+      {/* 原图工作区（普通浏览默认 touch-pan-y 允许按住照片顺滑上下滚动；仅补画态启用 touch-none） */}
       <div className="relative w-full overflow-hidden rounded-[24px] border border-[var(--lg-card-border)] bg-slate-950 shadow-md">
         <div
           ref={overlayRef}
@@ -676,8 +703,8 @@ export function BBoxEditor({
           onPointerMove={handlePointerMove}
           onPointerUp={handlePointerEnd}
           onPointerCancel={handlePointerEnd}
-          className={`relative w-full select-none touch-none ${
-            drawMode !== 'none' ? 'cursor-crosshair' : ''
+          className={`relative w-full select-none ${
+            drawMode !== 'none' ? 'cursor-crosshair touch-none' : 'touch-pan-y'
           }`}
         >
           <img
@@ -689,6 +716,10 @@ export function BBoxEditor({
 
           {/* 蓝色实线题目选框 */}
           {questions.map((q, qIdx) => {
+            const displayBBox =
+              draftEdit?.kind === 'question' && draftEdit.questionTempId === q.tempId
+                ? draftEdit.bbox
+                : q.questionBBox;
             const isSelected = q.tempId === effectiveSelectedQuestionId;
             const isFocusedBox =
               activeTarget?.kind === 'question' && activeTarget.questionTempId === q.tempId;
@@ -698,10 +729,14 @@ export function BBoxEditor({
                 ? 'z-20'
                 : 'z-10';
 
+            // 贴顶或贴右时将标签与删除按钮自动内翻，防止被 overflow-hidden 容器裁切
+            const nearTop = displayBBox[0] < 65;
+            const nearRight = displayBBox[3] > 940;
+
             return (
               <div
                 key={q.tempId}
-                style={bboxToPercentStyle(q.questionBBox)}
+                style={bboxToPercentStyle(displayBBox)}
                 onPointerDown={(e) =>
                   handleBoxPointerDown(e, 'question', q.tempId, q.questionBBox, `题 ${qIdx + 1}`)
                 }
@@ -717,7 +752,11 @@ export function BBoxEditor({
                 }`}
               >
                 {/* 题号标签 */}
-                <div className="pointer-events-none absolute -top-5 left-0 flex items-center gap-1 whitespace-nowrap rounded-t-md bg-[#007AFF] px-1.5 py-0.5 text-[11px] font-semibold leading-none text-white shadow-sm">
+                <div
+                  className={`pointer-events-none absolute flex items-center gap-1 whitespace-nowrap bg-[#007AFF] px-1.5 py-0.5 text-[11px] font-semibold leading-none text-white shadow-sm ${
+                    nearTop ? 'left-1 top-1 rounded-md' : '-top-5 left-0 rounded-t-md'
+                  }`}
+                >
                   <span>题 {qIdx + 1}</span>
                   {q.renderMode === 'crop_only' && (
                     <span className="rounded bg-white/20 px-1 py-0.5 text-[9px] font-normal">
@@ -726,7 +765,7 @@ export function BBoxEditor({
                   )}
                 </div>
 
-                {/* 右上角题框删除按钮 */}
+                {/* 右上角题框删除按钮（贴顶/贴右自动内翻） */}
                 {drawMode === 'none' && (
                   <button
                     type="button"
@@ -737,7 +776,9 @@ export function BBoxEditor({
                       void haptics.impactLight();
                       onDeleteQuestion(q.tempId);
                     }}
-                    className="absolute -right-2.5 -top-6 flex h-6 w-6 items-center justify-center rounded-full bg-[#FF3B30] text-white shadow-md active:scale-90"
+                    className={`absolute flex h-6 w-6 items-center justify-center rounded-full bg-[#FF3B30] text-white shadow-md active:scale-90 ${
+                      nearTop ? 'top-1' : '-top-6'
+                    } ${nearRight ? 'right-1' : '-right-2.5'}`}
                   >
                     <X className="h-3.5 w-3.5" />
                   </button>
@@ -779,16 +820,23 @@ export function BBoxEditor({
           {/* 橙色虚线插图选框 */}
           {questions.map((q, qIdx) =>
             q.figures.map((fig) => {
+              const displayBBox =
+                draftEdit?.kind === 'figure' &&
+                draftEdit.questionTempId === q.tempId &&
+                draftEdit.figureId === fig.id
+                  ? draftEdit.bbox
+                  : fig.bbox;
               const isFocusedFig =
                 activeTarget?.kind === 'figure' &&
                 activeTarget.questionTempId === q.tempId &&
                 activeTarget.figureId === fig.id;
               const zIndexClass = isFocusedFig ? 'z-40' : 'z-[25]';
+              const figNearTop = displayBBox[0] < 65;
 
               return (
                 <div
                   key={`${q.tempId}_${fig.id}`}
-                  style={bboxToPercentStyle(fig.bbox)}
+                  style={bboxToPercentStyle(displayBBox)}
                   onPointerDown={(e) =>
                     handleBoxPointerDown(
                       e,
@@ -806,7 +854,11 @@ export function BBoxEditor({
                     drawMode !== 'none' ? 'pointer-events-none' : ''
                   } ${isFocusedFig ? 'shadow-[0_0_0_2px_rgba(255,149,0,0.35)]' : ''}`}
                 >
-                  <div className="absolute -top-5 left-0 flex items-center gap-1 whitespace-nowrap rounded-t-md bg-[#FF9500] px-1.5 py-0.5 text-[10px] font-semibold leading-none text-white shadow-sm">
+                  <div
+                    className={`absolute flex items-center gap-1 whitespace-nowrap bg-[#FF9500] px-1.5 py-0.5 text-[10px] font-semibold leading-none text-white shadow-sm ${
+                      figNearTop ? 'left-1 top-1 rounded-md' : '-top-5 left-0 rounded-t-md'
+                    }`}
+                  >
                     <span className="pointer-events-none">{fig.id}</span>
                     {drawMode === 'none' && (
                       <button

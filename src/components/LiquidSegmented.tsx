@@ -1,7 +1,7 @@
 import type { ReactNode } from 'react';
 import { haptics } from '../utils/haptics';
 
-export interface SegmentedOption<T extends string> {
+interface SegmentedOption<T extends string> {
   value: T;
   label: string;
   subLabel?: string;
@@ -99,5 +99,3 @@ export function LiquidSegmented<T extends string>({
     </div>
   );
 }
-
-export default LiquidSegmented;

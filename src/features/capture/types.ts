@@ -1,11 +1,10 @@
 import type { BBox, CleanMode } from '../../types/schema';
 
 /**
- * 归一化后的拍摄原图结构（与 normalizeImageFile 返回一致）
+ * 归一化后的拍摄原图结构（与 normalizeImageFile 返回一致，不常驻 2-3MB dataUrl）
  */
-export interface NormalizedImage {
+interface NormalizedImage {
   blob: Blob;
-  dataUrl: string;
   width: number;
   height: number;
 }
@@ -13,7 +12,7 @@ export interface NormalizedImage {
 /**
  * 编辑态插图草稿
  */
-export interface DraftFigure {
+interface DraftFigure {
   id: string;
   bbox: BBox;
   cleanMode: CleanMode;
@@ -52,7 +51,7 @@ export interface DraftQuestion {
 /**
  * 多图批量处理队列中单页任务状态
  */
-export type PageTaskStatus =
+type PageTaskStatus =
   | 'queued'
   | 'normalizing'
   | 'recognizing'

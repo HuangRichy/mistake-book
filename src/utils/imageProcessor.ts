@@ -265,7 +265,9 @@ async function decodeViaDataUrl(blob: Blob): Promise<DecodedImage> {
 }
 
 /**
- * 浏览器原生解码链路：createImageBitmap(from-image) -> 无参 createImageBitmap -> HTMLImageElement(ObjectURL) -> HTMLImageElement(FileReader DataURL)
+ * 浏览器原生解码链路：
+ * createImageBitmap(from-image) -> HTMLImageElement(ObjectURL) -> HTMLImageElement(DataURL) -> 无参 createImageBitmap
+ * 将 <img> 降级提前至无参 createImageBitmap 之前，确保旧版 iOS WebView 保留 EXIF 旋转方向
  */
 async function decodeNativeImage(
   blob: Blob,
@@ -291,8 +293,22 @@ async function decodeNativeImage(
     } catch (err) {
       attemptErrors.push(`createImageBitmap(from-image): ${formatUnknownError(err)}`);
     }
+  }
 
-    // 部分移动端 WebView 不支持带 imageOrientation 选项，降级为无参调用
+  try {
+    return await decodeViaObjectUrl(blob);
+  } catch (err) {
+    attemptErrors.push(`Image(ObjectURL): ${formatUnknownError(err)}`);
+  }
+
+  try {
+    return await decodeViaDataUrl(blob);
+  } catch (err) {
+    attemptErrors.push(`Image(DataURL): ${formatUnknownError(err)}`);
+  }
+
+  // 兜底：无参 createImageBitmap（部分环境不支持 imageOrientation 且 <img> 失败时才使用）
+  if (typeof createImageBitmap === 'function') {
     try {
       const bitmap = await createImageBitmap(blob);
       try {
@@ -310,18 +326,6 @@ async function decodeNativeImage(
     } catch (err) {
       attemptErrors.push(`createImageBitmap: ${formatUnknownError(err)}`);
     }
-  }
-
-  try {
-    return await decodeViaObjectUrl(blob);
-  } catch (err) {
-    attemptErrors.push(`Image(ObjectURL): ${formatUnknownError(err)}`);
-  }
-
-  try {
-    return await decodeViaDataUrl(blob);
-  } catch (err) {
-    attemptErrors.push(`Image(DataURL): ${formatUnknownError(err)}`);
   }
 
   return null;
@@ -409,6 +413,96 @@ async function decodeImageWithOrientation(
   );
 }
 
+// 最大画布像素上限（约 1200 万像素，防止移动端 WebKit 显存爆仓并保证 Uint32Array 积分图零溢出）
+const MAX_CANVAS_PIXELS = 12_000_000;
+
+function fitWithinMaxCanvasPixels(
+  width: number,
+  height: number,
+): { width: number; height: number } {
+  const pixels = width * height;
+  if (pixels <= MAX_CANVAS_PIXELS) {
+    return { width, height };
+  }
+  const scale = Math.sqrt(MAX_CANVAS_PIXELS / pixels);
+  return {
+    width: Math.max(1, Math.floor(width * scale)),
+    height: Math.max(1, Math.floor(height * scale)),
+  };
+}
+
+// 同源 sourceBlob 解码结果轻量 LRU 缓存（最多保留 2 张，避免一页多题重复解码原图）
+interface CachedDecodeEntry {
+  promise: Promise<DecodedImage>;
+  decoded: DecodedImage | null;
+  inUse: number;
+  evicted: boolean;
+}
+
+const MAX_DECODE_CACHE_SIZE = 2;
+const sourceDecodeCache = new Map<Blob, CachedDecodeEntry>();
+
+async function acquireDecodedSource(
+  sourceBlob: Blob,
+): Promise<{ decoded: DecodedImage; release: () => void }> {
+  let entry = sourceDecodeCache.get(sourceBlob);
+  if (entry) {
+    // 刷新 LRU 顺序
+    sourceDecodeCache.delete(sourceBlob);
+    sourceDecodeCache.set(sourceBlob, entry);
+  } else {
+    // 超出缓存上限时淘汰最旧的一条（若仍在使用则标记 evicted，待最后一个调用方释放时清理）
+    while (sourceDecodeCache.size >= MAX_DECODE_CACHE_SIZE) {
+      const oldestKey = sourceDecodeCache.keys().next().value as Blob | undefined;
+      if (!oldestKey) break;
+      const oldest = sourceDecodeCache.get(oldestKey);
+      sourceDecodeCache.delete(oldestKey);
+      if (oldest) {
+        oldest.evicted = true;
+        if (oldest.inUse === 0 && oldest.decoded) {
+          oldest.decoded.cleanup();
+          oldest.decoded = null;
+        }
+      }
+    }
+
+    const newEntry: CachedDecodeEntry = {
+      promise: decodeImageWithOrientation(sourceBlob, true),
+      decoded: null,
+      inUse: 0,
+      evicted: false,
+    };
+    sourceDecodeCache.set(sourceBlob, newEntry);
+    entry = newEntry;
+  }
+
+  entry.inUse += 1;
+  try {
+    const decoded = await entry.promise;
+    entry.decoded = decoded;
+    let released = false;
+    const targetEntry = entry;
+    return {
+      decoded,
+      release: () => {
+        if (released) return;
+        released = true;
+        targetEntry.inUse = Math.max(0, targetEntry.inUse - 1);
+        if (targetEntry.evicted && targetEntry.inUse === 0 && targetEntry.decoded) {
+          targetEntry.decoded.cleanup();
+          targetEntry.decoded = null;
+        }
+      },
+    };
+  } catch (err) {
+    entry.inUse = Math.max(0, entry.inUse - 1);
+    if (sourceDecodeCache.get(sourceBlob) === entry) {
+      sourceDecodeCache.delete(sourceBlob);
+    }
+    throw err;
+  }
+}
+
 function dataUrlToBlob(dataUrl: string): Blob {
   const commaIdx = dataUrl.indexOf(',');
   if (commaIdx === -1) {
@@ -426,7 +520,7 @@ function dataUrlToBlob(dataUrl: string): Blob {
   return new Blob([bytes], { type: mimeType });
 }
 
-function canvasToBlob(
+export function canvasToBlob(
   canvas: HTMLCanvasElement,
   mimeType: string,
   quality?: number,
@@ -465,7 +559,7 @@ function canvasToBlob(
   });
 }
 
-function blobToDataUrl(blob: Blob): Promise<string> {
+export function blobToDataUrl(blob: Blob): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => {
@@ -486,21 +580,26 @@ function blobToDataUrl(blob: Blob): Promise<string> {
 }
 
 /**
- * 归一化手机拍摄图片：修正 EXIF 旋转并按最大边等比缩放，输出 JPEG (0.92)
+ * 归一化手机拍摄图片：修正 EXIF 旋转并按最大边与最大像素上限等比缩放，输出 JPEG (0.92)
+ * 不再常驻生成 2–3MB 的 Base64 dataUrl，按需在发往 VLM 时瞬时转换
  */
 export async function normalizeImageFile(
   file: File | Blob,
   maxEdge = 2048,
-): Promise<{ blob: Blob; dataUrl: string; width: number; height: number }> {
+): Promise<{ blob: Blob; width: number; height: number }> {
   const decoded = await decodeImageWithOrientation(file, true);
   let canvas: HTMLCanvasElement | null = null;
   try {
     validateDecodedDimensions(decoded.width, decoded.height, '归一化图片');
 
     const longest = Math.max(decoded.width, decoded.height);
-    const scale = longest > maxEdge ? maxEdge / longest : 1;
-    const targetWidth = Math.max(1, Math.round(decoded.width * scale));
-    const targetHeight = Math.max(1, Math.round(decoded.height * scale));
+    const edgeScale = longest > maxEdge ? maxEdge / longest : 1;
+    const rawTargetW = Math.max(1, Math.round(decoded.width * edgeScale));
+    const rawTargetH = Math.max(1, Math.round(decoded.height * edgeScale));
+    const { width: targetWidth, height: targetHeight } = fitWithinMaxCanvasPixels(
+      rawTargetW,
+      rawTargetH,
+    );
 
     canvas = document.createElement('canvas');
     canvas.width = targetWidth;
@@ -519,11 +618,9 @@ export async function normalizeImageFile(
     ctx.drawImage(decoded.source, 0, 0, targetWidth, targetHeight);
 
     const blob = await canvasToBlob(canvas, 'image/jpeg', 0.92);
-    const dataUrl = await blobToDataUrl(blob);
 
     return {
       blob,
-      dataUrl,
       width: targetWidth,
       height: targetHeight,
     };
@@ -604,21 +701,22 @@ function applyRemoveRedBlue(imageData: ImageData): void {
 }
 
 /**
- * 利用积分图进行局部背景估计，去除拍照阴影并增强黑白文字对比度
+ * 利用 Uint32Array 积分图进行局部背景估计，去除拍照阴影并增强黑白文字对比度
  */
 function applyBwEnhance(imageData: ImageData): void {
   const { width, height, data } = imageData;
   const total = width * height;
-  const gray = new Float32Array(total);
+  const gray = new Uint8Array(total);
 
   for (let idx = 0; idx < total; idx++) {
     const p = idx * 4;
-    gray[idx] = 0.299 * data[p] + 0.587 * data[p + 1] + 0.114 * data[p + 2];
+    // 整数近似灰度（0..255），匹配 Uint32Array 积分图且大幅降低内存占用
+    gray[idx] = (77 * data[p] + 150 * data[p + 1] + 29 * data[p + 2]) >> 8;
   }
 
-  // 构建积分图（尺寸为 (width + 1) x (height + 1)）
+  // 构建积分图（尺寸为 (width + 1) x (height + 1)，MAX_CANVAS_PIXELS * 255 < 2^32 无溢出）
   const stride = width + 1;
-  const integral = new Float64Array(stride * (height + 1));
+  const integral = new Uint32Array(stride * (height + 1));
   for (let y = 1; y <= height; y++) {
     let rowSum = 0;
     const srcOffset = (y - 1) * width;
@@ -680,13 +778,14 @@ function clampCoord(val: number): number {
 
 /**
  * 按 0-1000 归一化 BBox ([ymin, xmin, ymax, xmax]) 裁剪图像并执行像素净化
+ * 同源 sourceBlob 复用单次解码缓存，避免一页多题重复解码原图
  */
 export async function cropAndCleanBBox(
   sourceBlob: Blob,
   bbox: BBox,
   cleanMode: CleanMode,
 ): Promise<Blob> {
-  const decoded = await decodeImageWithOrientation(sourceBlob, true);
+  const { decoded, release } = await acquireDecodedSource(sourceBlob);
   let canvas: HTMLCanvasElement | null = null;
   try {
     validateDecodedDimensions(decoded.width, decoded.height, '裁剪原图');
@@ -703,25 +802,26 @@ export async function cropAndCleanBBox(
 
     const sw = Math.max(1, ex - sx);
     const sh = Math.max(1, ey - sy);
+    const { width: dstW, height: dstH } = fitWithinMaxCanvasPixels(sw, sh);
 
     canvas = document.createElement('canvas');
-    canvas.width = sw;
-    canvas.height = sh;
+    canvas.width = dstW;
+    canvas.height = dstH;
 
     const ctx = canvas.getContext('2d');
     if (!ctx) {
-      throw new Error(`无法获取 Canvas 2D 上下文（裁剪尺寸 ${sw}x${sh}）`);
+      throw new Error(`无法获取 Canvas 2D 上下文（裁剪尺寸 ${dstW}x${dstH}）`);
     }
 
     ctx.fillStyle = '#ffffff';
-    ctx.fillRect(0, 0, sw, sh);
-    ctx.drawImage(decoded.source, sx, sy, sw, sh, 0, 0, sw, sh);
+    ctx.fillRect(0, 0, dstW, dstH);
+    ctx.drawImage(decoded.source, sx, sy, sw, sh, 0, 0, dstW, dstH);
 
     if (cleanMode === 'original') {
       return await canvasToBlob(canvas, 'image/jpeg', 0.92);
     }
 
-    const imageData = ctx.getImageData(0, 0, sw, sh);
+    const imageData = ctx.getImageData(0, 0, dstW, dstH);
     if (cleanMode === 'remove_red_blue') {
       applyRemoveRedBlue(imageData);
     } else if (cleanMode === 'bw_enhance') {
@@ -732,7 +832,7 @@ export async function cropAndCleanBBox(
     // 净化后的图片使用 PNG 避免文字和线条边缘出现压缩噪点
     return await canvasToBlob(canvas, 'image/png');
   } finally {
-    decoded.cleanup();
+    release();
     if (canvas) {
       canvas.width = 0;
       canvas.height = 0;

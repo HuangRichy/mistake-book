@@ -50,13 +50,9 @@ function buildOpenAiChatUrl(baseUrl: string): string {
 }
 
 /**
- * 构建 Gemini Native 的 generateContent 请求地址
+ * 构建 Gemini Native 的 generateContent 请求地址（密钥改走 x-goog-api-key 请求头）
  */
-function buildGeminiGenerateUrl(
-  baseUrl: string,
-  model: string,
-  apiKey: string,
-): string {
+function buildGeminiGenerateUrl(baseUrl: string, model: string): string {
   let trimmed = baseUrl.trim().replace(/\/+$/, '');
   if (!trimmed) {
     trimmed = 'https://generativelanguage.googleapis.com';
@@ -64,7 +60,7 @@ function buildGeminiGenerateUrl(
   const hasVersionSegment = /\/v1(?:beta|alpha)?$/i.test(trimmed);
   const apiBase = hasVersionSegment ? trimmed : `${trimmed}/v1beta`;
   const cleanModel = model.trim().replace(/^models\//, '');
-  return `${apiBase}/models/${encodeURIComponent(cleanModel)}:generateContent?key=${encodeURIComponent(apiKey.trim())}`;
+  return `${apiBase}/models/${encodeURIComponent(cleanModel)}:generateContent`;
 }
 
 /**
@@ -95,11 +91,12 @@ export async function testVlmConnection(
     let response: Response;
 
     if (config.provider === 'gemini') {
-      const endpoint = buildGeminiGenerateUrl(baseUrl, model, apiKey);
+      const endpoint = buildGeminiGenerateUrl(baseUrl, model);
       response = await fetch(endpoint, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
+          'x-goog-api-key': apiKey,
         },
         body: JSON.stringify({
           contents: [
@@ -108,7 +105,7 @@ export async function testVlmConnection(
             },
           ],
           generationConfig: {
-            maxOutputTokens: 8,
+            maxOutputTokens: 64,
           },
         }),
         signal: controller.signal,
@@ -124,7 +121,7 @@ export async function testVlmConnection(
         body: JSON.stringify({
           model,
           messages: [{ role: 'user', content: 'Reply OK' }],
-          max_tokens: 8,
+          max_tokens: 32,
         }),
         signal: controller.signal,
       });
@@ -144,6 +141,25 @@ export async function testVlmConnection(
       return {
         ok: false,
         message: `接口请求失败（HTTP ${response.status}）：${detail}`,
+        latencyMs,
+      };
+    }
+
+    // 严格校验响应体为合法 JSON 对象，避免代理错误页/HTML 200 误报连通成功
+    const rawBody = (await response.text()).trim();
+    try {
+      const parsed = JSON.parse(rawBody) as unknown;
+      if (!parsed || typeof parsed !== 'object') {
+        return {
+          ok: false,
+          message: '接口返回了非 JSON 对象响应，请检查 Base URL 是否指向正确的 API 地址',
+          latencyMs,
+        };
+      }
+    } catch {
+      return {
+        ok: false,
+        message: '接口返回了非 JSON 内容（可能为网页或反代错误页），请检查 Base URL 配置',
         latencyMs,
       };
     }

@@ -3,6 +3,7 @@ import type { PointerEvent as ReactPointerEvent } from 'react';
 import { Check, Eraser, Loader2, RotateCcw, Undo2, X } from 'lucide-react';
 import { LiquidSegmented } from '../../components/LiquidSegmented';
 import { haptics } from '../../utils/haptics';
+import { canvasToBlob } from '../../utils/imageProcessor';
 
 export interface MaskEraserModalProps {
   open: boolean;
@@ -18,6 +19,11 @@ export interface MaskEraserModalProps {
 
 type BrushPreset = 'small' | 'medium' | 'large';
 
+interface StrokeCommand {
+  points: Array<[number, number]>;
+  width: number;
+}
+
 const BRUSH_PRESETS: ReadonlyArray<{
   key: BrushPreset;
   label: string;
@@ -29,8 +35,6 @@ const BRUSH_PRESETS: ReadonlyArray<{
   { key: 'medium', label: '中', dotClass: 'h-3 w-3', ratio: 0.036, minPx: 18 },
   { key: 'large', label: '粗', dotClass: 'h-4 w-4', ratio: 0.068, minPx: 34 },
 ];
-
-const MAX_UNDO_STEPS = 20;
 
 /**
  * 将 Blob 解码为 HTMLImageElement（加载完成立即释放临时 ObjectURL）
@@ -52,21 +56,32 @@ function loadBlobAsImage(blob: Blob): Promise<HTMLImageElement> {
 }
 
 /**
- * 将 Canvas 导出为无损 PNG Blob
+ * 在画布上下文中绘制单条矢量白色擦除笔画
  */
-function exportCanvasPng(canvas: HTMLCanvasElement): Promise<Blob> {
-  return new Promise((resolve, reject) => {
-    canvas.toBlob(
-      (blob) => {
-        if (blob && blob.size > 0) {
-          resolve(blob);
-        } else {
-          reject(new Error('导出擦除图片失败'));
-        }
-      },
-      'image/png',
-    );
-  });
+function paintStroke(ctx: CanvasRenderingContext2D, stroke: StrokeCommand): void {
+  const { points, width } = stroke;
+  if (points.length === 0) return;
+
+  ctx.save();
+  ctx.fillStyle = '#ffffff';
+  ctx.strokeStyle = '#ffffff';
+  ctx.lineWidth = width;
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+
+  if (points.length === 1) {
+    ctx.beginPath();
+    ctx.arc(points[0][0], points[0][1], width / 2, 0, Math.PI * 2);
+    ctx.fill();
+  } else {
+    ctx.beginPath();
+    ctx.moveTo(points[0][0], points[0][1]);
+    for (let i = 1; i < points.length; i += 1) {
+      ctx.lineTo(points[i][0], points[i][1]);
+    }
+    ctx.stroke();
+  }
+  ctx.restore();
 }
 
 export function MaskEraserModal({
@@ -78,11 +93,17 @@ export function MaskEraserModal({
   onApply,
 }: MaskEraserModalProps) {
   const dialogRef = useRef<HTMLDialogElement | null>(null);
+  const workspaceRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const initialImgRef = useRef<HTMLImageElement | null>(null);
   const baseImgRef = useRef<HTMLImageElement | null>(null);
-  const historyRef = useRef<ImageData[]>([]);
+
+  // 轻量矢量笔画指令栈（< 50KB，支持无限步撤销，彻底替代 246MB 位图 ImageData 栈）
+  const strokesRef = useRef<StrokeCommand[]>([]);
+  const bgModeRef = useRef<'initial' | 'base'>('initial');
   const drawingRef = useRef<{
     pointerId: number;
+    stroke: StrokeCommand;
     lastX: number;
     lastY: number;
   } | null>(null);
@@ -92,17 +113,50 @@ export function MaskEraserModal({
   const [loading, setLoading] = useState(false);
   const [applying, setApplying] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [saveError, setSaveError] = useState<string | null>(null);
   const [undoCount, setUndoCount] = useState(0);
   const [hasEdits, setHasEdits] = useState(false);
   const [resetToBase, setResetToBase] = useState(false);
   const [imgSize, setImgSize] = useState<{ width: number; height: number } | null>(null);
+  const [workspaceSize, setWorkspaceSize] = useState<{ width: number; height: number } | null>(
+    null,
+  );
   const [cursorOverlay, setCursorOverlay] = useState<{
     x: number;
     y: number;
     diameter: number;
   } | null>(null);
 
-  // 控制原生 <dialog> 打开与关闭，并在关闭时释放撤销栈与 Canvas 显存
+  // 按底图 + 矢量笔画栈全量重绘 Canvas（用于初始化、撤销与重置）
+  const redrawCanvas = useCallback(
+    (bgMode: 'initial' | 'base', strokes: ReadonlyArray<StrokeCommand>) => {
+      const canvas = canvasRef.current;
+      const activeBg = bgMode === 'base' ? baseImgRef.current : initialImgRef.current;
+      if (!canvas || !activeBg) return;
+
+      const width = activeBg.naturalWidth || activeBg.width;
+      const height = activeBg.naturalHeight || activeBg.height;
+      if (canvas.width !== width || canvas.height !== height) {
+        canvas.width = width;
+        canvas.height = height;
+        setImgSize({ width, height });
+      }
+
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return;
+
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, width, height);
+      ctx.drawImage(activeBg, 0, 0, width, height);
+
+      for (const stroke of strokes) {
+        paintStroke(ctx, stroke);
+      }
+    },
+    [],
+  );
+
+  // 控制原生 <dialog> 打开与关闭，并在关闭时释放矢量栈与 Canvas 显存
   useEffect(() => {
     const dialog = dialogRef.current;
     if (!dialog) return;
@@ -115,10 +169,13 @@ export function MaskEraserModal({
       if (dialog.open) {
         dialog.close();
       }
-      historyRef.current = [];
+      strokesRef.current = [];
+      bgModeRef.current = 'initial';
+      initialImgRef.current = null;
       baseImgRef.current = null;
       drawingRef.current = null;
       setUndoCount(0);
+      setSaveError(null);
       setCursorOverlay(null);
       const canvas = canvasRef.current;
       if (canvas) {
@@ -126,6 +183,30 @@ export function MaskEraserModal({
         canvas.height = 0;
       }
     }
+  }, [open]);
+
+  // 监测工作区容器尺寸，用于锁死 Canvas 等比展示宽高，防止非等比拉伸导致圆笔变椭圆与光标偏移
+  useEffect(() => {
+    if (!open) return;
+    const el = workspaceRef.current;
+    if (!el) return;
+
+    const updateSize = () => {
+      // 预留四周内边距（p-4）及底部悬浮画笔栏空间（pb-24）
+      const availW = Math.max(120, el.clientWidth - 32);
+      const availH = Math.max(120, el.clientHeight - 112);
+      setWorkspaceSize((prev) =>
+        prev && prev.width === availW && prev.height === availH
+          ? prev
+          : { width: availW, height: availH },
+      );
+    };
+
+    updateSize();
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(updateSize);
+    observer.observe(el);
+    return () => observer.disconnect();
   }, [open]);
 
   // 同步原生 Escape 关闭事件
@@ -156,9 +237,11 @@ export function MaskEraserModal({
     let cancelled = false;
     setLoading(true);
     setLoadError(null);
+    setSaveError(null);
     setHasEdits(false);
     setResetToBase(false);
-    historyRef.current = [];
+    strokesRef.current = [];
+    bgModeRef.current = 'initial';
     setUndoCount(0);
 
     void (async () => {
@@ -172,27 +255,13 @@ export function MaskEraserModal({
 
         if (cancelled) return;
 
-        const baseImage = loadedBase ?? loadedInitial;
-        baseImgRef.current = baseImage;
-
-        const canvas = canvasRef.current;
-        if (!canvas) return;
+        initialImgRef.current = loadedInitial;
+        baseImgRef.current = loadedBase ?? loadedInitial;
 
         const width = loadedInitial.naturalWidth || loadedInitial.width;
         const height = loadedInitial.naturalHeight || loadedInitial.height;
-        canvas.width = width;
-        canvas.height = height;
-
-        const ctx = canvas.getContext('2d', { willReadFrequently: true });
-        if (!ctx) {
-          throw new Error('无法初始化画板上下文');
-        }
-
-        ctx.fillStyle = '#ffffff';
-        ctx.fillRect(0, 0, width, height);
-        ctx.drawImage(loadedInitial, 0, 0, width, height);
-
         setImgSize({ width, height });
+        redrawCanvas('initial', []);
         setLoading(false);
       } catch (err) {
         if (cancelled) return;
@@ -204,7 +273,22 @@ export function MaskEraserModal({
     return () => {
       cancelled = true;
     };
-  }, [open, baseBlob, initialBlob]);
+  }, [open, baseBlob, initialBlob, redrawCanvas]);
+
+  // 计算严格等比锁定的 Canvas 展示尺寸（保证 scaleX === scaleY，杜绝椭圆笔刷与偏移）
+  const lockedDisplaySize =
+    imgSize && workspaceSize
+      ? (() => {
+          const scale = Math.min(
+            workspaceSize.width / imgSize.width,
+            workspaceSize.height / imgSize.height,
+          );
+          return {
+            width: Math.max(1, Math.floor(imgSize.width * scale)),
+            height: Math.max(1, Math.floor(imgSize.height * scale)),
+          };
+        })()
+      : null;
 
   // 计算当前画笔在原图像素坐标系下的直径
   const getBrushWidthPx = useCallback((): number => {
@@ -213,22 +297,6 @@ export function MaskEraserModal({
     const maxEdge = imgSize ? Math.max(imgSize.width, imgSize.height) : 800;
     return Math.max(preset.minPx, Math.round(maxEdge * preset.ratio));
   }, [brushPreset, imgSize]);
-
-  // 压入当前画布快照到撤销栈（上限 MAX_UNDO_STEPS 步）
-  const pushUndoSnapshot = useCallback(() => {
-    const canvas = canvasRef.current;
-    if (!canvas || canvas.width <= 0 || canvas.height <= 0) return;
-    const ctx = canvas.getContext('2d', { willReadFrequently: true });
-    if (!ctx) return;
-
-    const snapshot = ctx.getImageData(0, 0, canvas.width, canvas.height);
-    const nextStack = historyRef.current;
-    nextStack.push(snapshot);
-    if (nextStack.length > MAX_UNDO_STEPS) {
-      nextStack.shift();
-    }
-    setUndoCount(nextStack.length);
-  }, []);
 
   // 将指针客户端坐标换算到 Canvas 真实像素坐标及视觉预览坐标
   const mapPointerToCanvas = (e: ReactPointerEvent<HTMLCanvasElement>) => {
@@ -241,7 +309,7 @@ export function MaskEraserModal({
     const scaleY = canvas.height / rect.height;
     const x = (e.clientX - rect.left) * scaleX;
     const y = (e.clientY - rect.top) * scaleY;
-    const displayDiameter = getBrushWidthPx() / scaleX;
+    const displayDiameter = getBrushWidthPx() / ((scaleX + scaleY) / 2);
 
     return {
       x,
@@ -254,30 +322,35 @@ export function MaskEraserModal({
 
   const handlePointerDown = (e: ReactPointerEvent<HTMLCanvasElement>) => {
     if (loading || applying || loadError) return;
+    // 单指 pointerId 锁定：已有手指在绘制时忽略其他触控点，防止多指错乱
+    if (drawingRef.current !== null) return;
+
     e.preventDefault();
     e.currentTarget.setPointerCapture(e.pointerId);
 
     const pos = mapPointerToCanvas(e);
     const canvas = canvasRef.current;
     if (!pos || !canvas) return;
-    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
-    pushUndoSnapshot();
-
     const brushWidth = getBrushWidthPx();
-    ctx.save();
-    ctx.fillStyle = '#ffffff';
-    ctx.beginPath();
-    ctx.arc(pos.x, pos.y, brushWidth / 2, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.restore();
+    const stroke: StrokeCommand = {
+      points: [[pos.x, pos.y]],
+      width: brushWidth,
+    };
+    strokesRef.current.push(stroke);
+    paintStroke(ctx, stroke);
 
     drawingRef.current = {
       pointerId: e.pointerId,
+      stroke,
       lastX: pos.x,
       lastY: pos.y,
     };
+
+    setSaveError(null);
+    setUndoCount(strokesRef.current.length);
     setHasEdits(true);
     setResetToBase(false);
     setCursorOverlay({
@@ -308,22 +381,29 @@ export function MaskEraserModal({
 
     const canvas = canvasRef.current;
     if (!canvas) return;
-    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
-    ctx.save();
-    ctx.strokeStyle = '#ffffff';
-    ctx.lineWidth = getBrushWidthPx();
-    ctx.lineCap = 'round';
-    ctx.lineJoin = 'round';
-    ctx.beginPath();
-    ctx.moveTo(session.lastX, session.lastY);
-    ctx.lineTo(pos.x, pos.y);
-    ctx.stroke();
-    ctx.restore();
+    // 增量绘制最新线段并将点压入矢量栈
+    const dx = pos.x - session.lastX;
+    const dy = pos.y - session.lastY;
+    if (dx * dx + dy * dy >= 1) {
+      session.stroke.points.push([pos.x, pos.y]);
+      ctx.save();
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = session.stroke.width;
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      ctx.beginPath();
+      ctx.moveTo(session.lastX, session.lastY);
+      ctx.lineTo(pos.x, pos.y);
+      ctx.stroke();
+      ctx.restore();
 
-    session.lastX = pos.x;
-    session.lastY = pos.y;
+      session.lastX = pos.x;
+      session.lastY = pos.y;
+    }
+
     setCursorOverlay({
       x: pos.displayX,
       y: pos.displayY,
@@ -343,52 +423,43 @@ export function MaskEraserModal({
     }
   };
 
-  // 撤销上一步
+  // 无限步撤销：弹出最后一条矢量笔画并按底图 + 剩余笔画重绘
   const handleUndo = () => {
-    const stack = historyRef.current;
-    const canvas = canvasRef.current;
-    if (stack.length === 0 || !canvas) return;
-    const ctx = canvas.getContext('2d', { willReadFrequently: true });
-    if (!ctx) return;
+    const stack = strokesRef.current;
+    if (stack.length === 0) return;
 
     void haptics.impactLight();
-    const prevSnapshot = stack.pop();
-    if (prevSnapshot) {
-      ctx.putImageData(prevSnapshot, 0, 0);
-    }
+    setSaveError(null);
+    stack.pop();
+    redrawCanvas(bgModeRef.current, stack);
     setUndoCount(stack.length);
-    setResetToBase(false);
+
     if (stack.length === 0) {
-      setHasEdits(false);
+      if (bgModeRef.current === 'base') {
+        setResetToBase(true);
+        setHasEdits(true);
+      } else {
+        setResetToBase(false);
+        setHasEdits(false);
+      }
     }
   };
 
-  // 重置为自动净化基准原图（支持通过撤销恢复）
+  // 重置为自动净化基准原图（清空笔画栈并重绘基准底图）
   const handleResetToBase = () => {
-    const canvas = canvasRef.current;
-    const baseImg = baseImgRef.current;
-    if (!canvas || !baseImg) return;
-    const ctx = canvas.getContext('2d', { willReadFrequently: true });
-    if (!ctx) return;
+    if (!baseImgRef.current) return;
 
     void haptics.impactLight();
-    pushUndoSnapshot();
-    const width = baseImg.naturalWidth || baseImg.width;
-    const height = baseImg.naturalHeight || baseImg.height;
-    if (canvas.width !== width || canvas.height !== height) {
-      canvas.width = width;
-      canvas.height = height;
-      setImgSize({ width, height });
-    }
-    ctx.fillStyle = '#ffffff';
-    ctx.fillRect(0, 0, width, height);
-    ctx.drawImage(baseImg, 0, 0, width, height);
-
+    setSaveError(null);
+    bgModeRef.current = 'base';
+    strokesRef.current = [];
+    redrawCanvas('base', []);
+    setUndoCount(0);
     setHasEdits(true);
     setResetToBase(true);
   };
 
-  // 完成并应用涂抹结果
+  // 完成并应用涂抹结果（复用 imageProcessor.ts 的 canvasToBlob）
   const handleApply = async () => {
     if (applying || loading) return;
 
@@ -411,14 +482,15 @@ export function MaskEraserModal({
     }
 
     setApplying(true);
+    setSaveError(null);
     try {
-      const pngBlob = await exportCanvasPng(canvas);
+      const pngBlob = await canvasToBlob(canvas, 'image/png');
       void haptics.notifySuccess();
       onApply(pngBlob);
       onClose();
     } catch (err) {
       void haptics.notifyWarning();
-      setLoadError(err instanceof Error ? err.message : '保存擦除结果失败，请重试');
+      setSaveError(err instanceof Error ? err.message : '保存擦除结果失败，请重试');
     } finally {
       setApplying(false);
     }
@@ -442,7 +514,7 @@ export function MaskEraserModal({
                 {title}
               </h2>
               <p className="text-[11px] text-[var(--lg-text-secondary)]">
-                手指涂抹即可用纯白遮盖残留黑笔/铅笔字迹
+                单指涂抹用纯白遮盖残留字迹 · 支持无限步撤销
               </p>
             </div>
           </div>
@@ -462,6 +534,7 @@ export function MaskEraserModal({
 
         {/* 中间画布工作区（柔和点阵底色，清晰辨别纯白纸面边界） */}
         <div
+          ref={workspaceRef}
           className="relative flex min-h-0 flex-1 items-center justify-center overflow-hidden bg-[#DDE3EE] p-4 pb-24 dark:bg-[#0B0E15]"
           style={{
             backgroundImage:
@@ -483,7 +556,15 @@ export function MaskEraserModal({
           )}
 
           <div
-            className={`relative flex max-h-full max-w-full items-center justify-center ${
+            style={
+              lockedDisplaySize
+                ? {
+                    width: lockedDisplaySize.width,
+                    height: lockedDisplaySize.height,
+                  }
+                : undefined
+            }
+            className={`relative flex shrink-0 items-center justify-center ${
               loading || loadError ? 'hidden' : ''
             }`}
           >
@@ -496,7 +577,15 @@ export function MaskEraserModal({
               onPointerLeave={() => {
                 if (!drawingRef.current) setCursorOverlay(null);
               }}
-              className="block max-h-[calc(92dvh-13.5rem)] max-w-full cursor-crosshair touch-none select-none rounded-2xl border border-slate-300/80 bg-white shadow-xl"
+              style={
+                lockedDisplaySize
+                  ? {
+                      width: lockedDisplaySize.width,
+                      height: lockedDisplaySize.height,
+                    }
+                  : undefined
+              }
+              className="block cursor-crosshair touch-none select-none rounded-2xl border border-slate-300/80 bg-white shadow-xl"
             />
 
             {/* 实时画笔范围预览圈 */}
@@ -514,7 +603,22 @@ export function MaskEraserModal({
             )}
           </div>
 
-          {/* 底部 iOS 标注意风格悬浮液态玻璃画笔胶囊 */}
+          {/* 独立保存错误提示条（浮于底栏上方，不隐藏用户正在编辑的画布） */}
+          {saveError && (
+            <div className="absolute inset-x-4 bottom-[4.75rem] z-30 mx-auto flex max-w-lg items-center justify-between gap-2 rounded-2xl border border-[var(--lg-red)]/35 bg-[var(--lg-surface)] px-3.5 py-2 text-[12px] font-medium text-[var(--lg-red)] shadow-lg">
+              <span className="min-w-0 flex-1 break-words">{saveError}</span>
+              <button
+                type="button"
+                onClick={() => setSaveError(null)}
+                aria-label="关闭保存错误提示"
+                className="shrink-0 rounded-full p-0.5 active:bg-[var(--lg-red-soft)]"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          )}
+
+          {/* 底部 iOS 标注风格悬浮液态玻璃画笔胶囊 */}
           <footer className="pointer-events-none absolute inset-x-3 bottom-3 z-20 flex justify-center">
             <div className="lg-capsule pointer-events-auto flex w-full max-w-lg flex-wrap items-center justify-between gap-2 px-2.5 py-2">
               {/* 纯白画笔粗细滑动分段器 */}

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { BookOpen, Camera, Printer, Settings } from 'lucide-react';
 import { CapturePage } from './features/capture/CapturePage';
+import { useHasCapturePages } from './features/capture/captureStore';
 import { LibraryPage } from './features/library/LibraryPage';
 import { PrintPage } from './features/print/PrintPage';
 import { SettingsPage } from './features/settings/SettingsPage';
@@ -55,23 +56,29 @@ export function App() {
     useState<Exclude<TabKey, 'print'>>('library');
   const [selectedPrintIds, setSelectedPrintIds] = useState<string[]>([]);
   const [isScrolled, setIsScrolled] = useState(false);
+  const [isAtTop, setIsAtTop] = useState(true);
+  const hasCapturePages = useHasCapturePages();
 
   const isPrintPreview = activeTab === 'print';
+  const showFloatingTitle = isScrolled && !(activeTab === 'capture' && hasCapturePages);
   const activeTabIndex = Math.max(
     0,
     TAB_ITEMS.findIndex((item) => item.key === activeTab),
   );
   const currentTabMeta = TAB_ITEMS[activeTabIndex];
 
-  // 监听文档滚动以驱动 iOS 动态收敛大标题（向下滚动后平滑转为顶部居中液态玻璃标题胶囊）
+  // 监听文档滚动以驱动顶部渐隐遮罩与 iOS 动态收敛大标题
   useEffect(() => {
     if (isPrintPreview) {
       setIsScrolled(false);
+      setIsAtTop(true);
       return;
     }
 
     const handleScroll = () => {
-      setIsScrolled(window.scrollY > 34);
+      const y = window.scrollY;
+      setIsAtTop(y <= 8);
+      setIsScrolled(y > 34);
     };
     handleScroll();
 
@@ -136,13 +143,17 @@ export function App() {
         isPrintPreview ? 'max-w-none print-mode-shell' : 'max-w-md'
       }`}
     >
-      {/* 非打印页：顶部与底部安全区渐隐防干扰遮罩（内容从悬浮玻璃下方自然穿过） */}
+      {/* 非打印页：顶部（仅滚动后显示，避免顶部大标题发灰）与底部安全区渐隐遮罩 */}
       {!isPrintPreview && (
         <>
-          <div aria-hidden="true" className="lg-fade-top no-print" />
+          <div
+            aria-hidden="true"
+            data-hidden={isAtTop ? 'true' : 'false'}
+            className="lg-fade-top no-print"
+          />
           <div aria-hidden="true" className="lg-fade-bottom no-print" />
 
-          {/* 顶部悬浮动态收敛导航栏：下滑后中央浮现紧凑液态玻璃标题胶囊 */}
+          {/* 顶部悬浮动态收敛导航栏：下滑后中央浮现紧凑液态玻璃标题胶囊（拍题工作台态自动避让） */}
           <header
             className="no-print pointer-events-none fixed left-1/2 top-0 z-30 flex w-full max-w-md -translate-x-1/2 items-center justify-between px-4"
             style={{ paddingTop: 'calc(env(safe-area-inset-top) + 10px)' }}
@@ -157,10 +168,10 @@ export function App() {
                 void haptics.impactLight();
                 window.scrollTo({ top: 0, behavior: 'smooth' });
               }}
-              aria-hidden={!isScrolled}
-              tabIndex={isScrolled ? 0 : -1}
+              aria-hidden={!showFloatingTitle}
+              tabIndex={showFloatingTitle ? 0 : -1}
               className={`lg-capsule px-4 py-1.5 transition-all duration-300 ${
-                isScrolled
+                showFloatingTitle
                   ? 'pointer-events-auto translate-y-0 scale-100 opacity-100'
                   : 'pointer-events-none -translate-y-2 scale-90 opacity-0'
               }`}
@@ -297,5 +308,3 @@ export function App() {
     </div>
   );
 }
-
-export default App;

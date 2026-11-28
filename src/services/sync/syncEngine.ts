@@ -9,7 +9,7 @@ import { isValidBlobKey } from '../../utils/id';
 import { SupabaseSyncProvider } from './supabaseAdapter';
 import { type ExtendedSyncProvider, WebDavSyncProvider } from './webdavAdapter';
 
-export type SyncLogLevel = 'info' | 'success' | 'warn' | 'error';
+type SyncLogLevel = 'info' | 'success' | 'warn' | 'error';
 
 export interface SyncLogEntry {
   time: number;
@@ -43,10 +43,6 @@ export interface SyncResult {
 
 // 模块级单飞锁：防止多处触发或切页重入并发同步导致数据竞争
 let activeSyncPromise: Promise<SyncResult> | null = null;
-
-export function isSyncInProgress(): boolean {
-  return activeSyncPromise !== null;
-}
 
 /**
  * 收集题目列表中所有未软删除题目引用的全部合法图片 blobKey（去重）
@@ -436,7 +432,7 @@ async function runIncrementalSyncInternal(
  * 3. 严格增量上传远端缺失的 blobKey
  * 4. 推送前二次拉取远端清单合并，仅确有变更时推送 manifest.json
  */
-export async function runIncrementalSync(
+async function runIncrementalSync(
   provider: SyncProvider,
   onProgress?: SyncProgressCallback,
 ): Promise<SyncResult> {

@@ -1086,5 +1086,3 @@ export function PrintPage({ questionIds, onBack }: PrintPageProps) {
     </div>
   );
 }
-
-export default PrintPage;

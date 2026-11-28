@@ -15,7 +15,7 @@ function canUseNativeHaptics(): boolean {
 /**
  * 轻度物理冲击触感（角点按下、次级按钮、抽屉轻触）
  */
-export async function impactLight(): Promise<void> {
+async function impactLight(): Promise<void> {
   if (!canUseNativeHaptics()) return;
   try {
     await Haptics.impact({ style: ImpactStyle.Light });
@@ -27,7 +27,7 @@ export async function impactLight(): Promise<void> {
 /**
  * 中度物理冲击触感（主操作确认、拍照、导出备份）
  */
-export async function impactMedium(): Promise<void> {
+async function impactMedium(): Promise<void> {
   if (!canUseNativeHaptics()) return;
   try {
     await Haptics.impact({ style: ImpactStyle.Medium });
@@ -39,7 +39,7 @@ export async function impactMedium(): Promise<void> {
 /**
  * 选择器刻度触感（Tab 切换、分段控制器、学科药丸、复选框）
  */
-export async function selection(): Promise<void> {
+async function selection(): Promise<void> {
   if (!canUseNativeHaptics()) return;
   try {
     await Haptics.selectionChanged();
@@ -51,7 +51,7 @@ export async function selection(): Promise<void> {
 /**
  * 成功通知触感（入库保存、同步完成、连通测试成功）
  */
-export async function notifySuccess(): Promise<void> {
+async function notifySuccess(): Promise<void> {
   if (!canUseNativeHaptics()) return;
   try {
     await Haptics.notification({ type: NotificationType.Success });
@@ -63,7 +63,7 @@ export async function notifySuccess(): Promise<void> {
 /**
  * 警告/错误通知触感（删除确认、校验失败、请求报错）
  */
-export async function notifyWarning(): Promise<void> {
+async function notifyWarning(): Promise<void> {
   if (!canUseNativeHaptics()) return;
   try {
     await Haptics.notification({ type: NotificationType.Warning });
@@ -79,5 +79,3 @@ export const haptics = {
   notifySuccess,
   notifyWarning,
 };
-
-export default haptics;
