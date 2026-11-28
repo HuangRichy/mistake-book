@@ -12,13 +12,13 @@ name = "mistakebook_setup_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [build-dependencies]
-tauri-build = { version = "2", features = [] }
+tauri-build = { version = "~2.7.6", features = [] }
 
 [dependencies]
-tauri = { version = "2", features = ["tray-icon", "image-png", "macos-private-api"] }
-tauri-plugin-opener = "2"
-tauri-plugin-dialog = "2"
-tauri-plugin-log = "2"
+tauri = { version = "~2.12.7", features = ["tray-icon", "image-png", "macos-private-api"] }
+tauri-plugin-opener = "~2.7.3"
+tauri-plugin-dialog = "~2.8.4"
+tauri-plugin-log = "~2.10.2"
 isideload = "0.5.2"
 idevice = { version = "0.1.61", default-features = false, features = ["usbmuxd", "ring", "pair", "amfi", "installation_proxy"] }
 rootcause = "0.12.0"
