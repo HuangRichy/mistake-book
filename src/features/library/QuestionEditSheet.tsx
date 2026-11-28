@@ -1,10 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { PointerEvent as ReactPointerEvent } from 'react';
+import { useLiveQuery } from 'dexie-react-hooks';
 import {
   Check,
   Code2,
   Eye,
   FileText,
+  Folder,
   Image as ImageIcon,
   Loader2,
   Plus,
@@ -13,8 +15,8 @@ import {
   X,
 } from 'lucide-react';
 import { LiquidSegmented } from '../../components/LiquidSegmented';
-import { db, getBlob, nextUpdatedAt, saveBlob } from '../../db';
-import type { CleanMode, FigureItem, MistakeQuestion } from '../../types/schema';
+import { db, FOLDER_COLOR_PRESETS, getBlob, nextUpdatedAt, saveBlob } from '../../db';
+import type { CleanMode, FigureItem, FolderItem, MistakeQuestion } from '../../types/schema';
 import { useBlobUrls } from '../../utils/blobUrlPool';
 import { haptics } from '../../utils/haptics';
 import { createVersionedBlobKey } from '../../utils/id';
@@ -47,9 +49,11 @@ export function QuestionEditSheet({
       ? Math.min(100, Math.max(0, question.answerSpaceMm))
       : 30;
   const initialCropCleanMode: CleanMode = question.cropCleanMode ?? 'remove_red_blue';
+  const initialFolderId = question.folderId?.trim() || '';
 
   const [markdownContent, setMarkdownContent] = useState(question.markdownContent ?? '');
   const [subject, setSubject] = useState(question.subject || '其他');
+  const [folderId, setFolderId] = useState(initialFolderId);
   const [tags, setTags] = useState<string[]>(
     Array.isArray(question.tags) ? [...question.tags] : [],
   );
@@ -67,6 +71,17 @@ export function QuestionEditSheet({
   const [figures, setFigures] = useState<FigureItem[]>(
     Array.isArray(question.figures) ? question.figures.map((f) => ({ ...f })) : [],
   );
+
+  // 读取未删除来源文件夹供草稿切换
+  const activeFolders =
+    useLiveQuery(
+      async () => {
+        const list = await db.folders.orderBy('createdAt').toArray();
+        return list.filter((f) => f.deleted !== true);
+      },
+      [],
+      undefined as FolderItem[] | undefined,
+    ) ?? [];
 
   // 草稿图片暂存在内存中（点「保存」才写入 IndexedDB，点「取消」不污染原题也不留孤儿图）
   const draftBlobsRef = useRef<Map<string, { blob: Blob; url: string }>>(new Map());
@@ -166,6 +181,7 @@ export function QuestionEditSheet({
   const isDirty = useMemo(() => {
     if (markdownContent !== (question.markdownContent ?? '')) return true;
     if (subject !== (question.subject || '其他')) return true;
+    if (folderId !== initialFolderId) return true;
     if (userNote !== (question.userNote ?? '')) return true;
     if (aiAnalysis !== (question.aiAnalysis ?? '')) return true;
     if (answerSpaceMm !== initialAnswerSpaceMm) return true;
@@ -193,6 +209,8 @@ export function QuestionEditSheet({
   }, [
     markdownContent,
     subject,
+    folderId,
+    initialFolderId,
     userNote,
     aiAnalysis,
     answerSpaceMm,
@@ -448,6 +466,7 @@ export function QuestionEditSheet({
         await db.questions.update(question.id, {
           markdownContent,
           subject: subject.trim() || '其他',
+          folderId: folderId.trim() || undefined,
           tags: finalTags,
           userNote: userNote.trim() || undefined,
           aiAnalysis: aiAnalysis.trim() || undefined,
@@ -636,6 +655,52 @@ export function QuestionEditSheet({
                     className="lg-chip px-3.5 py-1.5 text-[12px] font-semibold"
                   >
                     {item}
+                  </button>
+                );
+              })}
+            </div>
+          </section>
+
+          {/* 2.5 来源文件夹选择（草稿态，保存后生效） */}
+          <section className="space-y-2">
+            <div className="flex items-center gap-1.5">
+              <Folder className="h-3.5 w-3.5 text-[var(--lg-accent)]" />
+              <label className="lg-section-label">来源文件夹</label>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                data-active={!folderId}
+                onClick={() => {
+                  void haptics.selection();
+                  setFolderId('');
+                }}
+                className="lg-chip px-3.5 py-1.5 text-[12px] font-semibold"
+              >
+                未分类
+              </button>
+              {activeFolders.map((folder) => {
+                const active = folderId === folder.id;
+                return (
+                  <button
+                    key={folder.id}
+                    type="button"
+                    data-active={active}
+                    onClick={() => {
+                      void haptics.selection();
+                      setFolderId(folder.id);
+                    }}
+                    className="lg-chip px-3 py-1.5 text-[12px] font-semibold"
+                  >
+                    <span
+                      className="h-2 w-2 shrink-0 rounded-full"
+                      style={{
+                        backgroundColor: active
+                          ? '#ffffff'
+                          : folder.color || FOLDER_COLOR_PRESETS[0],
+                      }}
+                    />
+                    <span className="max-w-[160px] truncate">{folder.name}</span>
                   </button>
                 );
               })}

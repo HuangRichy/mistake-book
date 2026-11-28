@@ -1,5 +1,6 @@
 import { db, getBlob, nextUpdatedAt, saveBlob, saveSyncConfig } from '../../db';
 import type {
+  FolderItem,
   MistakeQuestion,
   SyncConfig,
   SyncManifest,
@@ -22,6 +23,15 @@ export type SyncProgressCallback = (entry: SyncLogEntry) => void;
 export interface QuestionMergeResult {
   merged: MistakeQuestion[];
   toUpdateLocal: MistakeQuestion[];
+  addedFromRemote: number;
+  updatedFromRemote: number;
+  pushedToRemote: number;
+  unchangedCount: number;
+}
+
+export interface FolderMergeResult {
+  merged: FolderItem[];
+  toUpdateLocal: FolderItem[];
   addedFromRemote: number;
   updatedFromRemote: number;
   pushedToRemote: number;
@@ -161,22 +171,129 @@ export function mergeQuestionLists(
 }
 
 /**
- * 在 Dexie 事务内逐条比对 updatedAt 后落盘远端题目，防止同步期间用户的本地编辑被旧快照覆盖
+ * 按文件夹 updatedAt 执行 Last-Write-Wins（LWW）双向合并，完整保留 deleted: true 软删除墓碑
  */
-async function applyLocalUpdatesInTransaction(
-  candidates: MistakeQuestion[],
-): Promise<number> {
-  if (candidates.length === 0) {
-    return 0;
+export function mergeFolderLists(
+  localFolders: FolderItem[],
+  remoteFolders: FolderItem[],
+): FolderMergeResult {
+  const localMap = new Map<string, FolderItem>();
+  for (const f of localFolders) {
+    localMap.set(f.id, f);
   }
 
-  let applied = 0;
-  await db.transaction('rw', db.questions, async () => {
-    for (const incoming of candidates) {
+  const remoteMap = new Map<string, FolderItem>();
+  for (const f of remoteFolders) {
+    remoteMap.set(f.id, f);
+  }
+
+  const allIds = new Set<string>([...localMap.keys(), ...remoteMap.keys()]);
+  const merged: FolderItem[] = [];
+  const toUpdateLocal: FolderItem[] = [];
+
+  let addedFromRemote = 0;
+  let updatedFromRemote = 0;
+  let pushedToRemote = 0;
+  let unchangedCount = 0;
+
+  for (const id of allIds) {
+    const local = localMap.get(id);
+    const remote = remoteMap.get(id);
+
+    if (local && !remote) {
+      merged.push(local);
+      pushedToRemote += 1;
+      continue;
+    }
+
+    if (!local && remote) {
+      merged.push(remote);
+      toUpdateLocal.push(remote);
+      addedFromRemote += 1;
+      continue;
+    }
+
+    if (local && remote) {
+      const localTs = Number(local.updatedAt) || 0;
+      const remoteTs = Number(remote.updatedAt) || 0;
+
+      if (remoteTs > localTs) {
+        merged.push(remote);
+        toUpdateLocal.push(remote);
+        updatedFromRemote += 1;
+      } else if (localTs > remoteTs) {
+        merged.push(local);
+        pushedToRemote += 1;
+      } else {
+        if (!local.deleted && remote.deleted) {
+          merged.push(remote);
+          toUpdateLocal.push(remote);
+          updatedFromRemote += 1;
+        } else if (local.deleted && !remote.deleted) {
+          merged.push(local);
+          pushedToRemote += 1;
+        } else {
+          merged.push(local);
+          unchangedCount += 1;
+        }
+      }
+    }
+  }
+
+  merged.sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0));
+
+  return {
+    merged,
+    toUpdateLocal,
+    addedFromRemote,
+    updatedFromRemote,
+    pushedToRemote,
+    unchangedCount,
+  };
+}
+
+/**
+ * 在 Dexie 事务内逐条比对 updatedAt 后落盘远端题目与文件夹，防止同步期间用户的本地编辑被旧快照覆盖
+ */
+async function applyLocalUpdatesInTransaction(
+  questionCandidates: MistakeQuestion[],
+  folderCandidates: FolderItem[] = [],
+): Promise<{ appliedQuestions: number; appliedFolders: number }> {
+  if (questionCandidates.length === 0 && folderCandidates.length === 0) {
+    return { appliedQuestions: 0, appliedFolders: 0 };
+  }
+
+  let appliedQuestions = 0;
+  let appliedFolders = 0;
+  await db.transaction('rw', [db.questions, db.folders], async () => {
+    for (const incoming of folderCandidates) {
+      const current = await db.folders.get(incoming.id);
+      if (!current) {
+        await db.folders.put(incoming);
+        appliedFolders += 1;
+        continue;
+      }
+
+      const currentTs = Number(current.updatedAt) || 0;
+      const incomingTs = Number(incoming.updatedAt) || 0;
+
+      if (
+        incomingTs > currentTs ||
+        (incomingTs === currentTs && !current.deleted && incoming.deleted)
+      ) {
+        await db.folders.put({
+          ...incoming,
+          updatedAt: incomingTs > currentTs ? incomingTs : nextUpdatedAt(currentTs),
+        });
+        appliedFolders += 1;
+      }
+    }
+
+    for (const incoming of questionCandidates) {
       const current = await db.questions.get(incoming.id);
       if (!current) {
         await db.questions.put(incoming);
-        applied += 1;
+        appliedQuestions += 1;
         continue;
       }
 
@@ -191,12 +308,12 @@ async function applyLocalUpdatesInTransaction(
           ...incoming,
           updatedAt: incomingTs > currentTs ? incomingTs : nextUpdatedAt(currentTs),
         });
-        applied += 1;
+        appliedQuestions += 1;
       }
     }
   });
 
-  return applied;
+  return { appliedQuestions, appliedFolders };
 }
 
 /**
@@ -229,30 +346,36 @@ async function runIncrementalSyncInternal(
   emit('info', `开始同步（提供方：${provider.id}），正在拉取远端清单...`);
   const remoteManifest = await provider.pullManifest();
   const remoteQuestions = remoteManifest?.questions ?? [];
+  const remoteFolders = Array.isArray(remoteManifest?.folders) ? remoteManifest.folders : [];
 
   if (!remoteManifest) {
     emit('info', '远端尚无 manifest.json，将作为首次初始化同步。');
   } else {
-    emit('info', `已拉取远端清单，包含 ${remoteQuestions.length} 条记录。`);
+    emit(
+      'info',
+      `已拉取远端清单，包含 ${remoteQuestions.length} 条题目记录、${remoteFolders.length} 个来源文件夹。`,
+    );
   }
 
-  // 读取本地全部题目（含软删除标记）和本地 Blob 索引（仅取主键，不把图片读入内存）
+  // 读取本地全部题目与文件夹（含软删除标记）和本地 Blob 索引（仅取主键，不把图片读入内存）
   const localQuestions = await db.questions.toArray();
+  const localFolders = await db.folders.toArray();
   const localBlobPrimaryKeys = await db.blobs.toCollection().primaryKeys();
   const localBlobKeySet = new Set<string>(localBlobPrimaryKeys);
 
   emit(
     'info',
-    `本地共 ${localQuestions.length} 条题目记录、${localBlobKeySet.size} 份本地图片资源，正在执行 LWW 合并...`,
+    `本地共 ${localQuestions.length} 条题目记录、${localFolders.length} 个文件夹、${localBlobKeySet.size} 份本地图片资源，正在执行 LWW 合并...`,
   );
 
   const mergeResult = mergeQuestionLists(localQuestions, remoteQuestions);
+  const folderMergeResult = mergeFolderLists(localFolders, remoteFolders);
   let totalAddedFromRemote = mergeResult.addedFromRemote;
   let totalUpdatedFromRemote = mergeResult.updatedFromRemote;
 
   emit(
     'info',
-    `合并完成：新增拉取 ${mergeResult.addedFromRemote} 题、远端覆盖 ${mergeResult.updatedFromRemote} 题、待推送至云端 ${mergeResult.pushedToRemote} 题。`,
+    `合并完成：题目新增拉取 ${mergeResult.addedFromRemote}、远端覆盖 ${mergeResult.updatedFromRemote}、待推送 ${mergeResult.pushedToRemote}；文件夹拉取 ${folderMergeResult.toUpdateLocal.length}、待推送 ${folderMergeResult.pushedToRemote}。`,
   );
 
   // 计算合并后所有有效（未软删除）题目引用的图片集合
@@ -288,10 +411,16 @@ async function runIncrementalSyncInternal(
     emit('info', '本地图片资源完整，无需下载。');
   }
 
-  // 在 Dexie 事务内比对 updatedAt 后落盘远端题目
-  if (mergeResult.toUpdateLocal.length > 0) {
-    const applied = await applyLocalUpdatesInTransaction(mergeResult.toUpdateLocal);
-    emit('info', `已向本地数据库事务写入 ${applied} 条题目更新。`);
+  // 在 Dexie 事务内比对 updatedAt 后落盘远端题目与文件夹
+  if (mergeResult.toUpdateLocal.length > 0 || folderMergeResult.toUpdateLocal.length > 0) {
+    const { appliedQuestions, appliedFolders } = await applyLocalUpdatesInTransaction(
+      mergeResult.toUpdateLocal,
+      folderMergeResult.toUpdateLocal,
+    );
+    emit(
+      'info',
+      `已向本地数据库事务写入 ${appliedQuestions} 条题目与 ${appliedFolders} 个文件夹更新。`,
+    );
   }
 
   // 2) 严格增量上传：仅上传远端缺失的 blobKey
@@ -361,10 +490,15 @@ async function runIncrementalSyncInternal(
   emit('info', '正在复核远端最新清单以执行二次合并...');
   const latestRemoteManifest = await provider.pullManifest();
   const latestRemoteQuestions = latestRemoteManifest?.questions ?? [];
+  const latestRemoteFolders = Array.isArray(latestRemoteManifest?.folders)
+    ? latestRemoteManifest.folders
+    : [];
   const freshLocalQuestions = await db.questions.toArray();
+  const freshLocalFolders = await db.folders.toArray();
   const finalMerge = mergeQuestionLists(freshLocalQuestions, latestRemoteQuestions);
+  const finalFolderMerge = mergeFolderLists(freshLocalFolders, latestRemoteFolders);
 
-  if (finalMerge.toUpdateLocal.length > 0) {
+  if (finalMerge.toUpdateLocal.length > 0 || finalFolderMerge.toUpdateLocal.length > 0) {
     // 补充下载二次合并新发现的本地缺失图片
     const extraNeededKeys = Array.from(
       collectReferencedBlobKeys(finalMerge.toUpdateLocal),
@@ -383,21 +517,32 @@ async function runIncrementalSyncInternal(
       }
     }
 
-    const appliedExtra = await applyLocalUpdatesInTransaction(finalMerge.toUpdateLocal);
+    const { appliedQuestions, appliedFolders } = await applyLocalUpdatesInTransaction(
+      finalMerge.toUpdateLocal,
+      finalFolderMerge.toUpdateLocal,
+    );
     totalAddedFromRemote += finalMerge.addedFromRemote;
     totalUpdatedFromRemote += finalMerge.updatedFromRemote;
-    emit('info', `二次合并已向本地补充写入 ${appliedExtra} 条远端新变更。`);
+    emit(
+      'info',
+      `二次合并已向本地补充写入 ${appliedQuestions} 条题目与 ${appliedFolders} 个文件夹新变更。`,
+    );
   }
 
-  // 仅当远端尚无清单或确有本地新变更需要上推时才推送 manifest.json
+  // 仅当远端尚无清单、或确有题目/文件夹本地新变更需要上推时才推送 manifest.json
   const syncedAt = nextUpdatedAt(latestRemoteManifest?.updatedAt);
-  const shouldPushManifest = !latestRemoteManifest || finalMerge.pushedToRemote > 0;
+  const shouldPushManifest =
+    !latestRemoteManifest ||
+    finalMerge.pushedToRemote > 0 ||
+    finalFolderMerge.pushedToRemote > 0 ||
+    (finalFolderMerge.merged.length > 0 && !Array.isArray(latestRemoteManifest.folders));
 
   if (shouldPushManifest) {
     const nextManifest: SyncManifest = {
       version: 1,
       updatedAt: syncedAt,
       questions: finalMerge.merged,
+      folders: finalFolderMerge.merged,
     };
     emit('info', '正在推送最新 manifest.json 至云端...');
     await provider.pushManifest(nextManifest);

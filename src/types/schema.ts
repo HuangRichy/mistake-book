@@ -12,6 +12,16 @@ export interface FigureItem {
   blobKey: string;
 }
 
+// 来源文件夹数据结构（支持云同步 LWW 与软删除墓碑）
+export interface FolderItem {
+  id: string;
+  name: string;
+  color?: string;
+  createdAt: number;
+  updatedAt: number;
+  deleted?: boolean;
+}
+
 // 错题主记录数据结构
 export interface MistakeQuestion {
   id: string;
@@ -23,6 +33,7 @@ export interface MistakeQuestion {
   markdownContent: string;
   figures: FigureItem[];
   subject: string;
+  folderId?: string;
   tags: string[];
   answerSpaceMm: number;
   userNote?: string;
@@ -71,6 +82,7 @@ export interface SyncManifest {
   version: 1;
   updatedAt: number;
   questions: MistakeQuestion[];
+  folders?: FolderItem[];
 }
 
 // 云端同步提供方统一接口

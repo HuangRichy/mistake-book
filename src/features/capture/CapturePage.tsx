@@ -1,5 +1,6 @@
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import type { ChangeEvent, PointerEvent as ReactPointerEvent } from 'react';
+import { useLiveQuery } from 'dexie-react-hooks';
 import {
   AlertCircle,
   Camera,
@@ -8,6 +9,8 @@ import {
   ChevronDown,
   Clock,
   Copy,
+  Folder,
+  FolderPlus,
   Image as ImageIcon,
   ImagePlus,
   KeyRound,
@@ -19,6 +22,8 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
+import { createFolder, db, FOLDER_COLOR_PRESETS } from '../../db';
+import type { FolderItem } from '../../types/schema';
 import { haptics } from '../../utils/haptics';
 import { BBoxEditor } from './BBoxEditor';
 import { CaptureEmptyState } from './CaptureEmptyState';
@@ -42,6 +47,7 @@ import {
   saveCapturePages,
   selectQuestionInPage,
   setActiveCapturePage,
+  setCaptureTargetFolderId,
   setQuestionRenderModeInPage,
   updateFigureBBoxInPage,
   updateQuestionBBoxInPage,
@@ -58,6 +64,7 @@ export function CapturePage({ onSaved, onOpenSettings }: CapturePageProps) {
   const {
     pages,
     activePageId,
+    targetFolderId,
     vlmConfig,
     configLoaded,
     apiKeyDialog,
@@ -68,11 +75,58 @@ export function CapturePage({ onSaved, onOpenSettings }: CapturePageProps) {
   } = useCaptureStore();
 
   const [copiedRaw, setCopiedRaw] = useState(false);
+  const [creatingFolder, setCreatingFolder] = useState(false);
+  const [newFolderName, setNewFolderName] = useState('');
+  const [newFolderColor, setNewFolderColor] = useState<string>(FOLDER_COLOR_PRESETS[0]);
+  const [folderError, setFolderError] = useState<string | null>(null);
+  const folderBarRef = useRef<HTMLDivElement | null>(null);
   const cameraInputRef = useRef<HTMLInputElement | null>(null);
   const albumInputRef = useRef<HTMLInputElement | null>(null);
   const apiKeyDialogRef = useRef<HTMLDialogElement | null>(null);
   const dialogBackdropDownRef = useRef(false);
   const dialogTitleId = useId();
+
+  // 响应式读取未删除来源文件夹
+  const folders = useLiveQuery(
+    async () => {
+      const list = await db.folders.orderBy('createdAt').toArray();
+      return list.filter((f) => f.deleted !== true);
+    },
+    [],
+    undefined as FolderItem[] | undefined,
+  );
+  const activeFolders = folders ?? [];
+  const selectedFolder = useMemo(
+    () => (targetFolderId ? activeFolders.find((f) => f.id === targetFolderId) ?? null : null),
+    [activeFolders, targetFolderId],
+  );
+  const targetFolderName = selectedFolder ? selectedFolder.name : '未分类';
+
+  // 若上次记忆的文件夹已被删除，自动回退为「未分类」
+  useEffect(() => {
+    if (folders !== undefined && targetFolderId && !selectedFolder) {
+      setCaptureTargetFolderId(undefined);
+    }
+  }, [folders, targetFolderId, selectedFolder]);
+
+  const handleQuickCreateFolder = async () => {
+    const trimmed = newFolderName.trim();
+    if (!trimmed) {
+      setFolderError('请输入来源文件夹名称');
+      return;
+    }
+    setFolderError(null);
+    try {
+      const created = await createFolder(trimmed, newFolderColor);
+      setCaptureTargetFolderId(created.id);
+      setNewFolderName('');
+      setCreatingFolder(false);
+      void haptics.notifySuccess();
+    } catch (err) {
+      void haptics.notifyWarning();
+      setFolderError(err instanceof Error ? err.message : '新建文件夹失败');
+    }
+  };
 
   const hasApiKey = Boolean(vlmConfig?.apiKey?.trim());
   const activePage = useMemo(
@@ -756,6 +810,138 @@ export function CapturePage({ onSaved, onOpenSettings }: CapturePageProps) {
                   )}
                 </div>
 
+                {/* 紧凑「存入来源文件夹」胶囊条（记忆上次选择 + 一键新建） */}
+                <div
+                  ref={folderBarRef}
+                  className="lg-card space-y-2 rounded-[20px] p-3"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1.5 text-[12px] font-semibold text-[var(--lg-text)]">
+                      <Folder
+                        className="h-3.5 w-3.5 shrink-0 text-[var(--lg-accent)]"
+                        style={
+                          selectedFolder?.color ? { color: selectedFolder.color } : undefined
+                        }
+                      />
+                      存入来源文件夹
+                    </span>
+                    <button
+                      type="button"
+                      disabled={saving}
+                      onClick={() => {
+                        void haptics.impactLight();
+                        setFolderError(null);
+                        setCreatingFolder((v) => !v);
+                      }}
+                      className="inline-flex items-center gap-1 rounded-full bg-[var(--lg-accent-soft)] px-2.5 py-1 text-[11px] font-semibold text-[var(--lg-accent)] active:scale-95 disabled:opacity-50"
+                    >
+                      <FolderPlus className="h-3 w-3" />
+                      {creatingFolder ? '收起' : '+ 新建来源'}
+                    </button>
+                  </div>
+
+                  <div className="no-scrollbar flex items-center gap-1.5 overflow-x-auto py-0.5">
+                    <button
+                      type="button"
+                      disabled={saving}
+                      data-active={!selectedFolder}
+                      onClick={() => {
+                        void haptics.selection();
+                        setCaptureTargetFolderId(undefined);
+                      }}
+                      className="lg-chip shrink-0 px-3 py-1 text-[12px] font-semibold"
+                    >
+                      未分类
+                    </button>
+                    {activeFolders.map((folder) => {
+                      const active = selectedFolder?.id === folder.id;
+                      return (
+                        <button
+                          key={folder.id}
+                          type="button"
+                          disabled={saving}
+                          data-active={active}
+                          onClick={() => {
+                            void haptics.selection();
+                            setCaptureTargetFolderId(folder.id);
+                          }}
+                          className="lg-chip shrink-0 px-3 py-1 text-[12px] font-semibold"
+                        >
+                          <span
+                            className="h-2 w-2 shrink-0 rounded-full"
+                            style={{
+                              backgroundColor: active
+                                ? '#ffffff'
+                                : folder.color || FOLDER_COLOR_PRESETS[0],
+                            }}
+                          />
+                          <span className="max-w-[140px] truncate">{folder.name}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  {creatingFolder && (
+                    <div className="space-y-2 rounded-2xl border border-[var(--lg-card-border)] bg-[var(--lg-surface-secondary)] p-2.5">
+                      <div className="flex items-center gap-1.5">
+                        <input
+                          type="text"
+                          value={newFolderName}
+                          onChange={(e) => {
+                            setNewFolderName(e.target.value);
+                            if (folderError) setFolderError(null);
+                          }}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') {
+                              e.preventDefault();
+                              void handleQuickCreateFolder();
+                            }
+                          }}
+                          placeholder="如：高三一模、解三角形讲义"
+                          maxLength={32}
+                          className="lg-input h-8 min-w-0 flex-1 px-2.5 text-[12px]"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => void handleQuickCreateFolder()}
+                          className="lg-primary-pill h-8 shrink-0 whitespace-nowrap px-3 text-[12px] font-semibold"
+                        >
+                          创建
+                        </button>
+                      </div>
+                      <div className="flex items-center gap-2 px-0.5">
+                        <span className="text-[11px] text-[var(--lg-text-secondary)]">
+                          颜色：
+                        </span>
+                        <div className="flex items-center gap-1.5">
+                          {FOLDER_COLOR_PRESETS.map((color) => (
+                            <button
+                              key={color}
+                              type="button"
+                              aria-label={`选择颜色 ${color}`}
+                              onClick={() => {
+                                void haptics.selection();
+                                setNewFolderColor(color);
+                              }}
+                              className={`h-4 w-4 rounded-full transition-transform ${
+                                newFolderColor === color
+                                  ? 'scale-125 ring-2 ring-[var(--lg-text)]/40 ring-offset-1'
+                                  : 'opacity-75'
+                              }`}
+                              style={{ backgroundColor: color }}
+                            />
+                          ))}
+                        </div>
+                      </div>
+                      {folderError && (
+                        <p className="text-[11px] font-medium text-[var(--lg-red)]">
+                          {folderError}
+                        </p>
+                      )}
+                    </div>
+                  )}
+                </div>
+
                 {saveError && (
                   <div className="flex items-start gap-2 rounded-2xl border border-[var(--lg-red)]/30 bg-[var(--lg-red-soft)] p-3 text-[12px] text-[var(--lg-red)]">
                     <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
@@ -806,6 +992,7 @@ export function CapturePage({ onSaved, onOpenSettings }: CapturePageProps) {
                       activePageCanSave={activePageCanSave}
                       unsavedQuestionCount={queueStats.unsavedQuestionCount}
                       saving={saving}
+                      targetFolderName={targetFolderName}
                       onSaveCurrent={() => void saveCapturePages('current', onSaved)}
                       onSaveAll={() => void saveCapturePages('all', onSaved)}
                     />
@@ -823,6 +1010,12 @@ export function CapturePage({ onSaved, onOpenSettings }: CapturePageProps) {
             unsavedQuestionCount={queueStats.unsavedQuestionCount}
             saving={saving}
             saveProgress={saveProgress}
+            targetFolderName={targetFolderName}
+            targetFolderColor={selectedFolder?.color}
+            onOpenFolderPicker={() => {
+              void haptics.impactLight();
+              folderBarRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+            }}
             onSaveCurrent={() => void saveCapturePages('current', onSaved)}
             onSaveAll={() => void saveCapturePages('all', onSaved)}
           />

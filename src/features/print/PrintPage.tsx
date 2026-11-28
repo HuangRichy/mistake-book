@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
 import {
   ArrowDown,
@@ -19,72 +19,26 @@ import {
 import { LiquidSegmented } from '../../components/LiquidSegmented';
 import { db } from '../../db';
 import type { MistakeQuestion } from '../../types/schema';
+import { useBlobUrls } from '../../utils/blobUrlPool';
 import { haptics } from '../../utils/haptics';
 import { renderMistakeHtml } from '../../utils/markdown';
-import { useBlobUrls } from '../../utils/blobUrlPool';
 import { executePrint, isNativePrintPlatform } from './printAdapter';
+import {
+  buildExplicitPrintSheets,
+  fitOverflowingKatex,
+  loadPrintSettings,
+  PAPER_SPECS,
+  savePrintSettings,
+  serializePrintSheets,
+  type AnalysisPosition,
+  type ColumnLayout,
+  type FontSizeLevel,
+  type PaperType,
+  type PrintPageSheet,
+  type SpaceMode,
+  type SpaceStyle,
+} from './printLayout';
 import './print.css';
-
-type PaperType = 'a4' | 'b5' | 'thermal58' | 'thermal80';
-type ColumnLayout = 'single' | 'double';
-type FontSizeLevel = 'sm' | 'md' | 'lg';
-type SpaceMode = 'per_question' | 'global';
-type SpaceStyle = 'blank' | 'dotted';
-type AnalysisPosition = 'hidden' | 'inline' | 'end';
-
-interface PaperSpec {
-  id: PaperType;
-  label: string;
-  subLabel: string;
-  widthMm: number;
-  pageSizeCss: string;
-  pageMarginCss: string;
-  isThermal: boolean;
-  cssClass: string;
-}
-
-const PAPER_SPECS: Record<PaperType, PaperSpec> = {
-  a4: {
-    id: 'a4',
-    label: 'A4',
-    subLabel: '210mm',
-    widthMm: 210,
-    pageSizeCss: '210mm 297mm',
-    pageMarginCss: '12mm',
-    isThermal: false,
-    cssClass: 'paper-a4',
-  },
-  b5: {
-    id: 'b5',
-    label: 'B5',
-    subLabel: '176mm',
-    widthMm: 176,
-    pageSizeCss: '176mm 250mm',
-    pageMarginCss: '10mm',
-    isThermal: false,
-    cssClass: 'paper-b5',
-  },
-  thermal80: {
-    id: 'thermal80',
-    label: '热敏 80',
-    subLabel: '80mm',
-    widthMm: 80,
-    pageSizeCss: '80mm auto',
-    pageMarginCss: '3mm',
-    isThermal: true,
-    cssClass: 'paper-thermal80',
-  },
-  thermal58: {
-    id: 'thermal58',
-    label: '热敏 58',
-    subLabel: '58mm',
-    widthMm: 58,
-    pageSizeCss: '58mm auto',
-    pageMarginCss: '2mm',
-    isThermal: true,
-    cssClass: 'paper-thermal58',
-  },
-};
 
 const PAPER_OPTIONS = [
   { value: 'a4' as const, label: 'A4', subLabel: '210mm' },
@@ -92,6 +46,8 @@ const PAPER_OPTIONS = [
   { value: 'thermal80' as const, label: '热敏80', subLabel: '80mm' },
   { value: 'thermal58' as const, label: '热敏58', subLabel: '58mm' },
 ];
+
+const DOTTED_LINE_PITCH_MM = 8.5;
 
 function getTodayDateString(): string {
   const now = new Date();
@@ -119,23 +75,62 @@ function summarizeQuestionText(q: MistakeQuestion): string {
   return q.renderMode === 'crop_only' ? '整题原图裁剪题' : '未命名错题';
 }
 
+function measureElementOuterHeightPx(el: HTMLElement | null): number {
+  if (!el) return 0;
+  const rect = el.getBoundingClientRect();
+  const style = window.getComputedStyle(el);
+  const marginTop = parseFloat(style.marginTop) || 0;
+  const marginBottom = parseFloat(style.marginBottom) || 0;
+  return Math.ceil(rect.height + marginTop + marginBottom);
+}
+
 export interface PrintPageProps {
   questionIds: string[];
   onBack: () => void;
 }
 
 export function PrintPage({ questionIds, onBack }: PrintPageProps) {
-  // 排版与打印配置状态
-  const [paperType, setPaperType] = useState<PaperType>('a4');
-  const [columnLayout, setColumnLayout] = useState<ColumnLayout>('single');
-  const [fontSize, setFontSize] = useState<FontSizeLevel>('md');
-  const [spaceMode, setSpaceMode] = useState<SpaceMode>('per_question');
-  const [spaceStyle, setSpaceStyle] = useState<SpaceStyle>('dotted');
-  const [globalSpaceMm, setGlobalSpaceMm] = useState<number>(30);
-  const [analysisPosition, setAnalysisPosition] = useState<AnalysisPosition>('end');
-  const [showUserNote, setShowUserNote] = useState<boolean>(true);
-  const [docTitle, setDocTitle] = useState<string>('错题巩固练习卷');
+  // 从 localStorage 恢复上次排版与打印参数，切回错题本补勾题目再回来不再清零
+  const [initialSettings] = useState(loadPrintSettings);
+  const [paperType, setPaperType] = useState<PaperType>(initialSettings.paperType);
+  const [columnLayout, setColumnLayout] = useState<ColumnLayout>(
+    initialSettings.columnLayout,
+  );
+  const [fontSize, setFontSize] = useState<FontSizeLevel>(initialSettings.fontSize);
+  const [spaceMode, setSpaceMode] = useState<SpaceMode>(initialSettings.spaceMode);
+  const [spaceStyle, setSpaceStyle] = useState<SpaceStyle>(initialSettings.spaceStyle);
+  const [globalSpaceMm, setGlobalSpaceMm] = useState<number>(initialSettings.globalSpaceMm);
+  const [analysisPosition, setAnalysisPosition] = useState<AnalysisPosition>(
+    initialSettings.analysisPosition,
+  );
+  const [showUserNote, setShowUserNote] = useState<boolean>(initialSettings.showUserNote);
+  const [docTitle, setDocTitle] = useState<string>(initialSettings.docTitle);
   const [docDate, setDocDate] = useState<string>(getTodayDateString);
+
+  // 实时持久化打印参数
+  useEffect(() => {
+    savePrintSettings({
+      paperType,
+      columnLayout,
+      fontSize,
+      spaceMode,
+      spaceStyle,
+      globalSpaceMm,
+      analysisPosition,
+      showUserNote,
+      docTitle,
+    });
+  }, [
+    paperType,
+    columnLayout,
+    fontSize,
+    spaceMode,
+    spaceStyle,
+    globalSpaceMm,
+    analysisPosition,
+    showUserNote,
+    docTitle,
+  ]);
 
   // 悬浮参数浮层默认收起，让洁白纸张预览始终作为主角
   const [controlsOpen, setControlsOpen] = useState<boolean>(false);
@@ -240,6 +235,15 @@ export function PrintPage({ questionIds, onBack }: PrintPageProps) {
   // 纸张规格与有效分栏（热敏纸强制单栏）
   const paperSpec = PAPER_SPECS[paperType];
   const effectiveColumns: ColumnLayout = paperSpec.isThermal ? 'single' : columnLayout;
+  const numericColumnCount: 1 | 2 = effectiveColumns === 'double' ? 2 : 1;
+
+  // 离屏测量栏宽（与显式分页栅格列宽 100% 物理一致）
+  const measureColumnWidthMm = useMemo(() => {
+    if (paperSpec.isThermal) return paperSpec.contentWidthMm;
+    return numericColumnCount === 2
+      ? (paperSpec.contentWidthMm - paperSpec.colGapMm) / 2
+      : paperSpec.contentWidthMm;
+  }, [paperSpec, numericColumnCount]);
 
   const handleSelectPaper = (next: PaperType) => {
     setPaperType(next);
@@ -279,68 +283,6 @@ export function PrintPage({ questionIds, onBack }: PrintPageProps) {
     setOrderedIds(defaultIds);
   };
 
-  // 手机屏幕响应式等比缩放测量
-  const stageRef = useRef<HTMLDivElement | null>(null);
-  const sheetRef = useRef<HTMLDivElement | null>(null);
-  const [stageWidth, setStageWidth] = useState<number>(375);
-  const [sheetSize, setSheetSize] = useState<{ width: number; height: number }>({
-    width: 794,
-    height: 1123,
-  });
-
-  useEffect(() => {
-    const stageEl = stageRef.current;
-    if (!stageEl || typeof ResizeObserver === 'undefined') return;
-
-    const updateStage = () => {
-      setStageWidth(stageEl.clientWidth);
-    };
-    updateStage();
-
-    const observer = new ResizeObserver(updateStage);
-    observer.observe(stageEl);
-    return () => observer.disconnect();
-  }, []);
-
-  useEffect(() => {
-    const sheetEl = sheetRef.current;
-    if (!sheetEl || typeof ResizeObserver === 'undefined') return;
-
-    const updateSheet = () => {
-      const w = sheetEl.offsetWidth;
-      const h = sheetEl.offsetHeight;
-      if (w > 0 && h > 0) {
-        setSheetSize((prev) =>
-          prev.width === w && prev.height === h ? prev : { width: w, height: h },
-        );
-      }
-    };
-    updateSheet();
-
-    const observer = new ResizeObserver(updateSheet);
-    observer.observe(sheetEl);
-    return () => observer.disconnect();
-  }, [
-    isLoading,
-    paperType,
-    effectiveColumns,
-    fontSize,
-    spaceMode,
-    spaceStyle,
-    globalSpaceMm,
-    analysisPosition,
-    showUserNote,
-    printQuestions.length,
-    docTitle,
-    docDate,
-  ]);
-
-  const previewScale = useMemo(() => {
-    if (sheetSize.width <= 0 || stageWidth <= 0) return 1;
-    const available = Math.max(200, stageWidth - 24);
-    return Math.min(1, available / sheetSize.width);
-  }, [stageWidth, sheetSize.width]);
-
   // 统计卷尾答案页中实际含解析或错因笔记的题目
   const questionsWithAnswers = useMemo(() => {
     return printQuestions
@@ -362,6 +304,254 @@ export function PrintPage({ questionIds, onBack }: PrintPageProps) {
     return Array.from(set).join(' / ');
   }, [printQuestions]);
 
+  // ===== 显式双栏分页测量与装箱（仅 A4 / B5，热敏纸走连续卷纸流） =====
+  const measureRef = useRef<HTMLDivElement | null>(null);
+  const previewStackRef = useRef<HTMLDivElement | null>(null);
+  const [measureVersion, setMeasureVersion] = useState(0);
+  const bumpMeasureVersion = useCallback(() => {
+    setMeasureVersion((v) => v + 1);
+  }, []);
+
+  // 首帧未测量前的兜底分页结构，避免初始闪空
+  const fallbackSheets = useMemo<PrintPageSheet[]>(() => {
+    if (paperSpec.isThermal || printQuestions.length === 0) return [];
+    const sheets: PrintPageSheet[] = [
+      {
+        kind: 'questions',
+        showHeader: true,
+        columns:
+          numericColumnCount === 2
+            ? [printQuestions.map((_, i) => i), []]
+            : [printQuestions.map((_, i) => i)],
+      },
+    ];
+    if (analysisPosition === 'end' && questionsWithAnswers.length > 0) {
+      sheets.push({
+        kind: 'answers',
+        showHeader: true,
+        columns:
+          numericColumnCount === 2
+            ? [questionsWithAnswers.map((_, i) => i), []]
+            : [questionsWithAnswers.map((_, i) => i)],
+      });
+    }
+    return sheets;
+  }, [
+    paperSpec.isThermal,
+    printQuestions,
+    numericColumnCount,
+    analysisPosition,
+    questionsWithAnswers,
+  ]);
+
+  const [paginatedSheets, setPaginatedSheets] = useState<PrintPageSheet[]>([]);
+  const lastSheetsSigRef = useRef<string>('');
+
+  // 当 KaTeX 字体就绪或测量沙箱尺寸变化（如图片解码完成后）时自动重测分页
+  useEffect(() => {
+    let cancelled = false;
+    if (typeof document !== 'undefined' && document.fonts?.ready) {
+      void document.fonts.ready.then(() => {
+        if (!cancelled) bumpMeasureVersion();
+      });
+    }
+    return () => {
+      cancelled = true;
+    };
+  }, [bumpMeasureVersion]);
+
+  useEffect(() => {
+    if (paperSpec.isThermal) return;
+    const el = measureRef.current;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    let rafId = 0;
+    const observer = new ResizeObserver(() => {
+      if (rafId) window.cancelAnimationFrame(rafId);
+      rafId = window.requestAnimationFrame(() => {
+        bumpMeasureVersion();
+      });
+    });
+    observer.observe(el);
+    return () => {
+      if (rafId) window.cancelAnimationFrame(rafId);
+      observer.disconnect();
+    };
+  }, [paperSpec.isThermal, printQuestions.length, bumpMeasureVersion]);
+
+  // 实测离屏容器内每题与每条解析的真实高度并执行贪心装箱
+  useLayoutEffect(() => {
+    if (paperSpec.isThermal || printQuestions.length === 0) {
+      lastSheetsSigRef.current = '';
+      setPaginatedSheets([]);
+      return;
+    }
+
+    const sandbox = measureRef.current;
+    if (!sandbox) return;
+
+    // 先对测量沙箱内的超长 KaTeX 施加等比缩放，确保实测高度与最终渲染高度一致
+    fitOverflowingKatex(sandbox);
+
+    const ruler = sandbox.querySelector<HTMLElement>('[data-measure-ruler]');
+    const rulerHeight = ruler?.getBoundingClientRect().height ?? 0;
+    const pxPerMm = rulerHeight > 10 ? rulerHeight / 100 : 96 / 25.4;
+
+    const docHeaderHeightPx = measureElementOuterHeightPx(
+      sandbox.querySelector<HTMLElement>('[data-measure-doc-header]'),
+    );
+    const answersHeaderHeightPx = measureElementOuterHeightPx(
+      sandbox.querySelector<HTMLElement>('[data-measure-answers-header]'),
+    );
+    const footerHeightPx =
+      measureElementOuterHeightPx(
+        sandbox.querySelector<HTMLElement>('[data-measure-footer]'),
+      ) || Math.ceil(7 * pxPerMm);
+
+    const questionHeightsPx: number[] = printQuestions.map((_, idx) =>
+      measureElementOuterHeightPx(
+        sandbox.querySelector<HTMLElement>(`[data-measure-q="${idx}"]`),
+      ),
+    );
+
+    const answerHeightsPx: number[] =
+      analysisPosition === 'end'
+        ? questionsWithAnswers.map((_, idx) =>
+            measureElementOuterHeightPx(
+              sandbox.querySelector<HTMLElement>(`[data-measure-a="${idx}"]`),
+            ),
+          )
+        : [];
+
+    const nextSheets = buildExplicitPrintSheets({
+      questionHeightsPx,
+      answerHeightsPx,
+      columnCount: numericColumnCount,
+      contentHeightPx: paperSpec.contentHeightMm * pxPerMm,
+      docHeaderHeightPx,
+      answersHeaderHeightPx,
+      footerHeightPx,
+      // 预留 2.5mm 安全冗余，防止浏览器子像素取整导致末行顶出空白页
+      safetyMarginPx: Math.ceil(2.5 * pxPerMm),
+    });
+
+    const sig = serializePrintSheets(nextSheets);
+    if (sig !== lastSheetsSigRef.current) {
+      lastSheetsSigRef.current = sig;
+      setPaginatedSheets(nextSheets);
+    }
+  }, [
+    paperSpec,
+    numericColumnCount,
+    fontSize,
+    spaceMode,
+    spaceStyle,
+    globalSpaceMm,
+    analysisPosition,
+    showUserNote,
+    docTitle,
+    docDate,
+    printQuestions,
+    questionsWithAnswers,
+    renderedContentMap,
+    blobUrlMap,
+    measureVersion,
+  ]);
+
+  const effectiveSheets = useMemo(() => {
+    if (paperSpec.isThermal) return [];
+    if (paginatedSheets.length === 0) return fallbackSheets;
+    // 防御：若题目列表刚变动尚未完成最新一次测量，安全回退到 fallbackSheets 避免越界索引
+    const maxQIdx = paginatedSheets
+      .filter((s) => s.kind === 'questions')
+      .flatMap((s) => s.columns.flat())
+      .reduce((m, v) => Math.max(m, v), -1);
+    const maxAIdx = paginatedSheets
+      .filter((s) => s.kind === 'answers')
+      .flatMap((s) => s.columns.flat())
+      .reduce((m, v) => Math.max(m, v), -1);
+    if (
+      maxQIdx >= printQuestions.length ||
+      maxAIdx >= questionsWithAnswers.length
+    ) {
+      return fallbackSheets;
+    }
+    return paginatedSheets;
+  }, [
+    paperSpec.isThermal,
+    paginatedSheets,
+    fallbackSheets,
+    printQuestions.length,
+    questionsWithAnswers.length,
+  ]);
+
+  // 渲染完成后对实际纸张中的超长 KaTeX 公式应用等比缩放
+  useLayoutEffect(() => {
+    fitOverflowingKatex(previewStackRef.current);
+  }, [
+    effectiveSheets,
+    paperType,
+    effectiveColumns,
+    fontSize,
+    renderedContentMap,
+    measureVersion,
+  ]);
+
+  // 手机屏幕响应式等比缩放测量
+  const stageRef = useRef<HTMLDivElement | null>(null);
+  const [stageWidth, setStageWidth] = useState<number>(375);
+  const [stackSize, setStackSize] = useState<{ width: number; height: number }>({
+    width: 794,
+    height: 1123,
+  });
+
+  useEffect(() => {
+    const stageEl = stageRef.current;
+    if (!stageEl || typeof ResizeObserver === 'undefined') return;
+
+    const updateStage = () => {
+      setStageWidth(stageEl.clientWidth);
+    };
+    updateStage();
+
+    const observer = new ResizeObserver(updateStage);
+    observer.observe(stageEl);
+    return () => observer.disconnect();
+  }, []);
+
+  useEffect(() => {
+    const stackEl = previewStackRef.current;
+    if (!stackEl || typeof ResizeObserver === 'undefined') return;
+
+    const updateSize = () => {
+      const w = stackEl.offsetWidth;
+      const h = stackEl.offsetHeight;
+      if (w > 0 && h > 0) {
+        setStackSize((prev) =>
+          prev.width === w && prev.height === h ? prev : { width: w, height: h },
+        );
+      }
+    };
+    updateSize();
+
+    const observer = new ResizeObserver(updateSize);
+    observer.observe(stackEl);
+    return () => observer.disconnect();
+  }, [
+    isLoading,
+    paperType,
+    effectiveColumns,
+    fontSize,
+    effectiveSheets,
+    printQuestions.length,
+    measureVersion,
+  ]);
+
+  const previewScale = useMemo(() => {
+    if (stackSize.width <= 0 || stageWidth <= 0) return 1;
+    const available = Math.max(200, stageWidth - 24);
+    return Math.min(1, available / stackSize.width);
+  }, [stageWidth, stackSize.width]);
+
   // 执行双端打印
   const handlePrint = async () => {
     if (printQuestions.length === 0 || isPrinting) return;
@@ -370,6 +560,7 @@ export function PrintPage({ questionIds, onBack }: PrintPageProps) {
     setPrintError(null);
     setIsPrinting(true);
     try {
+      fitOverflowingKatex(previewStackRef.current);
       await executePrint(docTitle);
     } catch (err) {
       void haptics.notifyWarning();
@@ -379,7 +570,217 @@ export function PrintPage({ questionIds, onBack }: PrintPageProps) {
     }
   };
 
-  // 动态 @page 打印纸张规则
+  // 渲染单道错题（供离屏测量沙箱、显式分页纸张与热敏卷纸复用，确保 100% DOM 一致）
+  const renderQuestionCard = (
+    q: MistakeQuestion,
+    index: number,
+    options: { isMeasuring: boolean },
+  ) => {
+    const rendered = renderedContentMap.get(q.id);
+    const cropBlobKey = q.croppedQuestionBlobKey || q.sourceBlobKey;
+    const cropUrl = cropBlobKey ? blobUrlMap[cropBlobKey] : undefined;
+    const spaceHeightMm =
+      spaceMode === 'global'
+        ? globalSpaceMm
+        : Math.max(0, q.answerSpaceMm ?? 0);
+
+    // 固定 8.5mm 物理行距（即使留白 < 12mm 也完整保留 min-height 物理空白）
+    const useDottedStyle = !paperSpec.isThermal && spaceStyle === 'dotted';
+    const dottedLineCount = useDottedStyle
+      ? Math.floor(spaceHeightMm / DOTTED_LINE_PITCH_MM)
+      : 0;
+
+    const hasInlineAnalysis =
+      analysisPosition === 'inline' &&
+      Boolean(
+        (q.aiAnalysis && q.aiAnalysis.trim()) ||
+          (showUserNote && q.userNote && q.userNote.trim()),
+      );
+
+    return (
+      <article
+        key={options.isMeasuring ? `m-q-${q.id}` : q.id}
+        data-measure-q={options.isMeasuring ? index : undefined}
+        className="print-question-item"
+      >
+        <div className="print-question-head">
+          <div className="print-question-title-group">
+            <span className="print-question-index">
+              {paperSpec.isThermal ? `${index + 1}.` : index + 1}
+            </span>
+            {q.subject && <span className="print-question-subject">{q.subject}</span>}
+            {!paperSpec.isThermal &&
+              q.tags &&
+              q.tags.slice(0, 2).map((tag) => (
+                <span key={tag} className="print-question-tag">
+                  #{tag}
+                </span>
+              ))}
+          </div>
+
+          {!options.isMeasuring && (
+            <div className="print-item-quick-actions no-print">
+              <button
+                type="button"
+                disabled={index === 0}
+                onClick={() => handleMoveUp(index)}
+                title="上移一题"
+                aria-label={`上移第 ${index + 1} 题`}
+                className="rounded border border-slate-200 bg-white px-1.5 py-0.5 text-[11px] text-slate-600 hover:bg-slate-100 disabled:opacity-30"
+              >
+                ↑
+              </button>
+              <button
+                type="button"
+                disabled={index === printQuestions.length - 1}
+                onClick={() => handleMoveDown(index)}
+                title="下移一题"
+                aria-label={`下移第 ${index + 1} 题`}
+                className="rounded border border-slate-200 bg-white px-1.5 py-0.5 text-[11px] text-slate-600 hover:bg-slate-100 disabled:opacity-30"
+              >
+                ↓
+              </button>
+              <button
+                type="button"
+                onClick={() => handleRemoveQuestion(q.id)}
+                title="移出本次组卷"
+                aria-label={`移出第 ${index + 1} 题`}
+                className="rounded border border-rose-200 bg-rose-50 px-1.5 py-0.5 text-[11px] text-rose-600 hover:bg-rose-100"
+              >
+                ×
+              </button>
+            </div>
+          )}
+        </div>
+
+        {q.renderMode === 'crop_only' ? (
+          <div className="print-question-body">
+            {cropUrl ? (
+              <img
+                src={cropUrl}
+                alt={`第 ${index + 1} 题整题图片`}
+                onLoad={options.isMeasuring ? bumpMeasureVersion : undefined}
+                className="print-crop-image"
+              />
+            ) : (
+              <p style={{ color: '#64748b' }}>（整题图片暂缺）</p>
+            )}
+          </div>
+        ) : (
+          <div
+            className="print-question-body"
+            onLoadCapture={options.isMeasuring ? bumpMeasureVersion : undefined}
+            dangerouslySetInnerHTML={{
+              __html:
+                rendered?.bodyHtml ||
+                '<p style="color:#64748b;">（暂无题干内容）</p>',
+            }}
+          />
+        )}
+
+        {/* 纯净作答留白区（固定 8.5mm 物理行距，始终完整保留 min-height 物理留白） */}
+        {spaceHeightMm > 0 && (
+          <div
+            aria-hidden="true"
+            className={`print-answer-space ${
+              dottedLineCount > 0 ? 'space-dotted-lines' : ''
+            }`}
+            style={{ minHeight: `${spaceHeightMm}mm` }}
+          >
+            {dottedLineCount > 0 &&
+              Array.from({ length: dottedLineCount }).map((_, lineIdx) => (
+                <div key={lineIdx} className="print-answer-dotted-line" />
+              ))}
+          </div>
+        )}
+
+        {hasInlineAnalysis && (
+          <div className="print-inline-analysis">
+            {q.aiAnalysis && q.aiAnalysis.trim() && (
+              <div>
+                <div className="print-analysis-label">参考解析：</div>
+                <div
+                  className="print-question-body"
+                  dangerouslySetInnerHTML={{
+                    __html: rendered?.analysisHtml ?? '',
+                  }}
+                />
+              </div>
+            )}
+            {showUserNote && q.userNote && q.userNote.trim() && (
+              <div className="print-note-box">
+                <strong>错因笔记：</strong>
+                {q.userNote}
+              </div>
+            )}
+          </div>
+        )}
+      </article>
+    );
+  };
+
+  // 渲染单条卷尾参考解析
+  const renderAnswerItem = (
+    entry: { question: MistakeQuestion; index: number },
+    answerIdx: number,
+    options: { isMeasuring: boolean },
+  ) => {
+    const { question: q, index } = entry;
+    const rendered = renderedContentMap.get(q.id);
+    return (
+      <div
+        key={options.isMeasuring ? `m-a-${q.id}` : `ans-${q.id}`}
+        data-measure-a={options.isMeasuring ? answerIdx : undefined}
+        className="print-answer-item"
+      >
+        <div className="print-analysis-label">
+          第 {index} 题{q.subject ? `（${q.subject}）` : ''}
+        </div>
+        {q.aiAnalysis && q.aiAnalysis.trim() && (
+          <div
+            className="print-question-body"
+            dangerouslySetInnerHTML={{
+              __html: rendered?.analysisHtml ?? '',
+            }}
+          />
+        )}
+        {showUserNote && q.userNote && q.userNote.trim() && (
+          <div className="print-note-box">
+            <strong>错因笔记：</strong>
+            {q.userNote}
+          </div>
+        )}
+      </div>
+    );
+  };
+
+  const renderDocHeader = (isMeasuring = false) => (
+    <div
+      data-measure-doc-header={isMeasuring ? 'true' : undefined}
+      className="print-doc-header"
+    >
+      <h1 className="print-doc-title">{docTitle.trim() || '错题巩固练习卷'}</h1>
+      <div className="print-doc-meta">
+        {docDate && <span>日期：{docDate}</span>}
+        {subjectSummary && <span>学科：{subjectSummary}</span>}
+        <span>共 {printQuestions.length} 题</span>
+        {!paperSpec.isThermal && <span>姓名：__________</span>}
+      </div>
+    </div>
+  );
+
+  const renderAnswersHeader = (isMeasuring = false) => (
+    <div
+      data-measure-answers-header={isMeasuring ? 'true' : undefined}
+      className="print-answers-header"
+    >
+      <h2 className="print-answers-title">
+        {docTitle.trim() || '错题巩固练习卷'} · 参考答案与解析
+      </h2>
+    </div>
+  );
+
+  // 动态 @page 打印纸张规则（A4 统一 12mm，B5 统一 10mm）
   const dynamicPageCss = `@page { size: ${paperSpec.pageSizeCss}; margin: ${paperSpec.pageMarginCss}; }`;
 
   return (
@@ -387,13 +788,40 @@ export function PrintPage({ questionIds, onBack }: PrintPageProps) {
       {/* 动态注入 @page 规则，使系统打印对话框与原生打印引擎匹配当前所选纸张 */}
       <style>{dynamicPageCss}</style>
 
+      {/* 离屏等宽测量沙箱（仅 A4 / B5 用于精确计算显式分页高度） */}
+      {!paperSpec.isThermal && printQuestions.length > 0 && (
+        <div
+          ref={measureRef}
+          aria-hidden="true"
+          className={`no-print print-measure-sandbox print-sheet ${paperSpec.cssClass} font-${fontSize}`}
+        >
+          <div data-measure-ruler="true" style={{ width: '10mm', height: '100mm' }} />
+          {renderDocHeader(true)}
+          {analysisPosition === 'end' &&
+            questionsWithAnswers.length > 0 &&
+            renderAnswersHeader(true)}
+          <div style={{ width: `${measureColumnWidthMm}mm` }}>
+            {printQuestions.map((q, idx) =>
+              renderQuestionCard(q, idx, { isMeasuring: true }),
+            )}
+            {analysisPosition === 'end' &&
+              questionsWithAnswers.map((entry, idx) =>
+                renderAnswerItem(entry, idx, { isMeasuring: true }),
+              )}
+          </div>
+          <footer data-measure-footer="true" className="print-page-footer">
+            <span>{docTitle.trim() || '错题巩固练习卷'}</span>
+            <span>第 1 页 / 共 1 页</span>
+          </footer>
+        </div>
+      )}
+
       {/* 顶部轻量悬浮液态玻璃工具栏（打印时自动隐藏） */}
       <header
         className="no-print pointer-events-none fixed inset-x-0 top-0 z-30 flex justify-center px-3"
         style={{ paddingTop: 'calc(env(safe-area-inset-top) + 10px)' }}
       >
         <div className="pointer-events-auto flex w-full max-w-2xl items-center justify-between gap-2">
-          {/* 返回胶囊 */}
           <button
             type="button"
             onClick={onBack}
@@ -404,7 +832,6 @@ export function PrintPage({ questionIds, onBack }: PrintPageProps) {
             <span className="hidden xs:inline sm:inline">返回</span>
           </button>
 
-          {/* 中央紧凑标题胶囊 */}
           <div className="lg-capsule flex min-w-0 items-center gap-1.5 px-3.5 py-2">
             <span className="truncate text-[13px] font-semibold text-[var(--lg-text)]">
               {paperSpec.label}
@@ -412,11 +839,13 @@ export function PrintPage({ questionIds, onBack }: PrintPageProps) {
             <span className="text-[var(--lg-text-tertiary)]">·</span>
             <span className="shrink-0 text-[12px] font-medium text-[var(--lg-text-secondary)]">
               {printQuestions.length} 题
+              {!paperSpec.isThermal && effectiveSheets.length > 0
+                ? ` · ${effectiveSheets.length} 页`
+                : ''}
               {isNativePrintPlatform() ? ' · 原生' : ''}
             </span>
           </div>
 
-          {/* 右侧参数与打印主胶囊 */}
           <div className="flex shrink-0 items-center gap-1.5">
             <button
               type="button"
@@ -465,7 +894,6 @@ export function PrintPage({ questionIds, onBack }: PrintPageProps) {
           }}
         >
           <div className="lg-sheet lg-animate-sheet flex max-h-[78dvh] w-full max-w-md flex-col overflow-hidden">
-            {/* 顶部拖拽提示条与标题 */}
             <div className="shrink-0 border-b border-[var(--lg-separator)] px-4 pb-2.5 pt-2">
               <div className="mx-auto mb-2 h-1 w-9 rounded-full bg-[var(--lg-text-tertiary)]/40" />
               <div className="flex items-center justify-between">
@@ -474,7 +902,7 @@ export function PrintPage({ questionIds, onBack }: PrintPageProps) {
                     排版参数
                   </h3>
                   <p className="text-[11px] text-[var(--lg-text-secondary)]">
-                    实时调整纸张、分栏、字号与留白
+                    实时显式分页 · 参数自动记忆不丢失
                   </p>
                 </div>
                 <button
@@ -491,7 +919,6 @@ export function PrintPage({ questionIds, onBack }: PrintPageProps) {
               </div>
             </div>
 
-            {/* 参数内容区（隐藏原生滚动条） */}
             <div className="no-scrollbar flex-1 space-y-4 overflow-y-auto px-4 py-3.5 pb-[max(1rem,env(safe-area-inset-bottom))]">
               {/* 1. 纸张规格 */}
               <div className="space-y-1.5">
@@ -591,8 +1018,8 @@ export function PrintPage({ questionIds, onBack }: PrintPageProps) {
 
                 {!paperSpec.isThermal && (
                   <div className="flex items-center justify-between gap-2 border-t border-[var(--lg-separator)] pt-2">
-                    <span className="lg-section-label">留白区辅助线</span>
-                    <div className="w-44">
+                    <span className="lg-section-label">留白区辅助线（8.5mm 固定行距）</span>
+                    <div className="w-40 shrink-0">
                       <LiquidSegmented
                         ariaLabel="留白辅助线样式"
                         size="xs"
@@ -777,9 +1204,8 @@ export function PrintPage({ questionIds, onBack }: PrintPageProps) {
         </div>
       )}
 
-      {/* 纸张预览工作台（屏幕下等比缩放适配手机宽度，打印时 100% 物理尺寸输出） */}
+      {/* 纸张预览工作台（屏幕下等比缩放适配手机宽度，打印时 100% 物理尺寸显式分页输出） */}
       <div ref={stageRef} className="print-preview-stage flex-1">
-        {/* 未勾选时自动载入最近 10 题的轻提示胶囊（打印时自动隐藏） */}
         {!isLoading && isFallbackMode && activeQuestions.length > 0 && (
           <div className="no-print lg-bar mb-3 flex w-full max-w-md items-center justify-between gap-2 rounded-2xl px-3.5 py-2 text-[12px] text-[var(--lg-text-secondary)]">
             <span className="truncate">
@@ -809,14 +1235,20 @@ export function PrintPage({ questionIds, onBack }: PrintPageProps) {
           </div>
         )}
 
-        {/* 屏幕预览缩放信息胶囊（打印时自动隐藏） */}
+        {/* 屏幕预览缩放与页数信息胶囊（打印时自动隐藏） */}
         {printQuestions.length > 0 && (
           <div className="no-print lg-capsule mb-3 flex items-center gap-2 px-3.5 py-1 text-[11px] font-medium text-[var(--lg-text-secondary)]">
             <span>
-              {paperSpec.label} ({paperSpec.widthMm}mm)
+              {paperSpec.label} ({paperSpec.widthMm}mm · 边距 {paperSpec.marginMm}mm)
             </span>
             <span className="opacity-40">·</span>
-            <span>{effectiveColumns === 'double' ? '双栏' : '单栏'}</span>
+            <span>{effectiveColumns === 'double' ? '显式双栏' : '单栏'}</span>
+            {!paperSpec.isThermal && (
+              <>
+                <span className="opacity-40">·</span>
+                <span>共 {effectiveSheets.length} 页</span>
+              </>
+            )}
             <span className="opacity-40">·</span>
             <span>缩放 {Math.round(previewScale * 100)}%</span>
           </div>
@@ -859,226 +1291,106 @@ export function PrintPage({ questionIds, onBack }: PrintPageProps) {
           <div
             className="print-preview-frame"
             style={{
-              width: `${Math.ceil(sheetSize.width * previewScale)}px`,
-              height: `${Math.ceil(sheetSize.height * previewScale)}px`,
+              width: `${Math.ceil(stackSize.width * previewScale)}px`,
+              height: `${Math.ceil(stackSize.height * previewScale)}px`,
             }}
           >
             <div
               className="print-preview-scaler"
               style={{
-                width: `${sheetSize.width}px`,
+                width: `${stackSize.width}px`,
                 transform: `scale(${previewScale})`,
               }}
             >
-              {/* 真实物理纸张容器 */}
-              <div
-                ref={sheetRef}
-                className={`print-sheet ${paperSpec.cssClass} font-${fontSize}`}
-              >
-                {/* 试卷抬头 */}
-                <div className="print-doc-header">
-                  <h1 className="print-doc-title">
-                    {docTitle.trim() || '错题巩固练习卷'}
-                  </h1>
-                  <div className="print-doc-meta">
-                    {docDate && <span>日期：{docDate}</span>}
-                    {subjectSummary && <span>学科：{subjectSummary}</span>}
-                    <span>共 {printQuestions.length} 题</span>
-                    {!paperSpec.isThermal && <span>姓名：__________</span>}
-                  </div>
-                </div>
-
-                {/* 题目流式排版区 */}
+              {paperSpec.isThermal ? (
+                /* 80mm / 58mm 热敏卷纸：连续单栏流式输出 */
                 <div
-                  className={`print-questions-flow ${
-                    effectiveColumns === 'double' ? 'layout-double' : 'layout-single'
-                  }`}
+                  ref={previewStackRef}
+                  className={`print-sheet ${paperSpec.cssClass} font-${fontSize}`}
                 >
-                  {printQuestions.map((q, index) => {
-                    const rendered = renderedContentMap.get(q.id);
-                    const cropBlobKey = q.croppedQuestionBlobKey || q.sourceBlobKey;
-                    const cropUrl = cropBlobKey ? blobUrlMap[cropBlobKey] : undefined;
-                    const spaceHeightMm =
-                      spaceMode === 'global'
-                        ? globalSpaceMm
-                        : Math.max(0, q.answerSpaceMm ?? 0);
+                  {renderDocHeader()}
+                  <div className="print-explicit-single">
+                    {printQuestions.map((q, idx) =>
+                      renderQuestionCard(q, idx, { isMeasuring: false }),
+                    )}
+                  </div>
+                  {analysisPosition === 'end' && questionsWithAnswers.length > 0 && (
+                    <section className="print-thermal-answers">
+                      {renderAnswersHeader()}
+                      <div className="print-explicit-single">
+                        {questionsWithAnswers.map((entry, idx) =>
+                          renderAnswerItem(entry, idx, { isMeasuring: false }),
+                        )}
+                      </div>
+                    </section>
+                  )}
+                </div>
+              ) : (
+                /* A4 / B5：显式独立纸张容器，左栏填满再填右栏，满页自动开新页 */
+                <div ref={previewStackRef} className="print-pages-stack">
+                  {effectiveSheets.map((sheet, sheetIdx) => (
+                    <section
+                      key={`${sheet.kind}-${sheetIdx}`}
+                      className={`print-sheet print-sheet-page ${paperSpec.cssClass} font-${fontSize}`}
+                    >
+                      {sheet.showHeader &&
+                        (sheet.kind === 'questions'
+                          ? renderDocHeader()
+                          : renderAnswersHeader())}
 
-                    const showDottedLines =
-                      !paperSpec.isThermal && spaceStyle === 'dotted' && spaceHeightMm >= 12;
-                    const dottedLineCount = showDottedLines
-                      ? Math.max(1, Math.floor(spaceHeightMm / 9))
-                      : 0;
-
-                    const hasInlineAnalysis =
-                      analysisPosition === 'inline' &&
-                      Boolean(
-                        (q.aiAnalysis && q.aiAnalysis.trim()) ||
-                          (showUserNote && q.userNote && q.userNote.trim()),
-                      );
-
-                    return (
-                      <article key={q.id} className="print-question-item">
-                        {/* 题号、学科与屏幕快捷调序按钮 */}
-                        <div className="print-question-head">
-                          <div className="print-question-title-group">
-                            <span className="print-question-index">
-                              {paperSpec.isThermal ? `${index + 1}.` : index + 1}
-                            </span>
-                            {q.subject && (
-                              <span className="print-question-subject">{q.subject}</span>
-                            )}
-                            {!paperSpec.isThermal &&
-                              q.tags &&
-                              q.tags.slice(0, 2).map((tag) => (
-                                <span key={tag} className="print-question-tag">
-                                  #{tag}
-                                </span>
-                              ))}
-                          </div>
-
-                          {/* 屏幕预览下的题序微调工具条（打印时自动隐藏） */}
-                          <div className="print-item-quick-actions no-print">
-                            <button
-                              type="button"
-                              disabled={index === 0}
-                              onClick={() => handleMoveUp(index)}
-                              title="上移一题"
-                              aria-label={`上移第 ${index + 1} 题`}
-                              className="rounded border border-slate-200 bg-white px-1.5 py-0.5 text-[11px] text-slate-600 hover:bg-slate-100 disabled:opacity-30"
-                            >
-                              ↑
-                            </button>
-                            <button
-                              type="button"
-                              disabled={index === printQuestions.length - 1}
-                              onClick={() => handleMoveDown(index)}
-                              title="下移一题"
-                              aria-label={`下移第 ${index + 1} 题`}
-                              className="rounded border border-slate-200 bg-white px-1.5 py-0.5 text-[11px] text-slate-600 hover:bg-slate-100 disabled:opacity-30"
-                            >
-                              ↓
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => handleRemoveQuestion(q.id)}
-                              title="移出本次组卷"
-                              aria-label={`移出第 ${index + 1} 题`}
-                              className="rounded border border-rose-200 bg-rose-50 px-1.5 py-0.5 text-[11px] text-rose-600 hover:bg-rose-100"
-                            >
-                              ×
-                            </button>
-                          </div>
-                        </div>
-
-                        {/* 题干内容 */}
-                        {q.renderMode === 'crop_only' ? (
-                          <div className="print-question-body">
-                            {cropUrl ? (
-                              <img
-                                src={cropUrl}
-                                alt={`第 ${index + 1} 题整题图片`}
-                                className="print-crop-image"
-                              />
-                            ) : (
-                              <p style={{ color: '#64748b' }}>（整题图片暂缺）</p>
-                            )}
+                      <div className="print-page-body">
+                        {numericColumnCount === 2 ? (
+                          <div className="print-explicit-double">
+                            {[0, 1].map((colIndex) => (
+                              <div key={colIndex} className="print-explicit-col">
+                                {(sheet.columns[colIndex] ?? []).map((itemIndex) =>
+                                  sheet.kind === 'questions'
+                                    ? renderQuestionCard(
+                                        printQuestions[itemIndex],
+                                        itemIndex,
+                                        { isMeasuring: false },
+                                      )
+                                    : renderAnswerItem(
+                                        questionsWithAnswers[itemIndex],
+                                        itemIndex,
+                                        { isMeasuring: false },
+                                      ),
+                                )}
+                              </div>
+                            ))}
                           </div>
                         ) : (
-                          <div
-                            className="print-question-body"
-                            dangerouslySetInnerHTML={{
-                              __html:
-                                rendered?.bodyHtml ||
-                                '<p style="color:#64748b;">（暂无题干内容）</p>',
-                            }}
-                          />
-                        )}
-
-                        {/* 纯净作答留白区（仅保留物理空白高度或点状横线，无任何提示文字） */}
-                        {spaceHeightMm > 0 && (
-                          <div
-                            aria-hidden="true"
-                            className={`print-answer-space ${
-                              showDottedLines ? 'space-dotted-lines' : ''
-                            }`}
-                            style={{ height: `${spaceHeightMm}mm` }}
-                          >
-                            {showDottedLines &&
-                              Array.from({ length: dottedLineCount }).map((_, lineIdx) => (
-                                <div key={lineIdx} className="print-answer-dotted-line" />
-                              ))}
-                          </div>
-                        )}
-
-                        {/* 紧跟每题下方的参考解析与错因笔记 */}
-                        {hasInlineAnalysis && (
-                          <div className="print-inline-analysis">
-                            {q.aiAnalysis && q.aiAnalysis.trim() && (
-                              <div>
-                                <div className="print-analysis-label">参考解析：</div>
-                                <div
-                                  className="print-question-body"
-                                  dangerouslySetInnerHTML={{
-                                    __html: rendered?.analysisHtml ?? '',
-                                  }}
-                                />
-                              </div>
-                            )}
-                            {showUserNote && q.userNote && q.userNote.trim() && (
-                              <div className="print-note-box">
-                                <strong>错因笔记：</strong>
-                                {q.userNote}
-                              </div>
+                          <div className="print-explicit-single">
+                            {(sheet.columns[0] ?? []).map((itemIndex) =>
+                              sheet.kind === 'questions'
+                                ? renderQuestionCard(
+                                    printQuestions[itemIndex],
+                                    itemIndex,
+                                    { isMeasuring: false },
+                                  )
+                                : renderAnswerItem(
+                                    questionsWithAnswers[itemIndex],
+                                    itemIndex,
+                                    { isMeasuring: false },
+                                  ),
                             )}
                           </div>
                         )}
-                      </article>
-                    );
-                  })}
+                      </div>
+
+                      <footer className="print-page-footer">
+                        <span className="truncate">
+                          {docTitle.trim() || '错题巩固练习卷'}
+                          {sheet.kind === 'answers' ? ' · 参考答案与解析' : ''}
+                        </span>
+                        <span className="shrink-0">
+                          第 {sheetIdx + 1} 页 / 共 {effectiveSheets.length} 页
+                        </span>
+                      </footer>
+                    </section>
+                  ))}
                 </div>
-
-                {/* 卷尾统一答案解析页 */}
-                {analysisPosition === 'end' && questionsWithAnswers.length > 0 && (
-                  <section className="print-answers-section">
-                    <div className="print-answers-header">
-                      <h2 className="print-answers-title">
-                        {docTitle.trim() || '错题巩固练习卷'} · 参考答案与解析
-                      </h2>
-                    </div>
-
-                    <div
-                      className={`print-questions-flow ${
-                        effectiveColumns === 'double' ? 'layout-double' : 'layout-single'
-                      }`}
-                    >
-                      {questionsWithAnswers.map(({ question: q, index }) => {
-                        const rendered = renderedContentMap.get(q.id);
-                        return (
-                          <div key={`ans-${q.id}`} className="print-answer-item">
-                            <div className="print-analysis-label">
-                              第 {index} 题{q.subject ? `（${q.subject}）` : ''}
-                            </div>
-                            {q.aiAnalysis && q.aiAnalysis.trim() && (
-                              <div
-                                className="print-question-body"
-                                dangerouslySetInnerHTML={{
-                                  __html: rendered?.analysisHtml ?? '',
-                                }}
-                              />
-                            )}
-                            {showUserNote && q.userNote && q.userNote.trim() && (
-                              <div className="print-note-box">
-                                <strong>错因笔记：</strong>
-                                {q.userNote}
-                              </div>
-                            )}
-                          </div>
-                        );
-                      })}
-                    </div>
-                  </section>
-                )}
-              </div>
+              )}
             </div>
           </div>
         )}

@@ -1,6 +1,13 @@
 import { memo, useEffect, useMemo, useRef, useState } from 'react';
-import { Check, FileText, Image as ImageIcon, NotebookPen, PencilLine } from 'lucide-react';
-import type { MistakeQuestion } from '../../types/schema';
+import {
+  Check,
+  FileText,
+  Folder,
+  Image as ImageIcon,
+  NotebookPen,
+  PencilLine,
+} from 'lucide-react';
+import type { FolderItem, MistakeQuestion } from '../../types/schema';
 import { useBlobUrls } from '../../utils/blobUrlPool';
 import { renderMistakeHtml } from '../../utils/markdown';
 
@@ -24,6 +31,7 @@ function formatShortDate(ts: number): string {
 
 export interface QuestionCardProps {
   question: MistakeQuestion;
+  folder?: FolderItem;
   selected: boolean;
   onToggleSelect: (id: string) => void;
   onEdit: (question: MistakeQuestion) => void;
@@ -31,6 +39,7 @@ export interface QuestionCardProps {
 
 export const QuestionCard = memo(function QuestionCard({
   question,
+  folder,
   selected,
   onToggleSelect,
   onEdit,
@@ -113,7 +122,7 @@ export const QuestionCard = memo(function QuestionCard({
     >
       {/* 卡片顶部元信息栏 + iOS 圆形勾选框 */}
       <div className="mb-3 flex items-center justify-between gap-2">
-        <div className="flex min-w-0 items-center gap-2">
+        <div className="flex min-w-0 items-center gap-1.5">
           <button
             type="button"
             role="checkbox"
@@ -137,6 +146,16 @@ export const QuestionCard = memo(function QuestionCard({
           >
             {question.subject || '其他'}
           </span>
+
+          {folder && (
+            <span className="inline-flex min-w-0 max-w-[110px] items-center gap-1 rounded-full bg-[var(--lg-surface-secondary)] px-2 py-0.5 text-[11px] font-medium text-[var(--lg-text-secondary)]">
+              <Folder
+                className="h-3 w-3 shrink-0"
+                style={folder.color ? { color: folder.color } : undefined}
+              />
+              <span className="truncate">{folder.name}</span>
+            </span>
+          )}
 
           <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[var(--lg-surface-secondary)] px-2 py-0.5 text-[11px] font-medium text-[var(--lg-text-secondary)]">
             {question.renderMode === 'crop_only' ? (

@@ -3,9 +3,19 @@ import { Directory, Filesystem } from '@capacitor/filesystem';
 import { Share } from '@capacitor/share';
 import JSZip from 'jszip';
 import { db, getBlob, saveBlob } from '../../db';
-import type { CleanMode, FigureItem, MistakeQuestion, SyncManifest } from '../../types/schema';
+import type {
+  CleanMode,
+  FigureItem,
+  FolderItem,
+  MistakeQuestion,
+  SyncManifest,
+} from '../../types/schema';
 import { isValidBlobKey } from '../../utils/id';
-import { collectReferencedBlobKeys, mergeQuestionLists } from './syncEngine';
+import {
+  collectReferencedBlobKeys,
+  mergeFolderLists,
+  mergeQuestionLists,
+} from './syncEngine';
 
 export interface ExportBackupResult {
   fileName: string;
@@ -51,6 +61,43 @@ function isValidFigureItem(raw: unknown): raw is FigureItem {
   }
   if (!isValidBlobKey(fig.blobKey)) return false;
   return true;
+}
+
+/**
+ * 导入前严格校验来源文件夹记录结构
+ */
+function validateBackupFolder(raw: unknown, index: number): FolderItem {
+  if (!raw || typeof raw !== 'object') {
+    throw new Error(`备份包第 ${index + 1} 条文件夹数据不是有效对象`);
+  }
+  const f = raw as Record<string, unknown>;
+  if (typeof f.id !== 'string' || !f.id.trim()) {
+    throw new Error(`备份包第 ${index + 1} 条文件夹缺少合法的 id`);
+  }
+  if (typeof f.name !== 'string' || !f.name.trim()) {
+    throw new Error(`备份包文件夹 ${f.id} 缺少有效的名称`);
+  }
+  if (f.color !== undefined && f.color !== null && typeof f.color !== 'string') {
+    throw new Error(`备份包文件夹 ${f.id} 的 color 字段无效`);
+  }
+  if (typeof f.createdAt !== 'number' || !Number.isFinite(f.createdAt)) {
+    throw new Error(`备份包文件夹 ${f.id} 的 createdAt 时间戳无效`);
+  }
+  if (typeof f.updatedAt !== 'number' || !Number.isFinite(f.updatedAt)) {
+    throw new Error(`备份包文件夹 ${f.id} 的 updatedAt 时间戳无效`);
+  }
+  if (f.deleted !== undefined && typeof f.deleted !== 'boolean') {
+    throw new Error(`备份包文件夹 ${f.id} 的 deleted 字段无效`);
+  }
+
+  return {
+    id: f.id.trim(),
+    name: f.name.trim(),
+    ...(typeof f.color === 'string' && f.color.trim() ? { color: f.color.trim() } : {}),
+    createdAt: f.createdAt,
+    updatedAt: f.updatedAt,
+    ...(f.deleted ? { deleted: true } : {}),
+  };
 }
 
 /**
@@ -102,6 +149,9 @@ function validateBackupQuestion(raw: unknown, index: number): MistakeQuestion {
   if (typeof q.subject !== 'string') {
     throw new Error(`备份包题目 ${q.id} 缺少 subject 字段`);
   }
+  if (q.folderId !== undefined && q.folderId !== null && typeof q.folderId !== 'string') {
+    throw new Error(`备份包题目 ${q.id} 的 folderId 字段无效`);
+  }
   if (!Array.isArray(q.tags) || !q.tags.every((t) => typeof t === 'string')) {
     throw new Error(`备份包题目 ${q.id} 的 tags 字段格式无效`);
   }
@@ -115,7 +165,13 @@ function validateBackupQuestion(raw: unknown, index: number): MistakeQuestion {
     throw new Error(`备份包题目 ${q.id} 的 updatedAt 时间戳无效`);
   }
 
-  return raw as MistakeQuestion;
+  const normalized = { ...(raw as MistakeQuestion) };
+  if (typeof q.folderId === 'string' && q.folderId.trim()) {
+    normalized.folderId = q.folderId.trim();
+  } else {
+    delete normalized.folderId;
+  }
+  return normalized;
 }
 
 /**
@@ -221,12 +277,16 @@ function triggerWebBlobDownload(blob: Blob, fileName: string): void {
 export async function exportBackupZip(
   onProgress?: (message: string) => void,
 ): Promise<ExportBackupResult> {
-  onProgress?.('正在读取本地错题数据...');
-  const questions = await db.questions.toArray();
+  onProgress?.('正在读取本地错题与文件夹数据...');
+  const [questions, folders] = await Promise.all([
+    db.questions.toArray(),
+    db.folders.toArray(),
+  ]);
   const manifest: SyncManifest = {
     version: 1,
     updatedAt: Date.now(),
     questions,
+    folders,
   };
 
   const zip = new JSZip();
@@ -298,8 +358,8 @@ export async function exportBackupZip(
 }
 
 /**
- * 从备份包（.zip）按每题 updatedAt 执行 Last-Write-Wins 增量合并导入
- * 先完成全部必填字段与 blobKey 安全校验，再通过事务落盘，避免畸形包残留孤儿图片
+ * 从备份包（.zip）按每题与文件夹 updatedAt 执行 Last-Write-Wins 增量合并导入
+ * 先完成全部必填字段、文件夹结构与 blobKey 安全校验，再通过同一个 Dexie 事务原子落盘
  */
 export async function importBackupZip(
   file: File,
@@ -341,23 +401,30 @@ export async function importBackupZip(
   if (!parsed || !Array.isArray(parsed.questions)) {
     throw new Error('备份包 manifest.json 缺少有效的题目列表');
   }
+  if (parsed.folders !== undefined && !Array.isArray(parsed.folders)) {
+    throw new Error('备份包 manifest.json 中的 folders 字段格式无效');
+  }
 
-  // 在写库前全量校验每道题的必填字段及 blobKey 安全性
+  // 在写库前全量校验每道题与每个文件夹的必填字段及 blobKey 安全性
   onProgress?.(`正在校验 ${parsed.questions.length} 条题目数据...`);
   const backupQuestions: MistakeQuestion[] = parsed.questions.map((item, idx) =>
     validateBackupQuestion(item, idx),
   );
+  const backupFolders: FolderItem[] = Array.isArray(parsed.folders)
+    ? parsed.folders.map((item, idx) => validateBackupFolder(item, idx))
+    : [];
 
-  const localQuestions = await db.questions.toArray();
-  const localBlobKeys = new Set<string>(
-    await db.blobs.toCollection().primaryKeys(),
-  );
+  const [localQuestions, localFolders, localBlobPrimaryKeys] = await Promise.all([
+    db.questions.toArray(),
+    db.folders.toArray(),
+    db.blobs.toCollection().primaryKeys(),
+  ]);
+  const localBlobKeys = new Set<string>(localBlobPrimaryKeys);
 
-  onProgress?.(
-    `校验通过，正在按更新时间执行增量合并...`,
-  );
+  onProgress?.('校验通过，正在按更新时间执行增量合并...');
 
   const mergeResult = mergeQuestionLists(localQuestions, backupQuestions);
+  const folderMergeResult = mergeFolderLists(localFolders, backupFolders);
   const { merged, toUpdateLocal, addedFromRemote, updatedFromRemote } =
     mergeResult;
 
@@ -391,10 +458,13 @@ export async function importBackupZip(
     pendingBlobs.push({ key, blob });
   }
 
-  // 在单个 Dexie 事务中原子写入图片与题目，任一步失败自动回滚，杜绝孤儿图
-  await db.transaction('rw', db.questions, db.blobs, async () => {
+  // 在单个 Dexie 事务中原子写入图片、文件夹与题目，任一步失败自动回滚，杜绝孤儿图
+  await db.transaction('rw', [db.questions, db.folders, db.blobs], async () => {
     for (const item of pendingBlobs) {
       await saveBlob(item.key, item.blob);
+    }
+    if (folderMergeResult.toUpdateLocal.length > 0) {
+      await db.folders.bulkPut(folderMergeResult.toUpdateLocal);
     }
     if (toUpdateLocal.length > 0) {
       await db.questions.bulkPut(toUpdateLocal);
@@ -408,7 +478,7 @@ export async function importBackupZip(
   );
 
   onProgress?.(
-    `恢复完成：新增 ${addedFromRemote} 题、更新 ${updatedFromRemote} 题、导入 ${importedBlobs} 张缺失图片。`,
+    `恢复完成：新增 ${addedFromRemote} 题、更新 ${updatedFromRemote} 题、同步 ${folderMergeResult.toUpdateLocal.length} 个文件夹、导入 ${importedBlobs} 张缺失图片。`,
   );
 
   return {

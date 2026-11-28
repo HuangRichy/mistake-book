@@ -1,4 +1,4 @@
-import { Check, Layers, Loader2, Save } from 'lucide-react';
+import { Check, Folder, Layers, Loader2, Save } from 'lucide-react';
 import type { PageTask } from './types';
 
 export interface CaptureSaveBarProps {
@@ -8,6 +8,9 @@ export interface CaptureSaveBarProps {
   unsavedQuestionCount: number;
   saving: boolean;
   saveProgress: string;
+  targetFolderName: string;
+  targetFolderColor?: string;
+  onOpenFolderPicker?: () => void;
   onSaveCurrent: () => void;
   onSaveAll: () => void;
 }
@@ -24,6 +27,9 @@ export function CaptureSaveBar({
   unsavedQuestionCount,
   saving,
   saveProgress,
+  targetFolderName,
+  targetFolderColor,
+  onOpenFolderPicker,
   onSaveCurrent,
   onSaveAll,
 }: CaptureSaveBarProps) {
@@ -33,7 +39,7 @@ export function CaptureSaveBar({
       style={{ bottom: 'calc(84px + env(safe-area-inset-bottom))' }}
     >
       {pageCount === 1 ? (
-        <div className="lg-capsule flex items-center justify-between gap-2.5 p-1.5 pl-4">
+        <div className="lg-capsule flex items-center justify-between gap-2.5 p-1.5 pl-3.5">
           <div className="min-w-0 flex-1">
             <p className="truncate text-[12px] font-semibold text-[var(--lg-text)]">
               {saving
@@ -42,9 +48,18 @@ export function CaptureSaveBar({
                   ? `本页已保存 ${activePage.savedIds.length} 道错题`
                   : `已准备 ${activePage.questions.length} 道错题`}
             </p>
-            <p className="truncate text-[10px] text-[var(--lg-text-secondary)]">
-              自动保存已擦除/净化的插图与原题图
-            </p>
+            <button
+              type="button"
+              disabled={saving}
+              onClick={onOpenFolderPicker}
+              className="mt-0.5 inline-flex max-w-full items-center gap-1 text-[10px] font-medium text-[var(--lg-text-secondary)] active:opacity-70 disabled:opacity-50"
+            >
+              <Folder
+                className="h-3 w-3 shrink-0"
+                style={targetFolderColor ? { color: targetFolderColor } : undefined}
+              />
+              <span className="truncate">存入：{targetFolderName}</span>
+            </button>
           </div>
 
           <button
@@ -73,11 +88,26 @@ export function CaptureSaveBar({
         </div>
       ) : (
         <div className="lg-bar rounded-[26px] p-2">
-          {saving && saveProgress && (
-            <p className="mb-1.5 truncate px-2 text-[11px] font-semibold text-[var(--lg-accent)]">
-              {saveProgress}
-            </p>
-          )}
+          <div className="mb-1.5 flex items-center justify-between gap-2 px-1.5">
+            {saving && saveProgress ? (
+              <p className="min-w-0 flex-1 truncate text-[11px] font-semibold text-[var(--lg-accent)]">
+                {saveProgress}
+              </p>
+            ) : (
+              <button
+                type="button"
+                disabled={saving}
+                onClick={onOpenFolderPicker}
+                className="inline-flex min-w-0 items-center gap-1 rounded-full bg-[var(--lg-surface-secondary)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--lg-text-secondary)] active:opacity-75 disabled:opacity-50"
+              >
+                <Folder
+                  className="h-3 w-3 shrink-0"
+                  style={targetFolderColor ? { color: targetFolderColor } : undefined}
+                />
+                <span className="truncate">存入：{targetFolderName}</span>
+              </button>
+            )}
+          </div>
 
           <div className="flex items-center gap-2">
             <button
@@ -133,9 +163,10 @@ export function CaptureInlineSaveButton({
   activePageCanSave,
   unsavedQuestionCount,
   saving,
+  targetFolderName,
   onSaveCurrent,
   onSaveAll,
-}: Omit<CaptureSaveBarProps, 'saveProgress'>) {
+}: Omit<CaptureSaveBarProps, 'saveProgress' | 'targetFolderColor' | 'onOpenFolderPicker'>) {
   if (activePage.questions.length === 0) {
     return null;
   }
@@ -161,17 +192,21 @@ export function CaptureInlineSaveButton({
         ) : activePage.saved && !useAllMode ? (
           <>
             <Check className="h-4 w-4 shrink-0" />
-            <span>本页已存入错题本</span>
+            <span>本页已存入「{targetFolderName}」</span>
           </>
         ) : useAllMode ? (
           <>
             <Layers className="h-4 w-4 shrink-0" />
-            <span>保存全部待入库错题（{unsavedQuestionCount} 题）</span>
+            <span>
+              保存全部待入库错题（{unsavedQuestionCount} 题）
+            </span>
           </>
         ) : (
           <>
             <Save className="h-4 w-4 shrink-0" />
-            <span>存入错题本（{activePage.questions.length} 题）</span>
+            <span>
+              存入「{targetFolderName}」（{activePage.questions.length} 题）
+            </span>
           </>
         )}
       </button>

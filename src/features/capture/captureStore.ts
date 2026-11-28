@@ -26,9 +26,21 @@ import {
  */
 export const CAPTURE_CONCURRENCY = 2;
 
+const LAST_CAPTURE_FOLDER_KEY = 'mistake_book_capture_target_folder_id';
+
+function loadStoredCaptureFolderId(): string | undefined {
+  try {
+    const raw = window.localStorage.getItem(LAST_CAPTURE_FOLDER_KEY)?.trim();
+    return raw || undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 export interface CaptureStoreSnapshot {
   pages: PageTask[];
   activePageId: string | null;
+  targetFolderId: string | undefined;
   vlmConfig: VlmConfig | null;
   configLoaded: boolean;
   apiKeyDialog: {
@@ -44,6 +56,7 @@ export interface CaptureStoreSnapshot {
 let state: CaptureStoreSnapshot = {
   pages: [],
   activePageId: null,
+  targetFolderId: loadStoredCaptureFolderId(),
   vlmConfig: null,
   configLoaded: false,
   apiKeyDialog: { open: false, reason: 'entry' },
@@ -52,6 +65,20 @@ let state: CaptureStoreSnapshot = {
   saveError: null,
   saveNotice: null,
 };
+
+export function setCaptureTargetFolderId(folderId: string | undefined): void {
+  const normalized = folderId?.trim() || undefined;
+  try {
+    if (normalized) {
+      window.localStorage.setItem(LAST_CAPTURE_FOLDER_KEY, normalized);
+    } else {
+      window.localStorage.removeItem(LAST_CAPTURE_FOLDER_KEY);
+    }
+  } catch {
+    // 忽略存储受限
+  }
+  setState({ targetFolderId: normalized });
+}
 
 const listeners = new Set<() => void>();
 const inFlightPageIds = new Set<string>();
@@ -782,6 +809,16 @@ async function persistSinglePage(
   const writtenBlobKeys: string[] = [];
 
   try {
+    let resolvedFolderId: string | undefined;
+    if (state.targetFolderId) {
+      const folder = await db.folders.get(state.targetFolderId);
+      if (folder && folder.deleted !== true) {
+        resolvedFolderId = folder.id;
+      } else {
+        setCaptureTargetFolderId(undefined);
+      }
+    }
+
     setState({ saveProgress: `${pageLabelPrefix}正在保存归一化原图...` });
     await saveBlob(sourceBlobKey, page.normalizedImage.blob);
     writtenBlobKeys.push(sourceBlobKey);
@@ -833,6 +870,7 @@ async function persistSinglePage(
         markdownContent: draft.markdownContent.trim(),
         figures: savedFigures,
         subject: draft.subject.trim() || '未分类',
+        ...(resolvedFolderId ? { folderId: resolvedFolderId } : {}),
         tags: draft.tags,
         answerSpaceMm: draft.answerSpaceMm || DEFAULT_ANSWER_SPACE_MM,
         createdAt: now + i,
