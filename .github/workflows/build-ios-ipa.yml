@@ -113,6 +113,77 @@ jobs:
           set_plist_string NSPhotoLibraryUsageDescription "需要访问相册以导入错题照片并保存备份"
           set_plist_string NSPhotoLibraryAddUsageDescription "需要将错题图片与打印预览保存到相册"
 
+      - name: 注入 iOS 浅色 / 深色 / 着色 App 图标集
+        run: |
+          ICON_SET="ios/App/App/Assets.xcassets/AppIcon.appiconset"
+          mkdir -p "$ICON_SET"
+          rm -f "$ICON_SET"/*.png "$ICON_SET"/Contents.json
+
+          for FILE in AppIcon-Light.png AppIcon-Dark.png AppIcon-Tinted.png; do
+            if [ ! -f "resources/icons/$FILE" ]; then
+              echo "::error::缺少图标资源文件 resources/icons/$FILE"
+              exit 1
+            fi
+            cp "resources/icons/$FILE" "$ICON_SET/$FILE"
+          done
+
+          cat <<'EOF' > "$ICON_SET/Contents.json"
+          {
+            "images": [
+              {
+                "filename": "AppIcon-Light.png",
+                "idiom": "universal",
+                "platform": "ios",
+                "size": "1024x1024"
+              },
+              {
+                "appearances": [
+                  {
+                    "appearance": "luminosity",
+                    "value": "dark"
+                  }
+                ],
+                "filename": "AppIcon-Dark.png",
+                "idiom": "universal",
+                "platform": "ios",
+                "size": "1024x1024"
+              },
+              {
+                "appearances": [
+                  {
+                    "appearance": "luminosity",
+                    "value": "tinted"
+                  }
+                ],
+                "filename": "AppIcon-Tinted.png",
+                "idiom": "universal",
+                "platform": "ios",
+                "size": "1024x1024"
+              }
+            ],
+            "info": {
+              "author": "xcode",
+              "version": 1
+            }
+          }
+          EOF
+
+          node -e '
+            const fs = require("fs");
+            const path = require("path");
+            const dir = process.argv[1];
+            const json = JSON.parse(fs.readFileSync(path.join(dir, "Contents.json"), "utf8"));
+            if (!Array.isArray(json.images) || json.images.length !== 3) {
+              throw new Error("AppIcon Contents.json images count != 3");
+            }
+            for (const entry of json.images) {
+              const p = path.join(dir, entry.filename);
+              const stat = fs.statSync(p);
+              if (stat.size <= 0) throw new Error("Empty icon file: " + p);
+            }
+            console.log("已校验 iOS 三套 AppIcon 与 Contents.json:", json.images.map((i) => i.filename).join(", "));
+          ' "$ICON_SET"
+
       - name: 执行 xcodebuild archive 编译无签名归档
         run: |
           ARCHIVE_PATH="$PWD/build/MistakeBook.xcarchive"
@@ -122,11 +193,10 @@ jobs:
             BUILD_ENTRY=(-project ios/App/App.xcodeproj)
           fi
 
-          # 若缺少 AppIcon 图标集，关闭图标编译要求，避免 actool 报 "no matching app icon set" 导致归档失败
-          EXTRA_SETTINGS=()
+          # 校验 AppIcon 图标集已完整注入
           if [ ! -f "ios/App/App/Assets.xcassets/AppIcon.appiconset/Contents.json" ]; then
-            echo "::warning::未检测到 AppIcon.appiconset，已跳过 App 图标编译"
-            EXTRA_SETTINGS+=(ASSETCATALOG_COMPILER_APPICON_NAME=)
+            echo "::error::未检测到 AppIcon.appiconset/Contents.json"
+            exit 1
           fi
 
           xcodebuild archive \
@@ -137,8 +207,7 @@ jobs:
             -archivePath "$ARCHIVE_PATH" \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
-            CODE_SIGN_IDENTITY="" \
-            "${EXTRA_SETTINGS[@]}"
+            CODE_SIGN_IDENTITY=""
 
       - name: 打包 MistakeBook-unsigned.ipa 与 SHA256SUMS.txt
         run: |
