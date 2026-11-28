@@ -9,16 +9,14 @@
 :root {
   color-scheme: light;
 
-  /* 主题画布与内容阅读层（浅色通透纸感 + 顶部极细腻天蓝环境微光） */
-  --lg-bg: #F2F5FA;
-  --lg-bg-ambient:
-    radial-gradient(125% 52% at 50% -10%, rgba(56, 189, 248, 0.14), rgba(0, 122, 255, 0.06) 42%, transparent 68%),
-    radial-gradient(85% 42% at 92% 6%, rgba(99, 102, 241, 0.055), transparent 58%);
+  /* 主题画布与内容阅读层（纯净 iOS 系统浅灰底色） */
+  --lg-bg: #F2F2F7;
+  --lg-bg-ambient: none;
   --lg-surface: #FFFFFF;
   --lg-surface-secondary: #F6F8FB;
   --lg-surface-tertiary: #ECEFF5;
   --lg-card-border: rgba(15, 23, 42, 0.07);
-  --lg-card-shadow: 0 2px 10px rgba(15, 23, 42, 0.045), 0 0.5px 1px rgba(15, 23, 42, 0.04);
+  --lg-card-shadow: 0 1px 4px rgba(15, 23, 42, 0.035), 0 0.5px 1px rgba(15, 23, 42, 0.03);
 
   /* 文本与分隔线层级 */
   --lg-text: #0F172A;
@@ -95,17 +93,17 @@
   --lg-track-shadow: inset 0 0.5px 1.5px rgba(15, 23, 42, 0.065);
 
   /* 安全区防干扰渐隐遮罩色 */
-  --lg-fade-from: rgba(242, 245, 250, 0.92);
-  --lg-fade-mid: rgba(242, 245, 250, 0.52);
+  --lg-fade-from: rgba(242, 242, 247, 0.94);
+  --lg-fade-mid: rgba(242, 242, 247, 0.52);
 
   /* 打印工作台背景 */
-  --lg-print-stage-bg: #E6EAF2;
+  --lg-print-stage-bg: #E5E5EA;
 
   /* 严格同心圆角尺度 */
-  --lg-radius-outer: 28px;
-  --lg-radius-card: 24px;
-  --lg-radius-inner: 20px;
-  --lg-radius-control: 14px;
+  --lg-radius-outer: 24px;
+  --lg-radius-card: 16px;
+  --lg-radius-inner: 14px;
+  --lg-radius-control: 12px;
   --lg-radius-pill: 9999px;
 
   /* iOS 弹性动效曲线 */
@@ -117,16 +115,14 @@
 :root.dark {
   color-scheme: dark;
 
-  /* OLED 深邃暗灰画布 + 极克制冷调环境微光 */
-  --lg-bg: #05070B;
-  --lg-bg-ambient:
-    radial-gradient(115% 50% at 50% -12%, rgba(10, 132, 255, 0.13), transparent 60%),
-    radial-gradient(80% 40% at 90% 10%, rgba(94, 92, 230, 0.08), transparent 56%);
-  --lg-surface: #12151C;
-  --lg-surface-secondary: #1A1E28;
-  --lg-surface-tertiary: #232836;
+  /* 纯净 iOS OLED 深色画布 */
+  --lg-bg: #000000;
+  --lg-bg-ambient: none;
+  --lg-surface: #1C1C1E;
+  --lg-surface-secondary: #2C2C2E;
+  --lg-surface-tertiary: #3A3A3C;
   --lg-card-border: rgba(255, 255, 255, 0.085);
-  --lg-card-shadow: 0 4px 18px rgba(0, 0, 0, 0.38), 0 0.5px 1px rgba(255, 255, 255, 0.04);
+  --lg-card-shadow: 0 2px 10px rgba(0, 0, 0, 0.32), 0 0.5px 1px rgba(255, 255, 255, 0.04);
 
   /* 文本与分隔线 */
   --lg-text: #F4F6FA;
@@ -200,11 +196,11 @@
   --lg-track-shadow: inset 0 0.5px 1.5px rgba(0, 0, 0, 0.30);
 
   /* 安全区防干扰渐隐遮罩色 */
-  --lg-fade-from: rgba(5, 7, 11, 0.94);
-  --lg-fade-mid: rgba(5, 7, 11, 0.56);
+  --lg-fade-from: rgba(0, 0, 0, 0.94);
+  --lg-fade-mid: rgba(0, 0, 0, 0.56);
 
   /* 打印工作台背景 */
-  --lg-print-stage-bg: #0D1017;
+  --lg-print-stage-bg: #111114;
 }
 
 /* ==========================================================================
@@ -363,19 +359,17 @@ body {
   -webkit-backdrop-filter: var(--lg-glass-backdrop);
 }
 
-/* 高透水晶玻璃次级胶囊按钮 */
+/* 行内次级胶囊按钮（剥离冗余 backdrop-filter，保证高帧率与清晰边界） */
 .lg-pill-btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: 6px;
   border-radius: var(--lg-radius-pill);
-  background: var(--lg-glass-bg);
-  border: 1px solid var(--lg-glass-border);
-  box-shadow: var(--lg-glass-shadow-sm);
+  background: var(--lg-surface);
+  border: 1px solid var(--lg-card-border);
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
   color: var(--lg-text);
-  backdrop-filter: var(--lg-glass-backdrop);
-  -webkit-backdrop-filter: var(--lg-glass-backdrop);
   transition:
     transform 0.24s var(--lg-spring),
     background-color 0.2s ease,
@@ -391,41 +385,26 @@ body {
   opacity: 0.45;
 }
 
-/* 带镜面高光的 iOS 蓝主胶囊按钮 */
+/* 纯正 iOS 蓝主胶囊按钮（纯色克制，无渐变与外发光） */
 .lg-primary-pill {
   display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: 6px;
   border-radius: var(--lg-radius-pill);
-  background: linear-gradient(180deg, #1A8BFF 0%, var(--lg-accent) 55%, #0066E0 100%);
-  border: 1px solid rgba(255, 255, 255, 0.28);
+  background: var(--lg-accent);
+  border: 1px solid transparent;
   color: #FFFFFF;
-  box-shadow:
-    inset 0 1px 0.75px rgba(255, 255, 255, 0.46),
-    inset 0 -0.5px 0 rgba(0, 48, 128, 0.26),
-    0 8px 22px rgba(0, 122, 255, 0.32),
-    0 2px 5px rgba(0, 122, 255, 0.18);
+  box-shadow: none;
   transition:
     transform 0.24s var(--lg-spring),
-    filter 0.2s ease,
-    box-shadow 0.2s ease,
+    background-color 0.2s ease,
     opacity 0.2s ease;
-}
-
-:root[data-theme='dark'] .lg-primary-pill,
-:root.dark .lg-primary-pill {
-  background: linear-gradient(180deg, #2B96FF 0%, var(--lg-accent) 58%, #006FE6 100%);
-  box-shadow:
-    inset 0 1px 0.75px rgba(255, 255, 255, 0.36),
-    inset 0 -0.5px 0 rgba(0, 35, 96, 0.35),
-    0 8px 24px rgba(10, 132, 255, 0.36),
-    0 2px 6px rgba(0, 0, 0, 0.36);
 }
 
 .lg-primary-pill:active:not(:disabled) {
   transform: scale(0.96);
-  filter: brightness(0.94);
+  background: var(--lg-accent-hover);
 }
 
 .lg-primary-pill:disabled {
@@ -704,7 +683,8 @@ body {
    系统无障碍联动：「降低透明度」高对比度不透明回退 + 「增强对比度」描边强化
    支持原生 UIAccessibility 桥接（.reduce-transparency / .increase-contrast）与 CSS 媒体查询双保险
    ========================================================================== */
-:root.reduce-transparency {
+:root.reduce-transparency,
+:root[data-glass-style].reduce-transparency {
   --lg-glass-bg: #FFFFFF;
   --lg-glass-bg-strong: #FFFFFF;
   --lg-glass-backdrop: none;
@@ -725,9 +705,11 @@ body {
 }
 
 :root[data-theme='dark'].reduce-transparency,
-:root.dark.reduce-transparency {
-  --lg-glass-bg: #171B24;
-  --lg-glass-bg-strong: #171B24;
+:root.dark.reduce-transparency,
+:root[data-theme='dark'][data-glass-style].reduce-transparency,
+:root.dark[data-glass-style].reduce-transparency {
+  --lg-glass-bg: #1C1C1E;
+  --lg-glass-bg-strong: #1C1C1E;
   --lg-glass-backdrop: none;
   --lg-glass-sheet-backdrop: none;
   --lg-glass-border: rgba(255, 255, 255, 0.24);
@@ -737,11 +719,11 @@ body {
   --lg-glass-shadow-sm:
     0 0 0 0.5px rgba(255, 255, 255, 0.18),
     0 4px 12px rgba(0, 0, 0, 0.44);
-  --lg-chip-bg: #1B202C;
+  --lg-chip-bg: #2C2C2E;
   --lg-chip-border: rgba(255, 255, 255, 0.22);
   --lg-chip-shadow: 0 1px 3px rgba(0, 0, 0, 0.36);
-  --lg-lens-bg: #2B3345;
-  --lg-track-bg: #161A23;
+  --lg-lens-bg: #3A3A3C;
+  --lg-track-bg: #1C1C1E;
   --lg-track-border: rgba(255, 255, 255, 0.18);
 }
 
@@ -755,7 +737,8 @@ body {
 }
 
 @media (prefers-reduced-transparency: reduce) {
-  :root {
+  :root,
+  :root[data-glass-style] {
     --lg-glass-bg: #FFFFFF;
     --lg-glass-bg-strong: #FFFFFF;
     --lg-glass-backdrop: none;
@@ -776,9 +759,11 @@ body {
   }
 
   :root[data-theme='dark'],
-  :root.dark {
-    --lg-glass-bg: #171B24;
-    --lg-glass-bg-strong: #171B24;
+  :root.dark,
+  :root[data-theme='dark'][data-glass-style],
+  :root.dark[data-glass-style] {
+    --lg-glass-bg: #1C1C1E;
+    --lg-glass-bg-strong: #1C1C1E;
     --lg-glass-backdrop: none;
     --lg-glass-sheet-backdrop: none;
     --lg-glass-border: rgba(255, 255, 255, 0.24);
@@ -788,11 +773,11 @@ body {
     --lg-glass-shadow-sm:
       0 0 0 0.5px rgba(255, 255, 255, 0.18),
       0 4px 12px rgba(0, 0, 0, 0.44);
-    --lg-chip-bg: #1B202C;
+    --lg-chip-bg: #2C2C2E;
     --lg-chip-border: rgba(255, 255, 255, 0.22);
     --lg-chip-shadow: 0 1px 3px rgba(0, 0, 0, 0.36);
-    --lg-lens-bg: #2B3345;
-    --lg-track-bg: #161A23;
+    --lg-lens-bg: #3A3A3C;
+    --lg-track-bg: #1C1C1E;
     --lg-track-border: rgba(255, 255, 255, 0.18);
   }
 
@@ -806,7 +791,8 @@ body {
   }
 }
 
-:root.increase-contrast {
+:root.increase-contrast,
+:root[data-glass-style].increase-contrast {
   --lg-card-border: rgba(15, 23, 42, 0.22);
   --lg-separator: rgba(15, 23, 42, 0.20);
   --lg-glass-border: rgba(15, 23, 42, 0.24);
@@ -814,7 +800,9 @@ body {
 }
 
 :root[data-theme='dark'].increase-contrast,
-:root.dark.increase-contrast {
+:root.dark.increase-contrast,
+:root[data-theme='dark'][data-glass-style].increase-contrast,
+:root.dark[data-glass-style].increase-contrast {
   --lg-card-border: rgba(255, 255, 255, 0.24);
   --lg-separator: rgba(255, 255, 255, 0.22);
   --lg-glass-border: rgba(255, 255, 255, 0.34);
@@ -822,7 +810,8 @@ body {
 }
 
 @media (prefers-contrast: more) {
-  :root {
+  :root,
+  :root[data-glass-style] {
     --lg-card-border: rgba(15, 23, 42, 0.22);
     --lg-separator: rgba(15, 23, 42, 0.20);
     --lg-glass-border: rgba(15, 23, 42, 0.24);
@@ -830,7 +819,9 @@ body {
   }
 
   :root[data-theme='dark'],
-  :root.dark {
+  :root.dark,
+  :root[data-theme='dark'][data-glass-style],
+  :root.dark[data-glass-style] {
     --lg-card-border: rgba(255, 255, 255, 0.24);
     --lg-separator: rgba(255, 255, 255, 0.22);
     --lg-glass-border: rgba(255, 255, 255, 0.34);

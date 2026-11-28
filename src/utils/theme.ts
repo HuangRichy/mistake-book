@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, useSyncExternalStore } from 'react';
+import { useEffect, useSyncExternalStore } from 'react';
 import { Capacitor, SystemBars, SystemBarsStyle } from '@capacitor/core';
 import {
   isNativeIOSPlatform,
@@ -12,8 +12,12 @@ export type ResolvedTheme = 'light' | 'dark';
 export type GlassStyle = NativeGlassStyle;
 
 const STORAGE_KEY = 'mistake_book_theme_mode';
-const THEME_EVENT = 'mistake-book-theme-change';
 const GLASS_STYLE_STORAGE_KEY = 'mistake_book_glass_style';
+
+interface ThemeSnapshot {
+  mode: ThemeMode;
+  resolvedTheme: ResolvedTheme;
+}
 
 /**
  * 读取本地持久化的外观模式
@@ -43,8 +47,10 @@ function resolveTheme(mode: ThemeMode): ResolvedTheme {
   return prefersDark ? 'dark' : 'light';
 }
 
+let lastAppliedNativeTheme: ResolvedTheme | null = null;
+
 /**
- * 将主题状态无闪烁同步至根节点与状态栏 meta
+ * 将主题状态无闪烁同步至根节点与状态栏 meta（原生状态栏桥接按值去重，避免重复跨桥调用）
  */
 function applyThemeMode(mode: ThemeMode): ResolvedTheme {
   const resolved = resolveTheme(mode);
@@ -56,11 +62,16 @@ function applyThemeMode(mode: ThemeMode): ResolvedTheme {
 
     const meta = document.querySelector('meta[name="theme-color"]');
     if (meta) {
-      meta.setAttribute('content', resolved === 'dark' ? '#05070B' : '#F2F4F8');
+      meta.setAttribute('content', resolved === 'dark' ? '#000000' : '#F2F2F7');
     }
   }
-  // Android 端同步系统状态栏与手势条图标明暗，避免应用内手动切主题后图标与背景同色
-  if (Capacitor.isNativePlatform() && Capacitor.getPlatform() === 'android') {
+  // Android 端同步系统状态栏与手势条图标明暗，仅在实际变更时调用原生桥接
+  if (
+    Capacitor.isNativePlatform() &&
+    Capacitor.getPlatform() === 'android' &&
+    lastAppliedNativeTheme !== resolved
+  ) {
+    lastAppliedNativeTheme = resolved;
     void SystemBars.setStyle({
       style: resolved === 'dark' ? SystemBarsStyle.Dark : SystemBarsStyle.Light,
     }).catch(() => undefined);
@@ -68,74 +79,112 @@ function applyThemeMode(mode: ThemeMode): ResolvedTheme {
   return resolved;
 }
 
-/**
- * 设置并持久化外观模式，同时通知全局监听者
- */
-function setThemeMode(mode: ThemeMode): ResolvedTheme {
-  try {
-    window.localStorage.setItem(STORAGE_KEY, mode);
-  } catch {
-    // 忽略存储写入异常
+const initialThemeMode = getStoredThemeMode();
+let themeSnapshot: ThemeSnapshot = {
+  mode: initialThemeMode,
+  resolvedTheme: resolveTheme(initialThemeMode),
+};
+
+const themeListeners = new Set<() => void>();
+let themeBridgeRefCount = 0;
+let teardownThemeBridge: (() => void) | null = null;
+
+function commitThemeMode(nextMode: ThemeMode, persist: boolean): ResolvedTheme {
+  if (persist) {
+    try {
+      window.localStorage.setItem(STORAGE_KEY, nextMode);
+    } catch {
+      // 忽略存储写入异常
+    }
   }
-  const resolved = applyThemeMode(mode);
-  if (typeof window !== 'undefined') {
-    window.dispatchEvent(new CustomEvent<ThemeMode>(THEME_EVENT, { detail: mode }));
+  const resolved = applyThemeMode(nextMode);
+  if (
+    themeSnapshot.mode === nextMode &&
+    themeSnapshot.resolvedTheme === resolved
+  ) {
+    return resolved;
   }
+  themeSnapshot = { mode: nextMode, resolvedTheme: resolved };
+  themeListeners.forEach((listener) => listener());
   return resolved;
 }
 
 /**
- * 响应式主题管理 Hook：支持跟随系统变化及多组件实时同步
+ * 设置并持久化外观模式，通过模块级单例统一通知所有订阅组件
+ */
+export function setThemeModePreference(mode: ThemeMode): void {
+  commitThemeMode(mode, true);
+}
+
+function startThemeBridge(): () => void {
+  commitThemeMode(getStoredThemeMode(), false);
+
+  const media =
+    typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+      ? window.matchMedia('(prefers-color-scheme: dark)')
+      : null;
+
+  const handleMediaChange = () => {
+    if (themeSnapshot.mode === 'system') {
+      commitThemeMode('system', false);
+    }
+  };
+
+  media?.addEventListener?.('change', handleMediaChange);
+  return () => {
+    media?.removeEventListener?.('change', handleMediaChange);
+  };
+}
+
+function subscribeThemeMode(listener: () => void): () => void {
+  themeListeners.add(listener);
+  return () => {
+    themeListeners.delete(listener);
+  };
+}
+
+function getThemeSnapshot(): ThemeSnapshot {
+  return themeSnapshot;
+}
+
+const SERVER_THEME_SNAPSHOT: ThemeSnapshot = {
+  mode: 'system',
+  resolvedTheme: 'light',
+};
+
+function getServerThemeSnapshot(): ThemeSnapshot {
+  return SERVER_THEME_SNAPSHOT;
+}
+
+/**
+ * 响应式主题管理 Hook（模块级单例，单次切主题仅触发一次 DOM 同步与原生桥接）
  */
 export function useThemeMode() {
-  const [mode, setModeState] = useState<ThemeMode>(() => getStoredThemeMode());
-  const [resolvedTheme, setResolvedTheme] = useState<ResolvedTheme>(() =>
-    resolveTheme(getStoredThemeMode()),
+  const snapshot = useSyncExternalStore(
+    subscribeThemeMode,
+    getThemeSnapshot,
+    getServerThemeSnapshot,
   );
 
   useEffect(() => {
-    const sync = (nextMode: ThemeMode) => {
-      setModeState(nextMode);
-      setResolvedTheme(applyThemeMode(nextMode));
-    };
-
-    sync(getStoredThemeMode());
-
-    const handleThemeEvent = (e: Event) => {
-      const custom = e as CustomEvent<ThemeMode>;
-      if (custom.detail) {
-        sync(custom.detail);
-      }
-    };
-
-    const media = window.matchMedia?.('(prefers-color-scheme: dark)');
-    const handleMediaChange = () => {
-      const currentMode = getStoredThemeMode();
-      if (currentMode === 'system') {
-        setResolvedTheme(applyThemeMode('system'));
-      }
-    };
-
-    window.addEventListener(THEME_EVENT, handleThemeEvent);
-    media?.addEventListener?.('change', handleMediaChange);
-
+    themeBridgeRefCount += 1;
+    if (themeBridgeRefCount === 1) {
+      teardownThemeBridge = startThemeBridge();
+    }
     return () => {
-      window.removeEventListener(THEME_EVENT, handleThemeEvent);
-      media?.removeEventListener?.('change', handleMediaChange);
+      themeBridgeRefCount = Math.max(0, themeBridgeRefCount - 1);
+      if (themeBridgeRefCount === 0 && teardownThemeBridge) {
+        teardownThemeBridge();
+        teardownThemeBridge = null;
+      }
     };
-  }, []);
-
-  const updateMode = useCallback((nextMode: ThemeMode) => {
-    const resolved = setThemeMode(nextMode);
-    setModeState(nextMode);
-    setResolvedTheme(resolved);
   }, []);
 
   return {
-    mode,
-    resolvedTheme,
-    isDark: resolvedTheme === 'dark',
-    setMode: updateMode,
+    mode: snapshot.mode,
+    resolvedTheme: snapshot.resolvedTheme,
+    isDark: snapshot.resolvedTheme === 'dark',
+    setMode: setThemeModePreference,
   };
 }
 
