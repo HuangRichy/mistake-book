@@ -17,8 +17,8 @@
 免费 Apple ID 就能装，不需要付费开发者账号：
 
 1. 前往 [Releases](https://github.com/HuangRichy/mistake-book/releases) 下载对应电脑的 **错题本安装助手（MistakeBook Setup）**：
-   - **macOS**：`MistakeBook Setup_*_universal.dmg`（Apple Silicon / Intel 通用）
-   - **Windows**：`MistakeBook Setup_*_x64-setup.exe`（Windows 需先在微软商店装好苹果官方的「Apple 设备」或 iTunes）
+   - **macOS**：`MistakeBook-Setup-*-macOS-universal.dmg`（Apple Silicon / Intel 通用）
+   - **Windows**：`MistakeBook-Setup-*-Windows-x64-setup.exe`（Windows 需先在微软商店装好苹果官方的「Apple 设备」或 iTunes）
 2. 数据线连接 iPhone，打开安装助手：点 **配对并信任此电脑** → 登录免费 Apple ID → 点 **一键签名并安装**。
 3. 首次打开 App 前，在 iPhone 上依次进入 **设置 → 通用 → VPN 与设备管理**，信任你的 Apple ID 开发者证书即可。
 

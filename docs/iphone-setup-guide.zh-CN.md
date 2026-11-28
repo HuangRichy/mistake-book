@@ -19,8 +19,8 @@
 
 ### 第 1 步：下载并打开「错题本安装助手」
 1. 前往仓库的 [Releases 页面](https://github.com/HuangRichy/mistake-book/releases) 下载对应系统的安装包：
-   - **Windows 用户**：下载 `MistakeBook Setup_x.x.x_x64-setup.exe` 并双击安装。
-   - **Mac 用户**：下载 `MistakeBook Setup_x.x.x_universal.dmg`，拖入「应用程序」文件夹后打开。
+   - **Windows 用户**：下载 `MistakeBook-Setup-*-Windows-x64-setup.exe` 并双击安装。
+   - **Mac 用户**：下载 `MistakeBook-Setup-*-macOS-universal.dmg`，拖入「应用程序」文件夹后打开。
    - *Mac 首次打开如提示「无法验证开发者」，请打开「系统设置 → 隐私与安全性」，滑到底部点「仍要打开」。*
 
 ### 第 2 步：连接 iPhone 并登录 Apple ID
