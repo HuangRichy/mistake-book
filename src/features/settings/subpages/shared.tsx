@@ -87,22 +87,26 @@ export function NoticeBanner({ notice }: { notice: StatusNotice | null }) {
 interface SubpageShellProps {
   title: string;
   onBack: () => void;
+  backLabel?: string;
+  zIndexClass?: string;
   rightAction?: ReactNode;
   children: ReactNode;
 }
 
 /**
- * 原生 iOS 二级设置子页容器：固定覆盖顶层大标题（避免双重标题与顶栏胶囊干扰），保留底栏可达
+ * 原生 iOS 二级/三级设置子页容器：固定覆盖顶层大标题（避免双重标题与顶栏胶囊干扰），保留底栏可达
  */
 export function SubpageShell({
   title,
   onBack,
+  backLabel = '设置',
+  zIndexClass = 'z-[28]',
   rightAction,
   children,
 }: SubpageShellProps) {
   return (
     <div
-      className="fixed inset-x-0 bottom-0 top-0 z-[28] mx-auto w-full max-w-md overflow-y-auto bg-[var(--lg-bg)] pb-[calc(6.5rem+env(safe-area-inset-bottom))]"
+      className={`fixed inset-x-0 bottom-0 top-0 ${zIndexClass} mx-auto w-full max-w-md overflow-y-auto bg-[var(--lg-bg)] pb-[calc(6.5rem+env(safe-area-inset-bottom))]`}
       role="region"
       aria-label={title}
     >
@@ -116,7 +120,7 @@ export function SubpageShell({
           className="inline-flex min-h-[36px] min-w-[68px] items-center gap-0.5 rounded-full px-2 text-[15px] font-medium text-[var(--lg-accent)] active:opacity-65"
         >
           <ChevronLeft className="h-5 w-5 -ml-1" strokeWidth={2.2} />
-          <span>设置</span>
+          <span>{backLabel}</span>
         </button>
 
         <h2 className="lg-nav-title truncate px-2 text-center">{title}</h2>

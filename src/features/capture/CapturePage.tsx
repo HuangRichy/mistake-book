@@ -1042,6 +1042,7 @@ export function CapturePage({ onSaved, onOpenSettings }: CapturePageProps) {
                 imageHeight={activePage.normalizedImage.height}
                 questions={activePage.questions}
                 selectedQuestionId={activePage.selectedQuestionId}
+                streamingLayout={activePageStreaming}
                 disabled={saving || activePage.saved || activePageStreaming}
                 onSelectQuestion={(tempId) => selectQuestionInPage(activePage.id, tempId)}
                 onToggleQuestionSelected={(tempId) =>

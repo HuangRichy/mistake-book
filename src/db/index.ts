@@ -1,10 +1,13 @@
 import Dexie, { type Table } from 'dexie';
 import type {
+  ActiveModelBindings,
   AdvancedCaptureConfig,
   AnalysisModelConfig,
   BlobRecord,
   FolderItem,
   MistakeQuestion,
+  ModelProviderProfile,
+  SavedModelItem,
   SyncConfig,
   VlmConfig,
 } from '../types/schema';
@@ -19,6 +22,8 @@ interface MetaRecord {
 
 const META_KEY_VLM_CONFIG = 'vlm_config';
 const META_KEY_ANALYSIS_MODEL_CONFIG = 'analysis_model_config';
+const META_KEY_MODEL_PROVIDERS = 'model_providers';
+const META_KEY_ACTIVE_MODEL_BINDINGS = 'active_model_bindings';
 const META_KEY_SYNC_CONFIG = 'sync_config';
 const META_KEY_ADVANCED_CAPTURE_CONFIG = 'advanced_capture_config';
 const ADVANCED_CONFIG_MIRROR_KEY = 'mistake_book_advanced_capture_config_v1';
@@ -265,6 +270,30 @@ export async function createFolderAndMoveQuestions(
 }
 
 /**
+ * 在单个 Dexie 读写事务内批量软删除选中的错题，严格递增 updatedAt 以保证云同步墓碑传播
+ */
+export async function softDeleteQuestions(ids: string[]): Promise<number> {
+  const uniqueIds = Array.from(
+    new Set(ids.map((id) => id.trim()).filter(Boolean)),
+  );
+  if (uniqueIds.length === 0) return 0;
+
+  let deletedCount = 0;
+  await db.transaction('rw', db.questions, async () => {
+    for (const id of uniqueIds) {
+      const q = await db.questions.get(id);
+      if (!q || q.deleted) continue;
+      await db.questions.update(id, {
+        deleted: true,
+        updatedAt: nextUpdatedAt(q.updatedAt),
+      });
+      deletedCount += 1;
+    }
+  });
+  return deletedCount;
+}
+
+/**
  * 保存图片或其他二进制 Blob 到本地 blobs 表（同时记录体积避免后续统计读取二进制本体）
  */
 export async function saveBlob(key: string, blob: Blob): Promise<void> {
@@ -457,6 +486,428 @@ export async function resolveEffectiveAnalysisConfig(): Promise<EffectiveAnalysi
     model: analysisCfg.model,
     mode: 'custom',
     includeImages: analysisCfg.includeImages,
+  };
+}
+
+export const DEFAULT_ACTIVE_MODEL_BINDINGS: ActiveModelBindings = {
+  captureRef: null,
+  analysisMode: 'follow_capture',
+  analysisRef: null,
+  analysisIncludeImages: true,
+};
+
+export interface ModelRegistryData {
+  providers: ModelProviderProfile[];
+  bindings: ActiveModelBindings;
+}
+
+function normalizeUrlForCompare(url: string): string {
+  return url.trim().replace(/\/+$/, '').toLowerCase();
+}
+
+function inferProviderDisplayName(
+  protocol: 'openai' | 'gemini',
+  baseUrl: string,
+  model?: string,
+): string {
+  const lowerUrl = baseUrl.trim().toLowerCase();
+  const lowerModel = (model ?? '').trim().toLowerCase();
+  if (protocol === 'gemini' || lowerUrl.includes('generativelanguage.googleapis.com')) {
+    return 'Google Gemini';
+  }
+  if (lowerUrl.includes('dashscope')) return '阿里云百炼';
+  if (lowerUrl.includes('deepseek')) return 'DeepSeek';
+  if (lowerUrl.includes('bigmodel.cn')) return '智谱 GLM';
+  if (lowerUrl.includes('moonshot.cn')) return 'Kimi';
+  if (lowerUrl.includes('minimaxi.com') || lowerUrl.includes('minimax.chat')) return 'MiniMax';
+  if (lowerUrl.includes('openrouter.ai')) return 'OpenRouter';
+  if (lowerUrl.includes('api.openai.com')) return 'OpenAI';
+  if (lowerModel.startsWith('qwen')) return '阿里云百炼';
+  if (lowerModel.startsWith('deepseek')) return 'DeepSeek';
+  try {
+    const parsed = new URL(baseUrl.trim());
+    if (parsed.hostname) return parsed.hostname;
+  } catch {
+    // 忽略非标准 URL
+  }
+  return '自定义 OpenAI';
+}
+
+function sanitizeProviders(raw: unknown): ModelProviderProfile[] {
+  if (!Array.isArray(raw)) return [];
+  const result: ModelProviderProfile[] = [];
+  const seenProviderIds = new Set<string>();
+
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const obj = item as Partial<ModelProviderProfile>;
+    const id =
+      typeof obj.id === 'string' && obj.id.trim()
+        ? obj.id.trim()
+        : generateLocalId('prv');
+    if (seenProviderIds.has(id)) continue;
+    seenProviderIds.add(id);
+
+    const protocol: 'openai' | 'gemini' = obj.protocol === 'gemini' ? 'gemini' : 'openai';
+    const baseUrl = typeof obj.baseUrl === 'string' ? obj.baseUrl.trim() : '';
+    const apiKey = typeof obj.apiKey === 'string' ? obj.apiKey.trim() : '';
+
+    const models: SavedModelItem[] = [];
+    const seenModelIds = new Set<string>();
+    if (Array.isArray(obj.models)) {
+      for (const m of obj.models) {
+        if (!m || typeof m !== 'object') continue;
+        const mObj = m as Partial<SavedModelItem>;
+        const modelId = typeof mObj.modelId === 'string' ? mObj.modelId.trim() : '';
+        if (!modelId) continue;
+        const itemId =
+          typeof mObj.id === 'string' && mObj.id.trim()
+            ? mObj.id.trim()
+            : generateLocalId('mdl');
+        if (seenModelIds.has(itemId)) continue;
+        seenModelIds.add(itemId);
+        models.push({
+          id: itemId,
+          modelId,
+          label:
+            typeof mObj.label === 'string' && mObj.label.trim()
+              ? mObj.label.trim()
+              : undefined,
+          supportsVision:
+            typeof mObj.supportsVision === 'boolean' ? mObj.supportsVision : true,
+        });
+      }
+    }
+
+    const name =
+      typeof obj.name === 'string' && obj.name.trim()
+        ? obj.name.trim()
+        : inferProviderDisplayName(protocol, baseUrl, models[0]?.modelId);
+
+    result.push({
+      id,
+      name,
+      protocol,
+      baseUrl,
+      apiKey,
+      models,
+    });
+  }
+  return result;
+}
+
+function findModelRef(
+  providers: ModelProviderProfile[],
+  ref: { providerId: string; modelItemId: string } | null | undefined,
+  requireVision = false,
+): { provider: ModelProviderProfile; model: SavedModelItem } | null {
+  if (!ref) return null;
+  const provider = providers.find((p) => p.id === ref.providerId);
+  if (!provider) return null;
+  const model = provider.models.find(
+    (m) => m.id === ref.modelItemId && (!requireVision || m.supportsVision),
+  );
+  if (!model) return null;
+  return { provider, model };
+}
+
+function normalizeBindings(
+  providers: ModelProviderProfile[],
+  raw: Partial<ActiveModelBindings> | null | undefined,
+): ActiveModelBindings {
+  const analysisIncludeImages =
+    typeof raw?.analysisIncludeImages === 'boolean'
+      ? raw.analysisIncludeImages
+      : DEFAULT_ACTIVE_MODEL_BINDINGS.analysisIncludeImages;
+
+  let captureRef: ActiveModelBindings['captureRef'] = null;
+  const matchedCapture = findModelRef(providers, raw?.captureRef, true);
+  if (matchedCapture) {
+    captureRef = {
+      providerId: matchedCapture.provider.id,
+      modelItemId: matchedCapture.model.id,
+    };
+  } else {
+    // 若原绑定已失效，优先回退到首个配置了 API Key 且支持识图的模型，其次首个支持识图的模型
+    const preferredProvider =
+      providers.find((p) => p.apiKey.trim() && p.models.some((m) => m.supportsVision)) ??
+      providers.find((p) => p.models.some((m) => m.supportsVision));
+    const fallbackModel = preferredProvider?.models.find((m) => m.supportsVision);
+    if (preferredProvider && fallbackModel) {
+      captureRef = {
+        providerId: preferredProvider.id,
+        modelItemId: fallbackModel.id,
+      };
+    }
+  }
+
+  let analysisMode: ActiveModelBindings['analysisMode'] =
+    raw?.analysisMode === 'custom' ? 'custom' : 'follow_capture';
+  let analysisRef: ActiveModelBindings['analysisRef'] = null;
+  if (analysisMode === 'custom') {
+    const matchedAnalysis = findModelRef(providers, raw?.analysisRef, false);
+    if (matchedAnalysis) {
+      analysisRef = {
+        providerId: matchedAnalysis.provider.id,
+        modelItemId: matchedAnalysis.model.id,
+      };
+    } else {
+      analysisMode = 'follow_capture';
+      analysisRef = null;
+    }
+  }
+
+  return {
+    captureRef,
+    analysisMode,
+    analysisRef,
+    analysisIncludeImages,
+  };
+}
+
+/**
+ * 将多供应商注册表解析为旧版 vlm_config 与 analysis_model_config 结构，确保拍题与详解调用链无缝兼容
+ */
+export function resolveRegistryToLegacyConfigs(
+  providers: ModelProviderProfile[],
+  bindings: ActiveModelBindings,
+): { vlmConfig: VlmConfig; analysisConfig: AnalysisModelConfig } {
+  const captureHit = findModelRef(providers, bindings.captureRef, true);
+  const vlmConfig: VlmConfig = captureHit
+    ? {
+        provider: captureHit.provider.protocol,
+        baseUrl: captureHit.provider.baseUrl,
+        apiKey: captureHit.provider.apiKey,
+        model: captureHit.model.modelId,
+      }
+    : { ...DEFAULT_VLM_CONFIG };
+
+  const analysisHit =
+    bindings.analysisMode === 'custom'
+      ? findModelRef(providers, bindings.analysisRef, false)
+      : null;
+
+  const analysisConfig: AnalysisModelConfig = analysisHit
+    ? {
+        mode: 'custom',
+        provider: analysisHit.provider.protocol,
+        baseUrl: analysisHit.provider.baseUrl,
+        apiKey: analysisHit.provider.apiKey,
+        model: analysisHit.model.modelId,
+        includeImages: bindings.analysisIncludeImages,
+      }
+    : {
+        mode: 'reuse_vlm',
+        provider: vlmConfig.provider,
+        baseUrl: '',
+        apiKey: '',
+        model: '',
+        includeImages: bindings.analysisIncludeImages,
+      };
+
+  return { vlmConfig, analysisConfig };
+}
+
+/**
+ * 读取多供应商模型注册表：若首次升级且尚未建立供应商列表，则自动从旧版 vlm_config / analysis_model_config 一次性迁移
+ */
+export async function getModelRegistry(): Promise<ModelRegistryData> {
+  const [providersRecord, bindingsRecord] = await Promise.all([
+    db.meta.get(META_KEY_MODEL_PROVIDERS),
+    db.meta.get(META_KEY_ACTIVE_MODEL_BINDINGS),
+  ]);
+
+  if (providersRecord && Array.isArray(providersRecord.value)) {
+    const providers = sanitizeProviders(providersRecord.value);
+    const bindings = normalizeBindings(
+      providers,
+      bindingsRecord && bindingsRecord.value && typeof bindingsRecord.value === 'object'
+        ? (bindingsRecord.value as Partial<ActiveModelBindings>)
+        : undefined,
+    );
+    return { providers, bindings };
+  }
+
+  // 一次性从旧版单配置自动迁移
+  const [legacyVlm, legacyAnalysis] = await Promise.all([
+    getVlmConfig(),
+    getAnalysisModelConfig(),
+  ]);
+
+  const migratedProviders: ModelProviderProfile[] = [];
+  let captureRef: ActiveModelBindings['captureRef'] = null;
+  let analysisMode: ActiveModelBindings['analysisMode'] = 'follow_capture';
+  let analysisRef: ActiveModelBindings['analysisRef'] = null;
+
+  const hasConfiguredLegacyVlm = Boolean(
+    legacyVlm.apiKey.trim() ||
+      (legacyVlm.baseUrl.trim() &&
+        normalizeUrlForCompare(legacyVlm.baseUrl) !==
+          normalizeUrlForCompare(DEFAULT_VLM_CONFIG.baseUrl)) ||
+      (legacyVlm.model.trim() && legacyVlm.model.trim() !== DEFAULT_VLM_CONFIG.model),
+  );
+
+  if (hasConfiguredLegacyVlm) {
+    const vlmModelId =
+      legacyVlm.model.trim() ||
+      (legacyVlm.provider === 'gemini' ? 'gemini-2.5-flash' : DEFAULT_VLM_CONFIG.model);
+    const vlmModelItem: SavedModelItem = {
+      id: generateLocalId('mdl'),
+      modelId: vlmModelId,
+      supportsVision: true,
+    };
+    const vlmProvider: ModelProviderProfile = {
+      id: generateLocalId('prv'),
+      name: inferProviderDisplayName(legacyVlm.provider, legacyVlm.baseUrl, vlmModelId),
+      protocol: legacyVlm.provider === 'gemini' ? 'gemini' : 'openai',
+      baseUrl: legacyVlm.baseUrl.trim(),
+      apiKey: legacyVlm.apiKey.trim(),
+      models: [vlmModelItem],
+    };
+    migratedProviders.push(vlmProvider);
+    captureRef = {
+      providerId: vlmProvider.id,
+      modelItemId: vlmModelItem.id,
+    };
+  }
+
+  const hasConfiguredLegacyAnalysis =
+    legacyAnalysis.mode === 'custom' &&
+    Boolean(
+      legacyAnalysis.baseUrl.trim() ||
+        legacyAnalysis.apiKey.trim() ||
+        legacyAnalysis.model.trim(),
+    );
+
+  if (hasConfiguredLegacyAnalysis) {
+    const aProtocol: 'openai' | 'gemini' =
+      legacyAnalysis.provider === 'gemini' ? 'gemini' : 'openai';
+    const aBaseUrl = legacyAnalysis.baseUrl.trim();
+    const aApiKey = legacyAnalysis.apiKey.trim();
+    const aModelId = legacyAnalysis.model.trim() || 'deepseek-reasoner';
+    const likelyTextOnly = /deepseek-(?:reasoner|chat|r1)|qwen3?-max(?!-vl)/i.test(aModelId);
+    const supportsVision = legacyAnalysis.includeImages && !likelyTextOnly;
+
+    const existingSameProvider = migratedProviders.find(
+      (p) =>
+        p.protocol === aProtocol &&
+        normalizeUrlForCompare(p.baseUrl) === normalizeUrlForCompare(aBaseUrl) &&
+        p.apiKey === aApiKey,
+    );
+
+    if (existingSameProvider) {
+      let existingModel = existingSameProvider.models.find((m) => m.modelId === aModelId);
+      if (!existingModel) {
+        existingModel = {
+          id: generateLocalId('mdl'),
+          modelId: aModelId,
+          supportsVision,
+        };
+        existingSameProvider.models.push(existingModel);
+      }
+      analysisMode = 'custom';
+      analysisRef = {
+        providerId: existingSameProvider.id,
+        modelItemId: existingModel.id,
+      };
+    } else {
+      const analysisModelItem: SavedModelItem = {
+        id: generateLocalId('mdl'),
+        modelId: aModelId,
+        supportsVision,
+      };
+      const analysisProvider: ModelProviderProfile = {
+        id: generateLocalId('prv'),
+        name: inferProviderDisplayName(aProtocol, aBaseUrl, aModelId),
+        protocol: aProtocol,
+        baseUrl: aBaseUrl,
+        apiKey: aApiKey,
+        models: [analysisModelItem],
+      };
+      migratedProviders.push(analysisProvider);
+      analysisMode = 'custom';
+      analysisRef = {
+        providerId: analysisProvider.id,
+        modelItemId: analysisModelItem.id,
+      };
+    }
+  }
+
+  const migratedBindings = normalizeBindings(migratedProviders, {
+    captureRef,
+    analysisMode,
+    analysisRef,
+    analysisIncludeImages: legacyAnalysis.includeImages,
+  });
+
+  const now = Date.now();
+  await db.transaction('rw', db.meta, async () => {
+    await db.meta.put({
+      key: META_KEY_MODEL_PROVIDERS,
+      value: migratedProviders,
+      updatedAt: now,
+    });
+    await db.meta.put({
+      key: META_KEY_ACTIVE_MODEL_BINDINGS,
+      value: migratedBindings,
+      updatedAt: now,
+    });
+  });
+
+  return {
+    providers: migratedProviders,
+    bindings: migratedBindings,
+  };
+}
+
+/**
+ * 在单个 Dexie 事务内保存多供应商模型列表与激活绑定，并同步写回旧版 vlm_config 与 analysis_model_config
+ */
+export async function saveModelRegistryAndSyncLegacy(
+  providers: ModelProviderProfile[],
+  bindings: ActiveModelBindings,
+): Promise<{
+  providers: ModelProviderProfile[];
+  bindings: ActiveModelBindings;
+  vlmConfig: VlmConfig;
+  analysisConfig: AnalysisModelConfig;
+}> {
+  const cleanProviders = sanitizeProviders(providers);
+  const cleanBindings = normalizeBindings(cleanProviders, bindings);
+  const { vlmConfig, analysisConfig } = resolveRegistryToLegacyConfigs(
+    cleanProviders,
+    cleanBindings,
+  );
+  const now = Date.now();
+
+  await db.transaction('rw', db.meta, async () => {
+    await db.meta.put({
+      key: META_KEY_MODEL_PROVIDERS,
+      value: cleanProviders,
+      updatedAt: now,
+    });
+    await db.meta.put({
+      key: META_KEY_ACTIVE_MODEL_BINDINGS,
+      value: cleanBindings,
+      updatedAt: now,
+    });
+    await db.meta.put({
+      key: META_KEY_VLM_CONFIG,
+      value: vlmConfig,
+      updatedAt: now,
+    });
+    await db.meta.put({
+      key: META_KEY_ANALYSIS_MODEL_CONFIG,
+      value: analysisConfig,
+      updatedAt: now,
+    });
+  });
+
+  return {
+    providers: cleanProviders,
+    bindings: cleanBindings,
+    vlmConfig,
+    analysisConfig,
   };
 }
 

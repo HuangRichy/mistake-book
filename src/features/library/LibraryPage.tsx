@@ -19,15 +19,18 @@ import {
   Folder,
   FolderCog,
   FolderInput,
+  Loader2,
   Printer,
   RotateCcw,
   Search,
   Square,
+  Trash2,
   X,
 } from 'lucide-react';
-import { db, FOLDER_COLOR_PRESETS } from '../../db';
+import { db, FOLDER_COLOR_PRESETS, softDeleteQuestions } from '../../db';
 import type { FolderItem, MistakeQuestion } from '../../types/schema';
 import { useBackHandler } from '../../utils/androidBack';
+import { useBodyScrollLock } from '../../utils/bodyScrollLock';
 import { haptics } from '../../utils/haptics';
 import { BatchMoveFolderSheet, FolderManageSheet } from './FolderManageSheet';
 import { QuestionCard } from './QuestionCard';
@@ -69,9 +72,20 @@ export function LibraryPage({
   const [folderMenuPos, setFolderMenuPos] = useState<{ top: number; left: number } | null>(null);
   const [folderManageOpen, setFolderManageOpen] = useState(false);
   const [batchMoveOpen, setBatchMoveOpen] = useState(false);
+  const [batchDeleteOpen, setBatchDeleteOpen] = useState(false);
+  const [batchDeleting, setBatchDeleting] = useState(false);
   const [archiveNotice, setArchiveNotice] = useState<string | null>(null);
   const folderTriggerRef = useRef<HTMLButtonElement | null>(null);
   const folderPopoverRef = useRef<HTMLDivElement | null>(null);
+
+  useBodyScrollLock(batchDeleteOpen);
+
+  useBackHandler(batchDeleteOpen, () => {
+    if (batchDeleting) return true;
+    void haptics.impactLight();
+    setBatchDeleteOpen(false);
+    return true;
+  });
 
   const closeFolderMenu = useCallback((restoreFocus = false) => {
     setFolderMenuOpen(false);
@@ -93,11 +107,18 @@ export function LibraryPage({
     setFolderMenuOpen(true);
   }, []);
 
-  useBackHandler(folderMenuOpen && !folderManageOpen && !batchMoveOpen && !editingId, () => {
-    void haptics.impactLight();
-    closeFolderMenu(false);
-    return true;
-  });
+  useBackHandler(
+    folderMenuOpen &&
+      !folderManageOpen &&
+      !batchMoveOpen &&
+      !batchDeleteOpen &&
+      !editingId,
+    () => {
+      void haptics.impactLight();
+      closeFolderMenu(false);
+      return true;
+    },
+  );
 
   // 打开下拉菜单时自动聚焦首项，监听 Esc / 页面滚动 / 窗口缩放自动收起
   useEffect(() => {
@@ -350,6 +371,32 @@ export function LibraryPage({
   const handleClearSelection = () => {
     void haptics.impactLight();
     onSetSelectedIds([]);
+  };
+
+  const handleConfirmBatchDelete = async () => {
+    if (batchDeleting || validSelectedIds.length === 0) return;
+    setBatchDeleting(true);
+    try {
+      const targetIds = [...validSelectedIds];
+      const deletedCount = await softDeleteQuestions(targetIds);
+      if (editingId && targetIds.includes(editingId)) {
+        localDeletedIdRef.current = editingId;
+        setEditingId(null);
+      }
+      onSetSelectedIds([]);
+      setBatchDeleteOpen(false);
+      void haptics.notifySuccess();
+      setArchiveNotice(
+        deletedCount > 0 ? `已删除 ${deletedCount} 道错题` : '所选错题已删除',
+      );
+    } catch (err) {
+      void haptics.notifyWarning();
+      setArchiveNotice(
+        err instanceof Error ? `批量删除失败：${err.message}` : '批量删除失败，请重试',
+      );
+    } finally {
+      setBatchDeleting(false);
+    }
   };
 
   const localDeletedIdRef = useRef<string | null>(null);
@@ -775,21 +822,21 @@ export function LibraryPage({
         )}
       </div>
 
-      {/* 形态变化悬浮液态玻璃操作胶囊（位于悬浮 Tab 胶囊上方，支持批量归档与去打印） */}
+      {/* 形态变化悬浮液态玻璃操作胶囊（位于悬浮 Tab 胶囊上方，支持批量移动、删除与打印） */}
       {hasFloatingBar && (
         <div
           className="no-print lg-animate-spring-up fixed left-3 right-3 z-30 mx-auto max-w-md"
           style={{ bottom: 'calc(84px + env(safe-area-inset-bottom))' }}
         >
-          <div className="lg-capsule flex items-center justify-between gap-1.5 p-1.5 pl-2.5">
+          <div className="lg-capsule flex items-center justify-between gap-1.5 p-1.5">
             <button
               type="button"
               onClick={handleClearSelection}
               aria-label="清空已选"
-              className="inline-flex h-9 shrink-0 items-center gap-1 whitespace-nowrap rounded-full bg-[var(--lg-surface-tertiary)]/80 px-2.5 text-[12px] font-medium text-[var(--lg-text-secondary)] transition active:scale-95"
+              title="清空已选"
+              className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[var(--lg-surface-tertiary)]/80 text-[var(--lg-text-secondary)] transition active:scale-95"
             >
-              <X className="h-3.5 w-3.5" />
-              <span>清空</span>
+              <X className="h-4 w-4" />
             </button>
 
             <button
@@ -798,23 +845,89 @@ export function LibraryPage({
                 void haptics.impactLight();
                 setBatchMoveOpen(true);
               }}
-              className="lg-pill-btn h-9 shrink-0 whitespace-nowrap px-3 text-[12px] font-semibold text-[var(--lg-text)]"
+              className="lg-pill-btn h-9 shrink-0 whitespace-nowrap px-2.5 text-[12px] font-semibold text-[var(--lg-text)]"
             >
               <FolderInput className="h-3.5 w-3.5 text-[var(--lg-accent)]" />
-              <span>移至文件夹</span>
+              <span>移动</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                void haptics.impactLight();
+                setBatchDeleteOpen(true);
+              }}
+              className="inline-flex h-9 shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-[var(--lg-red)]/25 bg-[var(--lg-red-soft)] px-2.5 text-[12px] font-semibold text-[var(--lg-red)] transition active:scale-95"
+            >
+              <Trash2 className="h-3.5 w-3.5 shrink-0" />
+              <span>删除 ({validSelectedIds.length})</span>
             </button>
 
             <button
               type="button"
               onClick={() => onGoPrint(validSelectedIds)}
-              className="lg-primary-pill h-10 min-w-0 flex-1 whitespace-nowrap px-3 text-[12px] font-semibold"
+              className="lg-primary-pill h-9 min-w-0 flex-1 whitespace-nowrap px-3 text-[12px] font-semibold"
             >
-              <Printer className="h-4 w-4 shrink-0" />
-              <span className="truncate">去排版打印 ({validSelectedIds.length})</span>
+              <Printer className="h-3.5 w-3.5 shrink-0" />
+              <span className="truncate">打印 ({validSelectedIds.length})</span>
             </button>
           </div>
         </div>
       )}
+
+      {/* 批量删除二次确认弹窗 */}
+      {batchDeleteOpen &&
+        createPortal(
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="batch-delete-dialog-title"
+            className="fixed inset-0 z-[90] flex items-center justify-center bg-black/45 px-6 backdrop-blur-[2px]"
+            onClick={() => {
+              if (!batchDeleting) setBatchDeleteOpen(false);
+            }}
+          >
+            <div
+              className="w-full max-w-xs overflow-hidden rounded-[22px] border border-[var(--lg-card-border)] bg-[var(--lg-surface)] shadow-2xl"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="space-y-2 px-5 pb-4 pt-5 text-center">
+                <h3
+                  id="batch-delete-dialog-title"
+                  className="text-[16px] font-semibold text-[var(--lg-text)]"
+                >
+                  删除已选错题
+                </h3>
+                <p className="text-[13px] leading-relaxed text-[var(--lg-text-secondary)]">
+                  确定删除已选的 {validSelectedIds.length} 道错题吗？此操作将同步移除云端记录，无法撤销。
+                </p>
+              </div>
+              <div className="grid grid-cols-2 border-t border-[var(--lg-separator)]">
+                <button
+                  type="button"
+                  disabled={batchDeleting}
+                  onClick={() => {
+                    void haptics.impactLight();
+                    setBatchDeleteOpen(false);
+                  }}
+                  className="min-h-[46px] border-r border-[var(--lg-separator)] text-[15px] font-medium text-[var(--lg-accent)] active:bg-[var(--lg-surface-secondary)] disabled:opacity-45"
+                >
+                  取消
+                </button>
+                <button
+                  type="button"
+                  disabled={batchDeleting}
+                  onClick={() => void handleConfirmBatchDelete()}
+                  className="inline-flex min-h-[46px] items-center justify-center gap-1.5 text-[15px] font-semibold text-[var(--lg-red)] active:bg-[var(--lg-red-soft)] disabled:opacity-45"
+                >
+                  {batchDeleting && <Loader2 className="h-4 w-4 animate-spin" />}
+                  <span>确认删除</span>
+                </button>
+              </div>
+            </div>
+          </div>,
+          document.body,
+        )}
 
       {/* 来源文件夹管理抽屉 */}
       {folderManageOpen && (

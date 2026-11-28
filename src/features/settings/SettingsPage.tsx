@@ -9,17 +9,17 @@ import {
 import { Capacitor } from '@capacitor/core';
 import { ChevronRight, RefreshCw } from 'lucide-react';
 import {
+  DEFAULT_ACTIVE_MODEL_BINDINGS,
   DEFAULT_ADVANCED_CAPTURE_CONFIG,
   gcOrphanBlobs,
   getAdvancedCaptureConfig,
-  getAnalysisModelConfig,
+  getModelRegistry,
   getStorageStats,
   getSyncConfig,
-  getVlmConfig,
+  resolveRegistryToLegacyConfigs,
   saveAdvancedCaptureConfig,
-  saveAnalysisModelConfig,
+  saveModelRegistryAndSyncLegacy,
   saveSyncConfig,
-  saveVlmConfig,
   type StorageStats,
 } from '../../db';
 import { detectThinkingDialect } from '../../services/ai/thinkingDialect';
@@ -31,8 +31,10 @@ import {
   type SyncLogEntry,
 } from '../../services/sync';
 import type {
+  ActiveModelBindings,
   AdvancedCaptureConfig,
   AnalysisModelConfig,
+  ModelProviderProfile,
   SyncConfig,
   VlmConfig,
 } from '../../types/schema';
@@ -52,8 +54,6 @@ import { AiModelsSubpage } from './subpages/AiModelsSubpage';
 import { AppearanceSubpage } from './subpages/AppearanceSubpage';
 import { DataBackupSubpage } from './subpages/DataBackupSubpage';
 import {
-  DEFAULT_GEMINI_BASE_URL,
-  DEFAULT_GEMINI_MODEL,
   DEFAULT_OPENAI_BASE_URL,
   DEFAULT_OPENAI_MODEL,
   DEFAULT_SUPABASE_FORM,
@@ -68,7 +68,6 @@ import {
   type SupabaseFormState,
   type WebdavFormState,
 } from './subpages/SyncSubpage';
-import { testVlmConnection } from './vlmTester';
 
 // 轻量模块级同步运行态：切换底部 Tab 导致 SettingsPage 卸载/重挂时不丢失同步进度与日志
 interface SyncRuntimeState {
@@ -108,10 +107,6 @@ const DEFAULT_ANALYSIS_STATE: AnalysisModelConfig = {
   model: '',
   includeImages: true,
 };
-
-function isCustomAnalysisComplete(cfg: AnalysisModelConfig): boolean {
-  return Boolean(cfg.baseUrl.trim() && cfg.apiKey.trim() && cfg.model.trim());
-}
 
 function getExportSavedHint(): string {
   const platform = Capacitor.isNativePlatform() ? Capacitor.getPlatform() : 'web';
@@ -188,24 +183,19 @@ export function SettingsPage() {
   const [configLoadError, setConfigLoadError] = useState<string | null>(null);
   const [reloadNonce, setReloadNonce] = useState(0);
 
-  // ---------------- 1. AI 视觉模型配置 ----------------
-  const [vlmConfig, setVlmConfig] = useState<VlmConfig>(DEFAULT_VLM_STATE);
+  // ---------------- 1. 多供应商 AI 模型注册表（自动同步写回 vlm_config / analysis_model_config） ----------------
+  const [modelProviders, setModelProviders] = useState<ModelProviderProfile[]>([]);
+  const [modelBindings, setModelBindings] = useState<ActiveModelBindings>(
+    DEFAULT_ACTIVE_MODEL_BINDINGS,
+  );
   const [persistedVlmConfig, setPersistedVlmConfig] =
     useState<VlmConfig>(DEFAULT_VLM_STATE);
-  const [vlmSaving, setVlmSaving] = useState(false);
-  const [vlmTesting, setVlmTesting] = useState(false);
-  const [vlmNotice, setVlmNotice] = useState<StatusNotice | null>(null);
-
-  // ---------------- 1.5 AI 错题详解模型配置 ----------------
   const [analysisConfig, setAnalysisConfig] = useState<AnalysisModelConfig>(
     DEFAULT_ANALYSIS_STATE,
   );
-  const analysisConfigRef = useRef<AnalysisModelConfig>(DEFAULT_ANALYSIS_STATE);
-  const analysisSaveQueueRef = useRef<Promise<void>>(Promise.resolve());
-  const [analysisDirty, setAnalysisDirty] = useState(false);
-  const [analysisSaving, setAnalysisSaving] = useState(false);
-  const [analysisTesting, setAnalysisTesting] = useState(false);
-  const [analysisNotice, setAnalysisNotice] = useState<StatusNotice | null>(null);
+  const modelRegistrySaveQueueRef = useRef<Promise<void>>(Promise.resolve());
+  const [modelSaving, setModelSaving] = useState(false);
+  const [modelNotice, setModelNotice] = useState<StatusNotice | null>(null);
 
   // ---------------- 2. 云端同步配置 ----------------
   const [activeProvider, setActiveProvider] =
@@ -415,20 +405,22 @@ export function SettingsPage() {
     setConfigLoadError(null);
     (async () => {
       try {
-        const [loadedVlm, loadedAnalysis, loadedSync, loadedAdvanced] =
-          await Promise.all([
-            getVlmConfig(),
-            getAnalysisModelConfig(),
-            getSyncConfig(),
-            getAdvancedCaptureConfig(),
-          ]);
+        const [loadedRegistry, loadedSync, loadedAdvanced] = await Promise.all([
+          getModelRegistry(),
+          getSyncConfig(),
+          getAdvancedCaptureConfig(),
+        ]);
         if (!active) return;
 
-        setVlmConfig(loadedVlm);
-        setPersistedVlmConfig(loadedVlm);
-        setAnalysisConfig(loadedAnalysis);
-        analysisConfigRef.current = loadedAnalysis;
-        setAnalysisDirty(false);
+        const { vlmConfig: resolvedVlm, analysisConfig: resolvedAnalysis } =
+          resolveRegistryToLegacyConfigs(
+            loadedRegistry.providers,
+            loadedRegistry.bindings,
+          );
+        setModelProviders(loadedRegistry.providers);
+        setModelBindings(loadedRegistry.bindings);
+        setPersistedVlmConfig(resolvedVlm);
+        setAnalysisConfig(resolvedAnalysis);
         setAdvancedConfig(loadedAdvanced);
         advancedConfigRef.current = loadedAdvanced;
         setActiveProvider(loadedSync.activeProvider);
@@ -494,329 +486,60 @@ export function SettingsPage() {
     lastSyncAt,
   });
 
-  // ---------------- VLM 配置交互 ----------------
-  const handleVlmProviderChange = (nextProvider: VlmConfig['provider']) => {
-    if (!configLoaded) return;
-    setVlmNotice(null);
-    setVlmConfig((prev) => {
-      if (prev.provider === nextProvider) return prev;
-      const isDefaultOrEmptyBase =
-        !prev.baseUrl.trim() ||
-        prev.baseUrl === DEFAULT_OPENAI_BASE_URL ||
-        prev.baseUrl === DEFAULT_GEMINI_BASE_URL;
-      const isDefaultOrEmptyModel =
-        !prev.model.trim() ||
-        prev.model === DEFAULT_OPENAI_MODEL ||
-        prev.model === DEFAULT_GEMINI_MODEL;
+  // ---------------- 多供应商模型注册表序列化持久化 ----------------
+  const handleUpdateModelRegistry = useCallback(
+    (
+      nextProviders: ModelProviderProfile[],
+      nextBindings: ActiveModelBindings,
+      successText?: string,
+    ) => {
+      if (!configLoaded) return;
+      setModelProviders(nextProviders);
+      setModelBindings(nextBindings);
+      const previewLegacy = resolveRegistryToLegacyConfigs(
+        nextProviders,
+        nextBindings,
+      );
+      setPersistedVlmConfig(previewLegacy.vlmConfig);
+      setAnalysisConfig(previewLegacy.analysisConfig);
+      setModelNotice(null);
+      setModelSaving(true);
 
-      return {
-        ...prev,
-        provider: nextProvider,
-        baseUrl: isDefaultOrEmptyBase
-          ? nextProvider === 'gemini'
-            ? DEFAULT_GEMINI_BASE_URL
-            : DEFAULT_OPENAI_BASE_URL
-          : prev.baseUrl,
-        model: isDefaultOrEmptyModel
-          ? nextProvider === 'gemini'
-            ? DEFAULT_GEMINI_MODEL
-            : DEFAULT_OPENAI_MODEL
-          : prev.model,
-      };
-    });
-  };
-
-  // 保存 VLM 配置：立即刷新拍题页内存缓存（P1-1）
-  const handleSaveVlm = async () => {
-    if (!configLoaded) return;
-    setVlmSaving(true);
-    setVlmNotice(null);
-    try {
-      const normalized: VlmConfig = {
-        provider: vlmConfig.provider,
-        baseUrl: vlmConfig.baseUrl.trim(),
-        apiKey: vlmConfig.apiKey.trim(),
-        model: vlmConfig.model.trim(),
-      };
-      await saveVlmConfig(normalized);
-      await refreshCaptureVlmConfig();
-      if (!mountedRef.current) return;
-      setVlmConfig(normalized);
-      setPersistedVlmConfig(normalized);
-      void haptics.notifySuccess();
-      setVlmNotice({ type: 'success', text: '拍题识图模型配置已保存。' });
-    } catch (err) {
-      if (!mountedRef.current) return;
-      void haptics.notifyWarning();
-      setVlmNotice({
-        type: 'error',
-        text: err instanceof Error ? err.message : '保存配置失败',
-      });
-    } finally {
-      if (mountedRef.current) {
-        setVlmSaving(false);
-      }
-    }
-  };
-
-  // 测试 VLM 连通性：先测试，仅测试通过时落盘并刷新缓存（P1-1）
-  const handleTestVlm = async () => {
-    if (!configLoaded) return;
-    void haptics.impactLight();
-    setVlmTesting(true);
-    setVlmNotice(null);
-    try {
-      const normalized: VlmConfig = {
-        provider: vlmConfig.provider,
-        baseUrl: vlmConfig.baseUrl.trim(),
-        apiKey: vlmConfig.apiKey.trim(),
-        model: vlmConfig.model.trim(),
-      };
-      const res = await testVlmConnection(normalized);
-      if (res.ok) {
-        await saveVlmConfig(normalized);
-        await refreshCaptureVlmConfig();
-        if (!mountedRef.current) return;
-        setVlmConfig(normalized);
-        setPersistedVlmConfig(normalized);
-        void haptics.notifySuccess();
-        setVlmNotice({ type: 'success', text: `${res.message}（已自动保存）` });
-      } else {
-        if (!mountedRef.current) return;
-        void haptics.notifyWarning();
-        setVlmNotice({
-          type: 'error',
-          text: `${res.message}（未覆盖原有已保存配置）`,
-        });
-      }
-    } catch (err) {
-      if (!mountedRef.current) return;
-      void haptics.notifyWarning();
-      setVlmNotice({
-        type: 'error',
-        text: err instanceof Error ? err.message : '测试连通性失败，请重试',
-      });
-    } finally {
-      if (mountedRef.current) {
-        setVlmTesting(false);
-      }
-    }
-  };
-
-  // ---------------- AI 详解模型配置交互（P1-2 序列化持久化 + 脏态提示） ----------------
-  const enqueueAnalysisSave = useCallback(
-    (next: AnalysisModelConfig, successText?: string) => {
-      const normalized: AnalysisModelConfig = {
-        mode: next.mode,
-        provider: next.provider,
-        baseUrl: next.baseUrl.trim(),
-        apiKey: next.apiKey.trim(),
-        model: next.model.trim(),
-        includeImages: next.includeImages,
-      };
-      analysisSaveQueueRef.current = analysisSaveQueueRef.current
+      modelRegistrySaveQueueRef.current = modelRegistrySaveQueueRef.current
         .then(async () => {
-          await saveAnalysisModelConfig(normalized);
+          const saved = await saveModelRegistryAndSyncLegacy(
+            nextProviders,
+            nextBindings,
+          );
+          await refreshCaptureVlmConfig();
           if (!mountedRef.current) return;
-          setAnalysisDirty(false);
+          setModelProviders(saved.providers);
+          setModelBindings(saved.bindings);
+          setPersistedVlmConfig(saved.vlmConfig);
+          setAnalysisConfig(saved.analysisConfig);
           if (successText) {
-            setAnalysisNotice({ type: 'success', text: successText });
+            setModelNotice({ type: 'success', text: successText });
           }
         })
         .catch((err) => {
           if (!mountedRef.current) return;
-          setAnalysisNotice({
+          void haptics.notifyWarning();
+          setModelNotice({
             type: 'error',
-            text: err instanceof Error ? err.message : '保存详解模型配置失败',
+            text:
+              err instanceof Error
+                ? `保存模型配置失败：${err.message}`
+                : '保存模型配置失败，请重试',
           });
+        })
+        .finally(() => {
+          if (mountedRef.current) {
+            setModelSaving(false);
+          }
         });
     },
-    [],
+    [configLoaded],
   );
-
-  const handleAnalysisModeChange = (nextMode: AnalysisModelConfig['mode']) => {
-    if (!configLoaded) return;
-    setAnalysisNotice(null);
-    const current = analysisConfigRef.current;
-    const nextConfig: AnalysisModelConfig = {
-      ...current,
-      mode: nextMode,
-      baseUrl:
-        nextMode === 'custom' && !current.baseUrl.trim()
-          ? current.provider === 'gemini'
-            ? DEFAULT_GEMINI_BASE_URL
-            : DEFAULT_OPENAI_BASE_URL
-          : current.baseUrl,
-    };
-    analysisConfigRef.current = nextConfig;
-    setAnalysisConfig(nextConfig);
-
-    if (nextMode === 'reuse_vlm') {
-      enqueueAnalysisSave(nextConfig, '已切换为复用拍题识图模型。');
-      return;
-    }
-
-    if (isCustomAnalysisComplete(nextConfig)) {
-      enqueueAnalysisSave(nextConfig, '已切换为专用详解模型。');
-    } else {
-      setAnalysisDirty(true);
-      setAnalysisNotice({
-        type: 'info',
-        text: '请填写完整的 Base URL、API Key 与 Model Name 后点击「保存配置」。',
-      });
-    }
-  };
-
-  const handleToggleAnalysisIncludeImages = (nextVal: boolean) => {
-    if (!configLoaded) return;
-    const nextConfig: AnalysisModelConfig = {
-      ...analysisConfigRef.current,
-      includeImages: nextVal,
-    };
-    analysisConfigRef.current = nextConfig;
-    setAnalysisConfig(nextConfig);
-
-    if (nextConfig.mode === 'reuse_vlm' || isCustomAnalysisComplete(nextConfig)) {
-      enqueueAnalysisSave(
-        nextConfig,
-        nextVal ? '已开启附带题目图片。' : '已关闭附带题目图片。',
-      );
-    } else {
-      setAnalysisDirty(true);
-      setAnalysisNotice({
-        type: 'info',
-        text: '请补全专用模型必填项后点击「保存配置」使设置生效。',
-      });
-    }
-  };
-
-  const handleAnalysisProviderChange = (
-    nextProvider: AnalysisModelConfig['provider'],
-  ) => {
-    if (!configLoaded) return;
-    setAnalysisNotice(null);
-    const prev = analysisConfigRef.current;
-    if (prev.provider === nextProvider) return;
-    const isDefaultOrEmptyBase =
-      !prev.baseUrl.trim() ||
-      prev.baseUrl === DEFAULT_OPENAI_BASE_URL ||
-      prev.baseUrl === DEFAULT_GEMINI_BASE_URL;
-    const next: AnalysisModelConfig = {
-      ...prev,
-      provider: nextProvider,
-      baseUrl: isDefaultOrEmptyBase
-        ? nextProvider === 'gemini'
-          ? DEFAULT_GEMINI_BASE_URL
-          : DEFAULT_OPENAI_BASE_URL
-        : prev.baseUrl,
-    };
-    analysisConfigRef.current = next;
-    setAnalysisConfig(next);
-    setAnalysisDirty(true);
-  };
-
-  const handleChangeAnalysisConfig = (
-    updater: (prev: AnalysisModelConfig) => AnalysisModelConfig,
-  ) => {
-    setAnalysisConfig((prev) => {
-      const next = updater(prev);
-      analysisConfigRef.current = next;
-      return next;
-    });
-    setAnalysisDirty(true);
-  };
-
-  const handleSaveAnalysis = async () => {
-    if (!configLoaded) return;
-    setAnalysisSaving(true);
-    setAnalysisNotice(null);
-    try {
-      const current = analysisConfigRef.current;
-      const normalized: AnalysisModelConfig = {
-        mode: current.mode,
-        provider: current.provider,
-        baseUrl: current.baseUrl.trim(),
-        apiKey: current.apiKey.trim(),
-        model: current.model.trim(),
-        includeImages: current.includeImages,
-      };
-      await analysisSaveQueueRef.current;
-      await saveAnalysisModelConfig(normalized);
-      if (!mountedRef.current) return;
-      analysisConfigRef.current = normalized;
-      setAnalysisConfig(normalized);
-      setAnalysisDirty(false);
-      void haptics.notifySuccess();
-      setAnalysisNotice({ type: 'success', text: '错题详解模型配置已保存。' });
-    } catch (err) {
-      if (!mountedRef.current) return;
-      void haptics.notifyWarning();
-      setAnalysisNotice({
-        type: 'error',
-        text: err instanceof Error ? err.message : '保存详解模型配置失败',
-      });
-    } finally {
-      if (mountedRef.current) {
-        setAnalysisSaving(false);
-      }
-    }
-  };
-
-  // 测试专用详解模型：先测试，仅测试通过时保存（P1-1）
-  const handleTestAnalysis = async () => {
-    if (!configLoaded) return;
-    void haptics.impactLight();
-    setAnalysisTesting(true);
-    setAnalysisNotice(null);
-    try {
-      const current = analysisConfigRef.current;
-      const normalized: AnalysisModelConfig = {
-        mode: current.mode,
-        provider: current.provider,
-        baseUrl: current.baseUrl.trim(),
-        apiKey: current.apiKey.trim(),
-        model: current.model.trim(),
-        includeImages: current.includeImages,
-      };
-      const res = await testVlmConnection({
-        provider: normalized.provider,
-        baseUrl: normalized.baseUrl,
-        apiKey: normalized.apiKey,
-        model: normalized.model,
-      });
-      if (res.ok) {
-        await analysisSaveQueueRef.current;
-        await saveAnalysisModelConfig(normalized);
-        if (!mountedRef.current) return;
-        analysisConfigRef.current = normalized;
-        setAnalysisConfig(normalized);
-        setAnalysisDirty(false);
-        void haptics.notifySuccess();
-        setAnalysisNotice({
-          type: 'success',
-          text: `${res.message}（已自动保存）`,
-        });
-      } else {
-        if (!mountedRef.current) return;
-        void haptics.notifyWarning();
-        setAnalysisNotice({
-          type: 'error',
-          text: `${res.message}（未覆盖原有已保存配置）`,
-        });
-      }
-    } catch (err) {
-      if (!mountedRef.current) return;
-      void haptics.notifyWarning();
-      setAnalysisNotice({
-        type: 'error',
-        text: err instanceof Error ? err.message : '测试连通性失败，请重试',
-      });
-    } finally {
-      if (mountedRef.current) {
-        setAnalysisTesting(false);
-      }
-    }
-  };
 
   // ---------------- 云端同步交互 ----------------
   const handleChangeSyncProvider = (next: SyncConfig['activeProvider']) => {
@@ -1173,26 +896,11 @@ export function SettingsPage() {
       {activeSubpage === 'ai_models' && (
         <AiModelsSubpage
           configLoaded={configLoaded}
-          vlmConfig={vlmConfig}
-          persistedVlmConfig={persistedVlmConfig}
-          onChangeVlmConfig={setVlmConfig}
-          onChangeVlmProvider={handleVlmProviderChange}
-          onSaveVlm={() => void handleSaveVlm()}
-          onTestVlm={() => void handleTestVlm()}
-          vlmSaving={vlmSaving}
-          vlmTesting={vlmTesting}
-          vlmNotice={vlmNotice}
-          analysisConfig={analysisConfig}
-          analysisDirty={analysisDirty}
-          onChangeAnalysisConfig={handleChangeAnalysisConfig}
-          onChangeAnalysisMode={handleAnalysisModeChange}
-          onChangeAnalysisProvider={handleAnalysisProviderChange}
-          onToggleAnalysisIncludeImages={handleToggleAnalysisIncludeImages}
-          onSaveAnalysis={() => void handleSaveAnalysis()}
-          onTestAnalysis={() => void handleTestAnalysis()}
-          analysisSaving={analysisSaving}
-          analysisTesting={analysisTesting}
-          analysisNotice={analysisNotice}
+          providers={modelProviders}
+          bindings={modelBindings}
+          saving={modelSaving}
+          notice={modelNotice}
+          onUpdateRegistry={handleUpdateModelRegistry}
           onBack={handleCloseSubpage}
         />
       )}

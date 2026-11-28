@@ -70,6 +70,32 @@ export interface AnalysisModelConfig {
   includeImages: boolean; // 是否附带原题/插图（专用纯文本大模型如 DeepSeek-R1 可关闭，多模态模型可开启）
 }
 
+// 供应商下保存的单个模型项
+export interface SavedModelItem {
+  id: string;
+  modelId: string;
+  label?: string;
+  supportsVision: boolean;
+}
+
+// 多供应商档案（一个供应商可管理多个识图/推理模型）
+export interface ModelProviderProfile {
+  id: string;
+  name: string;
+  protocol: 'openai' | 'gemini';
+  baseUrl: string;
+  apiKey: string;
+  models: SavedModelItem[];
+}
+
+// 当前生效的拍题识图与错题详解模型绑定
+export interface ActiveModelBindings {
+  captureRef: { providerId: string; modelItemId: string } | null;
+  analysisMode: 'follow_capture' | 'custom';
+  analysisRef: { providerId: string; modelItemId: string } | null;
+  analysisIncludeImages: boolean;
+}
+
 // 多厂商视觉模型思考控制策略
 export type ThinkingPreference = 'off' | 'default' | 'on';
 

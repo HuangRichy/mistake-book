@@ -292,3 +292,153 @@ export async function testVlmConnection(
     window.clearTimeout(timer);
   }
 }
+
+export interface FetchProviderModelsResult {
+  ok: boolean;
+  models: string[];
+  message: string;
+}
+
+function buildOpenAiModelsUrl(baseUrl: string): string {
+  const trimmed = baseUrl.trim().replace(/\/+$/, '');
+  const withoutChat = trimmed.replace(/\/chat\/completions$/i, '');
+  if (withoutChat.endsWith('/models')) {
+    return withoutChat;
+  }
+  return `${withoutChat}/models`;
+}
+
+function buildGeminiModelsUrl(baseUrl: string): string {
+  let trimmed = baseUrl.trim().replace(/\/+$/, '');
+  if (!trimmed) {
+    trimmed = 'https://generativelanguage.googleapis.com';
+  }
+  const hasVersionSegment = /\/v1(?:beta|alpha)?$/i.test(trimmed);
+  const apiBase = hasVersionSegment ? trimmed : `${trimmed}/v1beta`;
+  return `${apiBase}/models`;
+}
+
+/**
+ * 可选能力：从供应商接口拉取可用模型 ID 列表，供用户勾选添加
+ */
+export async function fetchProviderModels(
+  protocol: 'openai' | 'gemini',
+  baseUrl: string,
+  apiKey: string,
+): Promise<FetchProviderModelsResult> {
+  const cleanUrl = baseUrl.trim();
+  const cleanKey = apiKey.trim();
+  if (!cleanUrl) {
+    return { ok: false, models: [], message: '请先填写 Base URL' };
+  }
+  if (!cleanKey) {
+    return { ok: false, models: [], message: '请先填写 API Key' };
+  }
+
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), 12_000);
+
+  try {
+    const endpoint =
+      protocol === 'gemini'
+        ? buildGeminiModelsUrl(cleanUrl)
+        : buildOpenAiModelsUrl(cleanUrl);
+    const headers: Record<string, string> =
+      protocol === 'gemini'
+        ? { 'x-goog-api-key': cleanKey }
+        : { Authorization: `Bearer ${cleanKey}` };
+
+    const response = await fetch(endpoint, {
+      method: 'GET',
+      headers,
+      signal: controller.signal,
+    });
+
+    if (!response.ok) {
+      const detail = await extractErrorDetail(response);
+      return {
+        ok: false,
+        models: [],
+        message: `拉取模型列表失败（HTTP ${response.status}）：${detail}`,
+      };
+    }
+
+    const rawText = (await response.text()).trim();
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(rawText);
+    } catch {
+      return {
+        ok: false,
+        models: [],
+        message: '接口返回非 JSON 内容，该供应商可能不支持自动拉取模型列表，请手动填写',
+      };
+    }
+
+    const found = new Set<string>();
+    if (parsed && typeof parsed === 'object') {
+      const obj = parsed as {
+        data?: Array<{ id?: unknown }>;
+        models?: Array<{ name?: unknown; supportedGenerationMethods?: unknown }>;
+      };
+      if (protocol === 'gemini' && Array.isArray(obj.models)) {
+        for (const item of obj.models) {
+          if (!item || typeof item.name !== 'string') continue;
+          const id = item.name.replace(/^models\//, '').trim();
+          if (!id) continue;
+          if (/embedding|aqa|imagen|veo/i.test(id)) continue;
+          if (
+            Array.isArray(item.supportedGenerationMethods) &&
+            item.supportedGenerationMethods.length > 0 &&
+            !item.supportedGenerationMethods.includes('generateContent')
+          ) {
+            continue;
+          }
+          found.add(id);
+        }
+      } else if (Array.isArray(obj.data)) {
+        for (const item of obj.data) {
+          if (!item || typeof item.id !== 'string') continue;
+          const id = item.id.trim();
+          if (!id) continue;
+          if (/embedding|whisper|tts-|dall-e|moderation|rerank/i.test(id)) continue;
+          found.add(id);
+        }
+      }
+    }
+
+    const models = Array.from(found).sort((a, b) => a.localeCompare(b));
+    if (models.length === 0) {
+      return {
+        ok: false,
+        models: [],
+        message: '接口未返回可用的对话/视觉模型，请手动添加 Model ID',
+      };
+    }
+
+    return {
+      ok: true,
+      models,
+      message: `已拉取 ${models.length} 个可用模型`,
+    };
+  } catch (err) {
+    const isAborted =
+      controller.signal.aborted ||
+      (err instanceof DOMException && err.name === 'AbortError') ||
+      (err instanceof Error && err.name === 'AbortError');
+    if (isAborted) {
+      return {
+        ok: false,
+        models: [],
+        message: '拉取模型列表超时（12 秒），请检查网络或手动添加',
+      };
+    }
+    return {
+      ok: false,
+      models: [],
+      message: `拉取模型列表失败：${err instanceof Error ? err.message : String(err)}`,
+    };
+  } finally {
+    window.clearTimeout(timer);
+  }
+}
