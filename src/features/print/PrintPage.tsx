@@ -21,6 +21,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
+import { isNativeIOSPlatform } from 'native-ios-kit';
 import { LiquidSegmented } from '../../components/LiquidSegmented';
 import { db, resolveEffectiveAnalysisConfig } from '../../db';
 import type { MistakeQuestion } from '../../types/schema';
@@ -28,6 +29,8 @@ import { useBlobUrls } from '../../utils/blobUrlPool';
 import { useBackHandler } from '../../utils/androidBack';
 import { haptics } from '../../utils/haptics';
 import { renderMistakeHtml } from '../../utils/markdown';
+import { useNativeTopBar } from '../../utils/nativeIOSKit';
+import { useHideNativeTabBar } from '../../utils/nativeTabBar';
 import { generateQuestionAnalysis } from './analysisService';
 import {
   executePrint,
@@ -206,6 +209,9 @@ export function PrintPage({ questionIds, onBack }: PrintPageProps) {
   const [printError, setPrintError] = useState<string | null>(null);
   const [pdfNotice, setPdfNotice] = useState<string | null>(null);
 
+  const isNativeIOS = isNativeIOSPlatform();
+
+  useHideNativeTabBar(controlsOpen);
   useBackHandler(controlsOpen, () => {
     void haptics.impactLight();
     setControlsOpen(false);
@@ -952,6 +958,71 @@ export function PrintPage({ questionIds, onBack }: PrintPageProps) {
     }
   };
 
+  // iOS 原生液态玻璃顶栏：返回 | 纸张·页数 | 排版 + 导出 PDF + 打印（参数抽屉打开时自动隐藏）
+  const printCenterLabel = `${paperSpec.label} · ${
+    !paperSpec.isThermal && effectiveSheets.length > 0
+      ? `${effectiveSheets.length} 页`
+      : `${printQuestions.length} 题`
+  }`;
+
+  const printTopBarHandlersRef = useRef({
+    onBack,
+    openControls: () => setControlsOpen(true),
+    onExportPdf: () => void handleExportPdf(),
+    onPrint: () => void handlePrint(),
+  });
+  printTopBarHandlersRef.current = {
+    onBack,
+    openControls: () => setControlsOpen(true),
+    onExportPdf: () => void handleExportPdf(),
+    onPrint: () => void handlePrint(),
+  };
+
+  const nativePrintTopBar = useMemo(() => {
+    if (!isNativeIOS) return null;
+    const actionDisabled = printQuestions.length === 0 || isPrinting || isExportingPdf;
+    return {
+      priority: 25,
+      leftItems: [{ id: 'back', icon: 'chevron.left' }],
+      centerTitle: printCenterLabel,
+      rightItems: [
+        { id: 'layout', icon: 'slider.horizontal.3' },
+        {
+          id: 'export_pdf',
+          icon: 'square.and.arrow.up',
+          disabled: actionDisabled,
+          loading: isExportingPdf,
+        },
+        {
+          id: 'print',
+          icon: 'printer',
+          role: 'primary' as const,
+          disabled: actionDisabled,
+          loading: isPrinting,
+        },
+      ],
+      onItemPress: (itemId: string) => {
+        if (itemId === 'back') {
+          printTopBarHandlersRef.current.onBack();
+        } else if (itemId === 'layout') {
+          printTopBarHandlersRef.current.openControls();
+        } else if (itemId === 'export_pdf') {
+          printTopBarHandlersRef.current.onExportPdf();
+        } else if (itemId === 'print') {
+          printTopBarHandlersRef.current.onPrint();
+        }
+      },
+    };
+  }, [
+    isNativeIOS,
+    printCenterLabel,
+    printQuestions.length,
+    isPrinting,
+    isExportingPdf,
+  ]);
+
+  useNativeTopBar(nativePrintTopBar);
+
   // 渲染单道错题（供离屏测量沙箱、显式分页纸张与热敏卷纸复用，确保 100% DOM 一致）
   const renderQuestionCard = (
     q: MistakeQuestion,
@@ -1200,86 +1271,90 @@ export function PrintPage({ questionIds, onBack }: PrintPageProps) {
         </div>
       )}
 
-      {/* 顶部极简液态玻璃导航栏：返回 | 纸张·页数 | 排版 + 导出/打印 */}
-      <header
-        className="no-print pointer-events-none fixed inset-x-0 top-0 z-30 flex justify-center px-3"
-        style={{ paddingTop: 'calc(env(safe-area-inset-top) + 10px)' }}
-      >
-        <div className="pointer-events-auto flex w-full max-w-2xl items-center justify-between gap-1.5">
-          <button
-            type="button"
-            onClick={onBack}
-            aria-label="返回"
-            className="lg-pill-btn h-9 shrink-0 px-2.5 text-[12px] font-medium sm:h-10 sm:px-3 sm:text-[13px]"
-          >
-            <ArrowLeft className="h-4 w-4" />
-            <span>返回</span>
-          </button>
-
-          <div className="lg-capsule flex min-w-0 items-center gap-1 px-3 py-1.5 text-[12px] font-medium text-[var(--lg-text)]">
-            <span className="truncate font-semibold">{paperSpec.label}</span>
-            <span className="text-[var(--lg-text-tertiary)]">·</span>
-            <span className="shrink-0 text-[var(--lg-text-secondary)]">
-              {!paperSpec.isThermal && effectiveSheets.length > 0
-                ? `${effectiveSheets.length} 页`
-                : `${printQuestions.length} 题`}
-            </span>
-          </div>
-
-          <div className="flex shrink-0 items-center gap-1">
+      {/* 顶部导航栏：iOS 原生端由真·原生液态玻璃顶栏接管并叠加顶部边缘柔化，Android/Web 保持网页顶栏 */}
+      {isNativeIOS ? (
+        <div aria-hidden="true" className="ios-scroll-edge-top no-print" />
+      ) : (
+        <header
+          className="no-print pointer-events-none fixed inset-x-0 top-0 z-30 flex justify-center px-3"
+          style={{ paddingTop: 'calc(env(safe-area-inset-top) + 10px)' }}
+        >
+          <div className="pointer-events-auto flex w-full max-w-2xl items-center justify-between gap-1.5">
             <button
               type="button"
-              onClick={() => {
-                void haptics.impactLight();
-                setControlsOpen((v) => !v);
-              }}
-              aria-expanded={controlsOpen}
-              className={`lg-pill-btn h-9 whitespace-nowrap px-2.5 text-[12px] font-medium sm:h-10 sm:px-3 sm:text-[13px] ${
-                controlsOpen ? 'text-[var(--lg-accent)] ring-1 ring-[var(--lg-accent-border)]' : ''
-              }`}
+              onClick={onBack}
+              aria-label="返回"
+              className="lg-pill-btn h-9 shrink-0 px-2.5 text-[12px] font-medium sm:h-10 sm:px-3 sm:text-[13px]"
             >
-              <SlidersHorizontal className="h-3.5 w-3.5 shrink-0" />
-              <span>排版</span>
+              <ArrowLeft className="h-4 w-4" />
+              <span>返回</span>
             </button>
 
-            <button
-              type="button"
-              disabled={printQuestions.length === 0 || isPrinting || isExportingPdf}
-              onClick={handleExportPdf}
-              title={
-                isNativeAndroidPlatform()
-                  ? '请在系统打印面板顶部选择“另存为 PDF”'
-                  : '导出 PDF'
-              }
-              aria-label="导出 PDF"
-              className="lg-pill-btn h-9 whitespace-nowrap px-2.5 text-[12px] font-semibold text-[var(--lg-accent)] sm:h-10 sm:px-3 sm:text-[13px]"
-            >
-              {isExportingPdf ? (
-                <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" />
-              ) : (
-                <FileDown className="h-3.5 w-3.5 shrink-0" />
-              )}
-              <span className="hidden xs:inline sm:inline">
-                {isExportingPdf ? '生成中' : 'PDF'}
+            <div className="lg-capsule flex min-w-0 items-center gap-1 px-3 py-1.5 text-[12px] font-medium text-[var(--lg-text)]">
+              <span className="truncate font-semibold">{paperSpec.label}</span>
+              <span className="text-[var(--lg-text-tertiary)]">·</span>
+              <span className="shrink-0 text-[var(--lg-text-secondary)]">
+                {!paperSpec.isThermal && effectiveSheets.length > 0
+                  ? `${effectiveSheets.length} 页`
+                  : `${printQuestions.length} 题`}
               </span>
-            </button>
+            </div>
 
-            <button
-              type="button"
-              disabled={printQuestions.length === 0 || isPrinting || isExportingPdf}
-              onClick={handlePrint}
-              className="lg-primary-pill h-9 whitespace-nowrap px-3 text-[12px] font-semibold sm:h-10 sm:px-3.5 sm:text-[13px]"
-            >
-              {isPrinting ? (
-                <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" />
-              ) : (
-                <Printer className="h-3.5 w-3.5 shrink-0" />
-              )}
-              <span>打印</span>
-            </button>
+            <div className="flex shrink-0 items-center gap-1">
+              <button
+                type="button"
+                onClick={() => {
+                  void haptics.impactLight();
+                  setControlsOpen((v) => !v);
+                }}
+                aria-expanded={controlsOpen}
+                className={`lg-pill-btn h-9 whitespace-nowrap px-2.5 text-[12px] font-medium sm:h-10 sm:px-3 sm:text-[13px] ${
+                  controlsOpen ? 'text-[var(--lg-accent)] ring-1 ring-[var(--lg-accent-border)]' : ''
+                }`}
+              >
+                <SlidersHorizontal className="h-3.5 w-3.5 shrink-0" />
+                <span>排版</span>
+              </button>
+
+              <button
+                type="button"
+                disabled={printQuestions.length === 0 || isPrinting || isExportingPdf}
+                onClick={handleExportPdf}
+                title={
+                  isNativeAndroidPlatform()
+                    ? '请在系统打印面板顶部选择“另存为 PDF”'
+                    : '导出 PDF'
+                }
+                aria-label="导出 PDF"
+                className="lg-pill-btn h-9 whitespace-nowrap px-2.5 text-[12px] font-semibold text-[var(--lg-accent)] sm:h-10 sm:px-3 sm:text-[13px]"
+              >
+                {isExportingPdf ? (
+                  <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" />
+                ) : (
+                  <FileDown className="h-3.5 w-3.5 shrink-0" />
+                )}
+                <span className="hidden xs:inline sm:inline">
+                  {isExportingPdf ? '生成中' : 'PDF'}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                disabled={printQuestions.length === 0 || isPrinting || isExportingPdf}
+                onClick={handlePrint}
+                className="lg-primary-pill h-9 whitespace-nowrap px-3 text-[12px] font-semibold sm:h-10 sm:px-3.5 sm:text-[13px]"
+              >
+                {isPrinting ? (
+                  <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" />
+                ) : (
+                  <Printer className="h-3.5 w-3.5 shrink-0" />
+                )}
+                <span>打印</span>
+              </button>
+            </div>
           </div>
-        </div>
-      </header>
+        </header>
+      )}
 
       {/* 双 Tab 排版参数抽屉：版式 / 内容（锁死视口防横拖，打印时自动隐藏） */}
       {controlsOpen && (

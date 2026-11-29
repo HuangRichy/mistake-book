@@ -27,11 +27,19 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
+import { isNativeIOSPlatform } from 'native-ios-kit';
 import { db, FOLDER_COLOR_PRESETS, softDeleteQuestions } from '../../db';
 import type { FolderItem, MistakeQuestion } from '../../types/schema';
 import { useBackHandler } from '../../utils/androidBack';
 import { useBodyScrollLock } from '../../utils/bodyScrollLock';
 import { haptics } from '../../utils/haptics';
+import {
+  presentNativeAlert,
+  useNativeFloatingActionBar,
+  useNativeTopBar,
+  type NativeTopBarItem,
+  type NativeTopBarMenuOption,
+} from '../../utils/nativeIOSKit';
 import { useHideNativeTabBar } from '../../utils/nativeTabBar';
 import { BatchMoveFolderSheet, FolderManageSheet } from './FolderManageSheet';
 import { QuestionCard } from './QuestionCard';
@@ -457,11 +465,166 @@ export function LibraryPage({
       ? folderMap.get(activeFolder)?.color
       : undefined;
 
+  const isNativeIOS = isNativeIOSPlatform();
   const hasFloatingBar = validSelectedIds.length > 0;
 
+  const handleRequestBatchDelete = useCallback(() => {
+    if (batchDeleting || validSelectedIds.length === 0) return;
+    if (isNativeIOS) {
+      void presentNativeAlert({
+        title: '删除已选错题',
+        message: `确定删除已选的 ${validSelectedIds.length} 道错题吗？此操作将同步移除云端记录，无法撤销。`,
+        actions: [
+          { id: 'cancel', title: '取消', style: 'cancel' },
+          { id: 'delete', title: '删除', style: 'destructive' },
+        ],
+      }).then((actionId) => {
+        if (actionId === 'delete') {
+          void handleConfirmBatchDelete();
+        }
+      });
+      return;
+    }
+    void haptics.impactLight();
+    setBatchDeleteError(null);
+    setBatchDeleteOpen(true);
+  }, [batchDeleting, validSelectedIds.length, isNativeIOS]);
+
+  // iOS 原生液态玻璃顶栏：左侧原生文件夹 Menu + 右侧选择/取消/打印
+  const nativeLibraryTopBar = useMemo(() => {
+    if (!isNativeIOS) return null;
+
+    const folderMenuOptions: NativeTopBarMenuOption[] = [
+      {
+        id: FOLDER_FILTER_ALL,
+        title: `全部错题 (${allQuestions.length})`,
+        icon: 'folder',
+        checked: activeFolder === FOLDER_FILTER_ALL,
+      },
+      {
+        id: FOLDER_FILTER_UNCATEGORIZED,
+        title: `未分类 (${uncategorizedCount})`,
+        icon: 'folder',
+        checked: activeFolder === FOLDER_FILTER_UNCATEGORIZED,
+      },
+      ...activeFolders.map((folder) => ({
+        id: folder.id,
+        title: `${folder.name} (${folderCounts[folder.id] ?? 0})`,
+        icon: 'folder',
+        checked: activeFolder === folder.id,
+      })),
+      {
+        id: '__manage_folders__',
+        title: '管理文件夹',
+        icon: 'slider.horizontal.3',
+        dividerBefore: true,
+      },
+    ];
+
+    const rightItems: NativeTopBarItem[] = hasFloatingBar
+      ? [{ id: 'clear_selection', title: '取消' }]
+      : [
+          {
+            id: 'select_toggle',
+            title: '选择',
+            disabled: filteredQuestions.length === 0,
+          },
+          { id: 'print', icon: 'printer' },
+        ];
+
+    return {
+      priority: 15,
+      leftItems: [
+        {
+          id: 'folder_menu',
+          title: activeFolderTitle,
+          icon: 'folder',
+          menu: folderMenuOptions,
+        },
+      ],
+      rightItems,
+      onItemPress: (itemId: string) => {
+        if (itemId === 'clear_selection') {
+          handleClearSelection();
+        } else if (itemId === 'select_toggle') {
+          handleToggleSelectFiltered();
+        } else if (itemId === 'print') {
+          onGoPrint([]);
+        }
+      },
+      onMenuSelect: (_itemId: string, optionId: string) => {
+        if (optionId === '__manage_folders__') {
+          setFolderManageOpen(true);
+        } else {
+          setActiveFolder(optionId);
+        }
+      },
+    };
+  }, [
+    isNativeIOS,
+    activeFolder,
+    activeFolderTitle,
+    allQuestions.length,
+    uncategorizedCount,
+    activeFolders,
+    folderCounts,
+    hasFloatingBar,
+    filteredQuestions.length,
+    onGoPrint,
+  ]);
+
+  useNativeTopBar(nativeLibraryTopBar);
+
+  // iOS 原生多选批量操作悬浮栏（GlassEffectContainer 承载：移动 / 删除(红) / 打印(蓝)）
+  const nativeLibraryFloatingBar = useMemo(() => {
+    if (!isNativeIOS || !hasFloatingBar) return null;
+    return {
+      mode: 'actions' as const,
+      priority: 15,
+      title: `已选 ${validSelectedIds.length}`,
+      actions: [
+        { id: 'move', title: '移动', icon: 'folder', disabled: batchDeleting },
+        {
+          id: 'delete',
+          title: `删除 (${validSelectedIds.length})`,
+          icon: 'trash',
+          role: 'destructive' as const,
+          disabled: batchDeleting,
+          loading: batchDeleting,
+        },
+        {
+          id: 'print',
+          title: `打印 (${validSelectedIds.length})`,
+          icon: 'printer',
+          role: 'primary' as const,
+          disabled: batchDeleting,
+        },
+      ],
+      onActionPress: (actionId: string) => {
+        if (actionId === 'move') {
+          setBatchMoveOpen(true);
+        } else if (actionId === 'delete') {
+          handleRequestBatchDelete();
+        } else if (actionId === 'print') {
+          onGoPrint(validSelectedIds);
+        }
+      },
+    };
+  }, [
+    isNativeIOS,
+    hasFloatingBar,
+    validSelectedIds,
+    batchDeleting,
+    handleRequestBatchDelete,
+    onGoPrint,
+  ]);
+
+  useNativeFloatingActionBar(nativeLibraryFloatingBar);
+
   return (
-    <div className={`flex min-h-full flex-col ${hasFloatingBar ? 'pb-24' : 'pb-4'}`}>
-      {/* Apple Notes 风格顶部大标题栏：标题即文件夹下拉菜单 + 右侧唯一打印图标（未勾选时显示） */}
+    <div className={`flex min-h-full flex-col ${hasFloatingBar ? 'pb-28' : 'pb-4'}`}>
+      {/* Web / Android：Apple Notes 风格大标题文件夹下拉栏 + 打印按钮（iOS 原生端由原生液态玻璃顶栏接管） */}
+      {!isNativeIOS && (
       <div
         className="no-print px-5 pb-2.5 transition-all duration-200"
         style={{
@@ -640,10 +803,18 @@ export function LibraryPage({
           )}
         </div>
       </div>
+      )}
 
       {/* 搜索栏 + 单排中性灰学科切换 */}
-      <div className="space-y-2.5 px-4">
-        <div className="lg-capsule relative flex h-10 items-center px-3.5">
+      <div
+        className="space-y-2.5 px-4"
+        style={
+          isNativeIOS
+            ? { paddingTop: 'calc(env(safe-area-inset-top) + 58px)' }
+            : undefined
+        }
+      >
+        <div className="relative flex h-10 items-center rounded-full bg-[var(--lg-surface-secondary)] px-3.5">
           <Search className="h-4 w-4 shrink-0 text-[var(--lg-text-tertiary)]" />
           <input
             type="search"
@@ -836,8 +1007,8 @@ export function LibraryPage({
         )}
       </div>
 
-      {/* 形态变化悬浮液态玻璃操作胶囊（位于悬浮 Tab 胶囊上方，支持批量移动、删除与打印） */}
-      {hasFloatingBar && (
+      {/* Web / Android：形态变化悬浮操作胶囊（iOS 原生端由 NativeIOSKit 多按钮液态玻璃操作栏接管） */}
+      {!isNativeIOS && hasFloatingBar && (
         <div
           className="no-print lg-animate-spring-up fixed left-3 right-3 z-30 mx-auto max-w-md"
           style={{ bottom: 'calc(84px + env(safe-area-inset-bottom))' }}
@@ -867,11 +1038,7 @@ export function LibraryPage({
 
             <button
               type="button"
-              onClick={() => {
-                void haptics.impactLight();
-                setBatchDeleteError(null);
-                setBatchDeleteOpen(true);
-              }}
+              onClick={handleRequestBatchDelete}
               className="inline-flex h-9 shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-[var(--lg-red)]/25 bg-[var(--lg-red-soft)] px-2.5 text-[12px] font-semibold text-[var(--lg-red)] transition active:scale-95"
             >
               <Trash2 className="h-3.5 w-3.5 shrink-0" />
@@ -890,8 +1057,8 @@ export function LibraryPage({
         </div>
       )}
 
-      {/* 批量删除二次确认弹窗 */}
-      {batchDeleteOpen &&
+      {/* Web / Android 批量删除二次确认弹窗（iOS 端使用原生 UIAlertController） */}
+      {!isNativeIOS && batchDeleteOpen &&
         createPortal(
           <div
             role="dialog"

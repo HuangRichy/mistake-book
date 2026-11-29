@@ -18,14 +18,19 @@ public class NativeIOSKitPlugin: CAPPlugin, CAPBridgedPlugin {
         CAPPluginMethod(name: "setGlassStyle", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "getSystemGlassPreferences", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "exportPdf", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "setTopBar", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "hideTopBar", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "showFloatingActionBar", returnType: CAPPluginReturnPromise),
-        CAPPluginMethod(name: "hideFloatingActionBar", returnType: CAPPluginReturnPromise)
+        CAPPluginMethod(name: "hideFloatingActionBar", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "presentAlert", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "presentActionSheet", returnType: CAPPluginReturnPromise)
     ]
 
     private var tabBarCoordinator: NativeTabBarCoordinator?
     private var accessibilityObservers: [NSObjectProtocol] = []
     @MainActor private var lastReportedReduceTransparency: Bool?
     @MainActor private var lastReportedIncreaseContrast: Bool?
+    @MainActor private var activePopoverDelegate: AlertPopoverDismissDelegate?
 
     public override func load() {
         super.load()
@@ -132,17 +137,57 @@ public class NativeIOSKitPlugin: CAPPlugin, CAPBridgedPlugin {
     }
 
     @objc public func setGlassStyle(_ call: CAPPluginCall) {
-        // 原生 UITabBarController 完全交由 iOS 系统「显示与亮度 → 液态玻璃（透明/着色）」与辅助功能渲染，
+        // 原生 UITabBarController、顶栏与悬浮操作栏均采用系统合规 .regular 液态玻璃与辅助功能适配，
         // 此接口保留为安全空实现以兼容网页层调用。
         call.resolve()
     }
 
+    // MARK: - Native Floating Liquid Glass Top Bar
+
+    @objc public func setTopBar(_ call: CAPPluginCall) {
+        let leftItems = Self.parseTopBarItems(call.getArray("leftItems"))
+        let rightItems = Self.parseTopBarItems(call.getArray("rightItems"))
+        let centerTitle = call.getString("centerTitle") ?? ""
+        let centerBadge = call.getString("centerBadge") ?? ""
+
+        Task { @MainActor [weak self] in
+            guard let self = self,
+                  let parentVC = self.bridge?.viewController else {
+                call.resolve()
+                return
+            }
+
+            let coordinator = self.ensureTabBarCoordinator()
+            coordinator.setTopBar(
+                in: parentVC,
+                leftItems: leftItems,
+                centerTitle: centerTitle,
+                centerBadge: centerBadge,
+                rightItems: rightItems
+            )
+            call.resolve()
+        }
+    }
+
+    @objc public func hideTopBar(_ call: CAPPluginCall) {
+        Task { @MainActor [weak self] in
+            self?.tabBarCoordinator?.hideTopBar()
+            call.resolve()
+        }
+    }
+
+    // MARK: - Native Floating Liquid Glass Action Bar (Save + Multi-Action Modes)
+
     @objc public func showFloatingActionBar(_ call: CAPPluginCall) {
+        let rawMode = (call.getString("mode") ?? "save").lowercased()
+        let mode: NativeFloatingBarMode = rawMode == "actions" ? .actions : .save
         let title = call.getString("title") ?? ""
         let subtitle = call.getString("subtitle") ?? ""
+        let subtitleMenu = Self.parseMenuOptions(call.getArray("subtitleMenu"))
         let buttonTitle = call.getString("buttonTitle") ?? "存入错题本"
         let disabled = call.getBool("disabled") ?? false
         let loading = call.getBool("loading") ?? false
+        let actions = Self.parseFloatingActions(call.getArray("actions"))
 
         Task { @MainActor [weak self] in
             guard let self = self,
@@ -154,11 +199,14 @@ public class NativeIOSKitPlugin: CAPPlugin, CAPBridgedPlugin {
             let coordinator = self.ensureTabBarCoordinator()
             coordinator.showFloatingActionBar(
                 in: parentVC,
+                mode: mode,
                 title: title,
                 subtitle: subtitle,
+                subtitleMenu: subtitleMenu,
                 buttonTitle: buttonTitle,
                 disabled: disabled,
-                loading: loading
+                loading: loading,
+                actions: actions
             )
             call.resolve()
         }
@@ -169,6 +217,224 @@ public class NativeIOSKitPlugin: CAPPlugin, CAPBridgedPlugin {
             self?.tabBarCoordinator?.hideFloatingActionBar()
             call.resolve()
         }
+    }
+
+    // MARK: - Native UIAlertController (Alert & ActionSheet)
+
+    @objc public func presentAlert(_ call: CAPPluginCall) {
+        presentAlertController(call, style: .alert)
+    }
+
+    @objc public func presentActionSheet(_ call: CAPPluginCall) {
+        presentAlertController(call, style: .actionSheet)
+    }
+
+    private func presentAlertController(_ call: CAPPluginCall, style: UIAlertController.Style) {
+        let title = call.getString("title") ?? ""
+        let rawMessage = call.getString("message")
+        let message = (rawMessage?.isEmpty == false) ? rawMessage : nil
+        let actions = Self.parseAlertActions(call.getArray("actions"))
+
+        Task { @MainActor [weak self] in
+            guard let self = self else {
+                call.resolve(["actionId": NSNull()])
+                return
+            }
+
+            var presenter = self.bridge?.viewController
+            while let presented = presenter?.presentedViewController {
+                if presented.isBeingDismissed {
+                    break
+                }
+                presenter = presented
+            }
+
+            guard let presentingVC = presenter else {
+                call.resolve(["actionId": NSNull()])
+                return
+            }
+
+            let alert = UIAlertController(
+                title: title.isEmpty ? nil : title,
+                message: message,
+                preferredStyle: style
+            )
+
+            let gate = MainActorOnceGate()
+            let resolveOnce: @MainActor (String?) -> Void = { [weak self] actionId in
+                guard !gate.hasResolved else { return }
+                gate.hasResolved = true
+                self?.activePopoverDelegate = nil
+                if let actionId = actionId {
+                    call.resolve(["actionId": actionId])
+                } else {
+                    call.resolve(["actionId": NSNull()])
+                }
+            }
+
+            let effectiveActions = actions.isEmpty
+                ? [NativeAlertActionSpec(id: "ok", title: "确定", style: .default)]
+                : actions
+
+            for spec in effectiveActions {
+                let uiStyle: UIAlertAction.Style
+                switch spec.style {
+                case .cancel:
+                    uiStyle = .cancel
+                case .destructive:
+                    uiStyle = .destructive
+                case .default:
+                    uiStyle = .default
+                }
+                let actionId = spec.id
+                let action = UIAlertAction(title: spec.title, style: uiStyle) { _ in
+                    Task { @MainActor in
+                        resolveOnce(actionId)
+                    }
+                }
+                alert.addAction(action)
+            }
+
+            if let popover = alert.popoverPresentationController, let sourceView = presentingVC.view {
+                popover.sourceView = sourceView
+                popover.sourceRect = CGRect(
+                    x: sourceView.bounds.midX,
+                    y: sourceView.bounds.midY,
+                    width: 0,
+                    height: 0
+                )
+                popover.permittedArrowDirections = []
+                let delegate = AlertPopoverDismissDelegate {
+                    Task { @MainActor in
+                        resolveOnce(nil)
+                    }
+                }
+                self.activePopoverDelegate = delegate
+                popover.delegate = delegate
+            }
+
+            presentingVC.present(alert, animated: true, completion: nil)
+        }
+    }
+
+    // MARK: - Payload Parsing Helpers (Pure Sendable)
+
+    private static func parseRole(_ raw: String?) -> NativeBarItemRole {
+        switch (raw ?? "default").lowercased() {
+        case "primary":
+            return .primary
+        case "destructive":
+            return .destructive
+        default:
+            return .default
+        }
+    }
+
+    private static func parseMenuOptions(_ rawArray: JSArray?) -> [NativeTopBarMenuOptionSpec] {
+        guard let rawArray = rawArray else { return [] }
+        var result: [NativeTopBarMenuOptionSpec] = []
+        for entry in rawArray {
+            guard let dict = entry as? JSObject,
+                  let id = dict["id"] as? String, !id.isEmpty,
+                  let title = dict["title"] as? String, !title.isEmpty else {
+                continue
+            }
+            let icon = (dict["icon"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let checked = (dict["checked"] as? Bool) ?? false
+            let destructive = (dict["destructive"] as? Bool) ?? false
+            let dividerBefore = (dict["dividerBefore"] as? Bool) ?? false
+            result.append(
+                NativeTopBarMenuOptionSpec(
+                    id: id,
+                    title: title,
+                    icon: (icon?.isEmpty == false) ? icon : nil,
+                    checked: checked,
+                    destructive: destructive,
+                    dividerBefore: dividerBefore
+                )
+            )
+        }
+        return result
+    }
+
+    private static func parseTopBarItems(_ rawArray: JSArray?) -> [NativeTopBarItemSpec] {
+        guard let rawArray = rawArray else { return [] }
+        var result: [NativeTopBarItemSpec] = []
+        for entry in rawArray {
+            guard let dict = entry as? JSObject,
+                  let id = dict["id"] as? String, !id.isEmpty else {
+                continue
+            }
+            let title = (dict["title"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let icon = (dict["icon"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let role = parseRole(dict["role"] as? String)
+            let disabled = (dict["disabled"] as? Bool) ?? false
+            let loading = (dict["loading"] as? Bool) ?? false
+            let menu = parseMenuOptions(dict["menu"] as? JSArray)
+            result.append(
+                NativeTopBarItemSpec(
+                    id: id,
+                    title: title,
+                    icon: icon,
+                    role: role,
+                    disabled: disabled,
+                    loading: loading,
+                    menu: menu
+                )
+            )
+        }
+        return result
+    }
+
+    private static func parseFloatingActions(_ rawArray: JSArray?) -> [NativeFloatingActionSpec] {
+        guard let rawArray = rawArray else { return [] }
+        var result: [NativeFloatingActionSpec] = []
+        for entry in rawArray {
+            guard let dict = entry as? JSObject,
+                  let id = dict["id"] as? String, !id.isEmpty,
+                  let title = dict["title"] as? String, !title.isEmpty else {
+                continue
+            }
+            let icon = (dict["icon"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let role = parseRole(dict["role"] as? String)
+            let disabled = (dict["disabled"] as? Bool) ?? false
+            let loading = (dict["loading"] as? Bool) ?? false
+            result.append(
+                NativeFloatingActionSpec(
+                    id: id,
+                    title: title,
+                    icon: icon,
+                    role: role,
+                    disabled: disabled,
+                    loading: loading
+                )
+            )
+        }
+        return result
+    }
+
+    private static func parseAlertActions(_ rawArray: JSArray?) -> [NativeAlertActionSpec] {
+        guard let rawArray = rawArray else { return [] }
+        var result: [NativeAlertActionSpec] = []
+        for entry in rawArray {
+            guard let dict = entry as? JSObject,
+                  let id = dict["id"] as? String, !id.isEmpty,
+                  let title = dict["title"] as? String, !title.isEmpty else {
+                continue
+            }
+            let rawStyle = (dict["style"] as? String ?? "default").lowercased()
+            let style: NativeAlertActionStyleSpec
+            switch rawStyle {
+            case "cancel":
+                style = .cancel
+            case "destructive":
+                style = .destructive
+            default:
+                style = .default
+            }
+            result.append(NativeAlertActionSpec(id: id, title: title, style: style))
+        }
+        return result
     }
 
     @MainActor
@@ -182,6 +448,18 @@ public class NativeIOSKitPlugin: CAPPlugin, CAPBridgedPlugin {
             },
             onFloatingActionPress: { [weak self] in
                 self?.notifyListeners("floatingActionBarPressed", data: [:])
+            },
+            onFloatingActionItemPress: { [weak self] actionId in
+                self?.notifyListeners("floatingActionBarActionPressed", data: ["actionId": actionId])
+            },
+            onFloatingActionMenuSelect: { [weak self] optionId in
+                self?.notifyListeners("floatingActionBarMenuSelected", data: ["optionId": optionId])
+            },
+            onTopBarItemPress: { [weak self] itemId in
+                self?.notifyListeners("topBarItemPressed", data: ["itemId": itemId])
+            },
+            onTopBarMenuSelect: { [weak self] itemId, optionId in
+                self?.notifyListeners("topBarMenuSelected", data: ["itemId": itemId, "optionId": optionId])
             }
         )
         tabBarCoordinator = coordinator
@@ -352,6 +630,83 @@ public class NativeIOSKitPlugin: CAPPlugin, CAPBridgedPlugin {
     }
 }
 
+// MARK: - iPad Popover 外部点击关闭代理与一次性解析守卫
+
+@MainActor
+private final class MainActorOnceGate {
+    var hasResolved = false
+}
+
+@MainActor
+private final class AlertPopoverDismissDelegate: NSObject, UIPopoverPresentationControllerDelegate {
+    private let onDismiss: () -> Void
+
+    init(onDismiss: @escaping () -> Void) {
+        self.onDismiss = onDismiss
+    }
+
+    func presentationControllerDidDismiss(_ presentationController: UIPresentationController) {
+        onDismiss()
+    }
+}
+
+// MARK: - Sendable 跨线程数据规格
+
+private enum NativeBarItemRole: Sendable, Equatable {
+    case `default`
+    case primary
+    case destructive
+}
+
+private enum NativeFloatingBarMode: Sendable, Equatable {
+    case save
+    case actions
+}
+
+private enum NativeAlertActionStyleSpec: Sendable, Equatable {
+    case `default`
+    case cancel
+    case destructive
+}
+
+private struct NativeAlertActionSpec: Sendable, Equatable {
+    let id: String
+    let title: String
+    let style: NativeAlertActionStyleSpec
+}
+
+private struct NativeTopBarMenuOptionSpec: Sendable, Equatable, Identifiable {
+    let id: String
+    let title: String
+    let icon: String?
+    let checked: Bool
+    let destructive: Bool
+    let dividerBefore: Bool
+}
+
+private struct NativeTopBarItemSpec: Sendable, Equatable, Identifiable {
+    let id: String
+    let title: String
+    let icon: String
+    let role: NativeBarItemRole
+    let disabled: Bool
+    let loading: Bool
+    let menu: [NativeTopBarMenuOptionSpec]
+
+    var isIconOnly: Bool {
+        title.isEmpty && !icon.isEmpty
+    }
+}
+
+private struct NativeFloatingActionSpec: Sendable, Equatable, Identifiable {
+    let id: String
+    let title: String
+    let icon: String
+    let role: NativeBarItemRole
+    let disabled: Bool
+    let loading: Bool
+}
+
 // MARK: - 系统真·原生 UITabBarController 协调器（零自定义外观干预，保留系统液态玻璃与拖动折射）
 
 private struct NativeTabDescriptor {
@@ -366,24 +721,47 @@ private let nativeTabDescriptors: [NativeTabDescriptor] = [
     NativeTabDescriptor(index: 2, title: "设置", systemImage: "gearshape")
 ]
 
-// MARK: - 原生 iOS 26/27 液态玻璃悬浮操作栏（SwiftUI .glassEffect(.regular.interactive(), in: .capsule)）
+// MARK: - Apple iOS 26/27 官方合规 Liquid Glass 容器与表面修饰器
 
-@MainActor
-private final class FloatingActionBarModel: ObservableObject {
-    @Published var title: String = ""
-    @Published var subtitle: String = ""
-    @Published var buttonTitle: String = "存入错题本"
-    @Published var disabled: Bool = false
-    @Published var loading: Bool = false
-    var onPress: (() -> Void)?
+private enum NativeGlassShapeKind {
+    case circle
+    case capsule
 }
 
-private struct NativeLiquidGlassCapsuleModifier: ViewModifier {
+private struct NativeGlassGroupContainer<Content: View>: View {
+    let spacing: CGFloat
+    let content: Content
+
+    init(spacing: CGFloat, @ViewBuilder content: () -> Content) {
+        self.spacing = spacing
+        self.content = content()
+    }
+
+    var body: some View {
+        #if compiler(>=6.2)
+        if #available(iOS 26.0, *) {
+            GlassEffectContainer(spacing: spacing) {
+                content
+            }
+        } else {
+            content
+        }
+        #else
+        content
+        #endif
+    }
+}
+
+private struct NativeLiquidGlassSurfaceModifier: ViewModifier {
+    let shape: NativeGlassShapeKind
+    let role: NativeBarItemRole
+    let interactive: Bool
+    let fallbackRegular: Bool
+
     func body(content: Content) -> some View {
         #if compiler(>=6.2)
         if #available(iOS 26.0, *) {
-            content
-                .glassEffect(.regular.interactive(), in: .capsule)
+            applyIOS26Glass(content)
         } else {
             fallbackBody(content)
         }
@@ -392,22 +770,273 @@ private struct NativeLiquidGlassCapsuleModifier: ViewModifier {
         #endif
     }
 
+    #if compiler(>=6.2)
+    @available(iOS 26.0, *)
+    @ViewBuilder
+    private func applyIOS26Glass(_ content: Content) -> some View {
+        let baseGlass: Glass = {
+            switch role {
+            case .primary:
+                return .regular.tint(.accentColor)
+            case .destructive:
+                return .regular.tint(Color(uiColor: .systemRed))
+            case .default:
+                return .regular
+            }
+        }()
+        let finalGlass = interactive ? baseGlass.interactive() : baseGlass
+
+        switch shape {
+        case .circle:
+            content.glassEffect(finalGlass, in: .circle)
+        case .capsule:
+            content.glassEffect(finalGlass, in: .capsule)
+        }
+    }
+    #endif
+
     @ViewBuilder
     private func fallbackBody(_ content: Content) -> some View {
-        content
-            .background(.regularMaterial, in: Capsule())
-            .overlay(
-                Capsule()
-                    .strokeBorder(Color.white.opacity(0.38), lineWidth: 0.75)
-            )
-            .shadow(color: Color.black.opacity(0.14), radius: 14, x: 0, y: 6)
+        switch shape {
+        case .circle:
+            fallbackFilled(content, shape: Circle())
+        case .capsule:
+            fallbackFilled(content, shape: Capsule())
+        }
     }
+
+    @ViewBuilder
+    private func fallbackFilled<S: InsettableShape>(_ content: Content, shape: S) -> some View {
+        switch role {
+        case .primary:
+            content
+                .background(Color(uiColor: .systemBlue), in: shape)
+                .shadow(color: Color.black.opacity(0.14), radius: 10, x: 0, y: 4)
+        case .destructive:
+            content
+                .background(Color(uiColor: .systemRed), in: shape)
+                .shadow(color: Color.black.opacity(0.14), radius: 10, x: 0, y: 4)
+        case .default:
+            if fallbackRegular {
+                content
+                    .background(.regularMaterial, in: shape)
+                    .overlay(
+                        shape.strokeBorder(Color.white.opacity(0.36), lineWidth: 0.75)
+                    )
+                    .shadow(color: Color.black.opacity(0.13), radius: 12, x: 0, y: 5)
+            } else {
+                content
+                    .background(.ultraThinMaterial, in: shape)
+                    .overlay(
+                        shape.strokeBorder(Color.white.opacity(0.34), lineWidth: 0.75)
+                    )
+                    .shadow(color: Color.black.opacity(0.12), radius: 10, x: 0, y: 4)
+            }
+        }
+    }
+}
+
+// MARK: - 原生 iOS 26/27 悬浮液态玻璃顶栏视图（左簇 / 居中标题 / 右簇独立自适应挂载）
+
+@MainActor
+private final class TopBarClusterModel: ObservableObject {
+    @Published var items: [NativeTopBarItemSpec] = []
+    var onItemPress: ((String) -> Void)?
+    var onMenuSelect: ((String, String) -> Void)?
+}
+
+@MainActor
+private final class TopBarCenterModel: ObservableObject {
+    @Published var title: String = ""
+    @Published var badge: String = ""
+}
+
+private struct TopBarClusterView: View {
+    @ObservedObject var model: TopBarClusterModel
+
+    var body: some View {
+        NativeGlassGroupContainer(spacing: 8) {
+            HStack(spacing: 8) {
+                ForEach(model.items) { item in
+                    topBarControl(for: item)
+                }
+            }
+        }
+        .fixedSize(horizontal: true, vertical: true)
+    }
+
+    @ViewBuilder
+    private func topBarControl(for item: NativeTopBarItemSpec) -> some View {
+        if !item.menu.isEmpty {
+            Menu {
+                ForEach(item.menu) { option in
+                    if option.dividerBefore {
+                        Divider()
+                    }
+                    Button(role: option.destructive ? .destructive : nil) {
+                        let generator = UISelectionFeedbackGenerator()
+                        generator.selectionChanged()
+                        model.onMenuSelect?(item.id, option.id)
+                    } label: {
+                        menuOptionLabel(option)
+                    }
+                }
+            } label: {
+                itemLabel(for: item)
+            }
+            .disabled(item.disabled || item.loading)
+            .opacity((item.disabled || item.loading) ? 0.48 : 1.0)
+        } else {
+            Button {
+                guard !item.disabled && !item.loading else { return }
+                let generator = UIImpactFeedbackGenerator(style: .light)
+                generator.impactOccurred()
+                model.onItemPress?(item.id)
+            } label: {
+                itemLabel(for: item)
+            }
+            .buttonStyle(.plain)
+            .disabled(item.disabled || item.loading)
+            .opacity((item.disabled || item.loading) ? 0.48 : 1.0)
+        }
+    }
+
+    @ViewBuilder
+    private func menuOptionLabel(_ option: NativeTopBarMenuOptionSpec) -> some View {
+        if option.checked {
+            Label(option.title, systemImage: "checkmark")
+        } else if let icon = option.icon, !icon.isEmpty {
+            Label(option.title, systemImage: icon)
+        } else {
+            Text(option.title)
+        }
+    }
+
+    @ViewBuilder
+    private func itemLabel(for item: NativeTopBarItemSpec) -> some View {
+        let isTinted = item.role == .primary || item.role == .destructive
+        let fgColor: Color = isTinted ? .white : .primary
+
+        if item.isIconOnly {
+            ZStack {
+                if item.loading {
+                    ProgressView()
+                        .controlSize(.small)
+                        .tint(fgColor)
+                } else {
+                    Image(systemName: item.icon)
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(fgColor)
+                }
+            }
+            .frame(width: 44, height: 44)
+            .contentShape(Circle())
+            .modifier(
+                NativeLiquidGlassSurfaceModifier(
+                    shape: .circle,
+                    role: item.role,
+                    interactive: true,
+                    fallbackRegular: false
+                )
+            )
+        } else {
+            HStack(spacing: 5) {
+                if item.loading {
+                    ProgressView()
+                        .controlSize(.small)
+                        .tint(fgColor)
+                } else if !item.icon.isEmpty {
+                    Image(systemName: item.icon)
+                        .font(.system(size: 14, weight: .semibold))
+                }
+                if !item.title.isEmpty {
+                    Text(item.title)
+                        .font(.system(size: 14, weight: .semibold))
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                }
+            }
+            .foregroundStyle(fgColor)
+            .padding(.horizontal, 14)
+            .frame(minWidth: 44, minHeight: 44)
+            .contentShape(Capsule())
+            .modifier(
+                NativeLiquidGlassSurfaceModifier(
+                    shape: .capsule,
+                    role: item.role,
+                    interactive: true,
+                    fallbackRegular: false
+                )
+            )
+        }
+    }
+}
+
+private struct TopBarCenterView: View {
+    @ObservedObject var model: TopBarCenterModel
+
+    var body: some View {
+        HStack(spacing: 6) {
+            if !model.title.isEmpty {
+                Text(model.title)
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+            }
+            if !model.badge.isEmpty {
+                Text(model.badge)
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+            }
+        }
+        .padding(.horizontal, 14)
+        .frame(minHeight: 36)
+        .frame(maxWidth: 210)
+        .modifier(
+            NativeLiquidGlassSurfaceModifier(
+                shape: .capsule,
+                role: .default,
+                interactive: false,
+                fallbackRegular: false
+            )
+        )
+        .fixedSize(horizontal: true, vertical: true)
+    }
+}
+
+// MARK: - 原生 iOS 26/27 液态玻璃悬浮操作栏（支持 save 单保存栏 + actions 多按钮批量栏）
+
+@MainActor
+private final class FloatingActionBarModel: ObservableObject {
+    @Published var mode: NativeFloatingBarMode = .save
+    @Published var title: String = ""
+    @Published var subtitle: String = ""
+    @Published var subtitleMenu: [NativeTopBarMenuOptionSpec] = []
+    @Published var buttonTitle: String = "存入错题本"
+    @Published var disabled: Bool = false
+    @Published var loading: Bool = false
+    @Published var actions: [NativeFloatingActionSpec] = []
+    var onPress: (() -> Void)?
+    var onActionPress: ((String) -> Void)?
+    var onMenuSelect: ((String) -> Void)?
 }
 
 private struct FloatingActionBarView: View {
     @ObservedObject var model: FloatingActionBarModel
 
     var body: some View {
+        switch model.mode {
+        case .save:
+            saveModeBody
+        case .actions:
+            actionsModeBody
+        }
+    }
+
+    private var saveModeBody: some View {
         HStack(spacing: 10) {
             VStack(alignment: .leading, spacing: 2) {
                 Text(model.title)
@@ -416,7 +1045,41 @@ private struct FloatingActionBarView: View {
                     .lineLimit(1)
                     .truncationMode(.tail)
 
-                if !model.subtitle.isEmpty {
+                if !model.subtitleMenu.isEmpty {
+                    Menu {
+                        ForEach(model.subtitleMenu) { option in
+                            if option.dividerBefore {
+                                Divider()
+                            }
+                            Button(role: option.destructive ? .destructive : nil) {
+                                let generator = UISelectionFeedbackGenerator()
+                                generator.selectionChanged()
+                                model.onMenuSelect?(option.id)
+                            } label: {
+                                if option.checked {
+                                    Label(option.title, systemImage: "checkmark")
+                                } else if let icon = option.icon, !icon.isEmpty {
+                                    Label(option.title, systemImage: icon)
+                                } else {
+                                    Text(option.title)
+                                }
+                            }
+                        }
+                    } label: {
+                        HStack(spacing: 3) {
+                            Image(systemName: "folder")
+                                .font(.system(size: 10, weight: .semibold))
+                            Text(model.subtitle)
+                                .font(.system(size: 11, weight: .medium))
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                            Image(systemName: "chevron.down")
+                                .font(.system(size: 9, weight: .semibold))
+                        }
+                        .foregroundStyle(.secondary)
+                    }
+                    .disabled(model.loading)
+                } else if !model.subtitle.isEmpty {
                     Text(model.subtitle)
                         .font(.system(size: 11, weight: .medium))
                         .foregroundStyle(.secondary)
@@ -460,40 +1123,157 @@ private struct FloatingActionBarView: View {
         .padding(.trailing, 8)
         .padding(.vertical, 8)
         .frame(maxWidth: .infinity, minHeight: 54)
-        .modifier(NativeLiquidGlassCapsuleModifier())
+        .modifier(
+            NativeLiquidGlassSurfaceModifier(
+                shape: .capsule,
+                role: .default,
+                interactive: true,
+                fallbackRegular: true
+            )
+        )
+    }
+
+    private var actionsModeBody: some View {
+        NativeGlassGroupContainer(spacing: 10) {
+            HStack(spacing: 8) {
+                if !model.title.isEmpty {
+                    Text(model.title)
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                        .padding(.horizontal, 12)
+                        .frame(minHeight: 44)
+                        .modifier(
+                            NativeLiquidGlassSurfaceModifier(
+                                shape: .capsule,
+                                role: .default,
+                                interactive: false,
+                                fallbackRegular: true
+                            )
+                        )
+                }
+
+                ForEach(model.actions) { action in
+                    let isTinted = action.role == .primary || action.role == .destructive
+                    let fgColor: Color = isTinted ? .white : .primary
+                    Button {
+                        guard !action.disabled && !action.loading else { return }
+                        let generator = UIImpactFeedbackGenerator(style: .medium)
+                        generator.impactOccurred()
+                        model.onActionPress?(action.id)
+                    } label: {
+                        HStack(spacing: 5) {
+                            if action.loading {
+                                ProgressView()
+                                    .controlSize(.small)
+                                    .tint(fgColor)
+                            } else if !action.icon.isEmpty {
+                                Image(systemName: action.icon)
+                                    .font(.system(size: 13, weight: .semibold))
+                            }
+                            Text(action.title)
+                                .font(.system(size: 13, weight: .semibold))
+                                .lineLimit(1)
+                        }
+                        .foregroundStyle(fgColor)
+                        .padding(.horizontal, 14)
+                        .frame(minHeight: 44)
+                        .contentShape(Capsule())
+                        .modifier(
+                            NativeLiquidGlassSurfaceModifier(
+                                shape: .capsule,
+                                role: action.role,
+                                interactive: true,
+                                fallbackRegular: true
+                            )
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(action.disabled || action.loading)
+                    .opacity((action.disabled || action.loading) ? 0.45 : 1.0)
+                }
+            }
+        }
+        .fixedSize(horizontal: true, vertical: true)
     }
 }
+
+// MARK: - 统一原生浮层协调器（UITabBar + 独立左中右顶栏 + 底部悬浮操作栏）
 
 @MainActor
 private final class NativeTabBarCoordinator: NSObject, UITabBarControllerDelegate {
     private let onSelect: (Int) -> Void
     private let onFloatingActionPress: () -> Void
+    private let onFloatingActionItemPress: (String) -> Void
+    private let onFloatingActionMenuSelect: (String) -> Void
+    private let onTopBarItemPress: (String) -> Void
+    private let onTopBarMenuSelect: (String, String) -> Void
+
     private var tabBarOverlayView: PassThroughTabOverlayView?
     private var tabBarController: UITabBarController?
     private var floatingBarHostController: UIHostingController<FloatingActionBarView>?
+    private var topLeftHostController: UIHostingController<TopBarClusterView>?
+    private var topCenterHostController: UIHostingController<TopBarCenterView>?
+    private var topRightHostController: UIHostingController<TopBarClusterView>?
+
     private let floatingBarModel = FloatingActionBarModel()
+    private let topLeftModel = TopBarClusterModel()
+    private let topCenterModel = TopBarCenterModel()
+    private let topRightModel = TopBarClusterModel()
+
     private var isProgrammaticSelection = false
     private var isTabBarVisible = false
     private var visibilityTransitionToken = 0
     private var isFloatingBarVisible = false
     private var floatingBarTransitionToken = 0
+    private var isTopBarVisible = false
+    private var topBarTransitionToken = 0
 
     private var overlayConstraints: [NSLayoutConstraint] = []
     private var floatingBarConstraints: [NSLayoutConstraint] = []
     private var floatingBarBottomConstraint: NSLayoutConstraint?
+    private var topBarConstraints: [NSLayoutConstraint] = []
     private var keyboardObservers: [NSObjectProtocol] = []
     private var currentKeyboardEndFrame: CGRect = .zero
 
     init(
         onSelect: @escaping (Int) -> Void,
-        onFloatingActionPress: @escaping () -> Void
+        onFloatingActionPress: @escaping () -> Void,
+        onFloatingActionItemPress: @escaping (String) -> Void,
+        onFloatingActionMenuSelect: @escaping (String) -> Void,
+        onTopBarItemPress: @escaping (String) -> Void,
+        onTopBarMenuSelect: @escaping (String, String) -> Void
     ) {
         self.onSelect = onSelect
         self.onFloatingActionPress = onFloatingActionPress
+        self.onFloatingActionItemPress = onFloatingActionItemPress
+        self.onFloatingActionMenuSelect = onFloatingActionMenuSelect
+        self.onTopBarItemPress = onTopBarItemPress
+        self.onTopBarMenuSelect = onTopBarMenuSelect
         super.init()
+
         self.floatingBarModel.onPress = { [weak self] in
             self?.onFloatingActionPress()
         }
+        self.floatingBarModel.onActionPress = { [weak self] actionId in
+            self?.onFloatingActionItemPress(actionId)
+        }
+        self.floatingBarModel.onMenuSelect = { [weak self] optionId in
+            self?.onFloatingActionMenuSelect(optionId)
+        }
+        self.topLeftModel.onItemPress = { [weak self] itemId in
+            self?.onTopBarItemPress(itemId)
+        }
+        self.topLeftModel.onMenuSelect = { [weak self] itemId, optionId in
+            self?.onTopBarMenuSelect(itemId, optionId)
+        }
+        self.topRightModel.onItemPress = { [weak self] itemId in
+            self?.onTopBarItemPress(itemId)
+        }
+        self.topRightModel.onMenuSelect = { [weak self] itemId, optionId in
+            self?.onTopBarMenuSelect(itemId, optionId)
+        }
+
         setupKeyboardObservers()
     }
 
@@ -504,6 +1284,9 @@ private final class NativeTabBarCoordinator: NSObject, UITabBarControllerDelegat
         }
         keyboardObservers.removeAll()
 
+        NSLayoutConstraint.deactivate(topBarConstraints)
+        topBarConstraints.removeAll()
+
         NSLayoutConstraint.deactivate(floatingBarConstraints)
         floatingBarConstraints.removeAll()
         floatingBarBottomConstraint = nil
@@ -511,12 +1294,10 @@ private final class NativeTabBarCoordinator: NSObject, UITabBarControllerDelegat
         NSLayoutConstraint.deactivate(overlayConstraints)
         overlayConstraints.removeAll()
 
-        if let hostVC = floatingBarHostController {
-            hostVC.willMove(toParent: nil)
-            hostVC.view.removeFromSuperview()
-            hostVC.removeFromParent()
-            floatingBarHostController = nil
-        }
+        detachChildHost(&topLeftHostController)
+        detachChildHost(&topCenterHostController)
+        detachChildHost(&topRightHostController)
+        detachChildHost(&floatingBarHostController)
 
         if let tabVC = tabBarController {
             tabVC.delegate = nil
@@ -527,14 +1308,29 @@ private final class NativeTabBarCoordinator: NSObject, UITabBarControllerDelegat
         }
 
         tabBarOverlayView?.targetTabBar = nil
+        tabBarOverlayView?.targetTabBarContainerView = nil
         tabBarOverlayView?.targetFloatingBarView = nil
+        tabBarOverlayView?.targetTopLeftView = nil
+        tabBarOverlayView?.targetTopCenterView = nil
+        tabBarOverlayView?.targetTopRightView = nil
         tabBarOverlayView?.removeFromSuperview()
         tabBarOverlayView = nil
 
         isTabBarVisible = false
         isFloatingBarVisible = false
+        isTopBarVisible = false
         currentKeyboardEndFrame = .zero
     }
+
+    private func detachChildHost<V: View>(_ slot: inout UIHostingController<V>?) {
+        guard let hostVC = slot else { return }
+        hostVC.willMove(toParent: nil)
+        hostVC.view.removeFromSuperview()
+        hostVC.removeFromParent()
+        slot = nil
+    }
+
+    // MARK: - Tab Bar
 
     func show(in parentVC: UIViewController, activeIndex: Int?) {
         ensureMounted(in: parentVC)
@@ -560,7 +1356,7 @@ private final class NativeTabBarCoordinator: NSObject, UITabBarControllerDelegat
         tabVC.view.isHidden = false
         tabVC.view.isUserInteractionEnabled = true
 
-        // 若悬浮保存栏已挂载，同步将其底部锚点切回 tabBar.topAnchor
+        // 若悬浮操作栏已挂载，同步将其底部锚点切回 tabBar.topAnchor
         if let barView = floatingBarHostController?.view {
             activateFloatingBarConstraints(barView: barView, overlay: overlay, tabBar: tabVC.tabBar)
         }
@@ -583,6 +1379,7 @@ private final class NativeTabBarCoordinator: NSObject, UITabBarControllerDelegat
         guard let overlay = tabBarOverlayView,
               let tabVC = tabBarController else {
             isTabBarVisible = false
+            syncOverlayVisibility()
             return
         }
 
@@ -590,9 +1387,9 @@ private final class NativeTabBarCoordinator: NSObject, UITabBarControllerDelegat
         let token = visibilityTransitionToken
         isTabBarVisible = false
 
-        // 仅隐藏底栏自身，绝不误伤独立可见的悬浮保存栏；若悬浮栏已挂载则立即按当前 isTabBarVisible 同步其底部锚点
+        // 仅隐藏底栏自身，绝不误伤独立可见的顶栏或悬浮操作栏；若悬浮栏已挂载则立即按当前 isTabBarVisible 同步锚点
         tabVC.view.isUserInteractionEnabled = false
-        if !isFloatingBarVisible {
+        if !isFloatingBarVisible && !isTopBarVisible {
             overlay.isUserInteractionEnabled = false
         }
         if let barView = floatingBarHostController?.view {
@@ -623,22 +1420,262 @@ private final class NativeTabBarCoordinator: NSObject, UITabBarControllerDelegat
         applySelectedIndex(index, on: tabVC)
     }
 
+    // MARK: - Top Bar
+
+    func setTopBar(
+        in parentVC: UIViewController,
+        leftItems: [NativeTopBarItemSpec],
+        centerTitle: String,
+        centerBadge: String,
+        rightItems: [NativeTopBarItemSpec]
+    ) {
+        let hasLeft = !leftItems.isEmpty
+        let hasCenter = !centerTitle.isEmpty || !centerBadge.isEmpty
+        let hasRight = !rightItems.isEmpty
+
+        if !hasLeft && !hasCenter && !hasRight {
+            hideTopBar()
+            return
+        }
+
+        ensureMounted(in: parentVC)
+        ensureTopBarMounted(in: parentVC)
+
+        topLeftModel.items = leftItems
+        topCenterModel.title = centerTitle
+        topCenterModel.badge = centerBadge
+        topRightModel.items = rightItems
+
+        guard let overlay = tabBarOverlayView,
+              let leftView = topLeftHostController?.view,
+              let centerView = topCenterHostController?.view,
+              let rightView = topRightHostController?.view else {
+            return
+        }
+
+        leftView.invalidateIntrinsicContentSize()
+        centerView.invalidateIntrinsicContentSize()
+        rightView.invalidateIntrinsicContentSize()
+        overlay.setNeedsLayout()
+
+        overlay.bringSubviewToFront(centerView)
+        overlay.bringSubviewToFront(leftView)
+        overlay.bringSubviewToFront(rightView)
+        if let superview = overlay.superview {
+            superview.bringSubviewToFront(overlay)
+        }
+
+        topBarTransitionToken += 1
+        let wasHidden = !isTopBarVisible
+        isTopBarVisible = true
+        syncOverlayVisibility()
+
+        let applySlot: (UIView, Bool, Bool) -> Void = { view, visible, interactive in
+            if visible {
+                view.isHidden = false
+                view.isUserInteractionEnabled = interactive
+                if wasHidden || view.alpha < 0.05 {
+                    view.alpha = 0
+                    view.transform = CGAffineTransform(translationX: 0, y: -6)
+                    UIView.animate(
+                        withDuration: 0.22,
+                        delay: 0,
+                        options: [.beginFromCurrentState, .curveEaseOut, .allowUserInteraction]
+                    ) {
+                        view.alpha = 1
+                        view.transform = .identity
+                    }
+                } else {
+                    view.alpha = 1
+                    view.transform = .identity
+                }
+            } else {
+                view.isUserInteractionEnabled = false
+                view.alpha = 0
+                view.isHidden = true
+                view.transform = .identity
+            }
+        }
+
+        applySlot(leftView, hasLeft, true)
+        applySlot(centerView, hasCenter, false)
+        applySlot(rightView, hasRight, true)
+    }
+
+    func hideTopBar() {
+        let views = [
+            topLeftHostController?.view,
+            topCenterHostController?.view,
+            topRightHostController?.view
+        ].compactMap { $0 }
+
+        guard !views.isEmpty else {
+            isTopBarVisible = false
+            syncOverlayVisibility()
+            return
+        }
+
+        topBarTransitionToken += 1
+        let token = topBarTransitionToken
+        isTopBarVisible = false
+
+        for view in views {
+            view.isUserInteractionEnabled = false
+        }
+
+        if !isTabBarVisible && !isFloatingBarVisible {
+            tabBarOverlayView?.isUserInteractionEnabled = false
+        }
+
+        UIView.animate(
+            withDuration: 0.16,
+            delay: 0,
+            options: [.beginFromCurrentState, .curveEaseInOut]
+        ) {
+            for view in views {
+                view.alpha = 0
+                view.transform = CGAffineTransform(translationX: 0, y: -4)
+            }
+        } completion: { [weak self] _ in
+            guard let self = self,
+                  self.topBarTransitionToken == token,
+                  !self.isTopBarVisible else {
+                return
+            }
+            for view in views {
+                view.isHidden = true
+                view.transform = .identity
+            }
+            self.syncOverlayVisibility()
+        }
+    }
+
+    private func ensureTopBarMounted(in parentVC: UIViewController) {
+        guard let overlay = tabBarOverlayView else {
+            return
+        }
+
+        let needsMount = topLeftHostController == nil
+            || topCenterHostController == nil
+            || topRightHostController == nil
+
+        if !needsMount {
+            let hosts: [UIViewController] = [
+                topLeftHostController,
+                topCenterHostController,
+                topRightHostController
+            ].compactMap { $0 }
+            var needsRelayout = false
+            for host in hosts {
+                if host.parent !== parentVC {
+                    host.willMove(toParent: nil)
+                    host.removeFromParent()
+                    parentVC.addChild(host)
+                    host.didMove(toParent: parentVC)
+                }
+                if host.view.superview !== overlay {
+                    host.view.removeFromSuperview()
+                    overlay.addSubview(host.view)
+                    needsRelayout = true
+                }
+            }
+            if needsRelayout {
+                activateTopBarConstraints(overlay: overlay)
+            }
+            overlay.targetTopLeftView = topLeftHostController?.view
+            overlay.targetTopCenterView = topCenterHostController?.view
+            overlay.targetTopRightView = topRightHostController?.view
+            return
+        }
+
+        let leftHost = makeTransparentHostingController(rootView: TopBarClusterView(model: topLeftModel))
+        let centerHost = makeTransparentHostingController(rootView: TopBarCenterView(model: topCenterModel))
+        let rightHost = makeTransparentHostingController(rootView: TopBarClusterView(model: topRightModel))
+
+        for host in [centerHost as UIViewController, leftHost, rightHost] {
+            parentVC.addChild(host)
+            overlay.addSubview(host.view)
+            host.didMove(toParent: parentVC)
+        }
+
+        self.topLeftHostController = leftHost
+        self.topCenterHostController = centerHost
+        self.topRightHostController = rightHost
+
+        overlay.targetTopLeftView = leftHost.view
+        overlay.targetTopCenterView = centerHost.view
+        overlay.targetTopRightView = rightHost.view
+
+        activateTopBarConstraints(overlay: overlay)
+    }
+
+    private func activateTopBarConstraints(overlay: UIView) {
+        NSLayoutConstraint.deactivate(topBarConstraints)
+        topBarConstraints.removeAll()
+
+        guard let leftView = topLeftHostController?.view,
+              let centerView = topCenterHostController?.view,
+              let rightView = topRightHostController?.view else {
+            return
+        }
+
+        let safeGuide = overlay.safeAreaLayoutGuide
+        let constraints: [NSLayoutConstraint] = [
+            leftView.topAnchor.constraint(equalTo: safeGuide.topAnchor, constant: 4),
+            leftView.leadingAnchor.constraint(equalTo: safeGuide.leadingAnchor, constant: 16),
+
+            rightView.topAnchor.constraint(equalTo: safeGuide.topAnchor, constant: 4),
+            rightView.trailingAnchor.constraint(equalTo: safeGuide.trailingAnchor, constant: -16),
+
+            // 与 44pt 高度左右按钮簇几何中心对齐（top + 4 + 22 = top + 26）
+            centerView.centerXAnchor.constraint(equalTo: safeGuide.centerXAnchor),
+            centerView.centerYAnchor.constraint(equalTo: safeGuide.topAnchor, constant: 26),
+            centerView.leadingAnchor.constraint(greaterThanOrEqualTo: safeGuide.leadingAnchor, constant: 16),
+            centerView.trailingAnchor.constraint(lessThanOrEqualTo: safeGuide.trailingAnchor, constant: -16)
+        ]
+
+        NSLayoutConstraint.activate(constraints)
+        topBarConstraints = constraints
+    }
+
+    private func makeTransparentHostingController<V: View>(rootView: V) -> UIHostingController<V> {
+        let hostVC = UIHostingController(rootView: rootView)
+        if #available(iOS 16.0, *) {
+            hostVC.sizingOptions = [.intrinsicContentSize]
+        }
+        hostVC.view.translatesAutoresizingMaskIntoConstraints = false
+        hostVC.view.backgroundColor = .clear
+        hostVC.view.isOpaque = false
+        hostVC.view.isHidden = true
+        hostVC.view.alpha = 0
+        hostVC.view.isUserInteractionEnabled = false
+        return hostVC
+    }
+
+    // MARK: - Floating Action Bar
+
     func showFloatingActionBar(
         in parentVC: UIViewController,
+        mode: NativeFloatingBarMode,
         title: String,
         subtitle: String,
+        subtitleMenu: [NativeTopBarMenuOptionSpec],
         buttonTitle: String,
         disabled: Bool,
-        loading: Bool
+        loading: Bool,
+        actions: [NativeFloatingActionSpec]
     ) {
         ensureMounted(in: parentVC)
         ensureFloatingBarMounted(in: parentVC)
 
+        floatingBarModel.mode = mode
         floatingBarModel.title = title
         floatingBarModel.subtitle = subtitle
+        floatingBarModel.subtitleMenu = subtitleMenu
         floatingBarModel.buttonTitle = buttonTitle
         floatingBarModel.disabled = disabled
         floatingBarModel.loading = loading
+        floatingBarModel.actions = actions
 
         guard let overlay = tabBarOverlayView,
               let tabVC = tabBarController,
@@ -646,8 +1683,13 @@ private final class NativeTabBarCoordinator: NSObject, UITabBarControllerDelegat
             return
         }
 
-        // 每次展示前均按当前 isTabBarVisible 同步底部锚点，避免底栏显隐切换后锚点残留错位
+        overlay.floatingBarIsActionsMode = (mode == .actions)
+
+        // 每次展示前均按当前 isTabBarVisible 与 mode 同步约束，避免底栏显隐或模式切换后锚点残留错位
         activateFloatingBarConstraints(barView: barView, overlay: overlay, tabBar: tabVC.tabBar)
+
+        barView.invalidateIntrinsicContentSize()
+        overlay.setNeedsLayout()
 
         overlay.bringSubviewToFront(barView)
         if let superview = overlay.superview {
@@ -692,7 +1734,7 @@ private final class NativeTabBarCoordinator: NSObject, UITabBarControllerDelegat
         isFloatingBarVisible = false
         barView.isUserInteractionEnabled = false
 
-        if !isTabBarVisible {
+        if !isTabBarVisible && !isTopBarVisible {
             tabBarOverlayView?.isUserInteractionEnabled = false
         }
 
@@ -715,10 +1757,10 @@ private final class NativeTabBarCoordinator: NSObject, UITabBarControllerDelegat
         }
     }
 
-    // 父容器可见性与底栏/悬浮保存栏完全解耦：任一可见即保持父层显示与透传交互
+    // 父容器可见性与底栏/顶栏/悬浮操作栏完全解耦：任一可见即保持父层显示与透传交互
     private func syncOverlayVisibility() {
         guard let overlay = tabBarOverlayView else { return }
-        let anyVisible = isTabBarVisible || isFloatingBarVisible
+        let anyVisible = isTabBarVisible || isFloatingBarVisible || isTopBarVisible
         if anyVisible {
             overlay.isHidden = false
             overlay.alpha = 1
@@ -727,7 +1769,10 @@ private final class NativeTabBarCoordinator: NSObject, UITabBarControllerDelegat
             overlay.isUserInteractionEnabled = false
             let tabHidden = tabBarController?.view.isHidden ?? true
             let floatingHidden = floatingBarHostController?.view.isHidden ?? true
-            if tabHidden && floatingHidden {
+            let topLeftHidden = topLeftHostController?.view.isHidden ?? true
+            let topCenterHidden = topCenterHostController?.view.isHidden ?? true
+            let topRightHidden = topRightHostController?.view.isHidden ?? true
+            if tabHidden && floatingHidden && topLeftHidden && topCenterHidden && topRightHidden {
                 overlay.isHidden = true
             }
         }
@@ -834,17 +1879,7 @@ private final class NativeTabBarCoordinator: NSObject, UITabBarControllerDelegat
             return
         }
 
-        let hostVC = UIHostingController(rootView: FloatingActionBarView(model: floatingBarModel))
-        if #available(iOS 16.0, *) {
-            hostVC.sizingOptions = [.intrinsicContentSize]
-        }
-        hostVC.view.translatesAutoresizingMaskIntoConstraints = false
-        hostVC.view.backgroundColor = .clear
-        hostVC.view.isOpaque = false
-        hostVC.view.isHidden = true
-        hostVC.view.alpha = 0
-        hostVC.view.isUserInteractionEnabled = false
-
+        let hostVC = makeTransparentHostingController(rootView: FloatingActionBarView(model: floatingBarModel))
         parentVC.addChild(hostVC)
         overlay.addSubview(hostVC.view)
         activateFloatingBarConstraints(barView: hostVC.view, overlay: overlay, tabBar: tabVC.tabBar)
@@ -865,22 +1900,27 @@ private final class NativeTabBarCoordinator: NSObject, UITabBarControllerDelegat
         floatingBarBottomConstraint = nil
 
         let safeGuide = overlay.safeAreaLayoutGuide
-        let preferredWidth = barView.widthAnchor.constraint(equalTo: safeGuide.widthAnchor, constant: -24)
-        preferredWidth.priority = .defaultHigh
-
         let bottomConstraint = isTabBarVisible
             ? barView.bottomAnchor.constraint(equalTo: tabBar.topAnchor, constant: -10)
             : barView.bottomAnchor.constraint(equalTo: safeGuide.bottomAnchor, constant: -10)
 
-        let constraints: [NSLayoutConstraint] = [
+        var constraints: [NSLayoutConstraint] = [
             bottomConstraint,
-            barView.heightAnchor.constraint(greaterThanOrEqualToConstant: 54),
             barView.centerXAnchor.constraint(equalTo: safeGuide.centerXAnchor),
             barView.leadingAnchor.constraint(greaterThanOrEqualTo: safeGuide.leadingAnchor, constant: 12),
             barView.trailingAnchor.constraint(lessThanOrEqualTo: safeGuide.trailingAnchor, constant: -12),
-            barView.widthAnchor.constraint(lessThanOrEqualToConstant: 448),
-            preferredWidth
+            barView.widthAnchor.constraint(lessThanOrEqualToConstant: 448)
         ]
+
+        if floatingBarModel.mode == .save {
+            let preferredWidth = barView.widthAnchor.constraint(equalTo: safeGuide.widthAnchor, constant: -24)
+            preferredWidth.priority = .defaultHigh
+            constraints.append(barView.heightAnchor.constraint(greaterThanOrEqualToConstant: 54))
+            constraints.append(preferredWidth)
+        } else {
+            constraints.append(barView.heightAnchor.constraint(greaterThanOrEqualToConstant: 44))
+        }
+
         NSLayoutConstraint.activate(constraints)
         floatingBarConstraints = constraints
         floatingBarBottomConstraint = bottomConstraint
@@ -1023,19 +2063,40 @@ private final class TransparentEmptyView: UIView {
     }
 }
 
-// MARK: - 透传容器：仅在原生悬浮操作栏胶囊与系统 UITabBar 命中区内响应，其余区域 100% 穿透给 WKWebView
+// MARK: - 透传容器：仅在左/中/右原生顶栏容器、原生悬浮操作栏与系统 UITabBar 命中区内响应，其余空白全部穿透给 WKWebView
 
 private final class PassThroughTabOverlayView: UIView {
     weak var targetTabBar: UITabBar?
     weak var targetTabBarContainerView: UIView?
     weak var targetFloatingBarView: UIView?
+    weak var targetTopLeftView: UIView?
+    weak var targetTopCenterView: UIView?
+    weak var targetTopRightView: UIView?
+    var floatingBarIsActionsMode: Bool = false
 
     override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
         guard !isHidden, alpha > 0.01, isUserInteractionEnabled else {
             return nil
         }
 
-        // 1. 悬浮操作栏可见时，仅胶囊命中区域内拦截事件，透明圆角外侧穿透给底层 WebView
+        // 1. 原生悬浮液态玻璃顶栏：仅命中可见且可交互的左/右/中独立容器 frame，容器之间空白 100% 穿透给 WebView
+        for candidate in [targetTopLeftView, targetTopRightView, targetTopCenterView] {
+            guard let topView = candidate,
+                  !topView.isHidden,
+                  topView.alpha > 0.01,
+                  topView.isUserInteractionEnabled,
+                  topView.bounds.width > 0,
+                  topView.bounds.height > 0 else {
+                continue
+            }
+            let localPoint = convert(point, to: topView)
+            if topView.bounds.contains(localPoint),
+               let hitView = topView.hitTest(localPoint, with: event) {
+                return hitView
+            }
+        }
+
+        // 2. 悬浮操作栏可见时，仅命中胶囊/按钮簇自身区域，外侧空白穿透给底层 WebView
         if let floatingBar = targetFloatingBarView,
            !floatingBar.isHidden,
            floatingBar.alpha > 0.01,
@@ -1043,15 +2104,22 @@ private final class PassThroughTabOverlayView: UIView {
            floatingBar.bounds.width > 0,
            floatingBar.bounds.height > 0 {
             let pointInFloating = convert(point, to: floatingBar)
-            let radius = min(floatingBar.bounds.width, floatingBar.bounds.height) / 2.0
-            let capsulePath = UIBezierPath(roundedRect: floatingBar.bounds, cornerRadius: radius)
-            if capsulePath.contains(pointInFloating),
-               let hitView = floatingBar.hitTest(pointInFloating, with: event) {
-                return hitView
+            if floatingBarIsActionsMode {
+                if floatingBar.bounds.contains(pointInFloating),
+                   let hitView = floatingBar.hitTest(pointInFloating, with: event) {
+                    return hitView
+                }
+            } else {
+                let radius = min(floatingBar.bounds.width, floatingBar.bounds.height) / 2.0
+                let capsulePath = UIBezierPath(roundedRect: floatingBar.bounds, cornerRadius: radius)
+                if capsulePath.contains(pointInFloating),
+                   let hitView = floatingBar.hitTest(pointInFloating, with: event) {
+                    return hitView
+                }
             }
         }
 
-        // 2. 底栏可见时交给系统 UITabBar（向上命中扩展严格收窄至 6pt，避免覆盖上方悬浮保存栏）
+        // 3. 底栏可见时交给系统 UITabBar（向上命中扩展严格收窄至 6pt，避免覆盖上方悬浮操作栏）
         if let container = targetTabBarContainerView,
            (container.isHidden || container.alpha <= 0.01 || !container.isUserInteractionEnabled) {
             return nil

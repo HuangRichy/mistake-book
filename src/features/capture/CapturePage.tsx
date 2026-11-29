@@ -23,15 +23,19 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import { isNativeIOSPlatform, NativeIOSKit } from 'native-ios-kit';
+import { isNativeIOSPlatform } from 'native-ios-kit';
 import { createFolder, db, FOLDER_COLOR_PRESETS } from '../../db';
 import type { FolderItem } from '../../types/schema';
 import { useBackHandler } from '../../utils/androidBack';
 import { haptics } from '../../utils/haptics';
 import {
-  useHideNativeTabBar,
-  useIsNativeTabBarSuppressed,
-} from '../../utils/nativeTabBar';
+  presentNativeAlert,
+  useNativeFloatingActionBar,
+  useNativeTopBar,
+  type NativeTopBarItem,
+  type NativeTopBarMenuOption,
+} from '../../utils/nativeIOSKit';
+import { useHideNativeTabBar } from '../../utils/nativeTabBar';
 import { BBoxEditor } from './BBoxEditor';
 import { CaptureEmptyState } from './CaptureEmptyState';
 import { CaptureSaveBar } from './CaptureSaveBar';
@@ -119,7 +123,6 @@ export function CapturePage({ onSaved, onOpenSettings }: CapturePageProps) {
   const dialogBackdropDownRef = useRef(false);
   const dialogTitleId = useId();
   const isNativeIOS = isNativeIOSPlatform();
-  const isOverlayOpen = useIsNativeTabBarSuppressed();
 
   useEffect(() => {
     return () => {
@@ -342,63 +345,118 @@ export function CapturePage({ onSaved, onOpenSettings }: CapturePageProps) {
     return null;
   }, [activePage, activePageOcrRunningCount]);
 
-  // iOS 原生端：仅当拍题工作台存在页面且无任何全屏弹窗/抽屉打开时，交由真·原生液态玻璃悬浮保存栏接管
-  const shouldUseNativeFloatingBar = Boolean(
-    isNativeIOS && activePage && !isOverlayOpen && !apiKeyDialog.open && !folderPickerOpen,
+  // iOS 原生端：拍题工作台且无局部弹窗时，启用原生液态玻璃顶栏与悬浮保存栏（全屏抽屉由 Hook 自动避让）
+  const shouldUseNativeWorkspaceChrome = Boolean(
+    isNativeIOS && activePage && !apiKeyDialog.open && !folderPickerOpen,
   );
-  const [printRestoreTick, setPrintRestoreTick] = useState(0);
 
   const onSavedRef = useRef(onSaved);
   onSavedRef.current = onSaved;
 
-  // 监听 App.tsx 在 afterprint 派发的恢复事件，确保打印返回后立即重新同步原生悬浮保存栏
-  useEffect(() => {
-    if (!isNativeIOS) return;
-    const handleAfterPrintRestore = () => {
-      setPrintRestoreTick((n) => n + 1);
-    };
-    window.addEventListener('mistake-book:afterprint-restore', handleAfterPrintRestore);
-    return () => {
-      window.removeEventListener('mistake-book:afterprint-restore', handleAfterPrintRestore);
-    };
-  }, [isNativeIOS]);
-
-  // 监听原生悬浮保存栏点击事件 -> 触发保存全部已勾选错题
-  useEffect(() => {
-    if (!isNativeIOS) return;
-
-    let disposed = false;
-    let removeListener: (() => Promise<void>) | null = null;
-
-    void NativeIOSKit.addListener('floatingActionBarPressed', () => {
-      void saveCapturePages('all', (ids) => onSavedRef.current(ids));
-    })
-      .then((handle) => {
-        if (disposed) {
-          void handle.remove();
-        } else {
-          removeListener = () => handle.remove();
+  const handleRequestResetCapturePages = () => {
+    if (saving) return;
+    if (isNativeIOS) {
+      const isSingle = pages.length === 1;
+      void presentNativeAlert({
+        title: isSingle ? '重拍当前试卷？' : '清空全部图片？',
+        message: isSingle
+          ? '将移除当前图片及未保存的框选进度。'
+          : `将清空当前队列中的 ${pages.length} 张图片及未保存进度。`,
+        actions: [
+          { id: 'cancel', title: '取消', style: 'cancel' },
+          { id: 'reset', title: isSingle ? '重拍' : '清空全部', style: 'destructive' },
+        ],
+      }).then((actionId) => {
+        if (actionId === 'reset') {
+          resetAllCapturePages();
         }
-      })
-      .catch(() => undefined);
-
-    return () => {
-      disposed = true;
-      if (removeListener) {
-        void removeListener().catch(() => undefined);
-      }
-      void NativeIOSKit.hideFloatingActionBar().catch(() => undefined);
-    };
-  }, [isNativeIOS]);
-
-  // 实时同步原生液态玻璃悬浮保存栏的标题、副标题、按钮与显隐态
-  useEffect(() => {
-    if (!isNativeIOS) return;
-
-    if (!shouldUseNativeFloatingBar || !activePage) {
-      void NativeIOSKit.hideFloatingActionBar().catch(() => undefined);
+      });
       return;
     }
+    resetAllCapturePages();
+  };
+
+  // 原生悬浮保存栏左下角「存入文件夹」原生液态玻璃菜单选项
+  const nativeFolderMenuOptions = useMemo<NativeTopBarMenuOption[]>(() => {
+    const items: NativeTopBarMenuOption[] = [
+      {
+        id: '__uncategorized__',
+        title: '未分类',
+        icon: 'folder',
+        checked: !selectedFolder,
+      },
+      ...activeFolders.map((folder) => ({
+        id: folder.id,
+        title: folder.name,
+        icon: 'folder',
+        checked: selectedFolder?.id === folder.id,
+      })),
+      {
+        id: '__manage__',
+        title: '新建 / 管理文件夹',
+        icon: 'slider.horizontal.3',
+        dividerBefore: true,
+      },
+    ];
+    return items;
+  }, [activeFolders, selectedFolder]);
+
+  // 原生液态玻璃顶栏（左侧拍照/加图/重拍融合簇 + 中央实时进度胶囊 + 右侧取消/重识别）
+  const nativeTopBarConfig = useMemo(() => {
+    if (!shouldUseNativeWorkspaceChrome || !activePage) return null;
+    const isCancellable =
+      activePage.status === 'queued' ||
+      activePage.status === 'recognizing' ||
+      activePageStreaming;
+    const rightItems: NativeTopBarItem[] = isCancellable
+      ? [{ id: 'cancel', title: '取消', disabled: saving }]
+      : [
+          {
+            id: 'retry',
+            icon: 'arrow.clockwise',
+            disabled: saving,
+            loading: activePageOcrRunningCount > 0,
+          },
+        ];
+
+    return {
+      priority: 15,
+      leftItems: [
+        { id: 'camera', icon: 'camera', disabled: saving },
+        { id: 'album', icon: 'photo.badge.plus', disabled: saving },
+        { id: 'reset', icon: 'arrow.counterclockwise', disabled: saving },
+      ],
+      centerBadge: activeTopStatusLabel ?? undefined,
+      rightItems,
+      onItemPress: (itemId: string) => {
+        if (itemId === 'camera') {
+          cameraInputRef.current?.click();
+        } else if (itemId === 'album') {
+          albumInputRef.current?.click();
+        } else if (itemId === 'reset') {
+          handleRequestResetCapturePages();
+        } else if (itemId === 'cancel') {
+          cancelCapturePageRecognition(activePage.id);
+        } else if (itemId === 'retry') {
+          void retryCapturePage(activePage.id, true);
+        }
+      },
+    };
+  }, [
+    shouldUseNativeWorkspaceChrome,
+    activePage,
+    activePageStreaming,
+    activePageOcrRunningCount,
+    activeTopStatusLabel,
+    saving,
+    pages.length,
+  ]);
+
+  useNativeTopBar(nativeTopBarConfig);
+
+  // 原生底部悬浮液态玻璃保存栏（含原生文件夹下拉菜单）
+  const nativeFloatingBarConfig = useMemo(() => {
+    if (!shouldUseNativeWorkspaceChrome || !activePage) return null;
 
     const isActivePageStreaming = Boolean(activePage.streamingLayout);
     const isAnyPageStreaming = pages.some((p) => Boolean(p.streamingLayout));
@@ -446,7 +504,10 @@ export function CapturePage({ onSaved, onOpenSettings }: CapturePageProps) {
       buttonTitle = '保存中…';
       disabled = true;
       loading = true;
-    } else if (isActivePageStreaming || (isAnyPageStreaming && queueStats.unsavedQuestionCount === 0)) {
+    } else if (
+      isActivePageStreaming ||
+      (isAnyPageStreaming && queueStats.unsavedQuestionCount === 0)
+    ) {
       const streamingPage = isActivePageStreaming
         ? activePage
         : pages.find((p) => Boolean(p.streamingLayout)) ?? activePage;
@@ -490,17 +551,30 @@ export function CapturePage({ onSaved, onOpenSettings }: CapturePageProps) {
       loading = ocrBusySelectedCount > 0;
     }
 
-    void NativeIOSKit.showFloatingActionBar({
+    return {
+      mode: 'save' as const,
+      priority: 15,
       title,
       subtitle,
+      subtitleMenu: ocrBusySelectedCount > 0 ? undefined : nativeFolderMenuOptions,
       buttonTitle,
       disabled,
       loading,
-    }).catch(() => undefined);
+      onPress: () => {
+        void saveCapturePages('all', (ids) => onSavedRef.current(ids));
+      },
+      onMenuSelect: (optionId: string) => {
+        if (optionId === '__manage__') {
+          openFolderPicker();
+        } else if (optionId === '__uncategorized__') {
+          setCaptureTargetFolderId(undefined);
+        } else {
+          setCaptureTargetFolderId(optionId);
+        }
+      },
+    };
   }, [
-    isNativeIOS,
-    shouldUseNativeFloatingBar,
-    printRestoreTick,
+    shouldUseNativeWorkspaceChrome,
     activePage,
     pages,
     activePageSelectedCount,
@@ -509,7 +583,10 @@ export function CapturePage({ onSaved, onOpenSettings }: CapturePageProps) {
     saving,
     saveProgress,
     targetFolderName,
+    nativeFolderMenuOptions,
   ]);
+
+  useNativeFloatingActionBar(nativeFloatingBarConfig);
 
   const handleFilesSelected = (e: ChangeEvent<HTMLInputElement>) => {
     const selected = Array.from(e.target.files ?? []);
@@ -645,92 +722,101 @@ export function CapturePage({ onSaved, onOpenSettings }: CapturePageProps) {
         />
       ) : (
         /* 阶段二：多图队列工作台（底部预留充足留白，彻底避开原生悬浮保存栏与原生底栏） */
-        <div className="flex flex-1 flex-col pb-[calc(14rem+env(safe-area-inset-bottom))]">
-          {/* 顶部紧凑液态玻璃操作栏（含瞬态识别状态指示） */}
-          <div
-            className="px-3.5 pb-2"
-            style={{ paddingTop: 'calc(env(safe-area-inset-top) + 10px)' }}
-          >
-            <div className="lg-bar flex items-center justify-between gap-2 rounded-full px-2.5 py-2">
-              <div className="flex items-center gap-1.5">
-                <button
-                  type="button"
-                  disabled={saving}
-                  onClick={() => {
-                    void haptics.impactLight();
-                    cameraInputRef.current?.click();
-                  }}
-                  className="inline-flex h-8 items-center gap-1 rounded-full bg-[var(--lg-accent-soft)] px-3 text-[12px] font-semibold text-[var(--lg-accent)] active:scale-95 disabled:opacity-50"
-                >
-                  <Camera className="h-3.5 w-3.5" />
-                  拍照
-                </button>
-
-                <button
-                  type="button"
-                  disabled={saving}
-                  onClick={() => {
-                    void haptics.impactLight();
-                    albumInputRef.current?.click();
-                  }}
-                  className="lg-pill-btn h-8 px-2.5 text-[12px] font-medium"
-                >
-                  <ImagePlus className="h-3.5 w-3.5" />
-                  加图
-                </button>
-
-                <button
-                  type="button"
-                  disabled={saving}
-                  onClick={resetAllCapturePages}
-                  title="清空全部图片"
-                  className="inline-flex h-8 items-center gap-1 rounded-full px-2 text-[12px] font-medium text-[var(--lg-text-secondary)] active:bg-[var(--lg-surface-tertiary)] disabled:opacity-50"
-                >
-                  <RotateCcw className="h-3.5 w-3.5" />
-                  <span className="hidden xs:inline sm:inline">
-                    {pages.length === 1 ? '重拍' : '清空'}
-                  </span>
-                </button>
-              </div>
-
-              <div className="flex min-w-0 items-center gap-1.5 pr-0.5">
-                {activeTopStatusLabel ? (
-                  <>
-                    <span className="inline-flex min-w-0 items-center gap-1.5 rounded-full bg-[var(--lg-accent-soft)] px-2.5 py-1 text-[11px] font-semibold text-[var(--lg-accent)]">
-                      {activePage.status === 'queued' ? (
-                        <Clock className="h-3 w-3 shrink-0" />
-                      ) : (
-                        <Loader2 className="h-3 w-3 shrink-0 animate-spin" />
-                      )}
-                      <span className="truncate">{activeTopStatusLabel}</span>
-                    </span>
-                    {(activePage.status === 'queued' ||
-                      activePage.status === 'recognizing' ||
-                      activePageStreaming) && (
-                      <button
-                        type="button"
-                        disabled={saving}
-                        onClick={() => cancelCapturePageRecognition(activePage.id)}
-                        className="inline-flex h-7 shrink-0 items-center rounded-full bg-[var(--lg-surface-secondary)] px-2.5 text-[11px] font-medium text-[var(--lg-text-secondary)] active:scale-95 disabled:opacity-40"
-                      >
-                        取消
-                      </button>
-                    )}
-                  </>
-                ) : (
+        <div
+          className="flex flex-1 flex-col pb-[calc(14rem+env(safe-area-inset-bottom))]"
+          style={
+            isNativeIOS
+              ? { paddingTop: 'calc(env(safe-area-inset-top) + 56px)' }
+              : undefined
+          }
+        >
+          {/* 顶部紧凑操作栏：iOS 原生端已交由真·原生液态玻璃顶栏接管，仅 Web/Android 渲染网页顶栏 */}
+          {!isNativeIOS && (
+            <div
+              className="px-3.5 pb-2"
+              style={{ paddingTop: 'calc(env(safe-area-inset-top) + 10px)' }}
+            >
+              <div className="lg-bar flex items-center justify-between gap-2 rounded-full px-2.5 py-2">
+                <div className="flex items-center gap-1.5">
                   <button
                     type="button"
                     disabled={saving}
-                    onClick={() => void retryCapturePage(activePage.id, true)}
-                    className="inline-flex h-8 shrink-0 items-center gap-1 rounded-full bg-[var(--lg-surface-secondary)] px-3 text-[12px] font-medium text-[var(--lg-text)] active:scale-95 disabled:opacity-50"
+                    onClick={() => {
+                      void haptics.impactLight();
+                      cameraInputRef.current?.click();
+                    }}
+                    className="inline-flex h-8 items-center gap-1 rounded-full bg-[var(--lg-accent-soft)] px-3 text-[12px] font-semibold text-[var(--lg-accent)] active:scale-95 disabled:opacity-50"
                   >
-                    <RefreshCw className="h-3.5 w-3.5 text-[var(--lg-accent)]" />
-                    {activePage.status === 'error' ? '重试' : '重识别'}
+                    <Camera className="h-3.5 w-3.5" />
+                    拍照
                   </button>
-                )}
+
+                  <button
+                    type="button"
+                    disabled={saving}
+                    onClick={() => {
+                      void haptics.impactLight();
+                      albumInputRef.current?.click();
+                    }}
+                    className="lg-pill-btn h-8 px-2.5 text-[12px] font-medium"
+                  >
+                    <ImagePlus className="h-3.5 w-3.5" />
+                    加图
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={saving}
+                    onClick={handleRequestResetCapturePages}
+                    title="清空全部图片"
+                    className="inline-flex h-8 items-center gap-1 rounded-full px-2 text-[12px] font-medium text-[var(--lg-text-secondary)] active:bg-[var(--lg-surface-tertiary)] disabled:opacity-50"
+                  >
+                    <RotateCcw className="h-3.5 w-3.5" />
+                    <span className="hidden xs:inline sm:inline">
+                      {pages.length === 1 ? '重拍' : '清空'}
+                    </span>
+                  </button>
+                </div>
+
+                <div className="flex min-w-0 items-center gap-1.5 pr-0.5">
+                  {activeTopStatusLabel ? (
+                    <>
+                      <span className="inline-flex min-w-0 items-center gap-1.5 rounded-full bg-[var(--lg-accent-soft)] px-2.5 py-1 text-[11px] font-semibold text-[var(--lg-accent)]">
+                        {activePage.status === 'queued' ? (
+                          <Clock className="h-3 w-3 shrink-0" />
+                        ) : (
+                          <Loader2 className="h-3 w-3 shrink-0 animate-spin" />
+                        )}
+                        <span className="truncate">{activeTopStatusLabel}</span>
+                      </span>
+                      {(activePage.status === 'queued' ||
+                        activePage.status === 'recognizing' ||
+                        activePageStreaming) && (
+                        <button
+                          type="button"
+                          disabled={saving}
+                          onClick={() => cancelCapturePageRecognition(activePage.id)}
+                          className="inline-flex h-7 shrink-0 items-center rounded-full bg-[var(--lg-surface-secondary)] px-2.5 text-[11px] font-medium text-[var(--lg-text-secondary)] active:scale-95 disabled:opacity-40"
+                        >
+                          取消
+                        </button>
+                      )}
+                    </>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={saving}
+                      onClick={() => void retryCapturePage(activePage.id, true)}
+                      className="inline-flex h-8 shrink-0 items-center gap-1 rounded-full bg-[var(--lg-surface-secondary)] px-3 text-[12px] font-medium text-[var(--lg-text)] active:scale-95 disabled:opacity-50"
+                    >
+                      <RefreshCw className="h-3.5 w-3.5 text-[var(--lg-accent)]" />
+                      {activePage.status === 'error' ? '重试' : '重识别'}
+                    </button>
+                  )}
+                </div>
               </div>
             </div>
-          </div>
+          )}
 
           {/* 多图队列横向缩略图托盘 */}
           {pages.length > 1 && (

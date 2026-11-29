@@ -1,5 +1,10 @@
-import type { ReactNode } from 'react';
+import { useMemo, type ReactNode } from 'react';
 import { AlertCircle, CheckCircle2, ChevronLeft, Info } from 'lucide-react';
+import { isNativeIOSPlatform } from 'native-ios-kit';
+import {
+  useNativeTopBar,
+  type NativeTopBarItem,
+} from '../../../utils/nativeIOSKit';
 
 export type SettingsSubpageId =
   | 'appearance'
@@ -90,11 +95,17 @@ interface SubpageShellProps {
   backLabel?: string;
   zIndexClass?: string;
   rightAction?: ReactNode;
+  nativeTopBarPriority?: number;
+  allowNativeTopBarWhileTabBarHidden?: boolean;
+  nativeRightItems?: NativeTopBarItem[];
+  onNativeRightItemPress?: (itemId: string) => void;
   children: ReactNode;
 }
 
 /**
- * 原生 iOS 二级/三级设置子页容器：固定覆盖顶层大标题（避免双重标题与顶栏胶囊干扰），保留底栏可达
+ * 原生 iOS 二级/三级设置子页容器：
+ * - iOS 原生端隐藏网页顶栏，由 NativeIOSKit 真原生液态玻璃顶栏接管 + 顶部边缘柔化，彻底杜绝滚动穿模；
+ * - Android / Web 保留吸顶网页导航栏。
  */
 export function SubpageShell({
   title,
@@ -102,39 +113,82 @@ export function SubpageShell({
   backLabel = '设置',
   zIndexClass = 'z-[28]',
   rightAction,
+  nativeTopBarPriority = 20,
+  allowNativeTopBarWhileTabBarHidden = false,
+  nativeRightItems,
+  onNativeRightItemPress,
   children,
 }: SubpageShellProps) {
+  const isNativeIOS = isNativeIOSPlatform();
+
+  const nativeTopBarConfig = useMemo(() => {
+    if (!isNativeIOS) return null;
+    return {
+      priority: nativeTopBarPriority,
+      allowWhileTabBarHidden: allowNativeTopBarWhileTabBarHidden,
+      leftItems: [{ id: 'back', icon: 'chevron.left' }],
+      centerTitle: title,
+      rightItems: nativeRightItems,
+      onItemPress: (itemId: string) => {
+        if (itemId === 'back') {
+          onBack();
+          return;
+        }
+        onNativeRightItemPress?.(itemId);
+      },
+    };
+  }, [
+    isNativeIOS,
+    nativeTopBarPriority,
+    allowNativeTopBarWhileTabBarHidden,
+    title,
+    nativeRightItems,
+    onBack,
+    onNativeRightItemPress,
+  ]);
+
+  useNativeTopBar(nativeTopBarConfig);
+
   return (
     <div
-      className={`fixed inset-x-0 bottom-0 top-0 ${zIndexClass} mx-auto w-full max-w-md overflow-y-auto pb-[calc(6.5rem+env(safe-area-inset-bottom))]`}
-      style={{
-        backgroundColor: 'var(--lg-bg)',
-        backgroundImage: 'var(--lg-bg-ambient)',
-      }}
+      className={`fixed inset-x-0 bottom-0 top-0 ${zIndexClass} mx-auto w-full max-w-md overflow-y-auto bg-[var(--lg-bg)] pb-[calc(6.5rem+env(safe-area-inset-bottom))]`}
       role="region"
       aria-label={title}
     >
-      <header
-        className="lg-subpage-header sticky top-0 z-40 flex items-center justify-between px-2 pb-2.5"
-        style={{ paddingTop: 'calc(env(safe-area-inset-top) + 10px)' }}
-      >
-        <button
-          type="button"
-          onClick={onBack}
-          className="inline-flex min-h-[36px] min-w-[68px] items-center gap-0.5 rounded-full px-2 text-[15px] font-medium text-[var(--lg-accent)] active:opacity-65"
+      {isNativeIOS ? (
+        <div aria-hidden="true" className="ios-scroll-edge-top no-print" />
+      ) : (
+        <header
+          className="lg-subpage-header sticky top-0 z-40 flex items-center justify-between px-2 pb-2.5"
+          style={{ paddingTop: 'calc(env(safe-area-inset-top) + 10px)' }}
         >
-          <ChevronLeft className="h-5 w-5 -ml-1" strokeWidth={2.2} />
-          <span>{backLabel}</span>
-        </button>
+          <button
+            type="button"
+            onClick={onBack}
+            className="inline-flex min-h-[36px] min-w-[68px] items-center gap-0.5 rounded-full px-2 text-[15px] font-medium text-[var(--lg-accent)] active:opacity-65"
+          >
+            <ChevronLeft className="h-5 w-5 -ml-1" strokeWidth={2.2} />
+            <span>{backLabel}</span>
+          </button>
 
-        <h2 className="lg-nav-title truncate px-2 text-center">{title}</h2>
+          <h2 className="lg-nav-title truncate px-2 text-center">{title}</h2>
 
-        <div className="flex min-w-[68px] items-center justify-end pr-2">
-          {rightAction}
-        </div>
-      </header>
+          <div className="flex min-w-[68px] items-center justify-end pr-2">
+            {rightAction}
+          </div>
+        </header>
+      )}
 
-      <div className="relative z-0 space-y-5 px-4 pt-4">{children}</div>
+      <div
+        className="relative z-0 space-y-5 px-4 pt-4"
+        style={
+          isNativeIOS
+            ? { paddingTop: 'calc(env(safe-area-inset-top) + 56px)' }
+            : undefined
+        }
+      >
+        {children}
+      </div>
     </div>
   );
 }

@@ -63,6 +63,19 @@ export function DataBackupSubpage({
     <SubpageShell
       title="数据与备份"
       onBack={onBack}
+      nativeRightItems={[
+        {
+          id: 'refresh',
+          icon: 'arrow.clockwise',
+          disabled: statsLoading,
+          loading: statsLoading,
+        },
+      ]}
+      onNativeRightItemPress={(itemId) => {
+        if (itemId === 'refresh') {
+          onRefreshStats();
+        }
+      }}
       rightAction={
         <button
           type="button"

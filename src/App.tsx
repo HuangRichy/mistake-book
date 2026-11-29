@@ -10,6 +10,7 @@ import { PrintPage } from './features/print/PrintPage';
 import { SettingsPage } from './features/settings/SettingsPage';
 import { dispatchBackPress } from './utils/androidBack';
 import { haptics } from './utils/haptics';
+import { setNativeOverlaysSuppressed } from './utils/nativeIOSKit';
 import { useIsNativeTabBarSuppressed } from './utils/nativeTabBar';
 import { useGlassPreferences, useThemeMode } from './utils/theme';
 
@@ -57,11 +58,21 @@ export function App() {
   const isNativeIOS = isNativeIOSPlatform();
 
   const isPrintPreview = activeTab === 'print';
-  const showFloatingTitle = isScrolled && !(activeTab === 'capture' && hasCapturePages);
+  // iOS 原生端拍题工作台与错题本已接入原生液态玻璃顶栏，不再叠加网页悬浮标题胶囊
+  const showFloatingTitle =
+    isScrolled &&
+    !(activeTab === 'capture' && hasCapturePages) &&
+    !(isNativeIOS && activeTab === 'library');
   const foundNavIndex = NAV_TABS.findIndex((item) => item.key === activeTab);
   const activeTabIndex = foundNavIndex >= 0 ? foundNavIndex : 1;
   const currentTabMeta = NAV_TABS[activeTabIndex];
   const shouldHideNativeTabBar = isPrintPreview || isOverlayOpen;
+
+  // 同步全局模态遮罩抑制态，确保任一网页全屏抽屉/弹窗打开时自动收起原生顶栏与悬浮操作栏
+  useEffect(() => {
+    if (!isNativeIOS) return;
+    setNativeOverlaysSuppressed(isOverlayOpen);
+  }, [isNativeIOS, isOverlayOpen]);
 
   // 监听文档滚动以驱动顶部渐隐遮罩与 iOS 动态收敛大标题
   useEffect(() => {
@@ -245,18 +256,11 @@ export function App() {
     void NativeIOSKit.setActiveTab({ index: activeTabIndex }).catch(() => undefined);
   }, [isNativeIOS, shouldHideNativeTabBar, activeTabIndex]);
 
-  // 切离拍题页或打开任意全屏弹窗/打印时，确保隐藏原生 iOS 悬浮保存栏，绝不遮挡其他页面
-  useEffect(() => {
-    if (!isNativeIOS) return;
-    if (activeTab !== 'capture' || !hasCapturePages || shouldHideNativeTabBar) {
-      void NativeIOSKit.hideFloatingActionBar().catch(() => undefined);
-    }
-  }, [isNativeIOS, activeTab, hasCapturePages, shouldHideNativeTabBar]);
-
   useEffect(() => {
     if (!isNativeIOS) return;
 
     const handleBeforePrint = () => {
+      void NativeIOSKit.hideTopBar().catch(() => undefined);
       void NativeIOSKit.hideFloatingActionBar().catch(() => undefined);
       void NativeIOSKit.hideTabBar().catch(() => undefined);
     };
@@ -269,7 +273,7 @@ export function App() {
           glassStyle: glassStyleRef.current,
         }).catch(() => undefined);
       }
-      // 通知拍题页按当前状态恢复原生液态玻璃悬浮保存栏
+      // 通知各页面与原生顶栏/悬浮栏协调器按当前状态恢复展示
       window.dispatchEvent(new CustomEvent('mistake-book:afterprint-restore'));
     };
 
@@ -322,15 +326,22 @@ export function App() {
       {/* 独立固定环境背景层（替代 background-attachment: fixed，消除 iOS 滚动重绘掉帧） */}
       {!isPrintPreview && <div aria-hidden="true" className="lg-ambient-bg no-print" />}
 
-      {/* 非打印页：顶部（仅滚动后显示，避免顶部大标题发灰）与底部安全区渐隐遮罩 */}
+      {/* 非打印页：顶部与底部 ScrollEdgeEffectStyle.soft 滚动边缘柔化层 */}
       {!isPrintPreview && (
         <>
           <div
             aria-hidden="true"
-            data-hidden={isAtTop ? 'true' : 'false'}
-            className="lg-fade-top no-print"
+            data-hidden={
+              isAtTop && !(isNativeIOS && (activeTab === 'library' || (activeTab === 'capture' && hasCapturePages)))
+                ? 'true'
+                : 'false'
+            }
+            className={`${isNativeIOS ? 'ios-scroll-edge-top' : 'lg-fade-top'} no-print`}
           />
-          <div aria-hidden="true" className="lg-fade-bottom no-print" />
+          <div
+            aria-hidden="true"
+            className={`${isNativeIOS ? 'ios-scroll-edge-bottom' : 'lg-fade-bottom'} no-print`}
+          />
 
           {/* 顶部悬浮动态收敛导航栏：下滑后中央浮现紧凑液态玻璃标题胶囊（拍题工作台态自动避让） */}
           <header

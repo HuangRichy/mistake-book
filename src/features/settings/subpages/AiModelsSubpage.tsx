@@ -14,6 +14,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
+import { isNativeIOSPlatform } from 'native-ios-kit';
 import { LiquidSegmented } from '../../../components/LiquidSegmented';
 import type {
   ActiveModelBindings,
@@ -23,6 +24,7 @@ import type {
 import { useBackHandler } from '../../../utils/androidBack';
 import { haptics } from '../../../utils/haptics';
 import { generateLocalId } from '../../../utils/id';
+import { presentNativeAlert } from '../../../utils/nativeIOSKit';
 import { useHideNativeTabBar } from '../../../utils/nativeTabBar';
 import { fetchProviderModels, testVlmConnection } from '../vlmTester';
 import {
@@ -269,6 +271,22 @@ export function AiModelsSubpage({
   const requestCloseEditor = useCallback(() => {
     void haptics.impactLight();
     if (isDraftDirty) {
+      if (isNativeIOSPlatform()) {
+        void presentNativeAlert({
+          title: '放弃未保存的更改？',
+          message: '当前供应商配置尚未保存，直接返回将丢失本次修改。',
+          actions: [
+            { id: 'cancel', title: '继续编辑', style: 'cancel' },
+            { id: 'discard', title: '放弃修改', style: 'destructive' },
+          ],
+        }).then((actionId) => {
+          if (actionId === 'discard') {
+            void haptics.notifyWarning();
+            forceCloseEditor();
+          }
+        });
+        return;
+      }
       setConfirmDiscardOpen(true);
       return;
     }
@@ -977,6 +995,22 @@ export function AiModelsSubpage({
           }
           backLabel="AI 模型"
           zIndexClass="z-[32]"
+          nativeTopBarPriority={30}
+          allowNativeTopBarWhileTabBarHidden={!confirmDiscardOpen}
+          nativeRightItems={[
+            {
+              id: 'save',
+              title: '保存',
+              role: 'primary',
+              disabled: saving,
+              loading: saving,
+            },
+          ]}
+          onNativeRightItemPress={(itemId) => {
+            if (itemId === 'save') {
+              handleSaveDraftProvider();
+            }
+          }}
           onBack={requestCloseEditor}
           rightAction={
             <button
@@ -1191,6 +1225,24 @@ export function AiModelsSubpage({
                           aria-label={`移除模型 ${model.modelId}`}
                           onClick={() => {
                             void haptics.impactLight();
+                            if (isNativeIOSPlatform()) {
+                              void presentNativeAlert({
+                                title: '移除模型',
+                                message: `确定从当前供应商移除模型「${model.modelId}」吗？`,
+                                actions: [
+                                  { id: 'cancel', title: '取消', style: 'cancel' },
+                                  { id: 'delete', title: '移除', style: 'destructive' },
+                                ],
+                              }).then((actionId) => {
+                                if (actionId === 'delete') {
+                                  updateDraftProfile((prev) => ({
+                                    ...prev,
+                                    models: prev.models.filter((m) => m.id !== model.id),
+                                  }));
+                                }
+                              });
+                              return;
+                            }
                             updateDraftProfile((prev) => ({
                               ...prev,
                               models: prev.models.filter((m) => m.id !== model.id),
@@ -1395,6 +1447,21 @@ export function AiModelsSubpage({
                     disabled={saving}
                     onClick={() => {
                       void haptics.impactLight();
+                      if (isNativeIOSPlatform()) {
+                        void presentNativeAlert({
+                          title: '删除供应商',
+                          message: `确定删除供应商「${editingDraft.profile.name}」及其全部模型吗？若当前正在使用，将自动回退到其余可用模型。`,
+                          actions: [
+                            { id: 'cancel', title: '取消', style: 'cancel' },
+                            { id: 'delete', title: '删除', style: 'destructive' },
+                          ],
+                        }).then((actionId) => {
+                          if (actionId === 'delete') {
+                            handleDeleteDraftProvider();
+                          }
+                        });
+                        return;
+                      }
                       setConfirmDeleteOpen(true);
                     }}
                     className="flex min-h-[46px] w-full items-center justify-center gap-1.5 text-[14px] font-medium text-[var(--lg-red)] active:bg-[var(--lg-red-soft)] disabled:opacity-45"

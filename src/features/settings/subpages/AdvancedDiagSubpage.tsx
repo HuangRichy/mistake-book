@@ -7,6 +7,7 @@ import {
   Loader2,
   Trash2,
 } from 'lucide-react';
+import { isNativeIOSPlatform } from 'native-ios-kit';
 import { LiquidSegmented } from '../../../components/LiquidSegmented';
 import type {
   AdvancedCaptureConfig,
@@ -16,6 +17,7 @@ import type {
 } from '../../../types/schema';
 import type { AppLogEntry } from '../../../utils/appLogger';
 import { haptics } from '../../../utils/haptics';
+import { presentNativeAlert } from '../../../utils/nativeIOSKit';
 import {
   formatLogTime,
   NoticeBanner,
@@ -51,6 +53,24 @@ export function AdvancedDiagSubpage({
   onBack,
 }: AdvancedDiagSubpageProps) {
   const [logPreviewOpen, setLogPreviewOpen] = useState(false);
+
+  const handleRequestClearLogs = async () => {
+    if (isNativeIOSPlatform()) {
+      const actionId = await presentNativeAlert({
+        title: '清空诊断日志',
+        message: `确定清空本地全部 ${logEntries.length} 条诊断日志记录吗？此操作无法撤销。`,
+        actions: [
+          { id: 'cancel', title: '取消', style: 'cancel' },
+          { id: 'clear', title: '清空', style: 'destructive' },
+        ],
+      });
+      if (actionId === 'clear') {
+        onClearLogs();
+      }
+      return;
+    }
+    onClearLogs();
+  };
 
   return (
     <SubpageShell title="高级与诊断" onBack={onBack}>
@@ -223,7 +243,7 @@ export function AdvancedDiagSubpage({
                 </button>
                 <button
                   type="button"
-                  onClick={onClearLogs}
+                  onClick={() => void handleRequestClearLogs()}
                   className="ml-2 inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium text-[var(--lg-red)] active:bg-[var(--lg-red-soft)]"
                 >
                   <Trash2 className="h-3 w-3" />

@@ -1,73 +1,19 @@
-import { Capacitor, WebPlugin, registerPlugin, type PluginListenerHandle } from '@capacitor/core';
+import { Capacitor, WebPlugin, registerPlugin } from '@capacitor/core';
+import type {
+  ExportPdfOptions,
+  ExportPdfResult,
+  NativeIOSKitPlugin,
+  PresentAlertOptions,
+  PresentAlertResult,
+  SetActiveTabOptions,
+  SetGlassStyleOptions,
+  SetTopBarOptions,
+  ShowFloatingActionBarOptions,
+  ShowTabBarOptions,
+  SystemGlassPreferences,
+} from './definitions';
 
-export type NativePdfPaperSize = 'a4' | 'b5' | 'thermal80' | 'thermal58';
-export type NativeGlassStyle = 'clear' | 'regular';
-
-export interface SystemGlassPreferences {
-  reduceTransparency: boolean;
-  increaseContrast: boolean;
-}
-
-interface ShowTabBarOptions {
-  activeIndex: number;
-  glassStyle?: NativeGlassStyle;
-}
-
-interface SetActiveTabOptions {
-  index: number;
-}
-
-interface SetGlassStyleOptions {
-  style: NativeGlassStyle;
-}
-
-interface TabSelectedEvent {
-  index: number;
-}
-
-interface ExportPdfOptions {
-  filename: string;
-  paperSize: NativePdfPaperSize;
-  contentHeightMm?: number;
-}
-
-interface ExportPdfResult {
-  fileName: string;
-  pageCount: number;
-  sizeBytes: number;
-}
-
-export interface ShowFloatingActionBarOptions {
-  title: string;
-  subtitle?: string;
-  buttonTitle: string;
-  disabled?: boolean;
-  loading?: boolean;
-}
-
-export interface NativeIOSKitPlugin {
-  showTabBar(options: ShowTabBarOptions): Promise<void>;
-  hideTabBar(): Promise<void>;
-  setActiveTab(options: SetActiveTabOptions): Promise<void>;
-  setGlassStyle(options: SetGlassStyleOptions): Promise<void>;
-  getSystemGlassPreferences(): Promise<SystemGlassPreferences>;
-  exportPdf(options: ExportPdfOptions): Promise<ExportPdfResult>;
-  showFloatingActionBar(options: ShowFloatingActionBarOptions): Promise<void>;
-  hideFloatingActionBar(): Promise<void>;
-  addListener(
-    eventName: 'tabSelected',
-    listenerFunc: (event: TabSelectedEvent) => void,
-  ): Promise<PluginListenerHandle>;
-  addListener(
-    eventName: 'systemGlassPreferencesChanged',
-    listenerFunc: (event: SystemGlassPreferences) => void,
-  ): Promise<PluginListenerHandle>;
-  addListener(
-    eventName: 'floatingActionBarPressed',
-    listenerFunc: () => void,
-  ): Promise<PluginListenerHandle>;
-  removeAllListeners(): Promise<void>;
-}
+export * from './definitions';
 
 class NativeIOSKitWeb extends WebPlugin implements NativeIOSKitPlugin {
   async showTabBar(_options: ShowTabBarOptions): Promise<void> {
@@ -103,12 +49,28 @@ class NativeIOSKitWeb extends WebPlugin implements NativeIOSKitPlugin {
     throw this.unavailable('原生矢量 PDF 导出仅在 iOS App 内可用');
   }
 
+  async setTopBar(_options: SetTopBarOptions): Promise<void> {
+    // Web / Android 平台静默降级，由页面内 HTML 顶栏接管
+  }
+
+  async hideTopBar(): Promise<void> {
+    // Web / Android 平台静默降级
+  }
+
   async showFloatingActionBar(_options: ShowFloatingActionBarOptions): Promise<void> {
-    // Web / Android 平台静默降级，由前端 CaptureSaveBar 接管展示
+    // Web / Android 平台静默降级，由前端 HTML 悬浮条接管展示
   }
 
   async hideFloatingActionBar(): Promise<void> {
     // Web / Android 平台静默降级
+  }
+
+  async presentAlert(_options: PresentAlertOptions): Promise<PresentAlertResult> {
+    return { actionId: null };
+  }
+
+  async presentActionSheet(_options: PresentAlertOptions): Promise<PresentAlertResult> {
+    return { actionId: null };
   }
 }
 
