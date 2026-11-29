@@ -447,7 +447,10 @@ export function CapturePage({ onSaved, onOpenSettings }: CapturePageProps) {
       disabled = true;
       loading = true;
     } else if (isActivePageStreaming || (isAnyPageStreaming && queueStats.unsavedQuestionCount === 0)) {
-      const discovered = activePage.streamedCount ?? activePage.questions.length;
+      const streamingPage = isActivePageStreaming
+        ? activePage
+        : pages.find((p) => Boolean(p.streamingLayout)) ?? activePage;
+      const discovered = streamingPage.streamedCount ?? streamingPage.questions.length;
       title = discovered > 0 ? `正在框选：已发现 ${discovered} 题…` : '正在定位题目…';
       subtitle = `存入：${targetFolderName}`;
       buttonTitle = '正在定位…';

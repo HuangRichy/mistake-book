@@ -140,14 +140,26 @@ export function buildThinkingPatchCandidates(
               { label: 'fallback_none', patch: {} },
             ];
 
-      return {
-        ...info,
-        candidates: isOff
-          ? offCandidates
+      const onCandidates: ThinkingPatchCandidate[] = isOmni
+        ? [
+            { label: 'reasoning_effort:high', patch: { reasoning_effort: 'high' } },
+            { label: 'enable_thinking:true', patch: { enable_thinking: true } },
+            { label: 'fallback_none', patch: {} },
+          ]
+        : isQwen38Or4
+          ? [
+              { label: 'enable_thinking:true', patch: { enable_thinking: true } },
+              { label: 'reasoning_effort:high', patch: { reasoning_effort: 'high' } },
+              { label: 'fallback_none', patch: {} },
+            ]
           : [
               { label: 'enable_thinking:true', patch: { enable_thinking: true } },
               { label: 'fallback_none', patch: {} },
-            ],
+            ];
+
+      return {
+        ...info,
+        candidates: isOff ? offCandidates : onCandidates,
       };
     }
 

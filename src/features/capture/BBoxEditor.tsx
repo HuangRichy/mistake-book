@@ -57,7 +57,6 @@ interface DragSession {
   currentBBox: BBox | null;
   hasMoved: boolean;
   wasFocusedBeforeDown?: boolean;
-  boxRectSnapshot: DOMRect | null;
 }
 
 interface LensFrameData {
@@ -160,6 +159,24 @@ function questionBoxKey(tempId: string): string {
 
 function figureBoxKey(questionTempId: string, figureId: string): string {
   return `f:${questionTempId}:${figureId}`;
+}
+
+function safeSetPointerCapture(el: Element, pointerId: number): void {
+  try {
+    el.setPointerCapture(pointerId);
+  } catch {
+    // 兼容合成事件或指针已失效场景，避免抛出 InvalidStateError
+  }
+}
+
+function safeReleasePointerCapture(el: Element, pointerId: number): void {
+  try {
+    if (el.hasPointerCapture(pointerId)) {
+      el.releasePointerCapture(pointerId);
+    }
+  } catch {
+    // 忽略已释放或已卸载元素的释放异常
+  }
 }
 
 export function BBoxEditor({
@@ -270,6 +287,38 @@ export function BBoxEditor({
     (q) => q.tempId === effectiveSelectedQuestionId,
   );
 
+  // 当外部切换选中题目、进入流式定位或当前聚焦的插图被删除时，立即重置 activeTarget，防止残留 figure 聚焦态导致题框失去 4 角/4 边手柄
+  const prevSelectedIdRef = useRef<string | null>(selectedQuestionId);
+  useEffect(() => {
+    if (prevSelectedIdRef.current !== selectedQuestionId) {
+      prevSelectedIdRef.current = selectedQuestionId;
+      setActiveTarget((curr) => {
+        if (!curr) return null;
+        if (curr.kind === 'figure' && curr.questionTempId === selectedQuestionId) {
+          return curr;
+        }
+        return null;
+      });
+    }
+  }, [selectedQuestionId]);
+
+  useEffect(() => {
+    if (streamingLayout) {
+      setActiveTarget(null);
+      return;
+    }
+    setActiveTarget((curr) => {
+      if (!curr) return null;
+      const owner = questions.find((q) => q.tempId === curr.questionTempId);
+      if (!owner) return null;
+      if (curr.kind === 'figure') {
+        const figExists = owner.figures.some((f) => f.id === curr.figureId);
+        if (!figExists) return null;
+      }
+      return curr;
+    });
+  }, [questions, streamingLayout]);
+
   // 隐藏放大镜与拉框预览，并取消挂起的 rAF
   const hideOverlayVisuals = useCallback(() => {
     if (rafIdRef.current !== null) {
@@ -371,7 +420,7 @@ export function BBoxEditor({
     ctx.fillStyle = '#e2e8f0';
     ctx.fillRect(0, 0, LENS_SIZE, LENS_SIZE);
 
-    const rect = dragRef.current?.boxRectSnapshot ?? overlayEl?.getBoundingClientRect();
+    const rect = overlayEl?.getBoundingClientRect();
     const displayW = rect && rect.width > 0 ? rect.width : 375;
     const displayH =
       rect && rect.height > 0
@@ -500,13 +549,9 @@ export function BBoxEditor({
     [paintMagnifier],
   );
 
-  // 将屏幕坐标转换为 0-1000 归一化图片坐标（拖拽期间复用起始 rect 快照减少强制同步布局）
-  const clientToNorm = (
-    clientX: number,
-    clientY: number,
-    cachedRect?: DOMRect | null,
-  ): { nx: number; ny: number } => {
-    const rect = cachedRect ?? overlayRef.current?.getBoundingClientRect();
+  // 将屏幕坐标转换为 0-1000 归一化图片坐标（实时读取 rect，防止顶部提示条消失引发纵向错位）
+  const clientToNorm = (clientX: number, clientY: number): { nx: number; ny: number } => {
+    const rect = overlayRef.current?.getBoundingClientRect();
     if (!rect || rect.width <= 0 || rect.height <= 0) return { nx: 0, ny: 0 };
     const nx = clampCoord1000(((clientX - rect.left) / rect.width) * 1000);
     const ny = clampCoord1000(((clientY - rect.top) / rect.height) * 1000);
@@ -526,14 +571,13 @@ export function BBoxEditor({
     if (disabled || streamingLayout || drawMode !== 'none' || dragRef.current !== null) return;
     e.stopPropagation();
     e.preventDefault();
-    e.currentTarget.setPointerCapture(e.pointerId);
+    safeSetPointerCapture(e.currentTarget, e.pointerId);
 
     void haptics.impactLight();
     onSelectQuestion(questionTempId);
     setActiveTarget({ kind, questionTempId, figureId });
 
-    const rectSnapshot = overlayRef.current?.getBoundingClientRect() ?? null;
-    const { nx, ny } = clientToNorm(e.clientX, e.clientY, rectSnapshot);
+    const { nx, ny } = clientToNorm(e.clientX, e.clientY);
     const targetKey =
       kind === 'question'
         ? questionBoxKey(questionTempId)
@@ -553,7 +597,6 @@ export function BBoxEditor({
       originBBox,
       currentBBox: null,
       hasMoved: false,
-      boxRectSnapshot: rectSnapshot,
     };
 
     const anchorX =
@@ -601,11 +644,10 @@ export function BBoxEditor({
 
     // 仅当已聚焦时允许直接拖动整个框体；未聚焦框体保留 touch-pan-y 以顺滑滚动，轻点抬手时聚焦/勾选
     if (wasFocusedBeforeDown) {
-      e.currentTarget.setPointerCapture(e.pointerId);
+      safeSetPointerCapture(e.currentTarget, e.pointerId);
     }
 
-    const rectSnapshot = overlayRef.current?.getBoundingClientRect() ?? null;
-    const { nx, ny } = clientToNorm(e.clientX, e.clientY, rectSnapshot);
+    const { nx, ny } = clientToNorm(e.clientX, e.clientY);
     const targetKey =
       kind === 'question'
         ? questionBoxKey(questionTempId)
@@ -625,7 +667,6 @@ export function BBoxEditor({
       currentBBox: null,
       hasMoved: false,
       wasFocusedBeforeDown,
-      boxRectSnapshot: rectSnapshot,
     };
   };
 
@@ -633,11 +674,10 @@ export function BBoxEditor({
   const handleOverlayPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
     if (disabled || streamingLayout || drawMode === 'none' || dragRef.current !== null) return;
     e.preventDefault();
-    e.currentTarget.setPointerCapture(e.pointerId);
+    safeSetPointerCapture(e.currentTarget, e.pointerId);
 
     void haptics.impactLight();
-    const rectSnapshot = overlayRef.current?.getBoundingClientRect() ?? null;
-    const { nx, ny } = clientToNorm(e.clientX, e.clientY, rectSnapshot);
+    const { nx, ny } = clientToNorm(e.clientX, e.clientY);
     const kind = drawMode === 'figure' ? 'figure' : 'question';
     const initialBBox: BBox = [ny, nx, ny, nx];
     const labelPrefix = kind === 'question' ? '补画题框' : '补画插图框';
@@ -654,7 +694,6 @@ export function BBoxEditor({
       originBBox: initialBBox,
       currentBBox: initialBBox,
       hasMoved: false,
-      boxRectSnapshot: rectSnapshot,
     };
 
     if (drawPreviewRef.current) {
@@ -678,7 +717,7 @@ export function BBoxEditor({
     if (!session || session.pointerId !== e.pointerId) return;
     e.stopPropagation();
 
-    const { nx, ny } = clientToNorm(e.clientX, e.clientY, session.boxRectSnapshot);
+    const { nx, ny } = clientToNorm(e.clientX, e.clientY);
 
     if (session.action === 'resize' && session.handle && session.questionTempId) {
       const [oy1, ox1, oy2, ox2] = session.originBBox;
@@ -818,21 +857,18 @@ export function BBoxEditor({
     }
   };
 
-  // 结束拖拽或完成拉框（仅在松手时提交一次最终坐标给父组件）
+  // 结束拖拽或完成拉框（取消挂起 rAF 后同步将最终坐标刷写到 DOM，再提交一次给父组件）
   const handlePointerEnd = (e: ReactPointerEvent<HTMLElement>) => {
     const session = dragRef.current;
     if (!session || session.pointerId !== e.pointerId) return;
     e.stopPropagation();
 
-    if (e.currentTarget.hasPointerCapture(e.pointerId)) {
-      e.currentTarget.releasePointerCapture(e.pointerId);
-    }
-
+    safeReleasePointerCapture(e.currentTarget, e.pointerId);
     hideOverlayVisuals();
 
     if (!disabled && !streamingLayout) {
       if (session.action === 'draw') {
-        const { nx, ny } = clientToNorm(e.clientX, e.clientY, session.boxRectSnapshot);
+        const { nx, ny } = clientToNorm(e.clientX, e.clientY);
         const y1 = Math.min(session.startNormY, ny);
         const x1 = Math.min(session.startNormX, nx);
         const y2 = Math.max(session.startNormY, ny);
@@ -849,6 +885,8 @@ export function BBoxEditor({
           setDrawMode('none');
         }
       } else if (session.hasMoved && session.currentBBox && session.questionTempId) {
+        // 同步刷写最终坐标到 DOM，杜绝拖回原位松手时因取消 rAF + React 跳过相同 props 更新而停在半途
+        applyBBoxToElement(boxDomRefs.current.get(session.targetKey), session.currentBBox);
         if (session.kind === 'question') {
           onUpdateQuestionBBox(session.questionTempId, session.currentBBox);
         } else if (session.figureId) {
@@ -885,9 +923,7 @@ export function BBoxEditor({
     if (!session || session.pointerId !== e.pointerId) return;
     e.stopPropagation();
 
-    if (e.currentTarget.hasPointerCapture(e.pointerId)) {
-      e.currentTarget.releasePointerCapture(e.pointerId);
-    }
+    safeReleasePointerCapture(e.currentTarget, e.pointerId);
 
     if (session.action !== 'draw' && session.hasMoved) {
       applyBBoxToElement(boxDomRefs.current.get(session.targetKey), session.originBBox);

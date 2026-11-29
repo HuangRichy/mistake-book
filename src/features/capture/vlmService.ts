@@ -590,10 +590,12 @@ function detectResponseCoordMode(
   rawList: unknown[],
   imageSize?: ImageDimensions,
   isSingleCrop = false,
+  requireMultiBoxPixel = false,
 ): BBoxCoordMode {
   let globalMax = -1;
   let validBoxCount = 0;
   let strongPixelCoordCount = 0;
+  let strongPixelBoxCount = 0;
   let allWithinImageBounds = true;
 
   const hasValidImageSize = Boolean(
@@ -618,6 +620,7 @@ function detectResponseCoordMode(
       }
     }
 
+    let boxHasStrongPixel = false;
     for (const n of nums) {
       const abs = Math.abs(n);
       if (abs > globalMax) {
@@ -625,7 +628,11 @@ function detectResponseCoordMode(
       }
       if (abs > 1050) {
         strongPixelCoordCount += 1;
+        boxHasStrongPixel = true;
       }
+    }
+    if (boxHasStrongPixel) {
+      strongPixelBoxCount += 1;
     }
   };
 
@@ -656,14 +663,17 @@ function detectResponseCoordMode(
 
   // 严格像素坐标判定：
   // 1) 发给 VLM 的图像最大边 > 1150；
-  // 2) 最大坐标显著超出 1000（> 1150），且多框场景至少有 2 个超 1050 的坐标（杜绝单点越界连坐整页）；
+  // 2) 最大坐标显著超出 1000（> 1150），流式累计模式下要求至少出现 2 个强像素框才升级像素坐标系（防单题误判引发流尾跳框）；
   // 3) 所有坐标均处于发给 VLM 的图像物理边界内。
+  const meetsPixelCountRule = requireMultiBoxPixel
+    ? strongPixelBoxCount >= 2
+    : validBoxCount <= 1 || strongPixelCoordCount >= 2;
   if (
     hasValidImageSize &&
     Math.max(imageSize!.width, imageSize!.height) > PIXEL_COORD_STRICT_THRESHOLD &&
     globalMax > PIXEL_COORD_STRICT_THRESHOLD &&
     allWithinImageBounds &&
-    (validBoxCount <= 1 || strongPixelCoordCount >= 2)
+    meetsPixelCountRule
   ) {
     return 'pixel';
   }
@@ -796,11 +806,11 @@ function normalizeRecognizedQuestion(
   const rawBBox = obj.question_bbox ?? obj.questionBBox ?? obj.bbox;
   const strictQuestionBBox = parseStrictBBox(rawBBox, MIN_VALID_BBOX_EDGE, imageSize, coordMode);
 
-  // 整页识别中，缺失或宽/高 < 15 的异常题框直接过滤；紧贴左右边缘且过窄的翻页残片同样剔除
+  // 整页识别中，缺失或宽/高 < 15 的异常题框直接过滤；紧贴左右边缘且过窄的翻页残片仅在未标错题时剔除（豁免人工圈画的边缘短题）
   if (!isSingleCrop && !strictQuestionBBox) {
     return null;
   }
-  if (!isSingleCrop && strictQuestionBBox && isEdgeFragmentBBox(strictQuestionBBox)) {
+  if (!isSingleCrop && !isMarked && strictQuestionBBox && isEdgeFragmentBBox(strictQuestionBBox)) {
     options?.onEdgeFiltered?.(strictQuestionBBox);
     return null;
   }
@@ -1009,11 +1019,6 @@ function normalizeLayoutQuestionItem(
   const bbox = parseStrictBBox(rawBBox, MIN_VALID_BBOX_EDGE, options?.imageSize, coordMode);
   if (!bbox) return null;
 
-  if (isEdgeFragmentBBox(bbox)) {
-    options?.onEdgeFiltered?.(bbox);
-    return null;
-  }
-
   const rawReason =
     obj.markReason ?? obj.mark_reason ?? obj.markEvidence ?? obj.mark_evidence;
   const trimmedReason =
@@ -1029,6 +1034,12 @@ function normalizeLayoutQuestionItem(
     isMarked = rawIsMarked.trim().toLowerCase() === 'true';
   } else {
     isMarked = hasPositiveReason;
+  }
+
+  // 豁免已人工标记的边缘短题，仅过滤未标记的翻页残片
+  if (!isMarked && isEdgeFragmentBBox(bbox)) {
+    options?.onEdgeFiltered?.(bbox);
+    return null;
   }
 
   const figureBBoxes: BBox[] = [];
@@ -1930,6 +1941,7 @@ class IncrementalQuestionExtractor {
   private objDepth = 0;
   private objStart = -1;
   private readonly emitted: VlmLayoutQuestion[] = [];
+  private readonly parsedRawObjects: unknown[] = [];
   private filteredEdgeCount = 0;
 
   constructor(private readonly imageSize?: ImageDimensions) {}
@@ -1960,6 +1972,13 @@ class IncrementalQuestionExtractor {
     const buf = this.buffer;
     const len = buf.length;
 
+    // 若尚未定位到数组且缓冲区内出现任意孤立 </think>，直接跳过至最后一个 </think> 之后
+    const lowerBuf = buf.toLowerCase();
+    const lastCloseThinkIdx = lowerBuf.lastIndexOf('</think>');
+    if (lastCloseThinkIdx >= idx) {
+      idx = lastCloseThinkIdx + '</think>'.length;
+    }
+
     while (idx < len) {
       // 跳过空白
       while (idx < len && /\s/.test(buf[idx])) {
@@ -1972,7 +1991,7 @@ class IncrementalQuestionExtractor {
 
       // 跳过开头 <think>...</think> 块（未闭合时暂停等待后续分片）
       if (buf[idx] === '<') {
-        const restLower = buf.slice(idx).toLowerCase();
+        const restLower = lowerBuf.slice(idx);
         if (restLower.startsWith('<think')) {
           const closeIdx = restLower.indexOf('</think>');
           if (closeIdx === -1) {
@@ -2004,11 +2023,23 @@ class IncrementalQuestionExtractor {
         return false;
       }
 
-      // 顶层直接是数组 [...]
+      // 顶层直接是数组 [...]：前瞻跳过空白，仅当紧跟 '{' 或 ']' 才判定为题目数组，避免闲聊前缀中的 [xmin, ymin] 误触发
       if (buf[idx] === '[') {
-        this.phase = 'in_array';
-        this.cursor = idx + 1;
-        return true;
+        let peek = idx + 1;
+        while (peek < len && /\s/.test(buf[peek])) {
+          peek += 1;
+        }
+        if (peek >= len) {
+          this.cursor = idx;
+          return false;
+        }
+        if (buf[peek] === '{' || buf[peek] === ']') {
+          this.phase = 'in_array';
+          this.cursor = idx + 1;
+          return true;
+        }
+        idx += 1;
+        continue;
       }
 
       // 顶层是对象 {"questions": [...]} 或 {"items": [...]}
@@ -2104,7 +2135,14 @@ class IncrementalQuestionExtractor {
       }
     }
 
-    const coordMode = detectResponseCoordMode([parsed], this.imageSize, false);
+    // 对累计已解析对象统一判定坐标系，且流式阶段要求 >=2 个强像素框才升级像素坐标，防首框单点越界引发跳框
+    this.parsedRawObjects.push(parsed);
+    const coordMode = detectResponseCoordMode(
+      this.parsedRawObjects,
+      this.imageSize,
+      false,
+      true,
+    );
     const normalized = normalizeLayoutQuestionItem(parsed, {
       imageSize: this.imageSize,
       coordMode,
@@ -2304,6 +2342,16 @@ async function requestLayoutStreamOnce(
       const detail = await extractHttpErrorDetail(response);
       const prefix = isGemini ? 'Gemini' : 'OpenAI';
       const msg = `${prefix} 接口请求失败（${response.status}）：${detail}`;
+      // 服务端不支持流式端点或显式拒收 stream 参数时，无感降级至非流式接口
+      if (
+        response.status === 404 ||
+        response.status === 405 ||
+        response.status === 501 ||
+        ((response.status === 400 || response.status === 422) &&
+          /\bstream(?:ing|GenerateContent)?\b/i.test(detail))
+      ) {
+        throw new StreamFallbackError(msg);
+      }
       if (response.status === 400 || response.status === 422) {
         if (isNonParamHttp400Error(detail)) {
           throw new Error(msg);
@@ -2375,6 +2423,7 @@ async function requestLayoutStreamOnce(
     const extractor = new IncrementalQuestionExtractor(imageSize);
 
     let lineBuffer = '';
+    let eventDataLines: string[] = [];
     let fullContent = '';
     let truncated = false;
     let usage: VlmUsageSummary | undefined;
@@ -2461,23 +2510,41 @@ async function requestLayoutStreamOnce(
       }
     };
 
+    const flushSseEvent = () => {
+      if (eventDataLines.length === 0) return;
+      const payload = eventDataLines.join('\n');
+      eventDataLines = [];
+      handleSseDataLine(payload);
+    };
+
+    const pushSseLine = (rawLine: string) => {
+      const line = rawLine.replace(/\r$/, '');
+      if (line === '') {
+        flushSseEvent();
+        return;
+      }
+      if (line.startsWith('data:')) {
+        const val = line.startsWith('data: ') ? line.slice(6) : line.slice(5);
+        eventDataLines.push(val);
+      }
+    };
+
     const drainLines = (flushRemainder: boolean) => {
       let nlIdx = lineBuffer.indexOf('\n');
       while (nlIdx !== -1) {
-        const line = lineBuffer.slice(0, nlIdx).replace(/\r$/, '');
+        const line = lineBuffer.slice(0, nlIdx);
         lineBuffer = lineBuffer.slice(nlIdx + 1);
-        if (line.startsWith('data:')) {
-          handleSseDataLine(line.slice(5));
-        }
+        pushSseLine(line);
         if (streamDone) return;
         nlIdx = lineBuffer.indexOf('\n');
       }
-      if (flushRemainder && lineBuffer.trim()) {
-        const rem = lineBuffer.replace(/\r$/, '');
-        lineBuffer = '';
-        if (rem.startsWith('data:')) {
-          handleSseDataLine(rem.slice(5));
+      if (flushRemainder) {
+        if (lineBuffer.length > 0) {
+          const rem = lineBuffer;
+          lineBuffer = '';
+          pushSseLine(rem);
         }
+        flushSseEvent();
       }
     };
 

@@ -767,22 +767,38 @@ export function cancelCapturePageRecognition(pageId: string): void {
   abortSingleRecForPage(pageId);
   inFlightPageIds.delete(pageId);
 
-  updatePageById(pageId, (page) => ({
-    ...page,
-    status: page.normalizedImage ? 'ready' : 'error',
-    streamingLayout: false,
-    errorStage: page.normalizedImage ? null : 'normalize',
-    errorMessage: page.normalizedImage ? null : '已取消预处理，可点击重试',
-    questions: page.questions.map((q) =>
-      q.recognizing
-        ? {
-            ...q,
-            recognizing: false,
-            ocrStatus: q.markdownContent.trim() ? 'done' : 'idle',
-          }
-        : q,
-    ),
-  }));
+  updatePageById(pageId, (page) => {
+    const nextQuestions = page.questions.map((q) => {
+      const hasText = Boolean(q.markdownContent.trim());
+      if (!hasText && q.renderMode !== 'crop_only') {
+        return {
+          ...q,
+          renderMode: 'crop_only' as const,
+          recognizing: false,
+          ocrStatus: 'idle' as const,
+        };
+      }
+      if (q.recognizing) {
+        return {
+          ...q,
+          recognizing: false,
+          ocrStatus: hasText ? ('done' as const) : ('idle' as const),
+        };
+      }
+      return q;
+    });
+
+    return {
+      ...page,
+      status: page.normalizedImage ? 'ready' : 'error',
+      streamingLayout: false,
+      errorStage: page.normalizedImage ? null : 'normalize',
+      errorMessage: page.normalizedImage ? null : '已取消预处理，可点击重试',
+      selectedQuestionId:
+        page.selectedQuestionId ?? nextQuestions[0]?.tempId ?? null,
+      questions: nextQuestions,
+    };
+  });
   pumpQueue();
 }
 
@@ -1590,14 +1606,20 @@ async function persistSinglePage(
         });
       }
 
+      const trimmedContent = draft.markdownContent.trim();
+      const effectiveRenderMode =
+        draft.renderMode !== 'crop_only' && !trimmedContent
+          ? 'crop_only'
+          : draft.renderMode;
+
       questionsToSave.push({
         id: questionId,
         sourceBlobKey,
-        renderMode: draft.renderMode,
+        renderMode: effectiveRenderMode,
         questionBBox: draft.questionBBox,
         croppedQuestionBlobKey,
         cropCleanMode: draft.cropCleanMode,
-        markdownContent: draft.markdownContent.trim(),
+        markdownContent: trimmedContent,
         figures: savedFigures,
         subject: draft.subject.trim() || '未分类',
         ...(resolvedFolderId ? { folderId: resolvedFolderId } : {}),
@@ -1670,6 +1692,27 @@ export async function saveCapturePages(
     void haptics.notifyWarning();
     setState({
       saveError: `仍有 ${busyHybridCount} 道已选图文题正在并发识字，请等待 2–4 秒完成后存入，或切为「仅裁剪」立即入库。`,
+    });
+    return;
+  }
+
+  // 兜底守卫：绝不把题干空白且未切「仅裁剪」的图文题静默写入错题本
+  const emptyHybridCount = candidates.reduce(
+    (sum, p) =>
+      sum +
+      p.questions.filter(
+        (q) =>
+          q.selected &&
+          q.renderMode !== 'crop_only' &&
+          !q.recognizing &&
+          !q.markdownContent.trim(),
+      ).length,
+    0,
+  );
+  if (emptyHybridCount > 0) {
+    void haptics.notifyWarning();
+    setState({
+      saveError: `有 ${emptyHybridCount} 道已选图文题题干为空，请点击「单题重识」或切换为「仅裁剪」后再存入。`,
     });
     return;
   }
