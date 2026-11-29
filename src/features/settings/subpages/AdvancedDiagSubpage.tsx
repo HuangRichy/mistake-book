@@ -119,7 +119,7 @@ export function AdvancedDiagSubpage({
               }
               options={[
                 { value: 'fast', label: '极速 (1280)', disabled: !configLoaded },
-                { value: 'balanced', label: '均衡 (1440)', disabled: !configLoaded },
+                { value: 'balanced', label: '均衡 (1600)', disabled: !configLoaded },
                 { value: 'hd', label: '高清 (1920)', disabled: !configLoaded },
               ]}
             />

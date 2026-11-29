@@ -366,7 +366,7 @@ private let nativeTabDescriptors: [NativeTabDescriptor] = [
     NativeTabDescriptor(index: 2, title: "设置", systemImage: "gearshape")
 ]
 
-// MARK: - 原生 iOS 26/27 液态玻璃悬浮操作栏（SwiftUI .glassEffect(.clear.interactive(), in: .capsule)）
+// MARK: - 原生 iOS 26/27 液态玻璃悬浮操作栏（SwiftUI .glassEffect(.regular.interactive(), in: .capsule)）
 
 @MainActor
 private final class FloatingActionBarModel: ObservableObject {
@@ -383,7 +383,7 @@ private struct NativeLiquidGlassCapsuleModifier: ViewModifier {
         #if compiler(>=6.2)
         if #available(iOS 26.0, *) {
             content
-                .glassEffect(.clear.interactive(), in: .capsule)
+                .glassEffect(.regular.interactive(), in: .capsule)
         } else {
             fallbackBody(content)
         }
@@ -395,10 +395,10 @@ private struct NativeLiquidGlassCapsuleModifier: ViewModifier {
     @ViewBuilder
     private func fallbackBody(_ content: Content) -> some View {
         content
-            .background(.ultraThinMaterial, in: Capsule())
+            .background(.regularMaterial, in: Capsule())
             .overlay(
                 Capsule()
-                    .strokeBorder(Color.white.opacity(0.32), lineWidth: 0.75)
+                    .strokeBorder(Color.white.opacity(0.38), lineWidth: 0.75)
             )
             .shadow(color: Color.black.opacity(0.14), radius: 14, x: 0, y: 6)
     }

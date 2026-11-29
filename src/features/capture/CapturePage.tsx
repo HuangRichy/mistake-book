@@ -644,8 +644,8 @@ export function CapturePage({ onSaved, onOpenSettings }: CapturePageProps) {
           onOpenSettings={onOpenSettings}
         />
       ) : (
-        /* 阶段二：多图队列工作台 */
-        <div className="flex flex-1 flex-col pb-[calc(11.5rem+env(safe-area-inset-bottom))]">
+        /* 阶段二：多图队列工作台（底部预留充足留白，彻底避开原生悬浮保存栏与原生底栏） */
+        <div className="flex flex-1 flex-col pb-[calc(14rem+env(safe-area-inset-bottom))]">
           {/* 顶部紧凑液态玻璃操作栏（含瞬态识别状态指示） */}
           <div
             className="px-3.5 pb-2"
@@ -1038,38 +1038,11 @@ export function CapturePage({ onSaved, onOpenSettings }: CapturePageProps) {
                   </div>
                 )}
 
-              <BBoxEditor
-                key={activePage.id}
-                imageUrl={activePage.thumbnailUrl}
-                imageWidth={activePage.normalizedImage.width}
-                imageHeight={activePage.normalizedImage.height}
-                questions={activePage.questions}
-                selectedQuestionId={activePage.selectedQuestionId}
-                streamingLayout={activePageStreaming}
-                disabled={saving || activePage.saved || activePageStreaming}
-                onSelectQuestion={(tempId) => selectQuestionInPage(activePage.id, tempId)}
-                onToggleQuestionSelected={(tempId) =>
-                  toggleQuestionSelectedInPage(activePage.id, tempId)
-                }
-                onUpdateQuestionBBox={(tempId, bbox) =>
-                  updateQuestionBBoxInPage(activePage.id, tempId, bbox)
-                }
-                onDeleteQuestion={(tempId) => deleteQuestionFromPage(activePage.id, tempId)}
-                onAddManualQuestion={(bbox) => addManualQuestionToPage(activePage.id, bbox)}
-                onAddFigure={(qId, bbox) => addFigureToQuestion(activePage.id, qId, bbox)}
-                onUpdateFigureBBox={(qId, figId, bbox) =>
-                  updateFigureBBoxInPage(activePage.id, qId, figId, bbox)
-                }
-                onDeleteFigure={(qId, figId) =>
-                  deleteFigureFromQuestion(activePage.id, qId, figId)
-                }
-              />
-
-              <section aria-label="错题列表" className="space-y-3 px-3.5 pt-4">
-                {/* 紧凑控制行：已选计数 + 来源文件夹选择器胶囊 + 快捷勾选 */}
-                <div className="space-y-2 px-0.5">
+              {/* 快捷勾选与来源文件夹条：置于原图选框上方，默认首屏即可直达且彻底避免与底部悬浮保存栏重合 */}
+              <div className="px-3.5 pb-1">
+                <div className="lg-bar space-y-2 rounded-[20px] px-3 py-2.5">
                   <div className="flex items-center justify-between gap-2">
-                    <h3 className="text-[14px] font-semibold text-[var(--lg-text)]">
+                    <h3 className="text-[13px] font-semibold text-[var(--lg-text)]">
                       {activePageStreaming
                         ? `已发现 ${activePage.questions.length} 题，定位中…`
                         : `已选 ${activePageSelectedCount} / ${activePage.questions.length} 题`}
@@ -1079,7 +1052,7 @@ export function CapturePage({ onSaved, onOpenSettings }: CapturePageProps) {
                       type="button"
                       disabled={saving}
                       onClick={openFolderPicker}
-                      className="inline-flex h-7 max-w-[170px] items-center gap-1.5 rounded-full bg-[var(--lg-surface-secondary)] px-2.5 text-[11px] font-medium text-[var(--lg-text-secondary)] active:scale-95 disabled:opacity-50"
+                      className="lg-pill-btn inline-flex h-7 max-w-[170px] items-center gap-1.5 px-2.5 text-[11px] font-medium text-[var(--lg-text-secondary)] disabled:opacity-50"
                     >
                       <Folder
                         className="h-3 w-3 shrink-0"
@@ -1112,7 +1085,7 @@ export function CapturePage({ onSaved, onOpenSettings }: CapturePageProps) {
                         }`}
                       >
                         <Star className="h-3 w-3 fill-current" />
-                        <span>圈画题 ({activePageMarkedCount})</span>
+                        <span>自动选圈画题 ({activePageMarkedCount})</span>
                       </button>
 
                       <button
@@ -1145,6 +1118,36 @@ export function CapturePage({ onSaved, onOpenSettings }: CapturePageProps) {
                     </div>
                   )}
                 </div>
+              </div>
+
+              <BBoxEditor
+                key={activePage.id}
+                imageUrl={activePage.thumbnailUrl}
+                imageWidth={activePage.normalizedImage.width}
+                imageHeight={activePage.normalizedImage.height}
+                questions={activePage.questions}
+                selectedQuestionId={activePage.selectedQuestionId}
+                streamingLayout={activePageStreaming}
+                disabled={saving || activePage.saved || activePageStreaming}
+                onSelectQuestion={(tempId) => selectQuestionInPage(activePage.id, tempId)}
+                onToggleQuestionSelected={(tempId) =>
+                  toggleQuestionSelectedInPage(activePage.id, tempId)
+                }
+                onUpdateQuestionBBox={(tempId, bbox) =>
+                  updateQuestionBBoxInPage(activePage.id, tempId, bbox)
+                }
+                onDeleteQuestion={(tempId) => deleteQuestionFromPage(activePage.id, tempId)}
+                onAddManualQuestion={(bbox) => addManualQuestionToPage(activePage.id, bbox)}
+                onAddFigure={(qId, bbox) => addFigureToQuestion(activePage.id, qId, bbox)}
+                onUpdateFigureBBox={(qId, figId, bbox) =>
+                  updateFigureBBoxInPage(activePage.id, qId, figId, bbox)
+                }
+                onDeleteFigure={(qId, figId) =>
+                  deleteFigureFromQuestion(activePage.id, qId, figId)
+                }
+              />
+
+              <section aria-label="错题列表" className="space-y-3 px-3.5 pt-3.5">
 
                 {activePage.questions.length === 0 ? (
                   <div className="lg-card border-dashed px-4 py-8 text-center">

@@ -666,7 +666,7 @@ export const VLM_IMAGE_QUALITY_PRESETS: Record<
   { maxEdge: number; quality: number; label: string }
 > = {
   fast: { maxEdge: 1280, quality: 0.75, label: '极速 (1280)' },
-  balanced: { maxEdge: 1440, quality: 0.82, label: '均衡 (1440)' },
+  balanced: { maxEdge: 1600, quality: 0.85, label: '均衡 (1600)' },
   hd: { maxEdge: 1920, quality: 0.88, label: '高清 (1920)' },
 };
 

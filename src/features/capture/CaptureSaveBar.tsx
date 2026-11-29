@@ -44,7 +44,7 @@ export function CaptureSaveBar({
     >
       {pageCount === 1 ? (
         <div
-          className="lg-capsule flex items-center justify-between gap-2.5 !bg-none bg-white/20 p-1.5 pl-3.5 dark:bg-slate-900/30"
+          className="lg-capsule flex items-center justify-between gap-2.5 p-1.5 pl-3.5"
         >
           <div className="min-w-0 flex-1">
             <p className="truncate text-[12px] font-semibold text-[var(--lg-text)]">
@@ -103,7 +103,7 @@ export function CaptureSaveBar({
         </div>
       ) : (
         <div
-          className="lg-bar rounded-[26px] !bg-none bg-white/20 p-2 dark:bg-slate-900/30"
+          className="lg-bar rounded-[26px] p-2"
         >
           <div className="mb-1.5 flex items-center justify-between gap-2 px-1.5">
             {saving && saveProgress ? (

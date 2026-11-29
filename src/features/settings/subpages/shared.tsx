@@ -106,12 +106,16 @@ export function SubpageShell({
 }: SubpageShellProps) {
   return (
     <div
-      className={`fixed inset-x-0 bottom-0 top-0 ${zIndexClass} mx-auto w-full max-w-md overflow-y-auto bg-[var(--lg-bg)] pb-[calc(6.5rem+env(safe-area-inset-bottom))]`}
+      className={`fixed inset-x-0 bottom-0 top-0 ${zIndexClass} mx-auto w-full max-w-md overflow-y-auto pb-[calc(6.5rem+env(safe-area-inset-bottom))]`}
+      style={{
+        backgroundColor: 'var(--lg-bg)',
+        backgroundImage: 'var(--lg-bg-ambient)',
+      }}
       role="region"
       aria-label={title}
     >
       <header
-        className="sticky top-0 z-10 flex items-center justify-between border-b border-[var(--lg-separator)] bg-[var(--lg-bg)]/95 px-2 pb-2.5 backdrop-blur-md"
+        className="lg-subpage-header sticky top-0 z-40 flex items-center justify-between px-2 pb-2.5"
         style={{ paddingTop: 'calc(env(safe-area-inset-top) + 10px)' }}
       >
         <button
@@ -130,7 +134,7 @@ export function SubpageShell({
         </div>
       </header>
 
-      <div className="space-y-5 px-4 pt-4">{children}</div>
+      <div className="relative z-0 space-y-5 px-4 pt-4">{children}</div>
     </div>
   );
 }

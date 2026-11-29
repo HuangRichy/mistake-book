@@ -89,25 +89,28 @@ export interface VlmCallOptions {
 /**
  * 阶段一：极速全页版面定位与圈画检测提示词（只输出坐标与标记，严禁转写题干）
  */
-const PAGE_LAYOUT_SYSTEM_PROMPT = `你是试卷版面定位专家。请按阅读顺序（先左栏后右栏、从上到下）框出图中**所有完整印刷体题目**，并判断每题是否有人工错题标记。
+const PAGE_LAYOUT_SYSTEM_PROMPT = `你是试卷版面定位专家。请按阅读顺序（先左栏后右栏、从上到下）框出图中**所有完整印刷体题目**，并精准判断每题是否有人工错题/重点标记。
 
 硬性要求：
 1. **绝对不要转写题干文字、公式或答案**，只输出定位 JSON。
 2. 严禁把学生手写草稿、解题步骤、答案区单独当成一道题。
 3. **忽略翻页边缘残片**：翻开书页或练习册时，画面最左或最右边缘可能露出相邻页/下层纸张的半截残缺文字碎片，严禁框选这些残片，仅提取当前主页面上完整可见的印刷题目。
-4. 人工错题标记包括：画圈、框选、打叉×、半对、星号★、问号?、荧光笔、下划线、红笔批注等；标记画在题号外侧或下方答题区也算该题 \`"isMarked": true\`。纯对勾✓或干净题目为 \`false\`。\`markReason\` 不超过12字（无标记填 ""）。
+4. **逐题细查画圈与手写标记（高召回）**：
+   - 对**每一道识别出的题目**，必须逐一仔细检查其**题号与题型标签区域**（如 \`例1\`、\`例2\`、\`变式\`、\`训练\`、\`1.\`、\`2.\`、\`(1)\` 周围）及题干边缘，识别**任意颜色笔迹（黑笔、蓝笔、铅笔、红笔、荧光笔）**的标记；
+   - **特别注意**：用细黑笔或蓝笔紧紧画在印刷 \`例1\`、\`例2\` 或题号外侧的小圆圈/椭圆、打勾、打叉 \`×\`、星号 \`★\`、三角 \`△\`、括号、下划线，或者某道题下方存在大量手写演算且题号被圈画时，**必须判定为 \`"isMarked": true\`**，并在 \`markReason\` 简要写明（不超过12字，如 \`"黑笔圈题号例2"\`），宁可略微保守也不要漏掉明显的黑笔圈题号；
+   - 仅当题目及题号周围完全干净无手写圈画/重点标记时才填 \`"isMarked": false\`、\`"markReason": ""\`。
 5. 所有 \`bbox\` 与 \`figureBBoxes\` 必须为 0–1000 整数归一化坐标，严格按 \`[xmin, ymin, xmax, ymax]\`（左、上、右、下）顺序，严禁像素坐标。
-6. \`figureBBoxes\` 仅框选印刷几何图/函数图/电路图/实验图/表格，无配图填 \`[]\`。
+6. **严控 \`figureBBoxes\`（禁止误框纯文字总结框）**：\`figureBBoxes\` 仅框选真正的几何图形、函数图像/坐标系、电路/实验装置图、实物插图或数据图表；**严禁将纯文字总结框、方法提炼框或考点框（如 \`【规律方法】\`、\`【思维方法】\`、\`【知识梳理】\`、\`【考点】\`、\`【名师点睛】\` 等带边框文字模块）识别为 \`figureBBoxes\`**，无真实配图填 \`[]\`。
 
 仅输出纯 JSON（无任何多余文字）：
 {
   "questions": [
     {
-      "label": "第12题",
+      "label": "例2",
       "bbox": [xmin, ymin, xmax, ymax],
       "figureBBoxes": [[xmin, ymin, xmax, ymax]],
       "isMarked": true,
-      "markReason": "题号外红笔圆圈"
+      "markReason": "黑笔圈题号例2"
     }
   ]
 }`;
@@ -115,7 +118,7 @@ const PAGE_LAYOUT_SYSTEM_PROMPT = `你是试卷版面定位专家。请按阅读
 /**
  * 整页试卷/作业全题识别与标记检测系统提示词
  */
-const PAGE_RECOGNITION_SYSTEM_PROMPT = `你是一位极其严谨的中小学理科与全科试卷 OCR 与版面分析专家。你的任务是从用户拍摄的试卷、作业或练习册图片中，**按阅读顺序识别并框出页面上所有完整的印刷体题目**（不要跳过未画圈的题），同时准确判断每道题是否存在人工错题标记。
+const PAGE_RECOGNITION_SYSTEM_PROMPT = `你是一位极其严谨的中小学理科与全科试卷 OCR 与版面分析专家。你的任务是从用户拍摄的试卷、作业或练习册图片中，**按阅读顺序识别并框出页面上所有完整的印刷体题目**（不要跳过未画圈的题），同时准确判断每道题是否存在人工错题/重点标记。
 
 【一、全页识别与边界规则（严禁误抓手写区与翻页边缘残片）】
 1. **识别页面上所有完整印刷体题目**：按从上到下、从左到右（双栏先左栏后右栏）的阅读顺序，提取每一道完整的印刷体题目（题号、题干、选项、各小问及印刷配图），不要遗漏未标记的干净题目。
@@ -123,11 +126,12 @@ const PAGE_RECOGNITION_SYSTEM_PROMPT = `你是一位极其严谨的中小学理�
 3. **忽略翻页边缘残片**：翻开书页或练习册时，图像最左或最右边缘露出的相邻页/下层纸张残缺文字碎片一律忽略，仅提取当前主页面上完整可见的印刷题目。
 4. 若整张图中没有任何印刷体题目，返回 {"questions": []}。
 
-【二、逐题人工错题标记判定（is_marked & mark_reason）】
-1. 有效的人工错题标记包括但不限于：画圈、矩形框选、打叉（×）、红笔/蓝笔批改错号、半勾/半对、星号（★/*）、括号括起、问号（?）、题号旁重点记号、荧光笔高亮、重点下划线或红笔批注等。
-2. **标记回溯原则**：若标记画在题号外侧、选项旁、填空处或该题下方的手写解答区，应将该题判定为 \`"is_marked": true\`，且 \`question_bbox\` 仍框选完整的印刷体题干。
-3. 若某道题干净无任何错题标记（或仅做了完整对勾 ✓），输出 \`"is_marked": false\` 且 \`"mark_reason": ""\`。
-4. 若 \`"is_marked": true\`，在 \`"mark_reason"\` 中用一句简短中文描述看到的标记形态与位置（例如："题号12外侧有红笔圆圈"、"第(2)问下方手写区有红笔打叉×"）。
+【二、逐题人工错题/画圈标记判定（is_marked & mark_reason，高召回）】
+1. 对**每一道识别出的题目**，必须逐一仔细检查其**题号与题型标签区域**（如 \`例1\`、\`例2\`、\`变式\`、\`训练\`、\`1.\`、\`2.\`、\`(1)\` 周围）及题干边缘，识别**任意颜色笔迹（黑笔、蓝笔、铅笔、红笔、荧光笔）**的手写标记。
+2. **必须判定为 \`"is_marked": true\` 的情形**：用细黑笔或蓝笔紧紧画在印刷 \`例1\`、\`例2\` 或题号外侧的小圆圈/椭圆、矩形框选、打勾、打叉（×）、半对、星号（★/*）、三角（△）、括号括起、问号（?）、荧光笔高亮、重点下划线、红笔批注，或某道题下方存在大量手写演算且题号被圈画；宁可略微保守也不要漏掉明显的黑笔圈题号。
+3. **标记回溯原则**：若标记画在题号外侧、选项旁、填空处或该题下方的手写解答区，应将该题判定为 \`"is_marked": true\`，且 \`question_bbox\` 仍框选完整的印刷体题干。
+4. 仅当题目及题号周围完全干净无手写标记时，输出 \`"is_marked": false\` 且 \`"mark_reason": ""\`。
+5. 若 \`"is_marked": true\`，在 \`"mark_reason"\` 中用简短中文描述看到的标记形态与位置（例如："黑笔圈题号例2"、"题号12外侧有红笔圆圈"、"第(2)问下方手写区有打叉×"）。
 
 【三、纯净转写空白原题（禁止生成长篇解析）】
 - \`markdown_content\` 必须**彻底剔除**学生手写答案、手写勾选选项、涂改痕迹、演算步骤与老师批注，还原为**空白未做过的原始印刷体题干**（填空横线写作 \`______\`，选择括号留空）。
@@ -141,14 +145,14 @@ const PAGE_RECOGNITION_SYSTEM_PROMPT = `你是一位极其严谨的中小学理�
    - \`ymin\` 与 \`ymax\` 为垂直方向（纵向）坐标，满足 \`0 <= ymin < ymax <= 1000\`；
    - **禁止**输出绝对像素坐标，**禁止**颠倒 X/Y 顺序。
 2. \`question_bbox\` 应紧贴并完整包住该题的印刷体题号、题干、全部选项/小问及配套印刷图，尽量不要包进下方大段手写草稿，也不要切掉题号与边缘文字。
-3. **印刷配图**：\`figures\` 仅框选印刷的几何图、函数图像、坐标系、电路图、实验装置图、统计表格等，并在 \`markdown_content\` 对应位置单独一行插入 \`{{FIG_0}}\`（多图依次 \`{{FIG_1}}\`）；严禁把纯手写草图框作配图；无印刷配图时返回 \`[]\`。
+3. **印刷配图（严禁误框纯文字总结框）**：\`figures\` 仅框选真正的印刷几何图形、函数图像/坐标系、电路图、实验装置图、实物插图或数据图表，并在 \`markdown_content\` 对应位置单独一行插入 \`{{FIG_0}}\`（多图依次 \`{{FIG_1}}\`）；**严禁将纯文字总结框、方法提炼框或考点框（如 \`【规律方法】\`、\`【思维方法】\`、\`【知识梳理】\`、\`【考点】\`、\`【名师点睛】\`）或纯手写草图识别为 \`figures\`**；无真实配图时返回 \`[]\`。
 
 【输出 JSON 协议（仅输出纯 JSON，禁止输出 JSON 以外的解释文字）】
 {
   "questions": [
     {
       "is_marked": true,
-      "mark_reason": "题号12外侧有红笔圆圈",
+      "mark_reason": "黑笔圈题号例2",
       "question_bbox": [xmin, ymin, xmax, ymax],
       "subject": "数学",
       "tags": ["一元二次方程", "韦达定理"],
@@ -578,7 +582,49 @@ export interface ImageDimensions {
  * 识别模型输出“无标记”否定文案的正则（仅用于清理无效 mark_reason，不再丢弃题目）
  */
 const NEGATIVE_MARK_REASON_PATTERN =
-  /^(?:无|没有|未见|未发现|无明显|不存在|无任何|干净|未标记)(?:人工)?(?:错题)?(?:标记|圈画|批改|记号)?$|^none$|^null$|^n\/a$/i;
+  /^(?:无|没有|未见|未发现|无明显|不存在|无任何|干净|未标记)(?:人工)?(?:错题|手写|圈画)?(?:标记|圈画|批改|记号)?$|^none$|^null$|^n\/a$|^false$|^-+$/i;
+
+/**
+ * 统一解析 isMarked / markReason：
+ * 兼容布尔 true/false、字符串 "true"/"false"（空字符串视同未填）、数字 1/0，
+ * 以及未填 isMarked 但给出有效正向 markReason（非空且非“无/none/未标记”等否定词）的情况。
+ */
+function resolveMarkedFields(
+  obj: Record<string, unknown>,
+  defaultWhenMissing = false,
+): { isMarked: boolean; markReason?: string } {
+  const rawReason =
+    obj.markReason ?? obj.mark_reason ?? obj.markEvidence ?? obj.mark_evidence ?? obj.evidence;
+  const trimmedReason =
+    typeof rawReason === 'string' && rawReason.trim() ? rawReason.trim() : '';
+  const cleanedReasonForCheck = trimmedReason.replace(/[。.,，!！?？；;：:\s]+$/g, '');
+  const hasPositiveReason =
+    Boolean(cleanedReasonForCheck) && !NEGATIVE_MARK_REASON_PATTERN.test(cleanedReasonForCheck);
+
+  const rawIsMarked = obj.isMarked ?? obj.is_marked;
+  let isMarked: boolean;
+  if (typeof rawIsMarked === 'boolean') {
+    isMarked = rawIsMarked;
+  } else if (typeof rawIsMarked === 'string' && rawIsMarked.trim().length > 0) {
+    const normalizedBool = rawIsMarked.trim().toLowerCase();
+    if (normalizedBool === 'true' || normalizedBool === '1' || normalizedBool === 'yes') {
+      isMarked = true;
+    } else if (normalizedBool === 'false' || normalizedBool === '0' || normalizedBool === 'no') {
+      isMarked = false;
+    } else {
+      isMarked = defaultWhenMissing || hasPositiveReason;
+    }
+  } else if (typeof rawIsMarked === 'number' && Number.isFinite(rawIsMarked)) {
+    isMarked = rawIsMarked !== 0;
+  } else {
+    isMarked = defaultWhenMissing || hasPositiveReason;
+  }
+
+  return {
+    isMarked,
+    ...(isMarked && hasPositiveReason ? { markReason: trimmedReason } : {}),
+  };
+}
 
 /**
  * 对整份响应的所有原始 bbox（按 Prompt 约定的 [xmin, ymin, xmax, ymax] 顺序）统一判定坐标系：
@@ -782,26 +828,8 @@ function normalizeRecognizedQuestion(
   const imageSize = options?.imageSize;
   const coordMode = options?.coordMode ?? 'norm1000';
 
-  // 解析标记依据文案（兼容 mark_reason / markReason / mark_evidence / markEvidence）
-  const rawReason =
-    obj.mark_reason ?? obj.markReason ?? obj.mark_evidence ?? obj.markEvidence ?? obj.evidence;
-  const trimmedReason =
-    typeof rawReason === 'string' && rawReason.trim() ? rawReason.trim() : '';
-  const hasPositiveReason =
-    Boolean(trimmedReason) && !NEGATIVE_MARK_REASON_PATTERN.test(trimmedReason);
-
-  // 解析是否含人工错题标记（优先读取布尔字段 is_marked / isMarked，缺失时按标记依据推导）
-  const rawIsMarked = obj.is_marked ?? obj.isMarked;
-  let isMarked: boolean;
-  if (typeof rawIsMarked === 'boolean') {
-    isMarked = rawIsMarked;
-  } else if (typeof rawIsMarked === 'string') {
-    isMarked = rawIsMarked.trim().toLowerCase() === 'true';
-  } else {
-    isMarked = isSingleCrop ? true : hasPositiveReason;
-  }
-
-  const markReason = isMarked && hasPositiveReason ? trimmedReason : undefined;
+  // 解析标记依据文案与是否含人工错题标记（兼容布尔/字符串/数字及缺失时按正向 markReason 推导）
+  const { isMarked, markReason } = resolveMarkedFields(obj, isSingleCrop);
 
   const rawBBox = obj.question_bbox ?? obj.questionBBox ?? obj.bbox;
   const strictQuestionBBox = parseStrictBBox(rawBBox, MIN_VALID_BBOX_EDGE, imageSize, coordMode);
@@ -1019,22 +1047,7 @@ function normalizeLayoutQuestionItem(
   const bbox = parseStrictBBox(rawBBox, MIN_VALID_BBOX_EDGE, options?.imageSize, coordMode);
   if (!bbox) return null;
 
-  const rawReason =
-    obj.markReason ?? obj.mark_reason ?? obj.markEvidence ?? obj.mark_evidence;
-  const trimmedReason =
-    typeof rawReason === 'string' && rawReason.trim() ? rawReason.trim() : '';
-  const hasPositiveReason =
-    Boolean(trimmedReason) && !NEGATIVE_MARK_REASON_PATTERN.test(trimmedReason);
-
-  const rawIsMarked = obj.isMarked ?? obj.is_marked;
-  let isMarked: boolean;
-  if (typeof rawIsMarked === 'boolean') {
-    isMarked = rawIsMarked;
-  } else if (typeof rawIsMarked === 'string') {
-    isMarked = rawIsMarked.trim().toLowerCase() === 'true';
-  } else {
-    isMarked = hasPositiveReason;
-  }
+  const { isMarked, markReason } = resolveMarkedFields(obj, false);
 
   // 豁免已人工标记的边缘短题，仅过滤未标记的翻页残片
   if (!isMarked && isEdgeFragmentBBox(bbox)) {
@@ -1072,7 +1085,7 @@ function normalizeLayoutQuestionItem(
     bbox,
     figureBBoxes,
     isMarked,
-    ...(isMarked && hasPositiveReason ? { markReason: trimmedReason.slice(0, 48) } : {}),
+    ...(markReason ? { markReason: markReason.slice(0, 48) } : {}),
   };
 }
 
