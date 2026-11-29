@@ -1,6 +1,7 @@
-import type { ChangeEvent, RefObject } from 'react';
+import { useCallback, useMemo, type ChangeEvent, type RefObject } from 'react';
 import { Capacitor } from '@capacitor/core';
 import { Download, Loader2, RefreshCw, Trash2, Upload } from 'lucide-react';
+import type { NativeTopBarItem } from 'native-ios-kit';
 import type { StorageStats } from '../../../db';
 import { haptics } from '../../../utils/haptics';
 import {
@@ -59,23 +60,33 @@ export function DataBackupSubpage({
   const actionDisabled =
     !configLoaded || syncing || exporting || importing || cleaningBlobs;
 
+  const nativeRightItems = useMemo<NativeTopBarItem[]>(
+    () => [
+      {
+        id: 'refresh',
+        icon: 'arrow.clockwise',
+        disabled: statsLoading,
+        loading: statsLoading,
+      },
+    ],
+    [statsLoading],
+  );
+
+  const handleNativeRightItemPress = useCallback(
+    (itemId: string) => {
+      if (itemId === 'refresh') {
+        onRefreshStats();
+      }
+    },
+    [onRefreshStats],
+  );
+
   return (
     <SubpageShell
       title="数据与备份"
       onBack={onBack}
-      nativeRightItems={[
-        {
-          id: 'refresh',
-          icon: 'arrow.clockwise',
-          disabled: statsLoading,
-          loading: statsLoading,
-        },
-      ]}
-      onNativeRightItemPress={(itemId) => {
-        if (itemId === 'refresh') {
-          onRefreshStats();
-        }
-      }}
+      nativeRightItems={nativeRightItems}
+      onNativeRightItemPress={handleNativeRightItemPress}
       rightAction={
         <button
           type="button"

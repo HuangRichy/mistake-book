@@ -66,6 +66,7 @@
   --lg-track-border: transparent;
   --lg-track-shadow: none;
   --lg-lens-bg: #FFFFFF;
+  --lg-lens-text: #000000;
   --lg-lens-border: rgba(0, 0, 0, 0.04);
   --lg-lens-shadow:
     0 2px 6px rgba(0, 0, 0, 0.10),
@@ -144,12 +145,13 @@
   --lg-chip-border: transparent;
   --lg-chip-shadow: none;
 
-  /* 深色分段控制器轨道与实体滑块 */
+  /* 深色分段控制器轨道与高对比度实体滑块（#FFFFFF on #58585C >= 7.0:1） */
   --lg-track-bg: rgba(118, 118, 128, 0.24);
   --lg-track-border: transparent;
   --lg-track-shadow: none;
-  --lg-lens-bg: #636366;
-  --lg-lens-border: rgba(255, 255, 255, 0.08);
+  --lg-lens-bg: #58585C;
+  --lg-lens-text: #FFFFFF;
+  --lg-lens-border: rgba(255, 255, 255, 0.10);
   --lg-lens-shadow:
     0 2px 6px rgba(0, 0, 0, 0.36);
 
@@ -203,283 +205,285 @@ body {
   transition: background-color 0.2s ease, color 0.2s ease;
 }
 
-.lg-ambient-bg {
-  position: fixed;
-  inset: 0;
-  pointer-events: none;
-  z-index: -1;
-  background-color: var(--lg-bg);
-  background-image: none;
-}
+@layer components {
+  .lg-ambient-bg {
+    position: fixed;
+    inset: 0;
+    pointer-events: none;
+    z-index: -1;
+    background-color: var(--lg-bg);
+    background-image: none;
+  }
 
-.lg-canvas {
-  position: relative;
-  z-index: 0;
-  background-color: transparent;
-  color: var(--lg-text);
-}
+  .lg-canvas {
+    position: relative;
+    z-index: 0;
+    background-color: transparent;
+    color: var(--lg-text);
+  }
 
-/* iOS HIG 标准大标题与排版层级 */
-.lg-large-title {
-  font-family:
-    -apple-system,
-    BlinkMacSystemFont,
-    'SF Pro Display',
-    'PingFang SC',
-    sans-serif;
-  font-size: 30px;
-  line-height: 1.16;
-  font-weight: 700;
-  letter-spacing: -0.024em;
-  color: var(--lg-text);
-}
+  /* iOS HIG 标准大标题与排版层级 */
+  .lg-large-title {
+    font-family:
+      -apple-system,
+      BlinkMacSystemFont,
+      'SF Pro Display',
+      'PingFang SC',
+      sans-serif;
+    font-size: 30px;
+    line-height: 1.16;
+    font-weight: 700;
+    letter-spacing: -0.024em;
+    color: var(--lg-text);
+  }
 
-.lg-nav-title {
-  font-size: 17px;
-  line-height: 1.25;
-  font-weight: 600;
-  letter-spacing: -0.015em;
-  color: var(--lg-text);
-}
+  .lg-nav-title {
+    font-size: 17px;
+    line-height: 1.25;
+    font-weight: 600;
+    letter-spacing: -0.015em;
+    color: var(--lg-text);
+  }
 
-.lg-section-label {
-  font-size: 12px;
-  line-height: 1.3;
-  font-weight: 600;
-  letter-spacing: 0.01em;
-  color: var(--lg-text-secondary);
-}
+  .lg-section-label {
+    font-size: 12px;
+    line-height: 1.3;
+    font-weight: 600;
+    letter-spacing: 0.01em;
+    color: var(--lg-text-secondary);
+  }
 
-/* ==========================================================================
-   悬浮控制层与抽屉（仅用于 Web/Android 悬浮条与模态抽屉）
-   ========================================================================== */
+  /* ==========================================================================
+     悬浮控制层与抽屉（仅用于 Web/Android 悬浮条与模态抽屉）
+     ========================================================================== */
 
-/* 悬浮工具条 / 托盘 */
-.lg-bar {
-  background: var(--lg-glass-bg);
-  border: 0.5px solid var(--lg-glass-border);
-  box-shadow: var(--lg-glass-shadow-sm);
-  backdrop-filter: var(--lg-glass-backdrop);
-  -webkit-backdrop-filter: var(--lg-glass-backdrop);
-}
+  /* 悬浮工具条 / 托盘 */
+  .lg-bar {
+    background: var(--lg-glass-bg);
+    border: 0.5px solid var(--lg-glass-border);
+    box-shadow: var(--lg-glass-shadow-sm);
+    backdrop-filter: var(--lg-glass-backdrop);
+    -webkit-backdrop-filter: var(--lg-glass-backdrop);
+  }
 
-/* 悬浮胶囊（Web/Android 底栏、紧凑标题胶囊、悬浮保存栏） */
-.lg-capsule {
-  border-radius: var(--lg-radius-pill);
-  background: var(--lg-glass-bg);
-  border: 0.5px solid var(--lg-glass-border);
-  box-shadow: var(--lg-glass-shadow);
-  backdrop-filter: var(--lg-glass-backdrop);
-  -webkit-backdrop-filter: var(--lg-glass-backdrop);
-}
+  /* 悬浮胶囊（Web/Android 底栏、紧凑标题胶囊、悬浮保存栏） */
+  .lg-capsule {
+    border-radius: var(--lg-radius-pill);
+    background: var(--lg-glass-bg);
+    border: 0.5px solid var(--lg-glass-border);
+    box-shadow: var(--lg-glass-shadow);
+    backdrop-filter: var(--lg-glass-backdrop);
+    -webkit-backdrop-filter: var(--lg-glass-backdrop);
+  }
 
-/* 二级/三级设置页吸顶导航栏（Web/Android 回退，严格 z-40 防穿模） */
-.lg-subpage-header {
-  position: sticky;
-  top: 0;
-  z-index: 40;
-  background: var(--lg-nav-glass-bg);
-  border-bottom: 0.5px solid var(--lg-nav-glass-border);
-  box-shadow: var(--lg-nav-glass-shadow);
-  backdrop-filter: blur(22px) saturate(180%);
-  -webkit-backdrop-filter: blur(22px) saturate(180%);
-}
+  /* 二级/三级设置页吸顶导航栏（Web/Android 回退，严格 z-40 防穿模） */
+  .lg-subpage-header {
+    position: sticky;
+    top: 0;
+    z-index: 40;
+    background: var(--lg-nav-glass-bg);
+    border-bottom: 0.5px solid var(--lg-nav-glass-border);
+    box-shadow: var(--lg-nav-glass-shadow);
+    backdrop-filter: blur(22px) saturate(180%);
+    -webkit-backdrop-filter: blur(22px) saturate(180%);
+  }
 
-/* 底部圆角抽屉 */
-.lg-sheet {
-  border-radius: var(--lg-radius-outer);
-  background: var(--lg-glass-bg-strong);
-  border: 0.5px solid var(--lg-glass-border);
-  box-shadow:
-    0 -6px 32px rgba(0, 0, 0, 0.14),
-    0 16px 40px rgba(0, 0, 0, 0.16);
-  backdrop-filter: var(--lg-glass-sheet-backdrop);
-  -webkit-backdrop-filter: var(--lg-glass-sheet-backdrop);
-}
+  /* 底部圆角抽屉 */
+  .lg-sheet {
+    border-radius: var(--lg-radius-outer);
+    background: var(--lg-glass-bg-strong);
+    border: 0.5px solid var(--lg-glass-border);
+    box-shadow:
+      0 -6px 32px rgba(0, 0, 0, 0.14),
+      0 16px 40px rgba(0, 0, 0, 0.16);
+    backdrop-filter: var(--lg-glass-sheet-backdrop);
+    -webkit-backdrop-filter: var(--lg-glass-sheet-backdrop);
+  }
 
-:root[data-theme='dark'] .lg-sheet,
-:root.dark .lg-sheet {
-  box-shadow:
-    0 -8px 36px rgba(0, 0, 0, 0.62),
-    0 20px 50px rgba(0, 0, 0, 0.70);
-}
+  :root[data-theme='dark'] .lg-sheet,
+  :root.dark .lg-sheet {
+    box-shadow:
+      0 -8px 36px rgba(0, 0, 0, 0.62),
+      0 20px 50px rgba(0, 0, 0, 0.70);
+  }
 
-/* 模态浮层卡片 */
-.lg-popover {
-  border-radius: var(--lg-radius-outer);
-  background: var(--lg-glass-bg-strong);
-  border: 0.5px solid var(--lg-glass-border);
-  box-shadow: var(--lg-glass-shadow);
-  backdrop-filter: var(--lg-glass-sheet-backdrop);
-  -webkit-backdrop-filter: var(--lg-glass-sheet-backdrop);
-}
+  /* 模态浮层卡片 */
+  .lg-popover {
+    border-radius: var(--lg-radius-outer);
+    background: var(--lg-glass-bg-strong);
+    border: 0.5px solid var(--lg-glass-border);
+    box-shadow: var(--lg-glass-shadow);
+    backdrop-filter: var(--lg-glass-sheet-backdrop);
+    -webkit-backdrop-filter: var(--lg-glass-sheet-backdrop);
+  }
 
-/* ==========================================================================
-   卡片内嵌套控件（纯正 iOS 系统填充色，杜绝玻璃叠玻璃）
-   ========================================================================== */
+  /* ==========================================================================
+     卡片内嵌套控件（纯正 iOS 系统填充色，杜绝玻璃叠玻璃）
+     ========================================================================== */
 
-.lg-pill-btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
-  border-radius: var(--lg-radius-pill);
-  background: var(--lg-pill-bg);
-  border: 1px solid var(--lg-pill-border);
-  box-shadow: var(--lg-pill-shadow);
-  color: var(--lg-text);
-  transition:
-    transform 0.22s var(--lg-spring),
-    background-color 0.18s ease,
-    opacity 0.18s ease;
-}
+  .lg-pill-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    border-radius: var(--lg-radius-pill);
+    background: var(--lg-pill-bg);
+    border: 1px solid var(--lg-pill-border);
+    box-shadow: var(--lg-pill-shadow);
+    color: var(--lg-text);
+    transition:
+      transform 0.22s var(--lg-spring),
+      background-color 0.18s ease,
+      opacity 0.18s ease;
+  }
 
-.lg-pill-btn:active:not(:disabled) {
-  transform: scale(0.96);
-  opacity: 0.82;
-}
+  .lg-pill-btn:active:not(:disabled) {
+    transform: scale(0.96);
+    opacity: 0.82;
+  }
 
-.lg-pill-btn:disabled {
-  opacity: 0.42;
-}
+  .lg-pill-btn:disabled {
+    opacity: 0.42;
+  }
 
-.lg-primary-pill {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
-  border-radius: var(--lg-radius-pill);
-  background: var(--lg-accent);
-  border: 1px solid transparent;
-  color: #FFFFFF;
-  box-shadow: none;
-  transition:
-    transform 0.22s var(--lg-spring),
-    background-color 0.18s ease,
-    opacity 0.18s ease;
-}
+  .lg-primary-pill {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    border-radius: var(--lg-radius-pill);
+    background: var(--lg-accent);
+    border: 1px solid transparent;
+    color: #FFFFFF;
+    box-shadow: none;
+    transition:
+      transform 0.22s var(--lg-spring),
+      background-color 0.18s ease,
+      opacity 0.18s ease;
+  }
 
-.lg-primary-pill:active:not(:disabled) {
-  transform: scale(0.96);
-  background: var(--lg-accent-hover);
-}
+  .lg-primary-pill:active:not(:disabled) {
+    transform: scale(0.96);
+    background: var(--lg-accent-hover);
+  }
 
-.lg-primary-pill:disabled {
-  opacity: 0.42;
-}
+  .lg-primary-pill:disabled {
+    opacity: 0.42;
+  }
 
-.lg-chip {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 5px;
-  border-radius: var(--lg-radius-pill);
-  background: var(--lg-chip-bg);
-  border: 1px solid var(--lg-chip-border);
-  box-shadow: var(--lg-chip-shadow);
-  color: var(--lg-text-secondary);
-  transition:
-    transform 0.2s var(--lg-spring),
-    background-color 0.18s ease,
-    color 0.18s ease;
-}
+  .lg-chip {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
+    border-radius: var(--lg-radius-pill);
+    background: var(--lg-chip-bg);
+    border: 1px solid var(--lg-chip-border);
+    box-shadow: var(--lg-chip-shadow);
+    color: var(--lg-text-secondary);
+    transition:
+      transform 0.2s var(--lg-spring),
+      background-color 0.18s ease,
+      color 0.18s ease;
+  }
 
-.lg-chip:active {
-  transform: scale(0.96);
-}
+  .lg-chip:active {
+    transform: scale(0.96);
+  }
 
-.lg-chip[data-active='true'] {
-  background: var(--lg-accent);
-  border-color: transparent;
-  color: #FFFFFF;
-  box-shadow: none;
-}
+  .lg-chip[data-active='true'] {
+    background: var(--lg-accent);
+    border-color: transparent;
+    color: #FFFFFF;
+    box-shadow: none;
+  }
 
-/* 滑动滑块式分段控制器（iOS UISegmentedControl 实体风格；isolation 隔绝内部层级） */
-.lg-segmented {
-  position: relative;
-  isolation: isolate;
-  display: grid;
-  align-items: center;
-  padding: 2.5px;
-  border-radius: var(--lg-radius-pill);
-  background: var(--lg-track-bg);
-  border: 0.5px solid var(--lg-track-border);
-  box-shadow: var(--lg-track-shadow);
-  user-select: none;
-}
+  /* 滑动滑块式分段控制器（iOS UISegmentedControl 实体风格；isolation 隔绝内部层级） */
+  .lg-segmented {
+    position: relative;
+    isolation: isolate;
+    display: grid;
+    align-items: center;
+    padding: 2.5px;
+    border-radius: var(--lg-radius-pill);
+    background: var(--lg-track-bg);
+    border: 0.5px solid var(--lg-track-border);
+    box-shadow: var(--lg-track-shadow);
+    user-select: none;
+  }
 
-.lg-segmented-thumb {
-  position: absolute;
-  top: 2.5px;
-  bottom: 2.5px;
-  left: 2.5px;
-  border-radius: var(--lg-radius-pill);
-  background: var(--lg-lens-bg);
-  border: 0.5px solid var(--lg-lens-border);
-  box-shadow: var(--lg-lens-shadow);
-  transition: transform 0.3s var(--lg-spring);
-  pointer-events: none;
-  z-index: 0;
-}
+  .lg-segmented-thumb {
+    position: absolute;
+    top: 2.5px;
+    bottom: 2.5px;
+    left: 2.5px;
+    border-radius: var(--lg-radius-pill);
+    background: var(--lg-lens-bg);
+    border: 0.5px solid var(--lg-lens-border);
+    box-shadow: var(--lg-lens-shadow);
+    transition: transform 0.3s var(--lg-spring);
+    pointer-events: none;
+    z-index: 0;
+  }
 
-/* Web / Android 底部胶囊 Tab Bar 滑块 */
-.lg-tab-lens {
-  position: absolute;
-  top: 5px;
-  bottom: 5px;
-  left: 5px;
-  border-radius: var(--lg-radius-pill);
-  background: var(--lg-lens-bg);
-  border: 0.5px solid var(--lg-lens-border);
-  box-shadow: var(--lg-lens-shadow);
-  transition: transform 0.36s var(--lg-spring);
-  pointer-events: none;
-  z-index: 0;
-}
+  /* Web / Android 底部胶囊 Tab Bar 滑块 */
+  .lg-tab-lens {
+    position: absolute;
+    top: 5px;
+    bottom: 5px;
+    left: 5px;
+    border-radius: var(--lg-radius-pill);
+    background: var(--lg-lens-bg);
+    border: 0.5px solid var(--lg-lens-border);
+    box-shadow: var(--lg-lens-shadow);
+    transition: transform 0.36s var(--lg-spring);
+    pointer-events: none;
+    z-index: 0;
+  }
 
-/* ==========================================================================
-   内容阅读层组件（纯正 iOS 实体表面：零模糊、零假玻璃、发丝分隔线、18px 圆角）
-   ========================================================================== */
-.lg-card,
-.lg-surface {
-  border-radius: var(--lg-radius-card);
-  background-color: var(--lg-surface);
-  border: 0.5px solid var(--lg-card-border);
-  box-shadow: var(--lg-card-shadow);
-  color: var(--lg-text);
-}
+  /* ==========================================================================
+     内容阅读层组件（纯正 iOS 实体表面：零模糊、零假玻璃、发丝分隔线、18px 圆角）
+     ========================================================================== */
+  .lg-card,
+  .lg-surface {
+    border-radius: var(--lg-radius-card);
+    background-color: var(--lg-surface);
+    border: 0.5px solid var(--lg-card-border);
+    box-shadow: var(--lg-card-shadow);
+    color: var(--lg-text);
+  }
 
-.lg-inset-group {
-  border-radius: var(--lg-radius-card);
-  background-color: var(--lg-surface);
-  border: 0.5px solid var(--lg-card-border);
-  box-shadow: var(--lg-card-shadow);
-  overflow: hidden;
-}
+  .lg-inset-group {
+    border-radius: var(--lg-radius-card);
+    background-color: var(--lg-surface);
+    border: 0.5px solid var(--lg-card-border);
+    box-shadow: var(--lg-card-shadow);
+    overflow: hidden;
+  }
 
-.lg-inset-divider {
-  border-color: var(--lg-separator);
-}
+  .lg-inset-divider {
+    border-color: var(--lg-separator);
+  }
 
-.lg-input {
-  width: 100%;
-  border-radius: var(--lg-radius-control);
-  background-color: var(--lg-surface-secondary);
-  border: 1px solid transparent;
-  color: var(--lg-text);
-  outline: none;
-  transition: border-color 0.18s ease, background-color 0.18s ease, box-shadow 0.18s ease;
-}
+  .lg-input {
+    width: 100%;
+    border-radius: var(--lg-radius-control);
+    background-color: var(--lg-surface-secondary);
+    border: 1px solid transparent;
+    color: var(--lg-text);
+    outline: none;
+    transition: border-color 0.18s ease, background-color 0.18s ease, box-shadow 0.18s ease;
+  }
 
-.lg-input::placeholder {
-  color: var(--lg-text-tertiary);
-}
+  .lg-input::placeholder {
+    color: var(--lg-text-tertiary);
+  }
 
-.lg-input:focus {
-  border-color: var(--lg-accent);
-  background-color: var(--lg-surface);
-  box-shadow: 0 0 0 3px var(--lg-accent-soft);
+  .lg-input:focus {
+    border-color: var(--lg-accent);
+    background-color: var(--lg-surface);
+    box-shadow: 0 0 0 3px var(--lg-accent-soft);
+  }
 }
 
 /* ==========================================================================

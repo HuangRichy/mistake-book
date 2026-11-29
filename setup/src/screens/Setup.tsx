@@ -12,15 +12,19 @@ import {
 } from '../api';
 import { dict, type Lang } from '../i18n';
 
+import type { InstallSource } from '../App';
+
 interface Props {
   lang: Lang;
   appInfo: AppInfo | null;
   account: AccountView | null;
   settingsVersion: number;
+  activeInstallSource: InstallSource | null;
+  onAcquireInstallSource: (source: InstallSource) => boolean;
+  onReleaseInstallSource: (source: InstallSource) => void;
   onAccountChange: () => Promise<void>;
   onInstallSuccess: () => void;
   onClearTwofa: () => void;
-  onClearCertRevoke: () => void;
 }
 
 export default function SetupScreen({
@@ -28,10 +32,12 @@ export default function SetupScreen({
   appInfo,
   account,
   settingsVersion,
+  activeInstallSource,
+  onAcquireInstallSource,
+  onReleaseInstallSource,
   onAccountChange,
   onInstallSuccess,
   onClearTwofa,
-  onClearCertRevoke,
 }: Props) {
   const t = dict[lang];
 
@@ -136,9 +142,10 @@ export default function SetupScreen({
 
   const handleSignIn = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!appleId.trim() || !password || authBusy) return;
+    if (!appleId.trim() || !password || authBusy || activeInstallSource !== null) return;
     setAuthBusy(true);
     setAuthError(null);
+    onClearTwofa();
     try {
       await api.signIn(appleId.trim(), password);
       await onAccountChange();
@@ -152,6 +159,7 @@ export default function SetupScreen({
   };
 
   const handleSignOut = async () => {
+    if (activeInstallSource !== null || installing) return;
     setAuthError(null);
     try {
       await api.signOut();
@@ -167,6 +175,7 @@ export default function SetupScreen({
   };
 
   const runInstall = async () => {
+    if (!onAcquireInstallSource('setup')) return;
     setInstalling(true);
     setInstallError(null);
     setInstalledRec(null);
@@ -179,14 +188,15 @@ export default function SetupScreen({
       setInstallError(parseError(err));
     } finally {
       setInstalling(false);
-      onClearCertRevoke();
+      onReleaseInstallSource('setup');
     }
   };
 
   const isWindows = appInfo?.os === 'windows';
   const selectedPhone = phones.find((p) => p.udid === selectedUdid) ?? phones[0] ?? null;
+  const anyInstallBusy = activeInstallSource !== null || installing;
   const canInstall = Boolean(
-    account?.signed_in && selectedPhone?.paired && !selectedPhone?.locked && !installing && !pairingUdid
+    account?.signed_in && selectedPhone?.paired && !selectedPhone?.locked && !anyInstallBusy && !pairingUdid
   );
 
   return (
@@ -281,7 +291,7 @@ export default function SetupScreen({
         <div className="card-head">
           <h2>{t.step2Title}</h2>
           {account?.signed_in && (
-            <button className="btn" onClick={handleSignOut} disabled={installing}>
+            <button className="btn" onClick={handleSignOut} disabled={anyInstallBusy}>
               {t.signOutBtn}
             </button>
           )}
@@ -320,7 +330,7 @@ export default function SetupScreen({
             </div>
             {authError && <div className="banner banner-err">{authError}</div>}
             <div style={{ marginTop: 12 }}>
-              <button className="btn btn-primary" type="submit" disabled={authBusy}>
+              <button className="btn btn-primary" type="submit" disabled={authBusy || anyInstallBusy}>
                 {authBusy ? t.signingIn : t.signInBtn}
               </button>
             </div>
@@ -333,11 +343,11 @@ export default function SetupScreen({
           <h2>{t.step3Title}</h2>
           <div className="row">
             {localIpa ? (
-              <button className="btn" onClick={() => setLocalIpa(null)} disabled={installing}>
+              <button className="btn" onClick={() => setLocalIpa(null)} disabled={anyInstallBusy}>
                 {t.useOnlineIpa}
               </button>
             ) : null}
-            <button className="btn" onClick={handlePickIpa} disabled={installing}>
+            <button className="btn" onClick={handlePickIpa} disabled={anyInstallBusy}>
               {t.pickLocalIpa}
             </button>
           </div>
@@ -353,14 +363,26 @@ export default function SetupScreen({
           ) : releaseLoading ? (
             <span className="muted">{t.loadingRelease}</span>
           ) : release ? (
-            <div className="between">
-              <div>
-                <strong>{t.latestRelease}：</strong>
-                <span>{release.asset_name}</span>
-                <span className="muted"> ({release.tag})</span>
+            <div>
+              <div className="between">
+                <div>
+                  <strong>{t.latestRelease}：</strong>
+                  <span>{release.asset_name}</span>
+                  <span className="muted"> ({release.tag})</span>
+                </div>
+                <div className="row">
+                  {release.sha256_official ? (
+                    <span className="badge badge-ok">{t.sha256VerifiedBadge}</span>
+                  ) : null}
+                  {release.size > 0 && (
+                    <span className="badge badge-info">{(release.size / 1024 / 1024).toFixed(1)} MB</span>
+                  )}
+                </div>
               </div>
-              {release.size > 0 && (
-                <span className="badge badge-info">{(release.size / 1024 / 1024).toFixed(1)} MB</span>
+              {!release.sha256_official && (
+                <div className="muted" style={{ marginTop: 5, fontSize: 12 }}>
+                  {t.sha256MissingHint}
+                </div>
               )}
             </div>
           ) : (

@@ -451,7 +451,7 @@ export function App() {
                     aria-current={isActive ? 'page' : undefined}
                     className={`relative flex flex-col items-center justify-center gap-0.5 rounded-full transition-transform duration-200 active:scale-[0.92] ${
                       isActive
-                        ? 'text-[var(--lg-accent)]'
+                        ? 'text-[var(--lg-lens-text)]'
                         : 'text-[var(--lg-text-secondary)]'
                     }`}
                     style={{ transitionTimingFunction: 'var(--lg-spring)' }}

@@ -223,7 +223,7 @@ async fn fetch_official_sha256_from_sums(
     None
 }
 
-fn extract_tag_from_release_url(url_str: &str) -> Option<String> {
+fn extract_raw_tag_from_release_url(url_str: &str) -> Option<String> {
     let marker = "/releases/tag/";
     let idx = url_str.find(marker)?;
     let tail = &url_str[idx + marker.len()..];
@@ -234,11 +234,16 @@ fn extract_tag_from_release_url(url_str: &str) -> Option<String> {
     if tag.is_empty() || tag.len() > 64 {
         return None;
     }
+    Some(tag.to_string())
+}
+
+fn extract_tag_from_release_url(url_str: &str) -> Option<String> {
+    let tag = extract_raw_tag_from_release_url(url_str)?;
     // 跳过 setup-v* 桌面端安装器标签，仅匹配 iOS App 发布标签
     if tag.starts_with("setup-v") {
         return None;
     }
-    Some(tag.to_string())
+    Some(tag)
 }
 
 fn extract_app_tag_from_atom(xml: &str) -> Option<String> {
@@ -254,31 +259,66 @@ fn extract_app_tag_from_atom(xml: &str) -> Option<String> {
     None
 }
 
+fn extract_ipa_asset_from_expanded_assets(html: &str, tag: &str) -> Option<String> {
+    let prefix = format!("/releases/download/{tag}/");
+    let mut search_from = 0usize;
+    while let Some(pos) = html[search_from..].find(&prefix) {
+        let start = search_from + pos + prefix.len();
+        let tail = &html[start..];
+        let raw_name = tail
+            .split(['"', '\'', '?', '#', '<', '>', ' ', '\t', '\r', '\n'])
+            .next()
+            .unwrap_or("")
+            .trim();
+        if !raw_name.is_empty()
+            && !raw_name.contains('/')
+            && !raw_name.contains("..")
+            && raw_name.to_ascii_lowercase().ends_with(".ipa")
+            && sanitize_filename_segment(raw_name).is_ok()
+        {
+            return Some(raw_name.to_string());
+        }
+        search_from = start;
+    }
+    None
+}
+
 /// 当 api.github.com 直连不通且配置了常规 gh-proxy 镜像（通常拒绝代理 api.github.com）时，
-/// 降级通过镜像访问 github.com/{repo}/releases/latest 重定向或 releases.atom 解析最新 App 标签。
+/// 降级通过镜像访问 github.com/{repo}/releases/latest 重定向或 releases.atom 解析最新 App 标签，
+/// 并从 expanded_assets 提取真实 .ipa 文件名。
 async fn discover_release_via_mirror_fallback(
     client: &reqwest::Client,
     mirror_key: &str,
 ) -> Option<ReleaseInfo> {
     let mut discovered_tag: Option<String> = None;
+    let mut landed_on_setup_tag = false;
 
-    // 1) 优先尝试经镜像请求 releases/latest 的重定向目标
+    // 1) 优先尝试经镜像请求 releases/latest 的重定向目标；若落到 setup-v* 则直接跳转 releases.atom，不扫描整页 HTML
     let latest_web_url = format!("https://github.com/{GITHUB_REPO}/releases/latest");
     if let Ok(mirrored_latest) = apply_mirror(&latest_web_url, mirror_key) {
         if let Ok(no_redir) = no_redirect_metadata_client() {
             if let Ok(resp) = no_redir.get(&mirrored_latest).send().await {
                 if let Some(loc) = resp.headers().get(reqwest::header::LOCATION) {
                     if let Ok(loc_str) = loc.to_str() {
-                        discovered_tag = extract_tag_from_release_url(loc_str);
+                        if let Some(raw_tag) = extract_raw_tag_from_release_url(loc_str) {
+                            if raw_tag.starts_with("setup-v") {
+                                landed_on_setup_tag = true;
+                            } else {
+                                discovered_tag = Some(raw_tag);
+                            }
+                        }
                     }
                 }
             }
         }
-        if discovered_tag.is_none() {
+        if discovered_tag.is_none() && !landed_on_setup_tag {
             if let Ok(resp) = client.get(&mirrored_latest).send().await {
                 let final_url = resp.url().as_str().to_string();
-                discovered_tag = extract_tag_from_release_url(&final_url);
-                if discovered_tag.is_none() && resp.status().is_success() {
+                if let Some(raw_tag) = extract_raw_tag_from_release_url(&final_url) {
+                    if !raw_tag.starts_with("setup-v") {
+                        discovered_tag = Some(raw_tag);
+                    }
+                } else if resp.status().is_success() {
                     if let Ok(html) = resp.text().await {
                         discovered_tag = extract_app_tag_from_atom(&html);
                     }
@@ -302,7 +342,21 @@ async fn discover_release_via_mirror_fallback(
     }
 
     let tag = discovered_tag?;
-    let asset_name = DEFAULT_IPA_ASSET_NAME.to_string();
+
+    // 3) 从 expanded_assets 提取真实 .ipa 资产文件名，避免硬编码文件名失配
+    let mut asset_name: Option<String> = None;
+    let expanded_url = format!("https://github.com/{GITHUB_REPO}/releases/expanded_assets/{tag}");
+    if let Ok(mirrored_expanded) = apply_mirror(&expanded_url, mirror_key) {
+        if let Ok(resp) = client.get(&mirrored_expanded).send().await {
+            if resp.status().is_success() {
+                if let Ok(html) = resp.text().await {
+                    asset_name = extract_ipa_asset_from_expanded_assets(&html, &tag);
+                }
+            }
+        }
+    }
+    let asset_name = asset_name.unwrap_or_else(|| DEFAULT_IPA_ASSET_NAME.to_string());
+
     let download_url = format!(
         "https://github.com/{GITHUB_REPO}/releases/download/{tag}/{asset_name}"
     );
@@ -629,13 +683,8 @@ pub async fn download(
         }
     };
 
-    // 启用第三方镜像时强制要求官方 SHA-256 存在，缺失哈希绝不静默放行
-    if mirror_enabled && expected_sha256.is_none() {
-        return Err(
-            "已启用第三方 GitHub 镜像，但无法从 GitHub 官方源获取该版本的 SHA-256 校验值；为防止镜像篡改安装包已中止下载。请在「设置」关闭镜像改用直连，或手动下载官方 IPA 后点击「选择本地 .ipa 文件」。"
-                .into(),
-        );
-    }
+    // 启用第三方镜像但无法获取官方 SHA-256 时：绝不走不可信镜像，先尝试一次直连 GitHub 官方源下载；仅在直连也失败时再提示选择本地 IPA
+    let skip_mirror_for_missing_sha = mirror_enabled && expected_sha256.is_none();
 
     // 复用本地缓存前强制校验体积、ZIP 文件头与官方 SHA-256，校验不通过立即删除并重下
     if dest.is_file() {
@@ -662,18 +711,29 @@ pub async fn download(
         }
     }
 
+    if skip_mirror_for_missing_sha && !is_official_github_url(&info.download_url) {
+        return Err(
+            "已启用第三方 GitHub 镜像，但无法获取官方 SHA-256 且下载地址非 GitHub 官方域；为防篡改已中止，请手动下载官方 IPA 后点击「选择本地 .ipa 文件」。"
+                .into(),
+        );
+    }
+
     let _ = app.emit(
         "progress",
         serde_json::json!({
             "source": source,
-            "text": format!("正在下载 {}…", info.asset_name),
+            "text": if skip_mirror_for_missing_sha {
+                format!("未获取到官方 SHA-256，跳过镜像直连 GitHub 官方下载 {}…", info.asset_name)
+            } else {
+                format!("正在下载 {}…", info.asset_name)
+            },
             "pct": 10
         }),
     );
 
     let client = download_client()?;
     let mut attempts: Vec<(String, bool)> = Vec::new();
-    if mirror_enabled {
+    if mirror_enabled && !skip_mirror_for_missing_sha {
         let mirrored_url = apply_mirror(&info.download_url, &mirror)?;
         if mirrored_url != info.download_url {
             attempts.push((mirrored_url, true));
@@ -717,6 +777,12 @@ pub async fn download(
                 }
             }
         }
+    }
+
+    if skip_mirror_for_missing_sha {
+        return Err(format!(
+            "已启用第三方镜像但无法从 GitHub 官方源获取 SHA-256 校验值；为防篡改已跳过镜像并尝试直连 GitHub 官方下载，但直连也失败（{last_err}）。请手动下载官方 IPA 后点击「选择本地 .ipa 文件」。"
+        ));
     }
 
     Err(format!(

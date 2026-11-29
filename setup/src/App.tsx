@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   api,
   parseError,
@@ -13,6 +13,7 @@ import DevicesScreen from './screens/Devices';
 import SettingsScreen from './screens/Settings';
 
 type Tab = 'setup' | 'devices' | 'settings';
+export type InstallSource = 'setup' | 'devices';
 
 function formatCertExpiry(raw: string): string {
   const trimmed = raw.trim();
@@ -60,11 +61,18 @@ export default function App() {
   const [settingsVersion, setSettingsVersion] = useState(0);
   const [recordsVersion, setRecordsVersion] = useState(0);
 
+  // 顶层互斥安装/续签源锁：任一页面处于安装/续签时禁用另一页面按钮，且仅持锁方允许清理证书撤销弹窗
+  const [activeInstallSource, setActiveInstallSource] = useState<InstallSource | null>(null);
+  const activeInstallSourceRef = useRef<InstallSource | null>(null);
+
   // 顶层全局 2FA 与证书撤销确认弹窗状态（确保无论停留在「一键安装」还是「我的设备」页都能即时弹出）
   const [twofa, setTwofa] = useState<TwoFactorEvent | null>(null);
   const [twofaBusy, setTwofaBusy] = useState(false);
+  const [twofaResending, setTwofaResending] = useState(false);
+  const [twofaCanceling, setTwofaCanceling] = useState(false);
   const [twofaError, setTwofaError] = useState<string | null>(null);
   const [code, setCode] = useState('');
+  const cancelPending2faRef = useRef(false);
 
   const [certRevoke, setCertRevoke] = useState<CertRevokeEvent | null>(null);
   const [selectedCerts, setSelectedCerts] = useState<string[]>([]);
@@ -87,8 +95,11 @@ export default function App() {
   }, []);
 
   const clearTwofa = useCallback(() => {
+    cancelPending2faRef.current = false;
     setTwofa(null);
     setTwofaBusy(false);
+    setTwofaResending(false);
+    setTwofaCanceling(false);
     setTwofaError(null);
     setCode('');
   }, []);
@@ -98,6 +109,27 @@ export default function App() {
     setCertBusy(false);
     setCertError(null);
   }, []);
+
+  const acquireInstallSource = useCallback((source: InstallSource): boolean => {
+    if (activeInstallSourceRef.current !== null) {
+      return false;
+    }
+    activeInstallSourceRef.current = source;
+    setActiveInstallSource(source);
+    return true;
+  }, []);
+
+  const releaseInstallSource = useCallback(
+    (source: InstallSource) => {
+      if (activeInstallSourceRef.current !== source) {
+        return;
+      }
+      activeInstallSourceRef.current = null;
+      setActiveInstallSource(null);
+      clearCertRevoke();
+    },
+    [clearCertRevoke]
+  );
 
   useEffect(() => {
     api.appInfo().then(setAppInfo).catch(() => {});
@@ -113,9 +145,16 @@ export default function App() {
     });
     api
       .onTwoFactor((ev) => {
+        if (cancelPending2faRef.current) {
+          cancelPending2faRef.current = false;
+          void api.submit2fa(ev.nonce, 'cancel').catch(() => {});
+          return;
+        }
         setTwofa(ev);
         setCode('');
         setTwofaBusy(false);
+        setTwofaResending(false);
+        setTwofaCanceling(false);
         setTwofaError(null);
       })
       .then((fn) => {
@@ -146,19 +185,50 @@ export default function App() {
     action: 'submit' | 'resend' | 'devices' | 'sms' | 'cancel',
     numberId?: number
   ) => {
-    if (!twofa || twofaBusy) return;
-    setTwofaBusy(true);
+    if (!twofa) return;
+    if (action === 'cancel') {
+      if (twofaCanceling) return;
+      setTwofaCanceling(true);
+      setTwofaError(null);
+      const wasResending = twofaResending;
+      if (wasResending) {
+        // 若正在重发验证码期间用户取消，标记待到达的下一轮 nonce 自动中止，绝不锁死取消按钮 5 分钟
+        cancelPending2faRef.current = true;
+      }
+      try {
+        await api.submit2fa(twofa.nonce, 'cancel');
+      } catch (err) {
+        if (!wasResending) {
+          setTwofaError(parseError(err).message);
+          setTwofaCanceling(false);
+          return;
+        }
+      }
+      setTwofa(null);
+      setTwofaBusy(false);
+      setTwofaResending(false);
+      setTwofaCanceling(false);
+      return;
+    }
+
+    if (twofaBusy || twofaResending || twofaCanceling) return;
     setTwofaError(null);
+    if (action === 'submit') {
+      setTwofaBusy(true);
+    } else {
+      setTwofaResending(true);
+    }
     try {
       await api.submit2fa(twofa.nonce, action, code, numberId);
-      if (action === 'submit' || action === 'cancel') {
+      if (action === 'submit') {
         setTwofa(null);
         setTwofaBusy(false);
       }
-      // resend / devices / sms 保持 twofaBusy=true 直至后端推送新 nonce 事件，防止重复点击发送
+      // resend / devices / sms 仅锁定重发与提交，保持取消按钮独立可用，直至后端推送新 nonce 事件
     } catch (err) {
       setTwofaError(parseError(err).message);
       setTwofaBusy(false);
+      setTwofaResending(false);
     }
   };
 
@@ -183,6 +253,7 @@ export default function App() {
   };
 
   const osClass = appInfo?.os === 'macos' ? 'os-macos' : appInfo?.os === 'windows' ? 'os-windows' : '';
+  const twofaActionLocked = twofaBusy || twofaResending || twofaCanceling;
 
   return (
     <div className={`shell ${osClass}`}>
@@ -217,10 +288,12 @@ export default function App() {
             appInfo={appInfo}
             account={account}
             settingsVersion={settingsVersion}
+            activeInstallSource={activeInstallSource}
+            onAcquireInstallSource={acquireInstallSource}
+            onReleaseInstallSource={releaseInstallSource}
             onAccountChange={refreshAccount}
             onInstallSuccess={() => setRecordsVersion((v) => v + 1)}
             onClearTwofa={clearTwofa}
-            onClearCertRevoke={clearCertRevoke}
           />
         </div>
         <div style={{ display: tab === 'devices' ? undefined : 'none' }}>
@@ -229,7 +302,9 @@ export default function App() {
             account={account}
             active={tab === 'devices'}
             recordsVersion={recordsVersion}
-            onClearCertRevoke={clearCertRevoke}
+            activeInstallSource={activeInstallSource}
+            onAcquireInstallSource={acquireInstallSource}
+            onReleaseInstallSource={releaseInstallSource}
           />
         </div>
         {tab === 'settings' && (
@@ -261,7 +336,7 @@ export default function App() {
               style={{ marginTop: 12, textAlign: 'center', fontSize: 18, letterSpacing: '0.25em' }}
               placeholder={t.codePlaceholder}
               autoComplete="one-time-code"
-              disabled={twofaBusy}
+              disabled={twofaActionLocked}
               value={code}
               onChange={(e) => setCode(e.target.value)}
               maxLength={6}
@@ -271,7 +346,7 @@ export default function App() {
               <button
                 className="btn"
                 type="button"
-                disabled={twofaBusy}
+                disabled={twofaCanceling}
                 onClick={() => handleSubmit2fa('cancel')}
               >
                 {t.cancelBtn}
@@ -280,7 +355,7 @@ export default function App() {
                 <button
                   className="btn"
                   type="button"
-                  disabled={twofaBusy}
+                  disabled={twofaActionLocked}
                   onClick={() => handleSubmit2fa('devices')}
                 >
                   {t.sendDevicesBtn}
@@ -290,7 +365,7 @@ export default function App() {
                 <button
                   className="btn"
                   type="button"
-                  disabled={twofaBusy}
+                  disabled={twofaActionLocked}
                   onClick={() => handleSubmit2fa('sms', twofa.numbers![0].id)}
                 >
                   {t.sendSmsBtn}
@@ -299,7 +374,7 @@ export default function App() {
               <button
                 className="btn"
                 type="button"
-                disabled={twofaBusy}
+                disabled={twofaActionLocked}
                 onClick={() => handleSubmit2fa('resend')}
               >
                 {t.resendBtn}
@@ -307,7 +382,7 @@ export default function App() {
               <button
                 className="btn btn-primary"
                 type="submit"
-                disabled={twofaBusy || code.trim().length < 6}
+                disabled={twofaActionLocked || code.trim().length < 6}
               >
                 {twofaBusy ? t.verifyingBtn : t.verifyBtn}
               </button>

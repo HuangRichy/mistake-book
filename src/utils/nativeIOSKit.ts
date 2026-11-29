@@ -69,7 +69,9 @@ const topBarStack = new Map<string, TopBarStackEntry>();
 let activeTopBarEntry: TopBarStackEntry | null = null;
 let lastPushedTopBarSig: string | null = null;
 let topBarListenersBound = false;
+let windowPrintListenersBound = false;
 let isPrintingSuppressed = false;
+let isPdfExportSuppressed = false;
 
 let floatingBarSeq = 0;
 const floatingBarStack = new Map<string, FloatingBarStackEntry>();
@@ -77,6 +79,12 @@ let activeFloatingBarEntry: FloatingBarStackEntry | null = null;
 let lastPushedFloatingBarSig: string | null = null;
 let floatingBarListenersBound = false;
 let globalOverlaySuppressed = false;
+
+let topBarFlushScheduled = false;
+let topBarForcePending = false;
+let floatingBarFlushScheduled = false;
+let floatingBarForcePending = false;
+let isAlertPresenting = false;
 
 function pickTopEntry<T extends { priority: number; order: number }>(
   map: Map<string, T>,
@@ -96,61 +104,83 @@ function pickTopEntry<T extends { priority: number; order: number }>(
   return winner;
 }
 
-function bindGlobalTopBarListeners(): void {
-  if (topBarListenersBound || !isNativeIOSPlatform()) return;
-  topBarListenersBound = true;
+function bindWindowPrintListeners(): void {
+  if (windowPrintListenersBound || typeof window === 'undefined' || !isNativeIOSPlatform()) {
+    return;
+  }
+  windowPrintListenersBound = true;
 
-  void NativeIOSKit.addListener('topBarItemPressed', ({ itemId }) => {
-    if (typeof itemId !== 'string') return;
-    activeTopBarEntry?.onItemPress?.(itemId);
-  }).catch(() => undefined);
+  const restoreAfterPrint = () => {
+    if (!isPrintingSuppressed) return;
+    isPrintingSuppressed = false;
+    flushTopBarNow(true);
+    flushFloatingBarNow(true);
+  };
 
-  void NativeIOSKit.addListener('topBarMenuSelected', ({ itemId, optionId }) => {
-    if (typeof itemId !== 'string' || typeof optionId !== 'string') return;
-    activeTopBarEntry?.onMenuSelect?.(itemId, optionId);
-  }).catch(() => undefined);
-
-  if (typeof window !== 'undefined') {
-    window.addEventListener('beforeprint', () => {
-      isPrintingSuppressed = true;
-      syncTopBarNow(true);
-      syncFloatingBarNow(true);
-    });
-    window.addEventListener('afterprint', () => {
-      isPrintingSuppressed = false;
-      syncTopBarNow(true);
-      syncFloatingBarNow(true);
-    });
-    window.addEventListener('mistake-book:afterprint-restore', () => {
-      isPrintingSuppressed = false;
-      syncTopBarNow(true);
-      syncFloatingBarNow(true);
+  window.addEventListener('beforeprint', () => {
+    isPrintingSuppressed = true;
+    flushTopBarNow(true);
+    flushFloatingBarNow(true);
+  });
+  // 单一 afterprint 监听 + focus/visibilitychange 兜底，防止 iOS WebView 漏发 afterprint 锁死顶栏
+  window.addEventListener('afterprint', restoreAfterPrint);
+  window.addEventListener('focus', restoreAfterPrint);
+  if (typeof document !== 'undefined') {
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible') {
+        restoreAfterPrint();
+      }
     });
   }
 }
 
-function bindGlobalFloatingBarListeners(): void {
-  if (floatingBarListenersBound || !isNativeIOSPlatform()) return;
-  floatingBarListenersBound = true;
+function bindGlobalTopBarListeners(): void {
+  if (!isNativeIOSPlatform()) return;
+  bindWindowPrintListeners();
+  if (topBarListenersBound) return;
+  topBarListenersBound = true;
 
-  void NativeIOSKit.addListener('floatingActionBarPressed', () => {
-    activeFloatingBarEntry?.onPress?.();
-  }).catch(() => undefined);
-
-  void NativeIOSKit.addListener('floatingActionBarActionPressed', ({ actionId }) => {
-    if (typeof actionId !== 'string') return;
-    activeFloatingBarEntry?.onActionPress?.(actionId);
-  }).catch(() => undefined);
-
-  void NativeIOSKit.addListener('floatingActionBarMenuSelected', ({ optionId }) => {
-    if (typeof optionId !== 'string') return;
-    activeFloatingBarEntry?.onMenuSelect?.(optionId);
-  }).catch(() => undefined);
+  void Promise.all([
+    NativeIOSKit.addListener('topBarItemPressed', ({ itemId }) => {
+      if (typeof itemId !== 'string') return;
+      activeTopBarEntry?.onItemPress?.(itemId);
+    }),
+    NativeIOSKit.addListener('topBarMenuSelected', ({ itemId, optionId }) => {
+      if (typeof itemId !== 'string' || typeof optionId !== 'string') return;
+      activeTopBarEntry?.onMenuSelect?.(itemId, optionId);
+    }),
+  ]).catch(() => {
+    topBarListenersBound = false;
+  });
 }
 
-function syncTopBarNow(force = false): void {
+function bindGlobalFloatingBarListeners(): void {
   if (!isNativeIOSPlatform()) return;
-  const winner = isPrintingSuppressed
+  bindWindowPrintListeners();
+  if (floatingBarListenersBound) return;
+  floatingBarListenersBound = true;
+
+  void Promise.all([
+    NativeIOSKit.addListener('floatingActionBarPressed', () => {
+      activeFloatingBarEntry?.onPress?.();
+    }),
+    NativeIOSKit.addListener('floatingActionBarActionPressed', ({ actionId }) => {
+      if (typeof actionId !== 'string') return;
+      activeFloatingBarEntry?.onActionPress?.(actionId);
+    }),
+    NativeIOSKit.addListener('floatingActionBarMenuSelected', ({ optionId }) => {
+      if (typeof optionId !== 'string') return;
+      activeFloatingBarEntry?.onMenuSelect?.(optionId);
+    }),
+  ]).catch(() => {
+    floatingBarListenersBound = false;
+  });
+}
+
+function flushTopBarNow(force = false): void {
+  if (!isNativeIOSPlatform()) return;
+  const suppressedByPrint = isPrintingSuppressed || isPdfExportSuppressed;
+  const winner = suppressedByPrint
     ? null
     : pickTopEntry(
         topBarStack,
@@ -173,10 +203,11 @@ function syncTopBarNow(force = false): void {
   void NativeIOSKit.setTopBar(winner.options).catch(() => undefined);
 }
 
-function syncFloatingBarNow(force = false): void {
+function flushFloatingBarNow(force = false): void {
   if (!isNativeIOSPlatform()) return;
+  const suppressedByPrint = isPrintingSuppressed || isPdfExportSuppressed;
   const winner =
-    globalOverlaySuppressed || isPrintingSuppressed ? null : pickTopEntry(floatingBarStack);
+    globalOverlaySuppressed || suppressedByPrint ? null : pickTopEntry(floatingBarStack);
   activeFloatingBarEntry = winner;
 
   if (!winner) {
@@ -195,13 +226,53 @@ function syncFloatingBarNow(force = false): void {
 }
 
 /**
+ * 通过 queueMicrotask 合批同一 React commit 内的显隐变更（如页面卸载 + 新页面挂载），
+ * 仅向 Swift 桥下发最终态，彻底消除 hideTopBar / setTopBar 乱序闪退。
+ */
+function scheduleTopBarSync(force = false): void {
+  if (!isNativeIOSPlatform()) return;
+  if (force) topBarForcePending = true;
+  if (topBarFlushScheduled) return;
+  topBarFlushScheduled = true;
+  queueMicrotask(() => {
+    const shouldForce = topBarForcePending;
+    topBarFlushScheduled = false;
+    topBarForcePending = false;
+    flushTopBarNow(shouldForce);
+  });
+}
+
+function scheduleFloatingBarSync(force = false): void {
+  if (!isNativeIOSPlatform()) return;
+  if (force) floatingBarForcePending = true;
+  if (floatingBarFlushScheduled) return;
+  floatingBarFlushScheduled = true;
+  queueMicrotask(() => {
+    const shouldForce = floatingBarForcePending;
+    floatingBarFlushScheduled = false;
+    floatingBarForcePending = false;
+    flushFloatingBarNow(shouldForce);
+  });
+}
+
+/**
  * 供根组件或 Hook 同步全局模态遮罩抑制状态，任一网页抽屉/弹窗打开时自动收起原生顶栏与悬浮操作栏
  */
 export function setNativeOverlaysSuppressed(suppressed: boolean): void {
   if (globalOverlaySuppressed === suppressed) return;
   globalOverlaySuppressed = suppressed;
-  syncTopBarNow();
-  syncFloatingBarNow();
+  scheduleTopBarSync();
+  scheduleFloatingBarSync();
+}
+
+/**
+ * 供 PDF 导出分享面板显式抑制与恢复原生顶栏/悬浮栏（避免 UIActivityViewController 期间顶栏穿透叠加）
+ */
+export function setNativePdfExportSuppressed(suppressed: boolean): void {
+  if (!isNativeIOSPlatform() || isPdfExportSuppressed === suppressed) return;
+  isPdfExportSuppressed = suppressed;
+  flushTopBarNow(true);
+  flushFloatingBarNow(true);
 }
 
 /**
@@ -243,7 +314,7 @@ export function useNativeTopBar(config: NativeTopBarHookConfig | null): void {
 
     if (!serialized) {
       topBarStack.delete(instanceId);
-      syncTopBarNow();
+      scheduleTopBarSync();
       return;
     }
 
@@ -259,14 +330,14 @@ export function useNativeTopBar(config: NativeTopBarHookConfig | null): void {
       onItemPress: (itemId) => onItemPressRef.current?.(itemId),
       onMenuSelect: (itemId, optionId) => onMenuSelectRef.current?.(itemId, optionId),
     });
-    syncTopBarNow();
+    scheduleTopBarSync();
   }, [isNativeIOS, instanceId, priority, allowWhileTabBarHidden, serialized]);
 
   useEffect(() => {
     if (!isNativeIOS) return;
     return () => {
       topBarStack.delete(instanceId);
-      syncTopBarNow();
+      scheduleTopBarSync();
     };
   }, [isNativeIOS, instanceId]);
 }
@@ -317,7 +388,7 @@ export function useNativeFloatingActionBar(
 
     if (!serialized) {
       floatingBarStack.delete(instanceId);
-      syncFloatingBarNow();
+      scheduleFloatingBarSync();
       return;
     }
 
@@ -333,44 +404,50 @@ export function useNativeFloatingActionBar(
       onActionPress: (actionId) => onActionPressRef.current?.(actionId),
       onMenuSelect: (optionId) => onMenuSelectRef.current?.(optionId),
     });
-    syncFloatingBarNow();
+    scheduleFloatingBarSync();
   }, [isNativeIOS, instanceId, priority, serialized]);
 
   useEffect(() => {
     if (!isNativeIOS) return;
     return () => {
       floatingBarStack.delete(instanceId);
-      syncFloatingBarNow();
+      scheduleFloatingBarSync();
     };
   }, [isNativeIOS, instanceId]);
 }
 
 /**
- * 原生 iOS UIAlertController(.alert) 薄封装；非 iOS 平台返回 null 交由网页弹窗处理
+ * 原生 iOS UIAlertController(.alert) 薄封装（带重入互斥锁，防止连点并发弹出）；非 iOS 返回 null
  */
 export async function presentNativeAlert(
   options: PresentAlertOptions,
 ): Promise<string | null> {
-  if (!isNativeIOSPlatform()) return null;
+  if (!isNativeIOSPlatform() || isAlertPresenting) return null;
+  isAlertPresenting = true;
   try {
     const res = await NativeIOSKit.presentAlert(options);
     return res?.actionId ?? null;
   } catch {
     return null;
+  } finally {
+    isAlertPresenting = false;
   }
 }
 
 /**
- * 原生 iOS UIAlertController(.actionSheet) 薄封装；非 iOS 平台返回 null 交由网页抽屉处理
+ * 原生 iOS UIAlertController(.actionSheet) 薄封装（带重入互斥锁）；非 iOS 返回 null
  */
 export async function presentNativeActionSheet(
   options: PresentAlertOptions,
 ): Promise<string | null> {
-  if (!isNativeIOSPlatform()) return null;
+  if (!isNativeIOSPlatform() || isAlertPresenting) return null;
+  isAlertPresenting = true;
   try {
     const res = await NativeIOSKit.presentActionSheet(options);
     return res?.actionId ?? null;
   } catch {
     return null;
+  } finally {
+    isAlertPresenting = false;
   }
 }

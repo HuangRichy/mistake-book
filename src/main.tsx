@@ -2,7 +2,6 @@ import { Component, StrictMode } from 'react';
 import type { ErrorInfo, ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import './index.css';
-import './styles/liquid-glass.css';
 import { App } from './App';
 import {
   cleanupExpiredBackupCacheFiles,

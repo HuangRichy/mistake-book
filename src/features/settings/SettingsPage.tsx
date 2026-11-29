@@ -532,7 +532,14 @@ export function SettingsPage() {
             providers: saved.providers,
             bindings: saved.bindings,
           };
-          await refreshCaptureVlmConfig();
+          try {
+            await refreshCaptureVlmConfig();
+          } catch (refreshErr) {
+            console.warn(
+              '[SettingsPage] refreshCaptureVlmConfig failed after DB save:',
+              refreshErr,
+            );
+          }
           if (!mountedRef.current || seq !== saveSeqRef.current) return;
           setModelProviders(saved.providers);
           setModelBindings(saved.bindings);

@@ -407,7 +407,8 @@ export function CapturePage({ onSaved, onOpenSettings }: CapturePageProps) {
     const isCancellable =
       activePage.status === 'queued' ||
       activePage.status === 'recognizing' ||
-      activePageStreaming;
+      activePageStreaming ||
+      activePageOcrRunningCount > 0;
     const rightItems: NativeTopBarItem[] = isCancellable
       ? [{ id: 'cancel', title: '取消', disabled: saving }]
       : [
@@ -415,7 +416,6 @@ export function CapturePage({ onSaved, onOpenSettings }: CapturePageProps) {
             id: 'retry',
             icon: 'arrow.clockwise',
             disabled: saving,
-            loading: activePageOcrRunningCount > 0,
           },
         ];
 
@@ -632,7 +632,11 @@ export function CapturePage({ onSaved, onOpenSettings }: CapturePageProps) {
       {saveError && (
         <div
           role="alert"
-          className="fixed left-1/2 top-[calc(env(safe-area-inset-top)+0.75rem)] z-50 w-[calc(100%-1.75rem)] max-w-md -translate-x-1/2"
+          className={`fixed left-1/2 z-50 w-[calc(100%-1.75rem)] max-w-md -translate-x-1/2 ${
+            isNativeIOS && Boolean(activePage)
+              ? 'top-[calc(env(safe-area-inset-top)+58px)]'
+              : 'top-[calc(env(safe-area-inset-top)+0.75rem)]'
+          }`}
         >
           <div className="flex items-start gap-2.5 rounded-[20px] border border-[var(--lg-red)]/35 bg-[var(--lg-surface)]/95 px-3.5 py-3 text-[12px] font-medium text-[var(--lg-red)] shadow-[0_14px_34px_rgba(0,0,0,0.22)] backdrop-blur-xl">
             <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />

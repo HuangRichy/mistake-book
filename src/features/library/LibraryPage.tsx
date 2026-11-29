@@ -413,12 +413,34 @@ export function LibraryPage({
       );
     } catch (err) {
       void haptics.notifyWarning();
-      setBatchDeleteError(
-        err instanceof Error ? `批量删除失败：${err.message}` : '批量删除失败，请重试',
-      );
+      const errMsg =
+        err instanceof Error ? `批量删除失败：${err.message}` : '批量删除失败，请重试';
+      if (isNativeIOSPlatform()) {
+        void presentNativeAlert({
+          title: '批量删除失败',
+          message: errMsg,
+          actions: [{ id: 'ok', title: '知道了', style: 'default' }],
+        });
+      } else {
+        setBatchDeleteError(errMsg);
+      }
     } finally {
       setBatchDeleting(false);
     }
+  };
+
+  const confirmBatchDeleteRef = useRef(handleConfirmBatchDelete);
+  confirmBatchDeleteRef.current = handleConfirmBatchDelete;
+
+  const libraryTopBarHandlersRef = useRef({
+    clearSelection: handleClearSelection,
+    toggleSelectFiltered: handleToggleSelectFiltered,
+    goPrint: onGoPrint,
+  });
+  libraryTopBarHandlersRef.current = {
+    clearSelection: handleClearSelection,
+    toggleSelectFiltered: handleToggleSelectFiltered,
+    goPrint: onGoPrint,
   };
 
   const localDeletedIdRef = useRef<string | null>(null);
@@ -480,7 +502,7 @@ export function LibraryPage({
         ],
       }).then((actionId) => {
         if (actionId === 'delete') {
-          void handleConfirmBatchDelete();
+          void confirmBatchDeleteRef.current();
         }
       });
       return;
@@ -545,11 +567,11 @@ export function LibraryPage({
       rightItems,
       onItemPress: (itemId: string) => {
         if (itemId === 'clear_selection') {
-          handleClearSelection();
+          libraryTopBarHandlersRef.current.clearSelection();
         } else if (itemId === 'select_toggle') {
-          handleToggleSelectFiltered();
+          libraryTopBarHandlersRef.current.toggleSelectFiltered();
         } else if (itemId === 'print') {
-          onGoPrint([]);
+          libraryTopBarHandlersRef.current.goPrint([]);
         }
       },
       onMenuSelect: (_itemId: string, optionId: string) => {
@@ -570,7 +592,6 @@ export function LibraryPage({
     folderCounts,
     hasFloatingBar,
     filteredQuestions.length,
-    onGoPrint,
   ]);
 
   useNativeTopBar(nativeLibraryTopBar);
@@ -581,7 +602,7 @@ export function LibraryPage({
     return {
       mode: 'actions' as const,
       priority: 15,
-      title: `已选 ${validSelectedIds.length}`,
+      title: '',
       actions: [
         { id: 'move', title: '移动', icon: 'folder', disabled: batchDeleting },
         {

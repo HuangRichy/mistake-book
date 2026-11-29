@@ -92,6 +92,7 @@ export async function testVlmConnection(
 
   const dialect = detectThinkingDialect(config.provider, baseUrl, model);
   const controller = new AbortController();
+  let timedOut = false;
   const onExternalAbort = () => controller.abort();
   if (externalSignal) {
     if (externalSignal.aborted) {
@@ -100,7 +101,10 @@ export async function testVlmConnection(
       externalSignal.addEventListener('abort', onExternalAbort, { once: true });
     }
   }
-  const timer = window.setTimeout(() => controller.abort(), 15_000);
+  const timer = window.setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, 15_000);
   const startedAt = performance.now();
 
   try {
@@ -281,6 +285,12 @@ export async function testVlmConnection(
       (err instanceof DOMException && err.name === 'AbortError') ||
       (err instanceof Error && err.name === 'AbortError');
     if (isAborted) {
+      if (externalSignal?.aborted && !timedOut) {
+        return {
+          ok: false,
+          message: '已取消连通性测试',
+        };
+      }
       appLogger.error('vlm', '连通性测试超时 (15s)', {
         provider: config.provider,
         dialect: dialect.dialectId,

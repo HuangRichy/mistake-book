@@ -14,7 +14,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import { isNativeIOSPlatform } from 'native-ios-kit';
+import { isNativeIOSPlatform, type NativeTopBarItem } from 'native-ios-kit';
 import { LiquidSegmented } from '../../../components/LiquidSegmented';
 import type {
   ActiveModelBindings,
@@ -721,6 +721,28 @@ export function AiModelsSubpage({
     forceCloseEditor();
   };
 
+  const saveDraftProviderRef = useRef(handleSaveDraftProvider);
+  saveDraftProviderRef.current = handleSaveDraftProvider;
+
+  const editorNativeRightItems = useMemo<NativeTopBarItem[]>(
+    () => [
+      {
+        id: 'save',
+        title: '保存',
+        role: 'primary',
+        disabled: saving,
+        loading: saving,
+      },
+    ],
+    [saving],
+  );
+
+  const handleEditorNativeRightItemPress = useCallback((itemId: string) => {
+    if (itemId === 'save') {
+      saveDraftProviderRef.current();
+    }
+  }, []);
+
   const filteredFetchedModels = useMemo(() => {
     if (!fetchedModelIds) return [];
     const q = fetchedFilter.trim().toLowerCase();
@@ -997,20 +1019,8 @@ export function AiModelsSubpage({
           zIndexClass="z-[32]"
           nativeTopBarPriority={30}
           allowNativeTopBarWhileTabBarHidden={!confirmDiscardOpen}
-          nativeRightItems={[
-            {
-              id: 'save',
-              title: '保存',
-              role: 'primary',
-              disabled: saving,
-              loading: saving,
-            },
-          ]}
-          onNativeRightItemPress={(itemId) => {
-            if (itemId === 'save') {
-              handleSaveDraftProvider();
-            }
-          }}
+          nativeRightItems={editorNativeRightItems}
+          onNativeRightItemPress={handleEditorNativeRightItemPress}
           onBack={requestCloseEditor}
           rightAction={
             <button
@@ -1222,8 +1232,10 @@ export function AiModelsSubpage({
 
                         <button
                           type="button"
+                          disabled={isTestingThis}
                           aria-label={`移除模型 ${model.modelId}`}
                           onClick={() => {
+                            if (isTestingThis) return;
                             void haptics.impactLight();
                             if (isNativeIOSPlatform()) {
                               void presentNativeAlert({
@@ -1248,7 +1260,7 @@ export function AiModelsSubpage({
                               models: prev.models.filter((m) => m.id !== model.id),
                             }));
                           }}
-                          className="inline-flex h-7 w-7 items-center justify-center rounded-full text-[var(--lg-text-tertiary)] active:bg-[var(--lg-red-soft)] active:text-[var(--lg-red)]"
+                          className="inline-flex h-7 w-7 items-center justify-center rounded-full text-[var(--lg-text-tertiary)] active:bg-[var(--lg-red-soft)] active:text-[var(--lg-red)] disabled:opacity-35"
                         >
                           <Trash2 className="h-3.5 w-3.5" />
                         </button>

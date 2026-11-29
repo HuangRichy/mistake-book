@@ -3,8 +3,8 @@ use isideload::sideload::sideloader::Sideloader;
 use isideload::util::callbacks::{ExtensionsBehaviorCallbackBox, MaxCertsCallbackBox};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64};
-use std::sync::{LazyLock, Mutex as StdMutex};
+use std::sync::atomic::AtomicU64;
+use std::sync::{Arc, LazyLock, Mutex as StdMutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::sync::{Mutex, RwLock, oneshot};
 
@@ -290,6 +290,13 @@ pub fn remove_record(udid: &str) -> Result<(), String> {
     atomic_write_private(&path, &data)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ActiveOperation {
+    SigningIn,
+    SigningOut,
+    Installing,
+}
+
 pub struct AuthSession {
     pub apple_id: String,
     pub paid_team: bool,
@@ -297,10 +304,9 @@ pub struct AuthSession {
 }
 
 pub struct AppState {
-    pub auth: Mutex<Option<AuthSession>>,
+    pub auth: Arc<Mutex<Option<AuthSession>>>,
     pub signed_in_apple_id: RwLock<Option<String>>,
-    pub signing_in: AtomicBool,
-    pub install_lock: Mutex<()>,
+    pub active_op: StdMutex<Option<ActiveOperation>>,
     pub twofa_tx: Mutex<Option<(u64, oneshot::Sender<TwoFactorCallbackResponse>)>>,
     pub twofa_nonce: AtomicU64,
     pub cert_revoke_tx: Mutex<Option<(u64, oneshot::Sender<Option<Vec<String>>>)>>,
@@ -310,10 +316,9 @@ pub struct AppState {
 impl AppState {
     pub fn new() -> Self {
         Self {
-            auth: Mutex::new(None),
+            auth: Arc::new(Mutex::new(None)),
             signed_in_apple_id: RwLock::new(None),
-            signing_in: AtomicBool::new(false),
-            install_lock: Mutex::new(()),
+            active_op: StdMutex::new(None),
             twofa_tx: Mutex::new(None),
             twofa_nonce: AtomicU64::new(1),
             cert_revoke_tx: Mutex::new(None),

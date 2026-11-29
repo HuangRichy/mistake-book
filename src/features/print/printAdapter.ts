@@ -5,6 +5,7 @@ import {
   NativeIOSKit,
   type NativePdfPaperSize,
 } from 'native-ios-kit';
+import { setNativePdfExportSuppressed } from '../../utils/nativeIOSKit';
 
 export interface ExecutePrintOptions {
   title: string;
@@ -157,6 +158,7 @@ export async function exportMistakePdf(
     rootEl.classList.add('native-pdf-export');
     document.head.appendChild(overrideStyle);
     window.scrollTo(0, 0);
+    setNativePdfExportSuppressed(true);
 
     try {
       // 连续两帧确保 WKWebView 提交 .native-pdf-export、@page 边距覆盖与滚动归零后再测量热敏内容高度
@@ -181,6 +183,7 @@ export async function exportMistakePdf(
         message: `已生成 ${res.pageCount} 页矢量 PDF（${res.fileName}）`,
       };
     } finally {
+      setNativePdfExportSuppressed(false);
       rootEl.classList.remove('native-pdf-export');
       overrideStyle.remove();
       window.scrollTo(savedScrollX, savedScrollY);

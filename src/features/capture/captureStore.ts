@@ -360,6 +360,8 @@ function reconcileStreamedDraftsWithOcrState(
     const isOcrActive =
       isQueuedOrInFlight || Boolean(existing.recognizing) || existing.ocrStatus === 'recognizing';
     const isOcrError = existing.ocrStatus === 'error';
+    const bboxIoU = computeBBoxIoU(existing.questionBBox, item.bbox);
+    const bboxShifted = bboxIoU < 0.92;
 
     const stage1Figures = item.figureBBoxes.map((bbox, figIdx) => ({
       id: `FIG_${figIdx}`,
@@ -367,8 +369,14 @@ function reconcileStreamedDraftsWithOcrState(
       cleanMode: 'remove_red_blue' as const,
     }));
 
-    // 1) 已完成识字：完整保留题干、学科、标签、插图与自定义裁剪，绝不重跑 OCR
+    // 1) 已完成识字：若校对后题框显著偏移（IoU < 0.92，如流尾升级像素坐标系），替换为准确新框并重置为 idle 交由阶段二补齐重识；否则完整保留题干与插图
     if (hasDoneText) {
+      if (bboxShifted) {
+        return {
+          ...toLayoutDraftQuestion({ ...item, tempId: existing.tempId }, shouldSelect),
+          renderMode: existing.renderMode,
+        };
+      }
       return {
         ...existing,
         label: item.label ?? existing.label,
@@ -382,14 +390,14 @@ function reconcileStreamedDraftsWithOcrState(
       };
     }
 
-    // 2) 仍在途/排队识字：若校对后仍需选中则保留稳定 tempId 与原 questionBBox（保障 sameBBox 校验通过）；
-    //    若校对后变为未选中且尚无正文则取消该题在途 OCR 止损
+    // 2) 仍在途/排队识字：若校对后变为未选中、或题框显著偏移（IoU < 0.92），立即中止旧在途 OCR 并替换为准确新框（仍选中时将由阶段二补齐自动重入队）；
+    //    若仍选中且题框基本一致（IoU >= 0.92），保留稳定 tempId 与原 questionBBox 保障 sameBBox 校验通过
     if (isOcrActive) {
-      if (!shouldSelect) {
+      if (!shouldSelect || bboxShifted) {
         cancelTempIds.push(existing.tempId);
         return {
-          ...toLayoutDraftQuestion({ ...item, tempId: existing.tempId }, false),
-          customCropBlob: existing.customCropBlob,
+          ...toLayoutDraftQuestion({ ...item, tempId: existing.tempId }, shouldSelect),
+          customCropBlob: bboxShifted ? undefined : existing.customCropBlob,
           renderMode: existing.renderMode,
         };
       }
@@ -406,10 +414,18 @@ function reconcileStreamedDraftsWithOcrState(
       };
     }
 
-    // 3) 提前识字已报错：保留报错信息与状态，交由用户按需单题重试，不静默重复发起
+    // 3) 提前识字已报错：直接替换为最终校对新框；若题框显著偏移则清错交由阶段二补齐自动重试，否则保留报错交由用户按需单题重试
     if (isOcrError) {
+      if (bboxShifted) {
+        return {
+          ...toLayoutDraftQuestion({ ...item, tempId: existing.tempId }, shouldSelect),
+          renderMode: existing.renderMode,
+        };
+      }
       return {
         ...existing,
+        questionBBox: item.bbox,
+        customCropBlob: undefined,
         label: item.label ?? existing.label,
         isMarked: Boolean(item.isMarked),
         markReason: item.markReason ?? existing.markReason,
@@ -422,7 +438,7 @@ function reconcileStreamedDraftsWithOcrState(
     // 4) 流式期间未触发 OCR 的空闲草稿：按最终校对框更新并保留稳定 tempId
     return {
       ...toLayoutDraftQuestion({ ...item, tempId: existing.tempId }, shouldSelect),
-      customCropBlob: existing.customCropBlob,
+      customCropBlob: bboxShifted ? undefined : existing.customCropBlob,
       renderMode: existing.renderMode,
     };
   });
@@ -740,6 +756,19 @@ async function executePageTask(pageId: string): Promise<void> {
           errorStage: 'recognize',
           errorMessage: layoutRes.error,
           rawVlmOutput: layoutRes.rawText,
+          questions: page.questions.map((q) =>
+            q.recognizing || q.ocrStatus === 'recognizing'
+              ? {
+                  ...q,
+                  recognizing: false,
+                  ocrStatus: q.markdownContent.trim()
+                    ? 'done'
+                    : q.ocrStatus === 'error'
+                      ? 'error'
+                      : 'idle',
+                }
+              : q,
+          ),
         }));
         return;
       }
@@ -867,6 +896,19 @@ async function executePageTask(pageId: string): Promise<void> {
       streamingLayout: false,
       errorStage: page.normalizedImage ? 'recognize' : 'normalize',
       errorMessage: message,
+      questions: page.questions.map((q) =>
+        q.recognizing || q.ocrStatus === 'recognizing'
+          ? {
+              ...q,
+              recognizing: false,
+              ocrStatus: q.markdownContent.trim()
+                ? 'done'
+                : q.ocrStatus === 'error'
+                  ? 'error'
+                  : 'idle',
+            }
+          : q,
+      ),
     }));
   } finally {
     const isOwner = pageAbortControllers.get(pageId) === controller;
@@ -959,7 +1001,15 @@ export async function retryCapturePage(
     errorMessage: null,
     rawVlmOutput: '',
     recognizedEmptyHint: false,
-    questions: page.questions.map((q) => (q.recognizing ? { ...q, recognizing: false } : q)),
+    questions: page.questions.map((q) =>
+      q.recognizing || q.ocrStatus === 'recognizing'
+        ? {
+            ...q,
+            recognizing: false,
+            ocrStatus: q.markdownContent.trim() ? 'done' : 'idle',
+          }
+        : q,
+    ),
   }));
   pumpQueue();
 }
@@ -1334,8 +1384,10 @@ export function setQuestionRenderModeInPage(
 }
 
 export function selectQuestionInPage(pageId: string, tempId: string): void {
-  updatePageById(pageId, (page) => ({
-    ...page,
+  const page = state.pages.find((p) => p.id === pageId);
+  if (!page || page.streamingLayout) return;
+  updatePageById(pageId, (curr) => ({
+    ...curr,
     selectedQuestionId: tempId,
   }));
 }
@@ -1725,8 +1777,8 @@ async function runSingleQuestionOcr(
       }
       if (isStage2Batch) {
         inFlightOcrKeys.delete(lockKey);
-        checkPageOcrBatchSettled(pageId);
       }
+      checkPageOcrBatchSettled(pageId);
     }
     if (isStage2Batch) {
       pumpOcrQueue();
@@ -1744,6 +1796,7 @@ export async function reRecognizeQuestionInPage(
   if (isPageEditLocked(pageId)) return;
   removePendingOcrForQuestion(pageId, tempId);
   await runSingleQuestionOcr(pageId, tempId, false);
+  checkPageOcrBatchSettled(pageId);
 }
 
 /**

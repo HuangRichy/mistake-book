@@ -76,7 +76,7 @@ export function LiquidSegmented<T extends string>({
             }}
             className={`relative z-[1] flex flex-col items-center justify-center rounded-full font-medium leading-tight transition-colors duration-200 disabled:cursor-not-allowed disabled:opacity-40 ${paddingClass} ${
               isActive
-                ? 'text-[var(--lg-accent)] font-semibold'
+                ? 'text-[var(--lg-lens-text)] font-semibold'
                 : 'text-[var(--lg-text-secondary)] active:opacity-75'
             }`}
           >
@@ -87,7 +87,7 @@ export function LiquidSegmented<T extends string>({
             {opt.subLabel && (
               <span
                 className={`mt-0.5 text-[10px] leading-none ${
-                  isActive ? 'text-[var(--lg-accent)] opacity-80' : 'text-[var(--lg-text-tertiary)]'
+                  isActive ? 'text-[var(--lg-lens-text)] opacity-85' : 'text-[var(--lg-text-tertiary)]'
                 }`}
               >
                 {opt.subLabel}

@@ -570,6 +570,11 @@ const NEGATIVE_MARK_REASON_PATTERN =
   /^(?:无|没有|未见|未发现|无明显|不存在|无任何|干净|未标记)(?:人工)?(?:错题|手写|圈画)?(?:标记|圈画|批改|记号)?$|^none$|^null$|^n\/a$|^false$|^no$|^0$|^-+$/i;
 
 /**
+ * 识别模型把布尔真值误写成字符串（如 m: "true" / "yes" / "1"）的正则：用于置 isMarked=true，但绝不作为 UI 角标文案展示
+ */
+const BOOLEAN_TRUE_LITERAL_PATTERN = /^(?:true|yes|1)$/i;
+
+/**
  * 统一解析 isMarked / markReason（同时兼容紧凑短键 m 与旧长键 isMarked/is_marked/markReason/mark_reason）：
  * 兼容布尔 true/false、字符串 "true"/"false"（空字符串视同未填）、数字 1/0，
  * 以及未填 isMarked 但给出有效正向 markReason / m（非空且非“无/none/false/未标记”等否定词）的情况。
@@ -588,8 +593,11 @@ function resolveMarkedFields(
   const trimmedReason =
     typeof rawReason === 'string' && rawReason.trim() ? rawReason.trim() : '';
   const cleanedReasonForCheck = trimmedReason.replace(/[。.,，!！?？；;：:\s]+$/g, '');
+  const isBooleanTrueReason = BOOLEAN_TRUE_LITERAL_PATTERN.test(cleanedReasonForCheck);
   const hasPositiveReason =
-    Boolean(cleanedReasonForCheck) && !NEGATIVE_MARK_REASON_PATTERN.test(cleanedReasonForCheck);
+    Boolean(cleanedReasonForCheck) &&
+    !isBooleanTrueReason &&
+    !NEGATIVE_MARK_REASON_PATTERN.test(cleanedReasonForCheck);
 
   const rawIsMarked =
     obj.isMarked ??
@@ -605,12 +613,12 @@ function resolveMarkedFields(
     } else if (normalizedBool === 'false' || normalizedBool === '0' || normalizedBool === 'no') {
       isMarked = false;
     } else {
-      isMarked = defaultWhenMissing || hasPositiveReason;
+      isMarked = defaultWhenMissing || hasPositiveReason || isBooleanTrueReason;
     }
   } else if (typeof rawIsMarked === 'number' && Number.isFinite(rawIsMarked)) {
     isMarked = rawIsMarked !== 0;
   } else {
-    isMarked = defaultWhenMissing || hasPositiveReason;
+    isMarked = defaultWhenMissing || hasPositiveReason || isBooleanTrueReason;
   }
 
   return {
@@ -1172,6 +1180,13 @@ function safeParseLayoutJson(
       rawList = obj.questions;
     } else if (Array.isArray(obj.items)) {
       rawList = obj.items;
+    } else if (
+      'b' in obj ||
+      'bbox' in obj ||
+      'question_bbox' in obj ||
+      'questionBBox' in obj
+    ) {
+      rawList = [obj];
     }
   }
 
@@ -1368,13 +1383,35 @@ const SINGLE_VLM_TIMEOUT_MS = 60_000;
 const MAX_RETRY_ATTEMPTS = 2;
 const RETRY_BACKOFF_MS = [1000, 2500] as const;
 
-// 内存缓存已验证可用的思考候选索引（key = provider|baseUrl|model|thinkingMode），避免阶段二多题并发反复踩 400 传大图
+// 内存缓存已验证可用的思考候选索引（key = provider|baseUrl|model|thinkingMode|stream|sync），避免流式与非流式互相污染及阶段二反复踩 400
 const verifiedThinkingCandidateCache = new Map<string, number>();
 // 内存缓存要求 max_completion_tokens 且拒收 temperature 的 OpenAI 兼容模型（key = baseUrl|model）
 const maxCompletionTokensModelCache = new Map<string, boolean>();
 
-function buildThinkingCacheKey(config: VlmConfig, thinkingMode: ThinkingPreference): string {
-  return `${config.provider}|${config.baseUrl.trim().toLowerCase()}|${config.model.trim().toLowerCase()}|${thinkingMode}`;
+function buildThinkingCacheKey(
+  config: VlmConfig,
+  thinkingMode: ThinkingPreference,
+  isStream: boolean,
+): string {
+  const modeTag = isStream ? 'stream' : 'sync';
+  return `${config.provider}|${config.baseUrl.trim().toLowerCase()}|${config.model.trim().toLowerCase()}|${thinkingMode}|${modeTag}`;
+}
+
+/**
+ * Gemini 2.5 等模型中 thinkingBudget 会计入 maxOutputTokens，携带正预算时自动加和防止 JSON 被截断
+ */
+function resolveGeminiMaxOutputTokens(
+  baseMaxTokens: number,
+  thinkingPatch: Record<string, unknown>,
+): number {
+  const tc = thinkingPatch.thinkingConfig;
+  if (tc && typeof tc === 'object') {
+    const budget = (tc as Record<string, unknown>).thinkingBudget;
+    if (typeof budget === 'number' && Number.isFinite(budget) && budget > 0) {
+      return baseMaxTokens + Math.round(budget);
+    }
+  }
+  return baseMaxTokens;
 }
 
 function buildModelParamCacheKey(config: VlmConfig): string {
@@ -1540,7 +1577,7 @@ async function requestGeminiVlm(
       ],
       generationConfig: {
         temperature: 0.1,
-        maxOutputTokens: maxTokens,
+        maxOutputTokens: resolveGeminiMaxOutputTokens(maxTokens, thinkingPatch),
         responseMimeType: 'application/json',
         ...thinkingPatch,
       },
@@ -1636,8 +1673,9 @@ async function invokeVlm(
     config.baseUrl,
     config.model,
     thinkingMode,
+    { stream: false },
   );
-  const thinkingCacheKey = buildThinkingCacheKey(config, thinkingMode);
+  const thinkingCacheKey = buildThinkingCacheKey(config, thinkingMode, false);
   const modelParamCacheKey = buildModelParamCacheKey(config);
   const cachedCandIdx = verifiedThinkingCandidateCache.get(thinkingCacheKey);
   const startCandIdx =
@@ -2369,7 +2407,7 @@ async function requestLayoutStreamOnce(
       ],
       generationConfig: {
         temperature: 0.1,
-        maxOutputTokens: maxTokens,
+        maxOutputTokens: resolveGeminiMaxOutputTokens(maxTokens, thinkingPatch),
         responseMimeType: 'application/json',
         ...thinkingPatch,
       },
@@ -2691,6 +2729,7 @@ export async function detectPageLayoutFastStream(
     config.baseUrl,
     config.model,
     thinkingMode,
+    { stream: true },
   );
   const streamEndpoint =
     config.provider === 'gemini'
@@ -2717,7 +2756,7 @@ export async function detectPageLayoutFastStream(
     return detectPageLayoutFast(imageDataUrl, config, signal, imageSize, options);
   }
 
-  const thinkingCacheKey = buildThinkingCacheKey(config, thinkingMode);
+  const thinkingCacheKey = buildThinkingCacheKey(config, thinkingMode, true);
   const modelParamCacheKey = buildModelParamCacheKey(config);
   const cachedCandIdx = verifiedThinkingCandidateCache.get(thinkingCacheKey);
   const startCandIdx =

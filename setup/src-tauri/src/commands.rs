@@ -1,8 +1,8 @@
 use crate::release::{self, ReleaseInfo};
 use crate::state::{
-    AppSettings, AppState, AuthSession, BUNDLE_ID, DEFAULT_ANISETTE_NODES, DEFAULT_ANISETTE_V3_URL,
-    DeviceRecord, GITHUB_REPO, KEYRING_SERVICE, data_dir, load_records, load_settings, now_unix,
-    put_record, remove_record, save_settings,
+    ActiveOperation, AppSettings, AppState, AuthSession, BUNDLE_ID, DEFAULT_ANISETTE_NODES,
+    DEFAULT_ANISETTE_V3_URL, DeviceRecord, GITHUB_REPO, KEYRING_SERVICE, data_dir, load_records,
+    load_settings, now_unix, put_record, remove_record, save_settings,
 };
 use idevice::amfi::AmfiClient;
 use idevice::lockdown::LockdownClient;
@@ -38,7 +38,7 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 use tauri::{AppHandle, Emitter, State};
-use tokio::sync::oneshot;
+use tokio::sync::{OwnedMutexGuard, oneshot};
 use zeroize::Zeroizing;
 
 const MAX_LOCAL_IPA_BYTES: u64 = 512 * 1024 * 1024;
@@ -64,51 +64,29 @@ impl ApiError {
 
 type CmdResult<T> = Result<T, ApiError>;
 
-struct SigningInGuard {
+/// 单一互斥状态机 RAII 守卫：统一互斥 sign_in / sign_out / install，彻底消除双锁 TOCTOU 窗口
+struct ActiveOperationGuard {
     state: Arc<AppState>,
+    expected: ActiveOperation,
 }
 
-impl Drop for SigningInGuard {
-    fn drop(&mut self) {
-        self.state.signing_in.store(false, Ordering::SeqCst);
-    }
-}
-
-struct AuthReturnGuard {
-    state: Arc<AppState>,
-    auth: Option<AuthSession>,
-}
-
-impl AuthReturnGuard {
-    fn new(state: Arc<AppState>, auth: AuthSession) -> Self {
-        Self {
-            state,
-            auth: Some(auth),
+impl ActiveOperationGuard {
+    fn try_acquire(state: Arc<AppState>, op: ActiveOperation) -> Result<Self, ActiveOperation> {
+        let mut guard = state.active_op.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(current) = *guard {
+            return Err(current);
         }
-    }
-
-    fn as_mut(&mut self) -> &mut AuthSession {
-        self.auth.as_mut().expect("AuthSession missing")
-    }
-
-    async fn restore_now(mut self) {
-        if let Some(auth) = self.auth.take() {
-            *self.state.auth.lock().await = Some(auth);
-        }
+        *guard = Some(op);
+        drop(guard);
+        Ok(Self { state, expected: op })
     }
 }
 
-impl Drop for AuthReturnGuard {
+impl Drop for ActiveOperationGuard {
     fn drop(&mut self) {
-        if let Some(auth) = self.auth.take() {
-            if let Ok(mut guard) = self.state.auth.try_lock() {
-                *guard = Some(auth);
-            } else if let Ok(handle) = tokio::runtime::Handle::try_current() {
-                let st = self.state.clone();
-                handle.spawn(async move {
-                    *st.auth.lock().await = Some(auth);
-                });
-            }
+        let mut guard = self.state.active_op.lock().unwrap_or_else(|e| e.into_inner());
+        if *guard == Some(self.expected) {
+            *guard = None;
         }
     }
 }
@@ -446,18 +424,19 @@ pub async fn sign_in(
         return Err(ApiError::msg("请输入完整的 Apple ID 与密码。"));
     }
 
-    if state
-        .signing_in
-        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
-        .is_err()
-    {
-        return Err(ApiError::msg("正在登录中，请完成当前的验证弹窗或取消后再试。"));
-    }
-    let _signing_guard = SigningInGuard { state: state.inner().clone() };
-    let _install_guard = state
-        .install_lock
-        .try_lock()
-        .map_err(|_| ApiError::msg("正在签名安装或续签中，请等待当前任务完成后再登录。"))?;
+    let _op_guard = ActiveOperationGuard::try_acquire(
+        state.inner().clone(),
+        ActiveOperation::SigningIn,
+    )
+    .map_err(|current| match current {
+        ActiveOperation::SigningIn => {
+            ApiError::msg("正在登录中，请完成当前的验证弹窗或取消后再试。")
+        }
+        ActiveOperation::Installing => {
+            ApiError::msg("正在签名安装或续签中，请等待当前任务完成后再登录。")
+        }
+        ActiveOperation::SigningOut => ApiError::msg("正在切换账户中，请稍后再试。"),
+    })?;
 
     let settings = load_settings();
     let active_anisette_url = select_healthy_anisette(&settings.anisette_url).await;
@@ -664,15 +643,19 @@ pub async fn submit_cert_revoke(
 
 #[tauri::command]
 pub async fn sign_out(state: State<'_, Arc<AppState>>) -> CmdResult<()> {
-    if state.signing_in.load(Ordering::SeqCst) {
-        return Err(ApiError::msg(
+    let _op_guard = ActiveOperationGuard::try_acquire(
+        state.inner().clone(),
+        ActiveOperation::SigningOut,
+    )
+    .map_err(|current| match current {
+        ActiveOperation::SigningIn => ApiError::msg(
             "正在登录 Apple 账户中，请先完成或取消当前验证弹窗后再切换账户。",
-        ));
-    }
-    let _install_guard = state
-        .install_lock
-        .try_lock()
-        .map_err(|_| ApiError::msg("正在签名安装或续签中，请等待当前任务完成后再切换账户。"))?;
+        ),
+        ActiveOperation::Installing => {
+            ApiError::msg("正在签名安装或续签中，请等待当前任务完成后再切换账户。")
+        }
+        ActiveOperation::SigningOut => ApiError::msg("正在切换账户中，请稍候。"),
+    })?;
 
     let removed_email = state.signed_in_apple_id.write().await.take();
     *state.auth.lock().await = None;
@@ -730,13 +713,19 @@ pub async fn install(
     local_ipa: Option<String>,
     source: Option<String>,
 ) -> CmdResult<DeviceRecord> {
-    if state.signing_in.load(Ordering::SeqCst) {
-        return Err(ApiError::msg("正在登录 Apple 账户中，请等待登录完成后再安装。"));
-    }
-    let _install_guard = state
-        .install_lock
-        .try_lock()
-        .map_err(|_| ApiError::msg("已有安装或续签任务正在进行，请等待完成后再试。"))?;
+    let _op_guard = ActiveOperationGuard::try_acquire(
+        state.inner().clone(),
+        ActiveOperation::Installing,
+    )
+    .map_err(|current| match current {
+        ActiveOperation::SigningIn => {
+            ApiError::msg("正在登录 Apple 账户中，请等待登录完成后再安装。")
+        }
+        ActiveOperation::Installing => {
+            ApiError::msg("已有安装或续签任务正在进行，请等待完成后再试。")
+        }
+        ActiveOperation::SigningOut => ApiError::msg("正在切换账户中，请稍后再试。"),
+    })?;
 
     let task_source = source
         .as_deref()
@@ -858,27 +847,23 @@ pub async fn install(
         std::future::ready(())
     };
 
-    // 取出 AuthSession 并用 RAII AuthReturnGuard 保护：即使 panic 或提前返回也绝不丢失会话
-    let auth = state
-        .auth
-        .lock()
-        .await
-        .take()
-        .ok_or_else(|| ApiError::msg("请先在第 2 步登录你的 Apple 账户。"))?;
-    let mut auth_guard = AuthReturnGuard::new(state.inner().clone(), auth);
-
-    let install_res = tokio::time::timeout(
-        Duration::from_secs(INSTALL_TIMEOUT_SECS),
-        auth_guard
+    // 直接持有 OwnedMutexGuard<Option<AuthSession>>，不再 take() + tokio::spawn 回写，彻底杜绝与 sign_out 竞态复活幽灵会话
+    let mut auth_guard: OwnedMutexGuard<Option<AuthSession>> =
+        state.auth.clone().lock_owned().await;
+    let (install_res, apple_id, paid_team) = {
+        let session = auth_guard
             .as_mut()
-            .sideloader
-            .install_app(&provider, ipa_path, false, Some(progress_cb), None),
-    )
-    .await;
-
-    let apple_id = auth_guard.as_mut().apple_id.clone();
-    let paid_team = auth_guard.as_mut().paid_team;
-    auth_guard.restore_now().await;
+            .ok_or_else(|| ApiError::msg("请先在第 2 步登录你的 Apple 账户。"))?;
+        let res = tokio::time::timeout(
+            Duration::from_secs(INSTALL_TIMEOUT_SECS),
+            session
+                .sideloader
+                .install_app(&provider, ipa_path, false, Some(progress_cb), None),
+        )
+        .await;
+        (res, session.apple_id.clone(), session.paid_team)
+    };
+    drop(auth_guard);
 
     match install_res {
         Ok(Ok(_)) => {}

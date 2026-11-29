@@ -3,7 +3,8 @@ import type { ThinkingPreference, VlmConfig } from '../../types/schema';
 export type ThinkingDialectId =
   | 'dashscope'
   | 'deepseek'
-  | 'zhipu_kimi_ark'
+  | 'zhipu_kimi'
+  | 'volcengine_ark'
   | 'minimax'
   | 'openrouter'
   | 'openai_generic'
@@ -25,6 +26,11 @@ export interface ThinkingPatchCandidate {
 
 export interface ThinkingPatchPlan extends ThinkingDialectInfo {
   candidates: ThinkingPatchCandidate[];
+}
+
+export interface ThinkingPatchBuildOptions {
+  /** 当前请求是否为 SSE 流式（默认 true）；用于避免在非流式调用中首试 DashScope 仅流式可用的参数组合 */
+  stream?: boolean;
 }
 
 export interface VlmUsageSummary {
@@ -66,15 +72,16 @@ export function detectThinkingDialect(
   if (urlLower.includes('deepseek')) {
     return { dialectId: 'deepseek', label: 'DeepSeek' };
   }
+  if (urlLower.includes('volces') || urlLower.includes('ark.')) {
+    return { dialectId: 'volcengine_ark', label: '火山方舟 / 豆包' };
+  }
   if (
     urlLower.includes('bigmodel') ||
     urlLower.includes('zhipu') ||
     urlLower.includes('moonshot') ||
-    urlLower.includes('kimi') ||
-    urlLower.includes('volces') ||
-    urlLower.includes('ark.')
+    urlLower.includes('kimi')
   ) {
-    return { dialectId: 'zhipu_kimi_ark', label: '智谱 GLM / Kimi / 火山方舟' };
+    return { dialectId: 'zhipu_kimi', label: '智谱 GLM / Kimi' };
   }
   if (urlLower.includes('minimax') || urlLower.includes('minimaxi')) {
     return { dialectId: 'minimax', label: 'MiniMax' };
@@ -87,8 +94,11 @@ export function detectThinkingDialect(
   if (modelLower.includes('deepseek')) {
     return { dialectId: 'deepseek', label: 'DeepSeek' };
   }
-  if (/(?:^|\/)(?:glm|kimi|doubao|ep-)/.test(modelLower)) {
-    return { dialectId: 'zhipu_kimi_ark', label: '智谱 GLM / Kimi / 火山方舟' };
+  if (/(?:^|\/)(?:doubao|ep-)/.test(modelLower)) {
+    return { dialectId: 'volcengine_ark', label: '火山方舟 / 豆包' };
+  }
+  if (/(?:^|\/)(?:glm|kimi)/.test(modelLower)) {
+    return { dialectId: 'zhipu_kimi', label: '智谱 GLM / Kimi' };
   }
   if (modelLower.includes('minimax')) {
     return { dialectId: 'minimax', label: 'MiniMax' };
@@ -105,6 +115,7 @@ export function buildThinkingPatchCandidates(
   baseUrl: string,
   model: string,
   preference: ThinkingPreference,
+  options?: ThinkingPatchBuildOptions,
 ): ThinkingPatchPlan {
   const info = detectThinkingDialect(provider, baseUrl, model);
 
@@ -117,6 +128,7 @@ export function buildThinkingPatchCandidates(
 
   const isOff = preference === 'off';
   const isLow = preference === 'low';
+  const isNonStream = options?.stream === false;
 
   switch (info.dialectId) {
     case 'dashscope': {
@@ -141,19 +153,21 @@ export function buildThinkingPatchCandidates(
               { label: 'fallback_none', patch: {} },
             ];
 
-      const lowCandidates: ThinkingPatchCandidate[] = isOmni
-        ? [
-            { label: 'reasoning_effort:low', patch: { reasoning_effort: 'low' } },
-            { label: 'fallback_none', patch: {} },
-          ]
-        : [
-            {
-              label: 'enable_thinking:true+budget:256',
-              patch: { enable_thinking: true, thinking_budget: 256 },
-            },
-            { label: 'reasoning_effort:low', patch: { reasoning_effort: 'low' } },
-            { label: 'fallback_none', patch: {} },
-          ];
+      // 非流式调用（如阶段二单题 OCR）避免首试 DashScope 仅流式可用的 enable_thinking:true 组合，减少 400 往返
+      const lowCandidates: ThinkingPatchCandidate[] =
+        isOmni || isNonStream
+          ? [
+              { label: 'reasoning_effort:low', patch: { reasoning_effort: 'low' } },
+              { label: 'fallback_none', patch: {} },
+            ]
+          : [
+              {
+                label: 'enable_thinking:true+budget:256',
+                patch: { enable_thinking: true, thinking_budget: 256 },
+              },
+              { label: 'reasoning_effort:low', patch: { reasoning_effort: 'low' } },
+              { label: 'fallback_none', patch: {} },
+            ];
 
       const onCandidates: ThinkingPatchCandidate[] = isOmni
         ? [
@@ -190,7 +204,6 @@ export function buildThinkingPatchCandidates(
           : isLow
             ? [
                 { label: 'reasoning_effort:low', patch: { reasoning_effort: 'low' } },
-                { label: 'thinking:enabled', patch: { thinking: { type: 'enabled' } } },
                 { label: 'fallback_none', patch: {} },
               ]
             : [
@@ -200,34 +213,55 @@ export function buildThinkingPatchCandidates(
               ],
       };
 
-    case 'zhipu_kimi_ark':
+    case 'volcengine_ark':
       return {
         ...info,
         candidates: isOff
           ? [
               { label: 'thinking:disabled', patch: { thinking: { type: 'disabled' } } },
+              { label: 'reasoning_effort:minimal', patch: { reasoning_effort: 'minimal' } },
               { label: 'fallback_none', patch: {} },
             ]
-          : [
-              { label: 'thinking:enabled', patch: { thinking: { type: 'enabled' } } },
-              { label: 'fallback_none', patch: {} },
-            ],
+          : isLow
+            ? [
+                { label: 'reasoning_effort:low', patch: { reasoning_effort: 'low' } },
+                { label: 'fallback_none', patch: {} },
+              ]
+            : [
+                { label: 'thinking:enabled', patch: { thinking: { type: 'enabled' } } },
+                { label: 'reasoning_effort:high', patch: { reasoning_effort: 'high' } },
+                { label: 'fallback_none', patch: {} },
+              ],
       };
 
-    case 'minimax':
+    case 'zhipu_kimi':
       return {
         ...info,
-        // off 模式不误传 reasoning_split: true，避免在部分端点触发开启思考或参数拒绝
+        // 仅支持二元开关的模型在 low 模式下干净回退至服务端默认，绝不暗中强开深度思考
         candidates: isOff
           ? [
               { label: 'thinking:disabled', patch: { thinking: { type: 'disabled' } } },
               { label: 'fallback_none', patch: {} },
             ]
           : isLow
-            ? [
+            ? [{ label: 'fallback_none', patch: {} }]
+            : [
                 { label: 'thinking:enabled', patch: { thinking: { type: 'enabled' } } },
                 { label: 'fallback_none', patch: {} },
-              ]
+              ],
+      };
+
+    case 'minimax':
+      return {
+        ...info,
+        // off 模式不误传 reasoning_split: true；low 模式在二元思考模型上干净回退服务端默认
+        candidates: isOff
+          ? [
+              { label: 'thinking:disabled', patch: { thinking: { type: 'disabled' } } },
+              { label: 'fallback_none', patch: {} },
+            ]
+          : isLow
+            ? [{ label: 'fallback_none', patch: {} }]
             : [
                 {
                   label: 'thinking:enabled+reasoning_split',

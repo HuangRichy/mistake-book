@@ -107,32 +107,38 @@ public class NativeIOSKitPlugin: CAPPlugin, CAPBridgedPlugin {
     @objc public func showTabBar(_ call: CAPPluginCall) {
         let requestedIndex = call.getInt("activeIndex")
 
-        Task { @MainActor [weak self] in
-            guard let self = self,
-                  let parentVC = self.bridge?.viewController else {
-                call.resolve()
-                return
-            }
+        DispatchQueue.main.async { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self = self,
+                      let parentVC = self.bridge?.viewController else {
+                    call.resolve()
+                    return
+                }
 
-            let coordinator = self.ensureTabBarCoordinator()
-            coordinator.show(in: parentVC, activeIndex: requestedIndex)
-            call.resolve()
+                let coordinator = self.ensureTabBarCoordinator()
+                coordinator.show(in: parentVC, activeIndex: requestedIndex)
+                call.resolve()
+            }
         }
     }
 
     @objc public func hideTabBar(_ call: CAPPluginCall) {
-        Task { @MainActor [weak self] in
-            self?.tabBarCoordinator?.hide()
-            call.resolve()
+        DispatchQueue.main.async { [weak self] in
+            MainActor.assumeIsolated {
+                self?.tabBarCoordinator?.hide()
+                call.resolve()
+            }
         }
     }
 
     @objc public func setActiveTab(_ call: CAPPluginCall) {
         let requestedIndex = call.getInt("index") ?? 0
 
-        Task { @MainActor [weak self] in
-            self?.tabBarCoordinator?.setActiveTab(index: requestedIndex)
-            call.resolve()
+        DispatchQueue.main.async { [weak self] in
+            MainActor.assumeIsolated {
+                self?.tabBarCoordinator?.setActiveTab(index: requestedIndex)
+                call.resolve()
+            }
         }
     }
 
@@ -150,29 +156,33 @@ public class NativeIOSKitPlugin: CAPPlugin, CAPBridgedPlugin {
         let centerTitle = call.getString("centerTitle") ?? ""
         let centerBadge = call.getString("centerBadge") ?? ""
 
-        Task { @MainActor [weak self] in
-            guard let self = self,
-                  let parentVC = self.bridge?.viewController else {
-                call.resolve()
-                return
-            }
+        DispatchQueue.main.async { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self = self,
+                      let parentVC = self.bridge?.viewController else {
+                    call.resolve()
+                    return
+                }
 
-            let coordinator = self.ensureTabBarCoordinator()
-            coordinator.setTopBar(
-                in: parentVC,
-                leftItems: leftItems,
-                centerTitle: centerTitle,
-                centerBadge: centerBadge,
-                rightItems: rightItems
-            )
-            call.resolve()
+                let coordinator = self.ensureTabBarCoordinator()
+                coordinator.setTopBar(
+                    in: parentVC,
+                    leftItems: leftItems,
+                    centerTitle: centerTitle,
+                    centerBadge: centerBadge,
+                    rightItems: rightItems
+                )
+                call.resolve()
+            }
         }
     }
 
     @objc public func hideTopBar(_ call: CAPPluginCall) {
-        Task { @MainActor [weak self] in
-            self?.tabBarCoordinator?.hideTopBar()
-            call.resolve()
+        DispatchQueue.main.async { [weak self] in
+            MainActor.assumeIsolated {
+                self?.tabBarCoordinator?.hideTopBar()
+                call.resolve()
+            }
         }
     }
 
@@ -189,33 +199,37 @@ public class NativeIOSKitPlugin: CAPPlugin, CAPBridgedPlugin {
         let loading = call.getBool("loading") ?? false
         let actions = Self.parseFloatingActions(call.getArray("actions"))
 
-        Task { @MainActor [weak self] in
-            guard let self = self,
-                  let parentVC = self.bridge?.viewController else {
-                call.resolve()
-                return
-            }
+        DispatchQueue.main.async { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self = self,
+                      let parentVC = self.bridge?.viewController else {
+                    call.resolve()
+                    return
+                }
 
-            let coordinator = self.ensureTabBarCoordinator()
-            coordinator.showFloatingActionBar(
-                in: parentVC,
-                mode: mode,
-                title: title,
-                subtitle: subtitle,
-                subtitleMenu: subtitleMenu,
-                buttonTitle: buttonTitle,
-                disabled: disabled,
-                loading: loading,
-                actions: actions
-            )
-            call.resolve()
+                let coordinator = self.ensureTabBarCoordinator()
+                coordinator.showFloatingActionBar(
+                    in: parentVC,
+                    mode: mode,
+                    title: title,
+                    subtitle: subtitle,
+                    subtitleMenu: subtitleMenu,
+                    buttonTitle: buttonTitle,
+                    disabled: disabled,
+                    loading: loading,
+                    actions: actions
+                )
+                call.resolve()
+            }
         }
     }
 
     @objc public func hideFloatingActionBar(_ call: CAPPluginCall) {
-        Task { @MainActor [weak self] in
-            self?.tabBarCoordinator?.hideFloatingActionBar()
-            call.resolve()
+        DispatchQueue.main.async { [weak self] in
+            MainActor.assumeIsolated {
+                self?.tabBarCoordinator?.hideFloatingActionBar()
+                call.resolve()
+            }
         }
     }
 
@@ -235,85 +249,101 @@ public class NativeIOSKitPlugin: CAPPlugin, CAPBridgedPlugin {
         let message = (rawMessage?.isEmpty == false) ? rawMessage : nil
         let actions = Self.parseAlertActions(call.getArray("actions"))
 
-        Task { @MainActor [weak self] in
-            guard let self = self else {
-                call.resolve(["actionId": NSNull()])
-                return
-            }
-
-            var presenter = self.bridge?.viewController
-            while let presented = presenter?.presentedViewController {
-                if presented.isBeingDismissed {
-                    break
-                }
-                presenter = presented
-            }
-
-            guard let presentingVC = presenter else {
-                call.resolve(["actionId": NSNull()])
-                return
-            }
-
-            let alert = UIAlertController(
-                title: title.isEmpty ? nil : title,
-                message: message,
-                preferredStyle: style
-            )
-
-            let gate = MainActorOnceGate()
-            let resolveOnce: @MainActor (String?) -> Void = { [weak self] actionId in
-                guard !gate.hasResolved else { return }
-                gate.hasResolved = true
-                self?.activePopoverDelegate = nil
-                if let actionId = actionId {
-                    call.resolve(["actionId": actionId])
-                } else {
+        DispatchQueue.main.async { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self = self else {
                     call.resolve(["actionId": NSNull()])
+                    return
                 }
-            }
 
-            let effectiveActions = actions.isEmpty
-                ? [NativeAlertActionSpec(id: "ok", title: "确定", style: .default)]
-                : actions
-
-            for spec in effectiveActions {
-                let uiStyle: UIAlertAction.Style
-                switch spec.style {
-                case .cancel:
-                    uiStyle = .cancel
-                case .destructive:
-                    uiStyle = .destructive
-                case .default:
-                    uiStyle = .default
-                }
-                let actionId = spec.id
-                let action = UIAlertAction(title: spec.title, style: uiStyle) { _ in
-                    Task { @MainActor in
-                        resolveOnce(actionId)
+                var presenter = self.bridge?.viewController
+                while let presented = presenter?.presentedViewController {
+                    if presented.isBeingDismissed {
+                        break
                     }
+                    presenter = presented
                 }
-                alert.addAction(action)
-            }
 
-            if let popover = alert.popoverPresentationController, let sourceView = presentingVC.view {
-                popover.sourceView = sourceView
-                popover.sourceRect = CGRect(
-                    x: sourceView.bounds.midX,
-                    y: sourceView.bounds.midY,
-                    width: 0,
-                    height: 0
+                // 若当前顶层控制器仍在展示其他模态面板（或正在退场中），直接安全返回 nil，防止 Promise 永久挂起
+                guard let presentingVC = presenter,
+                      presentingVC.presentedViewController == nil,
+                      !presentingVC.isBeingDismissed else {
+                    call.resolve(["actionId": NSNull()])
+                    return
+                }
+
+                let alert = UIAlertController(
+                    title: title.isEmpty ? nil : title,
+                    message: message,
+                    preferredStyle: style
                 )
-                popover.permittedArrowDirections = []
-                let delegate = AlertPopoverDismissDelegate {
-                    Task { @MainActor in
-                        resolveOnce(nil)
+
+                let gate = MainActorOnceGate()
+                let resolveOnce: @MainActor (String?) -> Void = { [weak self] actionId in
+                    guard !gate.hasResolved else { return }
+                    gate.hasResolved = true
+                    self?.activePopoverDelegate = nil
+                    if let actionId = actionId {
+                        call.resolve(["actionId": actionId])
+                    } else {
+                        call.resolve(["actionId": NSNull()])
                     }
                 }
-                self.activePopoverDelegate = delegate
-                popover.delegate = delegate
-            }
 
-            presentingVC.present(alert, animated: true, completion: nil)
+                let effectiveActions = actions.isEmpty
+                    ? [NativeAlertActionSpec(id: "ok", title: "确定", style: .default)]
+                    : actions
+
+                // UIAlertController 严禁存在多个 .cancel 动作，第 2 个起自动降级为 .default 防止 ObjC 异常闪退
+                var hasCancelAction = false
+                for spec in effectiveActions {
+                    let uiStyle: UIAlertAction.Style
+                    switch spec.style {
+                    case .cancel:
+                        if hasCancelAction {
+                            uiStyle = .default
+                        } else {
+                            hasCancelAction = true
+                            uiStyle = .cancel
+                        }
+                    case .destructive:
+                        uiStyle = .destructive
+                    case .default:
+                        uiStyle = .default
+                    }
+                    let actionId = spec.id
+                    let action = UIAlertAction(title: spec.title, style: uiStyle) { _ in
+                        DispatchQueue.main.async {
+                            MainActor.assumeIsolated {
+                                resolveOnce(actionId)
+                            }
+                        }
+                    }
+                    alert.addAction(action)
+                }
+
+                if let popover = alert.popoverPresentationController, let sourceView = presentingVC.view {
+                    popover.sourceView = sourceView
+                    popover.sourceRect = CGRect(
+                        x: sourceView.bounds.midX,
+                        y: sourceView.bounds.midY,
+                        width: 0,
+                        height: 0
+                    )
+                    popover.permittedArrowDirections = []
+                    let delegate = AlertPopoverDismissDelegate {
+                        DispatchQueue.main.async {
+                            MainActor.assumeIsolated {
+                                resolveOnce(nil)
+                            }
+                        }
+                    }
+                    self.activePopoverDelegate = delegate
+                    popover.delegate = delegate
+                }
+
+                presentingVC.present(alert, animated: true, completion: nil)
+            }
         }
     }
 
@@ -957,8 +987,8 @@ private struct TopBarClusterView: View {
                 }
             }
             .foregroundStyle(fgColor)
-            .padding(.horizontal, 14)
-            .frame(minWidth: 44, minHeight: 44)
+            .padding(.horizontal, 12)
+            .frame(minWidth: 44, maxWidth: 164, minHeight: 44)
             .contentShape(Capsule())
             .modifier(
                 NativeLiquidGlassSurfaceModifier(
@@ -976,10 +1006,10 @@ private struct TopBarCenterView: View {
     @ObservedObject var model: TopBarCenterModel
 
     var body: some View {
-        HStack(spacing: 6) {
+        HStack(spacing: 5) {
             if !model.title.isEmpty {
                 Text(model.title)
-                    .font(.system(size: 15, weight: .semibold))
+                    .font(.system(size: 14, weight: .semibold))
                     .foregroundStyle(.primary)
                     .lineLimit(1)
                     .truncationMode(.tail)
@@ -992,9 +1022,9 @@ private struct TopBarCenterView: View {
                     .truncationMode(.tail)
             }
         }
-        .padding(.horizontal, 14)
+        .padding(.horizontal, 12)
         .frame(minHeight: 36)
-        .frame(maxWidth: 210)
+        .frame(maxWidth: 186)
         .modifier(
             NativeLiquidGlassSurfaceModifier(
                 shape: .capsule,
@@ -1003,7 +1033,6 @@ private struct TopBarCenterView: View {
                 fallbackRegular: false
             )
         )
-        .fixedSize(horizontal: true, vertical: true)
     }
 }
 
@@ -1134,25 +1163,8 @@ private struct FloatingActionBarView: View {
     }
 
     private var actionsModeBody: some View {
-        NativeGlassGroupContainer(spacing: 10) {
+        NativeGlassGroupContainer(spacing: 8) {
             HStack(spacing: 8) {
-                if !model.title.isEmpty {
-                    Text(model.title)
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(.primary)
-                        .lineLimit(1)
-                        .padding(.horizontal, 12)
-                        .frame(minHeight: 44)
-                        .modifier(
-                            NativeLiquidGlassSurfaceModifier(
-                                shape: .capsule,
-                                role: .default,
-                                interactive: false,
-                                fallbackRegular: true
-                            )
-                        )
-                }
-
                 ForEach(model.actions) { action in
                     let isTinted = action.role == .primary || action.role == .destructive
                     let fgColor: Color = isTinted ? .white : .primary
@@ -1162,7 +1174,7 @@ private struct FloatingActionBarView: View {
                         generator.impactOccurred()
                         model.onActionPress?(action.id)
                     } label: {
-                        HStack(spacing: 5) {
+                        HStack(spacing: 4) {
                             if action.loading {
                                 ProgressView()
                                     .controlSize(.small)
@@ -1174,9 +1186,10 @@ private struct FloatingActionBarView: View {
                             Text(action.title)
                                 .font(.system(size: 13, weight: .semibold))
                                 .lineLimit(1)
+                                .minimumScaleFactor(0.85)
                         }
                         .foregroundStyle(fgColor)
-                        .padding(.horizontal, 14)
+                        .padding(.horizontal, 11)
                         .frame(minHeight: 44)
                         .contentShape(Capsule())
                         .modifier(
@@ -1194,7 +1207,6 @@ private struct FloatingActionBarView: View {
                 }
             }
         }
-        .fixedSize(horizontal: true, vertical: true)
     }
 }
 
@@ -1453,6 +1465,13 @@ private final class NativeTabBarCoordinator: NSObject, UITabBarControllerDelegat
             return
         }
 
+        activateTopBarConstraints(overlay: overlay, hasLeft: hasLeft, hasRight: hasRight)
+
+        if #unavailable(iOS 16.0) {
+            leftView.sizeToFit()
+            centerView.sizeToFit()
+            rightView.sizeToFit()
+        }
         leftView.invalidateIntrinsicContentSize()
         centerView.invalidateIntrinsicContentSize()
         rightView.invalidateIntrinsicContentSize()
@@ -1580,7 +1599,11 @@ private final class NativeTabBarCoordinator: NSObject, UITabBarControllerDelegat
                 }
             }
             if needsRelayout {
-                activateTopBarConstraints(overlay: overlay)
+                activateTopBarConstraints(
+                    overlay: overlay,
+                    hasLeft: !topLeftModel.items.isEmpty,
+                    hasRight: !topRightModel.items.isEmpty
+                )
             }
             overlay.targetTopLeftView = topLeftHostController?.view
             overlay.targetTopCenterView = topCenterHostController?.view
@@ -1606,10 +1629,14 @@ private final class NativeTabBarCoordinator: NSObject, UITabBarControllerDelegat
         overlay.targetTopCenterView = centerHost.view
         overlay.targetTopRightView = rightHost.view
 
-        activateTopBarConstraints(overlay: overlay)
+        activateTopBarConstraints(
+            overlay: overlay,
+            hasLeft: !topLeftModel.items.isEmpty,
+            hasRight: !topRightModel.items.isEmpty
+        )
     }
 
-    private func activateTopBarConstraints(overlay: UIView) {
+    private func activateTopBarConstraints(overlay: UIView, hasLeft: Bool, hasRight: Bool) {
         NSLayoutConstraint.deactivate(topBarConstraints)
         topBarConstraints.removeAll()
 
@@ -1619,20 +1646,38 @@ private final class NativeTabBarCoordinator: NSObject, UITabBarControllerDelegat
             return
         }
 
+        leftView.setContentCompressionResistancePriority(.required, for: .horizontal)
+        rightView.setContentCompressionResistancePriority(.required, for: .horizontal)
+        centerView.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+
         let safeGuide = overlay.safeAreaLayoutGuide
-        let constraints: [NSLayoutConstraint] = [
+        let centerXConstraint = centerView.centerXAnchor.constraint(equalTo: safeGuide.centerXAnchor)
+        centerXConstraint.priority = UILayoutPriority(750)
+
+        var constraints: [NSLayoutConstraint] = [
             leftView.topAnchor.constraint(equalTo: safeGuide.topAnchor, constant: 4),
             leftView.leadingAnchor.constraint(equalTo: safeGuide.leadingAnchor, constant: 16),
 
             rightView.topAnchor.constraint(equalTo: safeGuide.topAnchor, constant: 4),
             rightView.trailingAnchor.constraint(equalTo: safeGuide.trailingAnchor, constant: -16),
 
-            // 与 44pt 高度左右按钮簇几何中心对齐（top + 4 + 22 = top + 26）
-            centerView.centerXAnchor.constraint(equalTo: safeGuide.centerXAnchor),
+            // 与 44pt 高度左右按钮簇几何中心对齐（top + 4 + 22 = top + 26），375pt 窄屏优先避让左右按钮簇
+            centerXConstraint,
             centerView.centerYAnchor.constraint(equalTo: safeGuide.topAnchor, constant: 26),
             centerView.leadingAnchor.constraint(greaterThanOrEqualTo: safeGuide.leadingAnchor, constant: 16),
             centerView.trailingAnchor.constraint(lessThanOrEqualTo: safeGuide.trailingAnchor, constant: -16)
         ]
+
+        if hasLeft {
+            constraints.append(
+                centerView.leadingAnchor.constraint(greaterThanOrEqualTo: leftView.trailingAnchor, constant: 8)
+            )
+        }
+        if hasRight {
+            constraints.append(
+                centerView.trailingAnchor.constraint(lessThanOrEqualTo: rightView.leadingAnchor, constant: -8)
+            )
+        }
 
         NSLayoutConstraint.activate(constraints)
         topBarConstraints = constraints

@@ -62,6 +62,7 @@ export interface ReleaseInfo {
   size: number;
   published_at: string;
   sha256?: string | null;
+  sha256_official?: boolean;
 }
 
 export interface AppSettings {

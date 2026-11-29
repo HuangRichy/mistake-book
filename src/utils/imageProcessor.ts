@@ -716,7 +716,7 @@ export async function prepareVlmImageDataUrl(
 
     const applyGpuEnhance = Boolean(options?.enhanceMarks) && 'filter' in ctx;
     if (applyGpuEnhance) {
-      ctx.filter = 'contrast(1.12) saturate(1.15)';
+      ctx.filter = 'brightness(0.96) contrast(1.12) saturate(1.15)';
     }
     try {
       ctx.drawImage(decoded.source, 0, 0, targetWidth, targetHeight);

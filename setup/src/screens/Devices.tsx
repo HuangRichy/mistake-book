@@ -8,12 +8,16 @@ import {
 } from '../api';
 import { dict, type Lang } from '../i18n';
 
+import type { InstallSource } from '../App';
+
 interface Props {
   lang: Lang;
   account: AccountView | null;
   active: boolean;
   recordsVersion: number;
-  onClearCertRevoke: () => void;
+  activeInstallSource: InstallSource | null;
+  onAcquireInstallSource: (source: InstallSource) => boolean;
+  onReleaseInstallSource: (source: InstallSource) => void;
 }
 
 export default function DevicesScreen({
@@ -21,7 +25,9 @@ export default function DevicesScreen({
   account,
   active,
   recordsVersion,
-  onClearCertRevoke,
+  activeInstallSource,
+  onAcquireInstallSource,
+  onReleaseInstallSource,
 }: Props) {
   const t = dict[lang];
   const [records, setRecords] = useState<DeviceRecord[]>([]);
@@ -64,12 +70,15 @@ export default function DevicesScreen({
     };
   }, []);
 
+  const anyInstallBusy = activeInstallSource !== null || busyUdid !== null;
+
   const handleRenew = async (udid: string) => {
-    if (busyUdid !== null) return;
+    if (anyInstallBusy) return;
     if (!account?.signed_in) {
       setError(t.renewSignInFirst);
       return;
     }
+    if (!onAcquireInstallSource('devices')) return;
     setBusyUdid(udid);
     setProgress({ source: 'devices', text: t.renewing, pct: 8 });
     setError(null);
@@ -80,12 +89,12 @@ export default function DevicesScreen({
       setError(parseError(err).message);
     } finally {
       setBusyUdid(null);
-      onClearCertRevoke();
+      onReleaseInstallSource('devices');
     }
   };
 
   const handleForget = async (udid: string) => {
-    if (busyUdid !== null) return;
+    if (anyInstallBusy) return;
     setError(null);
     try {
       await api.forgetPhone(udid);
@@ -101,7 +110,7 @@ export default function DevicesScreen({
     <div className="stack">
       <div className="between">
         <h2 style={{ fontSize: 18 }}>{t.devicesTitle}</h2>
-        <button className="btn" onClick={() => void load()} disabled={busyUdid !== null}>
+        <button className="btn" onClick={() => void load()} disabled={anyInstallBusy}>
           {t.refresh}
         </button>
       </div>
@@ -146,14 +155,14 @@ export default function DevicesScreen({
                 <div className="row">
                   <button
                     className="btn btn-primary"
-                    disabled={busyUdid !== null}
+                    disabled={anyInstallBusy}
                     onClick={() => handleRenew(rec.udid)}
                   >
                     {isRenewingThis ? t.renewing : t.renewNow}
                   </button>
                   <button
                     className="btn btn-danger"
-                    disabled={busyUdid !== null}
+                    disabled={anyInstallBusy}
                     onClick={() => handleForget(rec.udid)}
                   >
                     {t.forget}
