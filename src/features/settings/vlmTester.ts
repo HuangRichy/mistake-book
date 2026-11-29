@@ -74,6 +74,7 @@ function buildGeminiGenerateUrl(baseUrl: string, model: string): string {
  */
 export async function testVlmConnection(
   config: VlmConfig,
+  externalSignal?: AbortSignal,
 ): Promise<VlmTestResult> {
   const baseUrl = config.baseUrl.trim();
   const apiKey = config.apiKey.trim();
@@ -91,6 +92,14 @@ export async function testVlmConnection(
 
   const dialect = detectThinkingDialect(config.provider, baseUrl, model);
   const controller = new AbortController();
+  const onExternalAbort = () => controller.abort();
+  if (externalSignal) {
+    if (externalSignal.aborted) {
+      controller.abort();
+    } else {
+      externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+    }
+  }
   const timer = window.setTimeout(() => controller.abort(), 15_000);
   const startedAt = performance.now();
 
@@ -139,14 +148,19 @@ export async function testVlmConnection(
       const preferCompletionTokens = isOpenAiReasoningTokenParamModel(model);
       response = await sendOpenAiPing(preferCompletionTokens);
 
-      // 兼容 o1/o3/gpt-5 及部分代理模型拒收 max_tokens 时自动切为 max_completion_tokens 重试
-      if (!response.ok && response.status === 400 && !preferCompletionTokens) {
+      // 兼容 o1/o3/gpt-5 及部分代理模型拒收 max_tokens（400/422）时自动切为 max_completion_tokens 重试
+      if (
+        !response.ok &&
+        (response.status === 400 || response.status === 422) &&
+        !preferCompletionTokens
+      ) {
         const firstDetail = await extractErrorDetail(response);
         if (isMaxTokensOrTempRejectedError(firstDetail)) {
           appLogger.warn('vlm', '连通性测试遇 max_tokens 不支持，自动改用 max_completion_tokens 重试', {
             provider: config.provider,
             dialect: dialect.dialectId,
             model,
+            status: response.status,
           });
           response = await sendOpenAiPing(true);
         } else {
@@ -290,6 +304,9 @@ export async function testVlmConnection(
     };
   } finally {
     window.clearTimeout(timer);
+    if (externalSignal) {
+      externalSignal.removeEventListener('abort', onExternalAbort);
+    }
   }
 }
 
@@ -325,6 +342,7 @@ export async function fetchProviderModels(
   protocol: 'openai' | 'gemini',
   baseUrl: string,
   apiKey: string,
+  externalSignal?: AbortSignal,
 ): Promise<FetchProviderModelsResult> {
   const cleanUrl = baseUrl.trim();
   const cleanKey = apiKey.trim();
@@ -336,6 +354,14 @@ export async function fetchProviderModels(
   }
 
   const controller = new AbortController();
+  const onExternalAbort = () => controller.abort();
+  if (externalSignal) {
+    if (externalSignal.aborted) {
+      controller.abort();
+    } else {
+      externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+    }
+  }
   const timer = window.setTimeout(() => controller.abort(), 12_000);
 
   try {
@@ -430,7 +456,9 @@ export async function fetchProviderModels(
       return {
         ok: false,
         models: [],
-        message: '拉取模型列表超时（12 秒），请检查网络或手动添加',
+        message: externalSignal?.aborted
+          ? '已取消拉取模型列表'
+          : '拉取模型列表超时（12 秒），请检查网络或手动添加',
       };
     }
     return {
@@ -440,5 +468,8 @@ export async function fetchProviderModels(
     };
   } finally {
     window.clearTimeout(timer);
+    if (externalSignal) {
+      externalSignal.removeEventListener('abort', onExternalAbort);
+    }
   }
 }

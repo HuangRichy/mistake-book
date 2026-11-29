@@ -270,8 +270,10 @@ export function QuestionEditSheet({
     if (aiAnalysis !== snap.aiAnalysis) return true;
     if (answerSpaceMm !== snap.answerSpaceMm) return true;
     if (renderMode !== snap.renderMode) return true;
-    if (croppedQuestionBlobKey !== snap.croppedQuestionBlobKey) return true;
-    if (cropCleanMode !== snap.cropCleanMode) return true;
+    if (renderMode === 'crop_only') {
+      if (croppedQuestionBlobKey !== snap.croppedQuestionBlobKey) return true;
+      if (cropCleanMode !== snap.cropCleanMode) return true;
+    }
     if (tagInput.trim().length > 0) return true;
 
     const origTags = snap.tags;

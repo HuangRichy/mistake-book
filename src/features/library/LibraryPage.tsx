@@ -32,6 +32,7 @@ import type { FolderItem, MistakeQuestion } from '../../types/schema';
 import { useBackHandler } from '../../utils/androidBack';
 import { useBodyScrollLock } from '../../utils/bodyScrollLock';
 import { haptics } from '../../utils/haptics';
+import { useHideNativeTabBar } from '../../utils/nativeTabBar';
 import { BatchMoveFolderSheet, FolderManageSheet } from './FolderManageSheet';
 import { QuestionCard } from './QuestionCard';
 import { QuestionEditSheet, SUBJECT_OPTIONS } from './QuestionEditSheet';
@@ -74,16 +75,19 @@ export function LibraryPage({
   const [batchMoveOpen, setBatchMoveOpen] = useState(false);
   const [batchDeleteOpen, setBatchDeleteOpen] = useState(false);
   const [batchDeleting, setBatchDeleting] = useState(false);
+  const [batchDeleteError, setBatchDeleteError] = useState<string | null>(null);
   const [archiveNotice, setArchiveNotice] = useState<string | null>(null);
   const folderTriggerRef = useRef<HTMLButtonElement | null>(null);
   const folderPopoverRef = useRef<HTMLDivElement | null>(null);
 
   useBodyScrollLock(batchDeleteOpen);
+  useHideNativeTabBar(batchDeleteOpen);
 
   useBackHandler(batchDeleteOpen, () => {
     if (batchDeleting) return true;
     void haptics.impactLight();
     setBatchDeleteOpen(false);
+    setBatchDeleteError(null);
     return true;
   });
 
@@ -373,9 +377,18 @@ export function LibraryPage({
     onSetSelectedIds([]);
   };
 
+  // 若云同步等后台操作导致已选错题清空为 0，自动收起批量删除弹窗
+  useEffect(() => {
+    if (batchDeleteOpen && !batchDeleting && validSelectedIds.length === 0) {
+      setBatchDeleteOpen(false);
+      setBatchDeleteError(null);
+    }
+  }, [batchDeleteOpen, batchDeleting, validSelectedIds.length]);
+
   const handleConfirmBatchDelete = async () => {
     if (batchDeleting || validSelectedIds.length === 0) return;
     setBatchDeleting(true);
+    setBatchDeleteError(null);
     try {
       const targetIds = [...validSelectedIds];
       const deletedCount = await softDeleteQuestions(targetIds);
@@ -385,13 +398,14 @@ export function LibraryPage({
       }
       onSetSelectedIds([]);
       setBatchDeleteOpen(false);
+      setBatchDeleteError(null);
       void haptics.notifySuccess();
       setArchiveNotice(
         deletedCount > 0 ? `已删除 ${deletedCount} 道错题` : '所选错题已删除',
       );
     } catch (err) {
       void haptics.notifyWarning();
-      setArchiveNotice(
+      setBatchDeleteError(
         err instanceof Error ? `批量删除失败：${err.message}` : '批量删除失败，请重试',
       );
     } finally {
@@ -855,6 +869,7 @@ export function LibraryPage({
               type="button"
               onClick={() => {
                 void haptics.impactLight();
+                setBatchDeleteError(null);
                 setBatchDeleteOpen(true);
               }}
               className="inline-flex h-9 shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-[var(--lg-red)]/25 bg-[var(--lg-red-soft)] px-2.5 text-[12px] font-semibold text-[var(--lg-red)] transition active:scale-95"
@@ -884,7 +899,10 @@ export function LibraryPage({
             aria-labelledby="batch-delete-dialog-title"
             className="fixed inset-0 z-[90] flex items-center justify-center bg-black/45 px-6 backdrop-blur-[2px]"
             onClick={() => {
-              if (!batchDeleting) setBatchDeleteOpen(false);
+              if (!batchDeleting) {
+                setBatchDeleteOpen(false);
+                setBatchDeleteError(null);
+              }
             }}
           >
             <div
@@ -901,6 +919,14 @@ export function LibraryPage({
                 <p className="text-[13px] leading-relaxed text-[var(--lg-text-secondary)]">
                   确定删除已选的 {validSelectedIds.length} 道错题吗？此操作将同步移除云端记录，无法撤销。
                 </p>
+                {batchDeleteError && (
+                  <p
+                    role="alert"
+                    className="rounded-xl border border-[var(--lg-red)]/30 bg-[var(--lg-red-soft)] px-3 py-2 text-left text-[12px] font-medium leading-relaxed text-[var(--lg-red)]"
+                  >
+                    {batchDeleteError}
+                  </p>
+                )}
               </div>
               <div className="grid grid-cols-2 border-t border-[var(--lg-separator)]">
                 <button
@@ -909,6 +935,7 @@ export function LibraryPage({
                   onClick={() => {
                     void haptics.impactLight();
                     setBatchDeleteOpen(false);
+                    setBatchDeleteError(null);
                   }}
                   className="min-h-[46px] border-r border-[var(--lg-separator)] text-[15px] font-medium text-[var(--lg-accent)] active:bg-[var(--lg-surface-secondary)] disabled:opacity-45"
                 >

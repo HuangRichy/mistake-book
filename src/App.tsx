@@ -334,7 +334,7 @@ export function App() {
 
           {/* 顶部悬浮动态收敛导航栏：下滑后中央浮现紧凑液态玻璃标题胶囊（拍题工作台态自动避让） */}
           <header
-            className="no-print pointer-events-none fixed left-1/2 top-0 z-30 flex w-full max-w-md -translate-x-1/2 items-center justify-center px-4"
+            className="no-print pointer-events-none fixed left-1/2 top-0 z-[26] flex w-full max-w-md -translate-x-1/2 items-center justify-center px-4"
             style={{ paddingTop: 'calc(env(safe-area-inset-top) + 10px)' }}
           >
             <button

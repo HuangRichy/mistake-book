@@ -1,4 +1,5 @@
-import { useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   Check,
   ChevronRight,
@@ -22,6 +23,7 @@ import type {
 import { useBackHandler } from '../../../utils/androidBack';
 import { haptics } from '../../../utils/haptics';
 import { generateLocalId } from '../../../utils/id';
+import { useHideNativeTabBar } from '../../../utils/nativeTabBar';
 import { fetchProviderModels, testVlmConnection } from '../vlmTester';
 import {
   DEFAULT_GEMINI_BASE_URL,
@@ -152,6 +154,32 @@ function formatModelDisplay(model: SavedModelItem): string {
 interface ProviderDraft {
   isNew: boolean;
   profile: ModelProviderProfile;
+  initialSnapshot: string;
+}
+
+function resolveEffectiveAnalysisModelItem(
+  providers: ModelProviderProfile[],
+  bindings: ActiveModelBindings,
+): SavedModelItem | null {
+  const ref =
+    bindings.analysisMode === 'custom' ? bindings.analysisRef : bindings.captureRef;
+  if (!ref) return null;
+  const provider = providers.find((p) => p.id === ref.providerId);
+  return provider?.models.find((m) => m.id === ref.modelItemId) ?? null;
+}
+
+function syncIncludeImagesWithEffectiveAnalysis(
+  providers: ModelProviderProfile[],
+  bindings: ActiveModelBindings,
+): ActiveModelBindings {
+  const effectiveModel = resolveEffectiveAnalysisModelItem(providers, bindings);
+  if (effectiveModel && !effectiveModel.supportsVision && bindings.analysisIncludeImages) {
+    return {
+      ...bindings,
+      analysisIncludeImages: false,
+    };
+  }
+  return bindings;
 }
 
 interface AiModelsSubpageProps {
@@ -186,6 +214,7 @@ export function AiModelsSubpage({
   const [testingModelId, setTestingModelId] = useState<string | null>(null);
   const [editorNotice, setEditorNotice] = useState<StatusNotice | null>(null);
   const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
+  const [confirmDiscardOpen, setConfirmDiscardOpen] = useState(false);
 
   // 可选：从接口拉取模型列表
   const [fetchingModels, setFetchingModels] = useState(false);
@@ -193,10 +222,67 @@ export function AiModelsSubpage({
   const [selectedFetchedIds, setSelectedFetchedIds] = useState<string[]>([]);
   const [fetchedFilter, setFetchedFilter] = useState('');
 
-  // Android 返回键栈：先关闭三级供应商编辑器，再关闭预设选择器，最后返回设置首页
-  useBackHandler(editingDraft !== null, () => {
-    void haptics.impactLight();
+  // 三级编辑器会话归属锁 + 请求中止控制器，切页或切换供应商时立刻中止旧请求，杜绝模型列表/测试结果串台
+  const draftSessionRef = useRef(0);
+  const fetchAbortRef = useRef<AbortController | null>(null);
+  const testAbortRef = useRef<AbortController | null>(null);
+
+  const bumpDraftSession = useCallback(() => {
+    draftSessionRef.current += 1;
+    if (fetchAbortRef.current) {
+      fetchAbortRef.current.abort();
+      fetchAbortRef.current = null;
+    }
+    if (testAbortRef.current) {
+      testAbortRef.current.abort();
+      testAbortRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      bumpDraftSession();
+    };
+  }, [bumpDraftSession]);
+
+  // 进入三级供应商编辑器时隐藏原生 iOS 悬浮底栏，避免底栏遮挡底部保存/删除按钮
+  useHideNativeTabBar(editingDraft !== null);
+
+  const isDraftDirty = useMemo(() => {
+    if (!editingDraft) return false;
+    return (
+      JSON.stringify(editingDraft.profile) !== editingDraft.initialSnapshot ||
+      Boolean(newModelId.trim()) ||
+      Boolean(newModelLabel.trim())
+    );
+  }, [editingDraft, newModelId, newModelLabel]);
+
+  const forceCloseEditor = useCallback(() => {
+    bumpDraftSession();
+    setConfirmDiscardOpen(false);
+    setConfirmDeleteOpen(false);
+    setFetchingModels(false);
+    setTestingModelId(null);
     setEditingDraft(null);
+  }, [bumpDraftSession]);
+
+  const requestCloseEditor = useCallback(() => {
+    void haptics.impactLight();
+    if (isDraftDirty) {
+      setConfirmDiscardOpen(true);
+      return;
+    }
+    forceCloseEditor();
+  }, [isDraftDirty, forceCloseEditor]);
+
+  // Android 返回键逐层出栈：放弃确认弹窗 -> 三级供应商编辑器 -> 预设模板面板 -> 设置首页
+  useBackHandler(editingDraft !== null && confirmDiscardOpen, () => {
+    void haptics.impactLight();
+    setConfirmDiscardOpen(false);
+    return true;
+  });
+  useBackHandler(editingDraft !== null && !confirmDiscardOpen, () => {
+    requestCloseEditor();
     return true;
   });
   useBackHandler(editingDraft === null && presetPickerOpen, () => {
@@ -245,6 +331,7 @@ export function AiModelsSubpage({
   }, [providers, bindings.captureRef]);
 
   const resetEditorTransient = () => {
+    bumpDraftSession();
     setShowDraftKey(false);
     setNewModelId('');
     setNewModelLabel('');
@@ -252,6 +339,7 @@ export function AiModelsSubpage({
     setTestingModelId(null);
     setEditorNotice(null);
     setConfirmDeleteOpen(false);
+    setConfirmDiscardOpen(false);
     setFetchingModels(false);
     setFetchedModelIds(null);
     setSelectedFetchedIds([]);
@@ -262,21 +350,23 @@ export function AiModelsSubpage({
     void haptics.selection();
     resetEditorTransient();
     setPresetPickerOpen(false);
+    const nextProfile: ModelProviderProfile = {
+      id: generateLocalId('prv'),
+      name: preset.name,
+      protocol: preset.protocol,
+      baseUrl: preset.baseUrl,
+      apiKey: '',
+      models: preset.models.map((m) => ({
+        id: generateLocalId('mdl'),
+        modelId: m.modelId,
+        label: m.label,
+        supportsVision: m.supportsVision,
+      })),
+    };
     setEditingDraft({
       isNew: true,
-      profile: {
-        id: generateLocalId('prv'),
-        name: preset.name,
-        protocol: preset.protocol,
-        baseUrl: preset.baseUrl,
-        apiKey: '',
-        models: preset.models.map((m) => ({
-          id: generateLocalId('mdl'),
-          modelId: m.modelId,
-          label: m.label,
-          supportsVision: m.supportsVision,
-        })),
-      },
+      profile: nextProfile,
+      initialSnapshot: JSON.stringify(nextProfile),
     });
   };
 
@@ -284,12 +374,14 @@ export function AiModelsSubpage({
     void haptics.selection();
     resetEditorTransient();
     setPresetPickerOpen(false);
+    const clonedProfile: ModelProviderProfile = {
+      ...provider,
+      models: provider.models.map((m) => ({ ...m })),
+    };
     setEditingDraft({
       isNew: false,
-      profile: {
-        ...provider,
-        models: provider.models.map((m) => ({ ...m })),
-      },
+      profile: clonedProfile,
+      initialSnapshot: JSON.stringify(clonedProfile),
     });
   };
 
@@ -299,14 +391,11 @@ export function AiModelsSubpage({
     const ref = decodeRef(rawValue);
     if (!ref) return;
     void haptics.selection();
-    onUpdateRegistry(
-      providers,
-      {
-        ...bindings,
-        captureRef: ref,
-      },
-      '已切换拍题识图模型。',
-    );
+    const nextBindings = syncIncludeImagesWithEffectiveAnalysis(providers, {
+      ...bindings,
+      captureRef: ref,
+    });
+    onUpdateRegistry(providers, nextBindings, '已切换拍题识图模型。');
   };
 
   // 一键切换错题详解模型
@@ -314,13 +403,14 @@ export function AiModelsSubpage({
     if (!configLoaded) return;
     void haptics.selection();
     if (rawValue === FOLLOW_CAPTURE_VALUE) {
+      const nextBindings = syncIncludeImagesWithEffectiveAnalysis(providers, {
+        ...bindings,
+        analysisMode: 'follow_capture',
+        analysisRef: null,
+      });
       onUpdateRegistry(
         providers,
-        {
-          ...bindings,
-          analysisMode: 'follow_capture',
-          analysisRef: null,
-        },
+        nextBindings,
         '错题详解已设为跟随拍题识图模型。',
       );
       return;
@@ -329,17 +419,14 @@ export function AiModelsSubpage({
     if (!ref) return;
     const provider = providers.find((p) => p.id === ref.providerId);
     const model = provider?.models.find((m) => m.id === ref.modelItemId);
-    // 切换到纯文本推理模型时自动关闭附带图片，切到视觉模型保持用户原选择
-    const nextIncludeImages =
-      model && !model.supportsVision ? false : bindings.analysisIncludeImages;
+    const nextBindings = syncIncludeImagesWithEffectiveAnalysis(providers, {
+      ...bindings,
+      analysisMode: 'custom',
+      analysisRef: ref,
+    });
     onUpdateRegistry(
       providers,
-      {
-        ...bindings,
-        analysisMode: 'custom',
-        analysisRef: ref,
-        analysisIncludeImages: nextIncludeImages,
-      },
+      nextBindings,
       `错题详解已切换为 ${model?.modelId ?? '指定模型'}。`,
     );
   };
@@ -418,6 +505,13 @@ export function AiModelsSubpage({
   const handleFetchModels = async () => {
     if (!editingDraft || fetchingModels) return;
     void haptics.impactLight();
+    const sessionId = draftSessionRef.current;
+    if (fetchAbortRef.current) {
+      fetchAbortRef.current.abort();
+    }
+    const controller = new AbortController();
+    fetchAbortRef.current = controller;
+
     setFetchingModels(true);
     setEditorNotice(null);
     try {
@@ -425,7 +519,11 @@ export function AiModelsSubpage({
         editingDraft.profile.protocol,
         editingDraft.profile.baseUrl,
         editingDraft.profile.apiKey,
+        controller.signal,
       );
+      if (draftSessionRef.current !== sessionId || controller.signal.aborted) {
+        return;
+      }
       if (res.ok) {
         setFetchedModelIds(res.models);
         setSelectedFetchedIds([]);
@@ -436,7 +534,12 @@ export function AiModelsSubpage({
         setEditorNotice({ type: 'error', text: res.message });
       }
     } finally {
-      setFetchingModels(false);
+      if (fetchAbortRef.current === controller) {
+        fetchAbortRef.current = null;
+      }
+      if (draftSessionRef.current === sessionId) {
+        setFetchingModels(false);
+      }
     }
   };
 
@@ -470,19 +573,32 @@ export function AiModelsSubpage({
     setSelectedFetchedIds([]);
   };
 
-  // 单模型连通性测试：先测试，失败绝不覆盖已保存的生效配置
+  // 单模型连通性测试：先测试，失败绝不覆盖已保存的生效配置（带会话归属锁防串台）
   const handleTestDraftModel = async (model: SavedModelItem) => {
     if (!editingDraft || testingModelId) return;
     void haptics.impactLight();
+    const sessionId = draftSessionRef.current;
+    if (testAbortRef.current) {
+      testAbortRef.current.abort();
+    }
+    const controller = new AbortController();
+    testAbortRef.current = controller;
+
     setTestingModelId(model.id);
     setEditorNotice(null);
     try {
-      const res = await testVlmConnection({
-        provider: editingDraft.profile.protocol,
-        baseUrl: editingDraft.profile.baseUrl.trim(),
-        apiKey: editingDraft.profile.apiKey.trim(),
-        model: model.modelId,
-      });
+      const res = await testVlmConnection(
+        {
+          provider: editingDraft.profile.protocol,
+          baseUrl: editingDraft.profile.baseUrl.trim(),
+          apiKey: editingDraft.profile.apiKey.trim(),
+          model: model.modelId,
+        },
+        controller.signal,
+      );
+      if (draftSessionRef.current !== sessionId || controller.signal.aborted) {
+        return;
+      }
       if (res.ok) {
         void haptics.notifySuccess();
         setEditorNotice({ type: 'success', text: res.message });
@@ -494,18 +610,26 @@ export function AiModelsSubpage({
         });
       }
     } catch (err) {
+      if (draftSessionRef.current !== sessionId || controller.signal.aborted) {
+        return;
+      }
       void haptics.notifyWarning();
       setEditorNotice({
         type: 'error',
         text: err instanceof Error ? err.message : '测试连通性失败，请重试',
       });
     } finally {
-      setTestingModelId(null);
+      if (testAbortRef.current === controller) {
+        testAbortRef.current = null;
+      }
+      if (draftSessionRef.current === sessionId) {
+        setTestingModelId(null);
+      }
     }
   };
 
   const handleSaveDraftProvider = () => {
-    if (!editingDraft || !configLoaded) return;
+    if (!editingDraft || !configLoaded || saving) return;
     const profile = editingDraft.profile;
     const name = profile.name.trim();
     const baseUrl = profile.baseUrl.trim();
@@ -546,6 +670,11 @@ export function AiModelsSubpage({
         };
       }
     }
+    // 若当前生效详解模型为纯文本（supportsVision === false），自动联动关闭附带图片
+    nextBindings = syncIncludeImagesWithEffectiveAnalysis(
+      nextProviders,
+      nextBindings,
+    );
 
     void haptics.notifySuccess();
     onUpdateRegistry(
@@ -553,21 +682,25 @@ export function AiModelsSubpage({
       nextBindings,
       `已保存供应商「${cleaned.name}」。`,
     );
-    setEditingDraft(null);
+    forceCloseEditor();
   };
 
   const handleDeleteDraftProvider = () => {
-    if (!editingDraft || editingDraft.isNew || !configLoaded) return;
+    if (!editingDraft || editingDraft.isNew || !configLoaded || saving) return;
     const targetId = editingDraft.profile.id;
-    const targetName = editingDraft.profile.name;
+    const targetName = editingDraft.profile.name.trim() || '未命名供应商';
     const nextProviders = providers.filter((p) => p.id !== targetId);
+    const nextBindings = syncIncludeImagesWithEffectiveAnalysis(
+      nextProviders,
+      bindings,
+    );
     void haptics.notifyWarning();
     onUpdateRegistry(
       nextProviders,
-      bindings,
+      nextBindings,
       `已删除供应商「${targetName}」。`,
     );
-    setEditingDraft(null);
+    forceCloseEditor();
   };
 
   const filteredFetchedModels = useMemo(() => {
@@ -617,6 +750,9 @@ export function AiModelsSubpage({
                   onChange={(e) => handleSelectCaptureModel(e.target.value)}
                   className="max-w-[205px] truncate rounded-lg bg-transparent py-1 pr-1 text-right text-[14px] font-medium text-[var(--lg-accent)] focus:outline-none disabled:opacity-50"
                 >
+                  <option value="" disabled>
+                    请选择拍题识图模型
+                  </option>
                   {visionProviders.map((provider) => (
                     <optgroup key={provider.id} label={provider.name}>
                       {provider.models.map((m) => (
@@ -834,13 +970,14 @@ export function AiModelsSubpage({
       {/* ==================== 三级子页：编辑/新增供应商 ==================== */}
       {editingDraft && (
         <SubpageShell
-          title={editingDraft.isNew ? '新增供应商' : editingDraft.profile.name}
+          title={
+            editingDraft.isNew
+              ? '新增供应商'
+              : editingDraft.profile.name.trim() || '编辑供应商'
+          }
           backLabel="AI 模型"
           zIndexClass="z-[32]"
-          onBack={() => {
-            void haptics.impactLight();
-            setEditingDraft(null);
-          }}
+          onBack={requestCloseEditor}
           rightAction={
             <button
               type="button"
@@ -1236,15 +1373,17 @@ export function AiModelsSubpage({
                     <div className="grid grid-cols-2 gap-2">
                       <button
                         type="button"
+                        disabled={saving}
                         onClick={() => setConfirmDeleteOpen(false)}
-                        className="lg-pill-btn min-h-[38px] text-[13px] font-medium"
+                        className="lg-pill-btn min-h-[38px] text-[13px] font-medium disabled:opacity-45"
                       >
                         取消
                       </button>
                       <button
                         type="button"
+                        disabled={saving}
                         onClick={handleDeleteDraftProvider}
-                        className="inline-flex min-h-[38px] items-center justify-center rounded-full bg-[var(--lg-red)] text-[13px] font-semibold text-white active:opacity-85"
+                        className="inline-flex min-h-[38px] items-center justify-center rounded-full bg-[var(--lg-red)] text-[13px] font-semibold text-white active:opacity-85 disabled:opacity-45"
                       >
                         确认删除
                       </button>
@@ -1253,11 +1392,12 @@ export function AiModelsSubpage({
                 ) : (
                   <button
                     type="button"
+                    disabled={saving}
                     onClick={() => {
                       void haptics.impactLight();
                       setConfirmDeleteOpen(true);
                     }}
-                    className="flex min-h-[46px] w-full items-center justify-center gap-1.5 text-[14px] font-medium text-[var(--lg-red)] active:bg-[var(--lg-red-soft)]"
+                    className="flex min-h-[46px] w-full items-center justify-center gap-1.5 text-[14px] font-medium text-[var(--lg-red)] active:bg-[var(--lg-red-soft)] disabled:opacity-45"
                   >
                     <Trash2 className="h-4 w-4" />
                     <span>删除此供应商</span>
@@ -1268,6 +1408,59 @@ export function AiModelsSubpage({
           </section>
         </SubpageShell>
       )}
+
+      {/* 三级编辑器未保存更改退出确认弹窗 */}
+      {editingDraft &&
+        confirmDiscardOpen &&
+        createPortal(
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="provider-discard-dialog-title"
+            className="fixed inset-0 z-[95] flex items-center justify-center bg-black/45 px-6 backdrop-blur-[2px]"
+            onClick={() => setConfirmDiscardOpen(false)}
+          >
+            <div
+              className="w-full max-w-xs overflow-hidden rounded-[22px] border border-[var(--lg-card-border)] bg-[var(--lg-surface)] shadow-2xl"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="space-y-2 px-5 pb-4 pt-5 text-center">
+                <h3
+                  id="provider-discard-dialog-title"
+                  className="text-[16px] font-semibold text-[var(--lg-text)]"
+                >
+                  放弃未保存的更改？
+                </h3>
+                <p className="text-[13px] leading-relaxed text-[var(--lg-text-secondary)]">
+                  当前供应商配置尚未保存，直接返回将丢失本次修改。
+                </p>
+              </div>
+              <div className="grid grid-cols-2 border-t border-[var(--lg-separator)]">
+                <button
+                  type="button"
+                  onClick={() => {
+                    void haptics.impactLight();
+                    setConfirmDiscardOpen(false);
+                  }}
+                  className="min-h-[46px] border-r border-[var(--lg-separator)] text-[15px] font-medium text-[var(--lg-accent)] active:bg-[var(--lg-surface-secondary)]"
+                >
+                  继续编辑
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    void haptics.notifyWarning();
+                    forceCloseEditor();
+                  }}
+                  className="min-h-[46px] text-[15px] font-semibold text-[var(--lg-red)] active:bg-[var(--lg-red-soft)]"
+                >
+                  放弃修改
+                </button>
+              </div>
+            </div>
+          </div>,
+          document.body,
+        )}
     </>
   );
 }

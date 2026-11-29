@@ -839,6 +839,8 @@ export async function getModelRegistry(): Promise<ModelRegistryData> {
     analysisRef,
     analysisIncludeImages: legacyAnalysis.includeImages,
   });
+  const { vlmConfig: migratedVlm, analysisConfig: migratedAnalysis } =
+    resolveRegistryToLegacyConfigs(migratedProviders, migratedBindings);
 
   const now = Date.now();
   await db.transaction('rw', db.meta, async () => {
@@ -850,6 +852,16 @@ export async function getModelRegistry(): Promise<ModelRegistryData> {
     await db.meta.put({
       key: META_KEY_ACTIVE_MODEL_BINDINGS,
       value: migratedBindings,
+      updatedAt: now,
+    });
+    await db.meta.put({
+      key: META_KEY_VLM_CONFIG,
+      value: migratedVlm,
+      updatedAt: now,
+    });
+    await db.meta.put({
+      key: META_KEY_ANALYSIS_MODEL_CONFIG,
+      value: migratedAnalysis,
       updatedAt: now,
     });
   });

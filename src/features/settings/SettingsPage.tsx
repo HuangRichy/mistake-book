@@ -194,11 +194,21 @@ export function SettingsPage() {
     DEFAULT_ANALYSIS_STATE,
   );
   const modelRegistrySaveQueueRef = useRef<Promise<void>>(Promise.resolve());
+  const saveSeqRef = useRef(0);
+  const lastPersistedRegistryRef = useRef<{
+    providers: ModelProviderProfile[];
+    bindings: ActiveModelBindings;
+  }>({
+    providers: [],
+    bindings: DEFAULT_ACTIVE_MODEL_BINDINGS,
+  });
   const [modelSaving, setModelSaving] = useState(false);
   const [modelNotice, setModelNotice] = useState<StatusNotice | null>(null);
 
   // ---------------- 2. 云端同步配置 ----------------
   const [activeProvider, setActiveProvider] =
+    useState<SyncConfig['activeProvider']>('none');
+  const [persistedSyncProvider, setPersistedSyncProvider] =
     useState<SyncConfig['activeProvider']>('none');
   const [webdavForm, setWebdavForm] =
     useState<WebdavFormState>(DEFAULT_WEBDAV_FORM);
@@ -417,6 +427,10 @@ export function SettingsPage() {
             loadedRegistry.providers,
             loadedRegistry.bindings,
           );
+        lastPersistedRegistryRef.current = {
+          providers: loadedRegistry.providers,
+          bindings: loadedRegistry.bindings,
+        };
         setModelProviders(loadedRegistry.providers);
         setModelBindings(loadedRegistry.bindings);
         setPersistedVlmConfig(resolvedVlm);
@@ -424,6 +438,7 @@ export function SettingsPage() {
         setAdvancedConfig(loadedAdvanced);
         advancedConfigRef.current = loadedAdvanced;
         setActiveProvider(loadedSync.activeProvider);
+        setPersistedSyncProvider(loadedSync.activeProvider);
         setWebdavForm({
           ...DEFAULT_WEBDAV_FORM,
           ...(loadedSync.webdav ?? {}),
@@ -486,7 +501,7 @@ export function SettingsPage() {
     lastSyncAt,
   });
 
-  // ---------------- 多供应商模型注册表序列化持久化 ----------------
+  // ---------------- 多供应商模型注册表序列化持久化（带递增序号锁与失败回滚） ----------------
   const handleUpdateModelRegistry = useCallback(
     (
       nextProviders: ModelProviderProfile[],
@@ -494,6 +509,8 @@ export function SettingsPage() {
       successText?: string,
     ) => {
       if (!configLoaded) return;
+      const seq = ++saveSeqRef.current;
+
       setModelProviders(nextProviders);
       setModelBindings(nextBindings);
       const previewLegacy = resolveRegistryToLegacyConfigs(
@@ -511,8 +528,12 @@ export function SettingsPage() {
             nextProviders,
             nextBindings,
           );
+          lastPersistedRegistryRef.current = {
+            providers: saved.providers,
+            bindings: saved.bindings,
+          };
           await refreshCaptureVlmConfig();
-          if (!mountedRef.current) return;
+          if (!mountedRef.current || seq !== saveSeqRef.current) return;
           setModelProviders(saved.providers);
           setModelBindings(saved.bindings);
           setPersistedVlmConfig(saved.vlmConfig);
@@ -522,7 +543,17 @@ export function SettingsPage() {
           }
         })
         .catch((err) => {
-          if (!mountedRef.current) return;
+          if (!mountedRef.current || seq !== saveSeqRef.current) return;
+          // 写库失败时从最近一次已落盘快照回滚 UI 状态，防止假象生效
+          const rollback = lastPersistedRegistryRef.current;
+          const rolledBackLegacy = resolveRegistryToLegacyConfigs(
+            rollback.providers,
+            rollback.bindings,
+          );
+          setModelProviders(rollback.providers);
+          setModelBindings(rollback.bindings);
+          setPersistedVlmConfig(rolledBackLegacy.vlmConfig);
+          setAnalysisConfig(rolledBackLegacy.analysisConfig);
           void haptics.notifyWarning();
           setModelNotice({
             type: 'error',
@@ -533,7 +564,7 @@ export function SettingsPage() {
           });
         })
         .finally(() => {
-          if (mountedRef.current) {
+          if (mountedRef.current && seq === saveSeqRef.current) {
             setModelSaving(false);
           }
         });
@@ -555,6 +586,9 @@ export function SettingsPage() {
     try {
       const cfg = buildCurrentSyncConfig();
       await saveSyncConfig(cfg);
+      if (mountedRef.current) {
+        setPersistedSyncProvider(cfg.activeProvider);
+      }
       void haptics.notifySuccess();
       updateSyncRuntime((prev) => ({
         ...prev,
@@ -598,6 +632,9 @@ export function SettingsPage() {
       const result = await provider.testConnection();
       if (result.ok) {
         await saveSyncConfig(cfg);
+        if (mountedRef.current) {
+          setPersistedSyncProvider(cfg.activeProvider);
+        }
         void haptics.notifySuccess();
         updateSyncRuntime((prev) => ({
           ...prev,
@@ -645,6 +682,9 @@ export function SettingsPage() {
     const cfg = buildCurrentSyncConfig();
     try {
       await saveSyncConfig(cfg);
+      if (mountedRef.current) {
+        setPersistedSyncProvider(cfg.activeProvider);
+      }
 
       const result = await runSyncWithConfig(cfg, (entry) => {
         updateSyncRuntime((prev) => ({
@@ -807,9 +847,9 @@ export function SettingsPage() {
 
   const syncSummary = syncing
     ? '同步中…'
-    : activeProvider === 'webdav'
+    : persistedSyncProvider === 'webdav'
       ? '坚果云'
-      : activeProvider === 'supabase'
+      : persistedSyncProvider === 'supabase'
         ? 'Supabase'
         : '仅本地';
 
