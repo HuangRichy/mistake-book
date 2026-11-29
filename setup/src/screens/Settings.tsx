@@ -6,6 +6,7 @@ interface Props {
   lang: Lang;
   onLangChange: (lang: Lang) => void;
   appInfo: AppInfo | null;
+  onSettingsSaved?: () => void;
 }
 
 function isValidHttpsMirror(raw: string): boolean {
@@ -13,7 +14,14 @@ function isValidHttpsMirror(raw: string): boolean {
   if (!trimmed) return true;
   try {
     const u = new URL(trimmed);
-    return u.protocol === 'https:' && Boolean(u.hostname) && !u.username && !u.password;
+    return (
+      u.protocol === 'https:' &&
+      Boolean(u.hostname) &&
+      !u.username &&
+      !u.password &&
+      !u.search &&
+      !u.hash
+    );
   } catch {
     return false;
   }
@@ -38,7 +46,7 @@ function isValidAnisetteUrl(raw: string): boolean {
   }
 }
 
-export default function SettingsScreen({ lang, onLangChange, appInfo }: Props) {
+export default function SettingsScreen({ lang, onLangChange, appInfo, onSettingsSaved }: Props) {
   const t = dict[lang];
   const defaultAnisette = appInfo?.default_anisette_url || 'https://ani.iloader.app';
   const [mirror, setMirror] = useState('');
@@ -86,6 +94,7 @@ export default function SettingsScreen({ lang, onLangChange, appInfo }: Props) {
         github_mirror: mirror.trim(),
         anisette_url: anisetteUrl.trim() || defaultAnisette,
       });
+      onSettingsSaved?.();
       setSavedMsg(t.saved);
       if (savedTimerRef.current !== null) {
         window.clearTimeout(savedTimerRef.current);

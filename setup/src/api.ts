@@ -81,6 +81,7 @@ export interface DeviceRecord {
 }
 
 export interface ProgressEvent {
+  source?: 'setup' | 'devices' | string;
   text: string;
   pct: number;
 }
@@ -125,8 +126,11 @@ export const api = {
   updateSettings: (settings: AppSettings) => invoke<void>('update_settings', { settings }),
   records: () => invoke<DeviceRecord[]>('records'),
   forgetPhone: (udid: string) => invoke<void>('forget_phone', { udid }),
-  install: (udid: string | null, localIpa: string | null) =>
-    invoke<DeviceRecord>('install', { udid, localIpa }),
+  install: (
+    udid: string | null,
+    localIpa: string | null,
+    source: 'setup' | 'devices' = 'setup'
+  ) => invoke<DeviceRecord>('install', { udid, localIpa, source }),
 
   pickIpaFile: async (): Promise<string | null> => {
     const selected = await openDialog({

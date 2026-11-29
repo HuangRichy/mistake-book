@@ -72,14 +72,46 @@ pub fn ensure_dir(sub: &str) -> PathBuf {
     dir
 }
 
+#[cfg(target_os = "windows")]
+fn win32_replace_file(from: &Path, to: &Path) -> std::io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    const MOVEFILE_REPLACE_EXISTING: u32 = 0x1;
+    const MOVEFILE_WRITE_THROUGH: u32 = 0x8;
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn MoveFileExW(
+            lp_existing_file_name: *const u16,
+            lp_new_file_name: *const u16,
+            dw_flags: u32,
+        ) -> i32;
+    }
+
+    let from_wide: Vec<u16> = from.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
+    let to_wide: Vec<u16> = to.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
+    let ok = unsafe {
+        MoveFileExW(
+            from_wide.as_ptr(),
+            to_wide.as_ptr(),
+            MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
+        )
+    };
+    if ok != 0 {
+        Ok(())
+    } else {
+        Err(std::io::Error::last_os_error())
+    }
+}
+
 pub fn rename_with_retry(from: &Path, to: &Path) -> Result<(), String> {
     let delays = [100u64, 300, 900];
     for (idx, delay_ms) in delays.iter().enumerate() {
         #[cfg(target_os = "windows")]
-        if to.exists() {
-            let _ = std::fs::remove_file(to);
-        }
-        match std::fs::rename(from, to) {
+        let res = win32_replace_file(from, to);
+        #[cfg(not(target_os = "windows"))]
+        let res = std::fs::rename(from, to);
+
+        match res {
             Ok(()) => return Ok(()),
             Err(e) if idx + 1 < delays.len() => {
                 log::warn!("rename {:?} -> {:?} retry {}: {e}", from, to, idx + 1);
@@ -133,6 +165,9 @@ pub fn validate_https_mirror(raw: &str) -> Result<String, String> {
     }
     if !parsed.username().is_empty() || parsed.password().is_some() {
         return Err("GitHub 镜像地址不允许包含账号或密码。".into());
+    }
+    if parsed.query().is_some() || parsed.fragment().is_some() {
+        return Err("GitHub 镜像地址不允许携带查询参数（?）或锚点（#）。".into());
     }
     Ok(trimmed.to_string())
 }

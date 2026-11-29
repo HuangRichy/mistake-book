@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       release:
-        description: '构建完成后自动发布到 GitHub Release（仅对 setup-v* 标签生效）'
+        description: '构建完成后自动发布到 GitHub Release（按 tauri.conf.json 生成 setup-v* 标签）'
         type: boolean
         default: false
   push:
@@ -35,7 +35,7 @@ jobs:
       - name: 安装前端依赖
         working-directory: setup
         run: npm ci --no-audit --no-fund
-      - name: 构建 Windows NSIS 安装包 (.exe)
+      - name: 构建 Windows x64 NSIS 安装包 (.exe)
         shell: bash
         working-directory: setup
         run: |
@@ -45,15 +45,16 @@ jobs:
             sleep 10
           done
           exit 1
-      - name: 收集 Windows 安装包
+      - name: 收集 Windows x64 安装包 (.exe)
         shell: bash
         run: |
           mkdir -p out-win
           find setup/src-tauri/target -path '*/release/bundle/nsis/*' -name '*-setup.exe' -exec cp {} out-win/ \;
           ls -la out-win
-      - uses: actions/upload-artifact@v4
+      - name: 上传 Windows x64 构建产物
+        uses: actions/upload-artifact@v4
         with:
-          name: MistakeBook-Setup-Windows-x64
+          name: MistakeBook-Setup-Windows-x64-exe
           path: out-win/*
           if-no-files-found: error
 
@@ -89,15 +90,16 @@ jobs:
             sleep 10
           done
           exit 1
-      - name: 收集 macOS 镜像
+      - name: 收集 macOS Universal 镜像 (.dmg)
         shell: bash
         run: |
           mkdir -p out-mac
           find setup/src-tauri/target -path '*/bundle/dmg/*' -name '*.dmg' -exec cp {} out-mac/ \;
           ls -la out-mac
-      - uses: actions/upload-artifact@v4
+      - name: 上传 macOS Universal 构建产物
+        uses: actions/upload-artifact@v4
         with:
-          name: MistakeBook-Setup-macOS-Universal
+          name: MistakeBook-Setup-macOS-Universal-dmg
           path: out-mac/*
           if-no-files-found: error
 

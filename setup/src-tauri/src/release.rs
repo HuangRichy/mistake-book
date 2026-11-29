@@ -14,6 +14,7 @@ use tokio::sync::Mutex;
 
 const RELEASE_CACHE_TTL: Duration = Duration::from_secs(300);
 const MAX_IPA_BYTES: u64 = 512 * 1024 * 1024;
+const DEFAULT_IPA_ASSET_NAME: &str = "MistakeBook-unsigned.ipa";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ReleaseInfo {
@@ -25,6 +26,8 @@ pub struct ReleaseInfo {
     pub published_at: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sha256: Option<String>,
+    #[serde(default)]
+    pub sha256_official: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sha256sums_url: Option<String>,
 }
@@ -92,6 +95,17 @@ fn metadata_client() -> Result<reqwest::Client, String> {
         .map_err(|e| e.to_string())
 }
 
+fn no_redirect_metadata_client() -> Result<reqwest::Client, String> {
+    reqwest::Client::builder()
+        .user_agent(concat!("MistakeBookSetup/", env!("CARGO_PKG_VERSION")))
+        .https_only(true)
+        .redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(Duration::from_secs(10))
+        .timeout(Duration::from_secs(15))
+        .build()
+        .map_err(|e| e.to_string())
+}
+
 fn download_client() -> Result<reqwest::Client, String> {
     reqwest::Client::builder()
         .user_agent(concat!("MistakeBookSetup/", env!("CARGO_PKG_VERSION")))
@@ -112,6 +126,22 @@ fn apply_mirror(url: &str, mirror: &str) -> Result<String, String> {
     } else {
         Ok(format!("{valid_mirror}/{url}"))
     }
+}
+
+fn is_official_github_url(raw: &str) -> bool {
+    let Ok(parsed) = url::Url::parse(raw) else {
+        return false;
+    };
+    if parsed.scheme() != "https" {
+        return false;
+    }
+    matches!(
+        parsed.host_str(),
+        Some("github.com")
+            | Some("api.github.com")
+            | Some("objects.githubusercontent.com")
+            | Some("release-assets.githubusercontent.com")
+    )
 }
 
 fn sanitize_filename_segment(raw: &str) -> Result<String, String> {
@@ -172,27 +202,20 @@ fn parse_sha256sums(body: &str, target_asset: &str) -> Option<String> {
     None
 }
 
-async fn fetch_sha256_from_sums(
+/// 严格仅从 GitHub 官方源拉取 SHA256SUMS.txt（绝不信任第三方镜像提供的哈希值，防止镜像同时篡改安装包与校验值）
+async fn fetch_official_sha256_from_sums(
     client: &reqwest::Client,
     sums_url: &str,
-    mirror: &str,
     asset_name: &str,
 ) -> Option<String> {
-    let mut candidates = Vec::new();
-    if let Ok(mirrored) = apply_mirror(sums_url, mirror) {
-        if mirrored != sums_url {
-            candidates.push(mirrored);
-        }
+    if !is_official_github_url(sums_url) {
+        return None;
     }
-    candidates.push(sums_url.to_string());
-
-    for url in candidates {
-        if let Ok(resp) = client.get(&url).send().await {
-            if resp.status().is_success() {
-                if let Ok(text) = resp.text().await {
-                    if let Some(hex) = parse_sha256sums(&text, asset_name) {
-                        return Some(hex);
-                    }
+    if let Ok(resp) = client.get(sums_url).send().await {
+        if resp.status().is_success() {
+            if let Ok(text) = resp.text().await {
+                if let Some(hex) = parse_sha256sums(&text, asset_name) {
+                    return Some(hex);
                 }
             }
         }
@@ -200,7 +223,114 @@ async fn fetch_sha256_from_sums(
     None
 }
 
-fn verify_file_integrity(path: &Path, expected_size: u64, expected_sha256: Option<&str>) -> Result<(), String> {
+fn extract_tag_from_release_url(url_str: &str) -> Option<String> {
+    let marker = "/releases/tag/";
+    let idx = url_str.find(marker)?;
+    let tail = &url_str[idx + marker.len()..];
+    let tag = tail
+        .split(['?', '#', '/', '"', '\'', '<', '>'])
+        .next()?
+        .trim();
+    if tag.is_empty() || tag.len() > 64 {
+        return None;
+    }
+    // 跳过 setup-v* 桌面端安装器标签，仅匹配 iOS App 发布标签
+    if tag.starts_with("setup-v") {
+        return None;
+    }
+    Some(tag.to_string())
+}
+
+fn extract_app_tag_from_atom(xml: &str) -> Option<String> {
+    let mut search_from = 0usize;
+    let marker = "/releases/tag/";
+    while let Some(pos) = xml[search_from..].find(marker) {
+        let abs = search_from + pos;
+        if let Some(tag) = extract_tag_from_release_url(&xml[abs..]) {
+            return Some(tag);
+        }
+        search_from = abs + marker.len();
+    }
+    None
+}
+
+/// 当 api.github.com 直连不通且配置了常规 gh-proxy 镜像（通常拒绝代理 api.github.com）时，
+/// 降级通过镜像访问 github.com/{repo}/releases/latest 重定向或 releases.atom 解析最新 App 标签。
+async fn discover_release_via_mirror_fallback(
+    client: &reqwest::Client,
+    mirror_key: &str,
+) -> Option<ReleaseInfo> {
+    let mut discovered_tag: Option<String> = None;
+
+    // 1) 优先尝试经镜像请求 releases/latest 的重定向目标
+    let latest_web_url = format!("https://github.com/{GITHUB_REPO}/releases/latest");
+    if let Ok(mirrored_latest) = apply_mirror(&latest_web_url, mirror_key) {
+        if let Ok(no_redir) = no_redirect_metadata_client() {
+            if let Ok(resp) = no_redir.get(&mirrored_latest).send().await {
+                if let Some(loc) = resp.headers().get(reqwest::header::LOCATION) {
+                    if let Ok(loc_str) = loc.to_str() {
+                        discovered_tag = extract_tag_from_release_url(loc_str);
+                    }
+                }
+            }
+        }
+        if discovered_tag.is_none() {
+            if let Ok(resp) = client.get(&mirrored_latest).send().await {
+                let final_url = resp.url().as_str().to_string();
+                discovered_tag = extract_tag_from_release_url(&final_url);
+                if discovered_tag.is_none() && resp.status().is_success() {
+                    if let Ok(html) = resp.text().await {
+                        discovered_tag = extract_app_tag_from_atom(&html);
+                    }
+                }
+            }
+        }
+    }
+
+    // 2) 回退经镜像解析 releases.atom 订阅源
+    if discovered_tag.is_none() {
+        let atom_url = format!("https://github.com/{GITHUB_REPO}/releases.atom");
+        if let Ok(mirrored_atom) = apply_mirror(&atom_url, mirror_key) {
+            if let Ok(resp) = client.get(&mirrored_atom).send().await {
+                if resp.status().is_success() {
+                    if let Ok(xml) = resp.text().await {
+                        discovered_tag = extract_app_tag_from_atom(&xml);
+                    }
+                }
+            }
+        }
+    }
+
+    let tag = discovered_tag?;
+    let asset_name = DEFAULT_IPA_ASSET_NAME.to_string();
+    let download_url = format!(
+        "https://github.com/{GITHUB_REPO}/releases/download/{tag}/{asset_name}"
+    );
+    let sums_url = format!(
+        "https://github.com/{GITHUB_REPO}/releases/download/{tag}/SHA256SUMS.txt"
+    );
+
+    // 即使版本标签来自镜像发现，SHA-256 仍严格只从 GitHub 官方源直连获取
+    let official_sha256 = fetch_official_sha256_from_sums(client, &sums_url, &asset_name).await;
+
+    Some(ReleaseInfo {
+        name: format!("MistakeBook {tag}"),
+        tag,
+        asset_name,
+        download_url,
+        size: 0,
+        published_at: String::new(),
+        sha256_official: official_sha256.is_some(),
+        sha256: official_sha256,
+        sha256sums_url: Some(sums_url),
+    })
+}
+
+fn verify_file_integrity(
+    path: &Path,
+    expected_size: u64,
+    expected_sha256: Option<&str>,
+) -> Result<(), String> {
     let meta = std::fs::metadata(path).map_err(|e| format!("读取安装包失败：{e}"))?;
     let len = meta.len();
     if len == 0 || len > MAX_IPA_BYTES {
@@ -254,18 +384,21 @@ pub async fn latest() -> Result<ReleaseInfo, String> {
 
     let client = metadata_client()?;
     let api_url = format!("https://api.github.com/repos/{GITHUB_REPO}/releases?per_page=30");
-    let mut candidate_urls = Vec::new();
+
+    // 优先直连官方 api.github.com 以获得可信的官方 digest；不可用时再尝试镜像代理 API
+    let mut candidate_urls: Vec<(String, bool)> = vec![(api_url.clone(), true)];
     if !mirror_key.is_empty() {
         if let Ok(mirrored) = apply_mirror(&api_url, &mirror_key) {
-            candidate_urls.push(mirrored);
+            if mirrored != api_url {
+                candidate_urls.push((mirrored, false));
+            }
         }
     }
-    candidate_urls.push(api_url);
 
     let mut last_err = String::new();
-    let mut releases_opt: Option<Vec<GhRelease>> = None;
+    let mut releases_opt: Option<(Vec<GhRelease>, bool)> = None;
 
-    for url in candidate_urls {
+    for (url, is_official_source) in candidate_urls {
         match client
             .get(&url)
             .header("Accept", "application/vnd.github+json")
@@ -275,7 +408,8 @@ pub async fn latest() -> Result<ReleaseInfo, String> {
             Ok(resp) => {
                 let status = resp.status().as_u16();
                 if status == 403 || status == 429 {
-                    last_err = "GitHub 匿名请求暂时达到上限，请稍后再试或直接选择本地 .ipa 文件。".into();
+                    last_err =
+                        "GitHub 匿名请求暂时达到上限，请稍后再试或直接选择本地 .ipa 文件。".into();
                     continue;
                 }
                 if !resp.status().is_success() {
@@ -284,7 +418,7 @@ pub async fn latest() -> Result<ReleaseInfo, String> {
                 }
                 match resp.json::<Vec<GhRelease>>().await {
                     Ok(list) => {
-                        releases_opt = Some(list);
+                        releases_opt = Some((list, is_official_source));
                         break;
                     }
                     Err(e) => {
@@ -300,7 +434,19 @@ pub async fn latest() -> Result<ReleaseInfo, String> {
         }
     }
 
-    let releases = releases_opt.ok_or_else(|| {
+    // 若 api.github.com 均不可达且开启了镜像，降级通过镜像解析 releases/latest 或 releases.atom
+    if releases_opt.is_none() && !mirror_key.is_empty() {
+        if let Some(fallback_info) = discover_release_via_mirror_fallback(&client, &mirror_key).await {
+            *RELEASE_CACHE.lock().await = Some(CachedRelease {
+                mirror_key,
+                fetched_at: Instant::now(),
+                info: fallback_info.clone(),
+            });
+            return Ok(fallback_info);
+        }
+    }
+
+    let (releases, from_official_api) = releases_opt.ok_or_else(|| {
         if last_err.is_empty() {
             "获取最新版本失败，请稍后重试或选择本地 .ipa 文件。".into()
         } else {
@@ -323,10 +469,15 @@ pub async fn latest() -> Result<ReleaseInfo, String> {
             .into_iter()
             .find(|a| a.name.to_lowercase().ends_with(".ipa"))
         {
-            let mut sha256 = asset.digest.as_deref().and_then(parse_sha256_hex);
+            // 官方 API 的 asset.digest 可信；非官方源绝不信任其 digest，改由直连 GitHub 官方 SHA256SUMS.txt 获取
+            let mut sha256 = if from_official_api {
+                asset.digest.as_deref().and_then(parse_sha256_hex)
+            } else {
+                None
+            };
             if sha256.is_none() {
                 if let Some(ref s_url) = sums_url {
-                    sha256 = fetch_sha256_from_sums(&client, s_url, &mirror_key, &asset.name).await;
+                    sha256 = fetch_official_sha256_from_sums(&client, s_url, &asset.name).await;
                 }
             }
             let info = ReleaseInfo {
@@ -336,6 +487,7 @@ pub async fn latest() -> Result<ReleaseInfo, String> {
                 download_url: asset.browser_download_url,
                 size: asset.size,
                 published_at: rel.published_at.unwrap_or_default(),
+                sha256_official: sha256.is_some(),
                 sha256,
                 sha256sums_url: sums_url,
             };
@@ -350,63 +502,22 @@ pub async fn latest() -> Result<ReleaseInfo, String> {
     Err("仓库 Releases 中暂未找到 .ipa 文件，请点击「选择本地 .ipa 文件」。".into())
 }
 
-pub async fn download(app: &AppHandle, info: &ReleaseInfo) -> Result<PathBuf, String> {
-    let cache = ensure_dir("cache");
-    let safe_tag = sanitize_filename_segment(&info.tag)?;
-    let safe_asset = sanitize_filename_segment(&info.asset_name)?;
-    let safe_name = format!("{safe_tag}-{safe_asset}");
-    let dest = cache.join(&safe_name);
-    if dest.parent() != Some(cache.as_path()) {
-        return Err("检测到异常缓存路径，已拒绝写入。".into());
-    }
-
-    let settings = load_settings();
-    let expected_sha256 = match info.sha256.as_deref().and_then(parse_sha256_hex) {
-        Some(h) => Some(h),
-        None => {
-            if let Some(ref sums_url) = info.sha256sums_url {
-                let meta_cli = metadata_client()?;
-                fetch_sha256_from_sums(&meta_cli, sums_url, &settings.github_mirror, &info.asset_name)
-                    .await
-            } else {
-                None
-            }
-        }
-    };
-
-    // 复用本地缓存前强制校验体积、ZIP 文件头与 SHA-256，校验不通过立即删除并重下
-    if dest.is_file() {
-        let dest_clone = dest.clone();
-        let expected_size = info.size;
-        let expected_sha_clone = expected_sha256.clone();
-        let valid = tokio::task::spawn_blocking(move || {
-            verify_file_integrity(&dest_clone, expected_size, expected_sha_clone.as_deref())
-        })
-        .await
-        .map_err(|e| e.to_string())?;
-        if valid.is_ok() {
-            let _ = app.emit(
-                "progress",
-                serde_json::json!({ "text": format!("已校验并复用本地缓存 {}", info.asset_name), "pct": 35 }),
-            );
-            return Ok(dest);
-        } else {
-            let _ = std::fs::remove_file(&dest);
-        }
-    }
-
-    let url = apply_mirror(&info.download_url, &settings.github_mirror)?;
-    let _ = app.emit(
-        "progress",
-        serde_json::json!({ "text": format!("正在下载 {}…", info.asset_name), "pct": 10 }),
-    );
-
-    let client = download_client()?;
+async fn download_single_attempt(
+    app: &AppHandle,
+    client: &reqwest::Client,
+    url: &str,
+    info: &ReleaseInfo,
+    expected_sha256: Option<&str>,
+    cache: &Path,
+    safe_name: &str,
+    dest: &Path,
+    source: &str,
+) -> Result<(), String> {
     let resp = client
-        .get(&url)
+        .get(url)
         .send()
         .await
-        .map_err(|e| format!("下载 IPA 失败（建议在「设置」填写 https:// GitHub 镜像加速地址，或选择本地 IPA）：{e}"))?;
+        .map_err(|e| format!("下载 IPA 请求失败：{e}"))?;
     if !resp.status().is_success() {
         return Err(format!("下载 IPA 失败（HTTP {}）。", resp.status()));
     }
@@ -443,7 +554,11 @@ pub async fn download(app: &AppHandle, info: &ReleaseInfo) -> Result<PathBuf, St
             let pct = 10 + ((written as f64 / total as f64) * 30.0).min(30.0) as u32;
             let _ = app.emit(
                 "progress",
-                serde_json::json!({ "text": format!("正在下载 {}…", info.asset_name), "pct": pct }),
+                serde_json::json!({
+                    "source": source,
+                    "text": format!("正在下载 {}…", info.asset_name),
+                    "pct": pct
+                }),
             );
         }
     }
@@ -461,7 +576,7 @@ pub async fn download(app: &AppHandle, info: &ReleaseInfo) -> Result<PathBuf, St
             info.size, written
         ));
     }
-    if let Some(ref expected) = expected_sha256 {
+    if let Some(expected) = expected_sha256 {
         let actual = hex::encode(hasher.finalize());
         if !actual.eq_ignore_ascii_case(expected) {
             return Err(
@@ -471,7 +586,140 @@ pub async fn download(app: &AppHandle, info: &ReleaseInfo) -> Result<PathBuf, St
     }
 
     apply_file_permissions(&tmp);
-    rename_with_retry(&tmp, &dest)?;
+    rename_with_retry(&tmp, dest)?;
     guard.disarm();
-    Ok(dest)
+    Ok(())
+}
+
+pub async fn download(
+    app: &AppHandle,
+    info: &ReleaseInfo,
+    source: &str,
+) -> Result<PathBuf, String> {
+    let cache = ensure_dir("cache");
+    let safe_tag = sanitize_filename_segment(&info.tag)?;
+    let safe_asset = sanitize_filename_segment(&info.asset_name)?;
+    let safe_name = format!("{safe_tag}-{safe_asset}");
+    let dest = cache.join(&safe_name);
+    if dest.parent() != Some(cache.as_path()) {
+        return Err("检测到异常缓存路径，已拒绝写入。".into());
+    }
+
+    let settings = load_settings();
+    let mirror = validate_https_mirror(&settings.github_mirror)?;
+    let mirror_enabled = !mirror.is_empty();
+
+    // 严格从 GitHub 官方源获取 SHA-256 校验值（绝不从不可信镜像取哈希）
+    let expected_sha256 = if info.sha256_official {
+        info.sha256.as_deref().and_then(parse_sha256_hex)
+    } else {
+        None
+    };
+    let expected_sha256 = match expected_sha256 {
+        Some(h) => Some(h),
+        None => {
+            let meta_cli = metadata_client()?;
+            let canonical_sums = info.sha256sums_url.clone().unwrap_or_else(|| {
+                format!(
+                    "https://github.com/{GITHUB_REPO}/releases/download/{}/SHA256SUMS.txt",
+                    info.tag
+                )
+            });
+            fetch_official_sha256_from_sums(&meta_cli, &canonical_sums, &info.asset_name).await
+        }
+    };
+
+    // 启用第三方镜像时强制要求官方 SHA-256 存在，缺失哈希绝不静默放行
+    if mirror_enabled && expected_sha256.is_none() {
+        return Err(
+            "已启用第三方 GitHub 镜像，但无法从 GitHub 官方源获取该版本的 SHA-256 校验值；为防止镜像篡改安装包已中止下载。请在「设置」关闭镜像改用直连，或手动下载官方 IPA 后点击「选择本地 .ipa 文件」。"
+                .into(),
+        );
+    }
+
+    // 复用本地缓存前强制校验体积、ZIP 文件头与官方 SHA-256，校验不通过立即删除并重下
+    if dest.is_file() {
+        let dest_clone = dest.clone();
+        let expected_size = info.size;
+        let expected_sha_clone = expected_sha256.clone();
+        let valid = tokio::task::spawn_blocking(move || {
+            verify_file_integrity(&dest_clone, expected_size, expected_sha_clone.as_deref())
+        })
+        .await
+        .map_err(|e| e.to_string())?;
+        if valid.is_ok() {
+            let _ = app.emit(
+                "progress",
+                serde_json::json!({
+                    "source": source,
+                    "text": format!("已校验并复用本地缓存 {}", info.asset_name),
+                    "pct": 35
+                }),
+            );
+            return Ok(dest);
+        } else {
+            let _ = std::fs::remove_file(&dest);
+        }
+    }
+
+    let _ = app.emit(
+        "progress",
+        serde_json::json!({
+            "source": source,
+            "text": format!("正在下载 {}…", info.asset_name),
+            "pct": 10
+        }),
+    );
+
+    let client = download_client()?;
+    let mut attempts: Vec<(String, bool)> = Vec::new();
+    if mirror_enabled {
+        let mirrored_url = apply_mirror(&info.download_url, &mirror)?;
+        if mirrored_url != info.download_url {
+            attempts.push((mirrored_url, true));
+        }
+    }
+    attempts.push((info.download_url.clone(), false));
+
+    let mut last_err = String::new();
+    for (idx, (url, is_mirror_attempt)) in attempts.iter().enumerate() {
+        match download_single_attempt(
+            app,
+            &client,
+            url,
+            info,
+            expected_sha256.as_deref(),
+            &cache,
+            &safe_name,
+            &dest,
+            source,
+        )
+        .await
+        {
+            Ok(()) => return Ok(dest),
+            Err(e) => {
+                log::warn!(
+                    "IPA download attempt {} (mirror={}) failed: {}",
+                    idx + 1,
+                    is_mirror_attempt,
+                    e
+                );
+                last_err = e;
+                if *is_mirror_attempt && idx + 1 < attempts.len() {
+                    let _ = app.emit(
+                        "progress",
+                        serde_json::json!({
+                            "source": source,
+                            "text": "镜像下载失败，正在自动回退直连 GitHub 重试…",
+                            "pct": 10
+                        }),
+                    );
+                }
+            }
+        }
+    }
+
+    Err(format!(
+        "下载 IPA 失败（建议检查「设置」中的镜像配置或直接选择本地 IPA）：{last_err}"
+    ))
 }

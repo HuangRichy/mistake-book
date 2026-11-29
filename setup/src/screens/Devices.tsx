@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import {
   api,
   parseError,
@@ -11,34 +11,53 @@ import { dict, type Lang } from '../i18n';
 interface Props {
   lang: Lang;
   account: AccountView | null;
+  active: boolean;
+  recordsVersion: number;
+  onClearCertRevoke: () => void;
 }
 
-export default function DevicesScreen({ lang, account }: Props) {
+export default function DevicesScreen({
+  lang,
+  account,
+  active,
+  recordsVersion,
+  onClearCertRevoke,
+}: Props) {
   const t = dict[lang];
   const [records, setRecords] = useState<DeviceRecord[]>([]);
   const [busyUdid, setBusyUdid] = useState<string | null>(null);
   const [progress, setProgress] = useState<ProgressEvent | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  const load = async () => {
+  const load = useCallback(async () => {
     try {
       setRecords(await api.records());
     } catch (err) {
       setError(parseError(err).message);
     }
-  };
-
-  useEffect(() => {
-    load();
   }, []);
 
+  // 切入设备页或安装页刚完成新安装时自动刷新记录列表
+  useEffect(() => {
+    if (active || recordsVersion > 0) {
+      void load();
+    }
+  }, [active, recordsVersion, load]);
+
+  // 仅消费来自 devices 任务的进度事件，不与安装页进度条互相串扰
   useEffect(() => {
     let cancelled = false;
     let unlisten: (() => void) | undefined;
-    api.onProgress(setProgress).then((fn) => {
-      if (cancelled) fn();
-      else unlisten = fn;
-    });
+    api
+      .onProgress((ev) => {
+        if (ev.source === 'devices') {
+          setProgress(ev);
+        }
+      })
+      .then((fn) => {
+        if (cancelled) fn();
+        else unlisten = fn;
+      });
     return () => {
       cancelled = true;
       unlisten?.();
@@ -52,22 +71,28 @@ export default function DevicesScreen({ lang, account }: Props) {
       return;
     }
     setBusyUdid(udid);
-    setProgress({ text: t.renewing, pct: 8 });
+    setProgress({ source: 'devices', text: t.renewing, pct: 8 });
     setError(null);
     try {
-      await api.install(udid, null);
+      await api.install(udid, null, 'devices');
       await load();
     } catch (err) {
       setError(parseError(err).message);
     } finally {
       setBusyUdid(null);
+      onClearCertRevoke();
     }
   };
 
   const handleForget = async (udid: string) => {
     if (busyUdid !== null) return;
-    await api.forgetPhone(udid);
-    await load();
+    setError(null);
+    try {
+      await api.forgetPhone(udid);
+      await load();
+    } catch (err) {
+      setError(parseError(err).message);
+    }
   };
 
   const nowSec = Math.floor(Date.now() / 1000);
@@ -76,7 +101,7 @@ export default function DevicesScreen({ lang, account }: Props) {
     <div className="stack">
       <div className="between">
         <h2 style={{ fontSize: 18 }}>{t.devicesTitle}</h2>
-        <button className="btn" onClick={load} disabled={busyUdid !== null}>
+        <button className="btn" onClick={() => void load()} disabled={busyUdid !== null}>
           {t.refresh}
         </button>
       </div>

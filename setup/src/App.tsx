@@ -1,11 +1,25 @@
-import { useEffect, useState } from 'react';
-import { api, type AccountView, type AppInfo } from './api';
+import { useCallback, useEffect, useState } from 'react';
+import {
+  api,
+  parseError,
+  type AccountView,
+  type AppInfo,
+  type CertRevokeEvent,
+  type TwoFactorEvent,
+} from './api';
 import { dict, type Lang } from './i18n';
 import SetupScreen from './screens/Setup';
 import DevicesScreen from './screens/Devices';
 import SettingsScreen from './screens/Settings';
 
 type Tab = 'setup' | 'devices' | 'settings';
+
+function formatCertExpiry(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  const match = /^(\d{4}-\d{2}-\d{2})/.exec(trimmed);
+  return match ? match[1] : trimmed;
+}
 
 function IconInstall() {
   return (
@@ -43,6 +57,19 @@ export default function App() {
   });
   const [appInfo, setAppInfo] = useState<AppInfo | null>(null);
   const [account, setAccount] = useState<AccountView | null>(null);
+  const [settingsVersion, setSettingsVersion] = useState(0);
+  const [recordsVersion, setRecordsVersion] = useState(0);
+
+  // 顶层全局 2FA 与证书撤销确认弹窗状态（确保无论停留在「一键安装」还是「我的设备」页都能即时弹出）
+  const [twofa, setTwofa] = useState<TwoFactorEvent | null>(null);
+  const [twofaBusy, setTwofaBusy] = useState(false);
+  const [twofaError, setTwofaError] = useState<string | null>(null);
+  const [code, setCode] = useState('');
+
+  const [certRevoke, setCertRevoke] = useState<CertRevokeEvent | null>(null);
+  const [selectedCerts, setSelectedCerts] = useState<string[]>([]);
+  const [certBusy, setCertBusy] = useState(false);
+  const [certError, setCertError] = useState<string | null>(null);
 
   const t = dict[lang];
 
@@ -51,31 +78,109 @@ export default function App() {
     localStorage.setItem('mb-setup-lang', next);
   };
 
-  const refreshAccount = async () => {
+  const refreshAccount = useCallback(async () => {
     try {
       setAccount(await api.account());
     } catch {
       // ignore in browser preview
     }
-  };
+  }, []);
+
+  const clearTwofa = useCallback(() => {
+    setTwofa(null);
+    setTwofaBusy(false);
+    setTwofaError(null);
+    setCode('');
+  }, []);
+
+  const clearCertRevoke = useCallback(() => {
+    setCertRevoke(null);
+    setCertBusy(false);
+    setCertError(null);
+  }, []);
 
   useEffect(() => {
     api.appInfo().then(setAppInfo).catch(() => {});
     refreshAccount();
     let cancelled = false;
-    let unlisten: (() => void) | undefined;
+    let unOpenDevices: (() => void) | undefined;
+    let un2fa: (() => void) | undefined;
+    let unCert: (() => void) | undefined;
+
     api.onOpenDevices(() => setTab('devices')).then((fn) => {
-      if (cancelled) {
-        fn();
-      } else {
-        unlisten = fn;
-      }
+      if (cancelled) fn();
+      else unOpenDevices = fn;
     });
+    api
+      .onTwoFactor((ev) => {
+        setTwofa(ev);
+        setCode('');
+        setTwofaBusy(false);
+        setTwofaError(null);
+      })
+      .then((fn) => {
+        if (cancelled) fn();
+        else un2fa = fn;
+      });
+    api
+      .onCertRevoke((ev) => {
+        setCertRevoke(ev);
+        setSelectedCerts(ev.certs[0] ? [ev.certs[0].serial_number] : []);
+        setCertBusy(false);
+        setCertError(null);
+      })
+      .then((fn) => {
+        if (cancelled) fn();
+        else unCert = fn;
+      });
+
     return () => {
       cancelled = true;
-      unlisten?.();
+      unOpenDevices?.();
+      un2fa?.();
+      unCert?.();
     };
-  }, []);
+  }, [refreshAccount]);
+
+  const handleSubmit2fa = async (
+    action: 'submit' | 'resend' | 'devices' | 'sms' | 'cancel',
+    numberId?: number
+  ) => {
+    if (!twofa || twofaBusy) return;
+    setTwofaBusy(true);
+    setTwofaError(null);
+    try {
+      await api.submit2fa(twofa.nonce, action, code, numberId);
+      if (action === 'submit' || action === 'cancel') {
+        setTwofa(null);
+        setTwofaBusy(false);
+      }
+      // resend / devices / sms 保持 twofaBusy=true 直至后端推送新 nonce 事件，防止重复点击发送
+    } catch (err) {
+      setTwofaError(parseError(err).message);
+      setTwofaBusy(false);
+    }
+  };
+
+  const handleToggleCert = (serial: string) => {
+    setSelectedCerts((prev) =>
+      prev.includes(serial) ? prev.filter((s) => s !== serial) : [...prev, serial]
+    );
+  };
+
+  const handleCertDecision = async (confirm: boolean) => {
+    if (!certRevoke || certBusy) return;
+    setCertBusy(true);
+    setCertError(null);
+    try {
+      await api.submitCertRevoke(certRevoke.nonce, confirm ? selectedCerts : null);
+      setCertRevoke(null);
+    } catch (err) {
+      setCertError(parseError(err).message);
+    } finally {
+      setCertBusy(false);
+    }
+  };
 
   const osClass = appInfo?.os === 'macos' ? 'os-macos' : appInfo?.os === 'windows' ? 'os-windows' : '';
 
@@ -105,15 +210,173 @@ export default function App() {
       </aside>
 
       <main className="main">
-        {/* 保持 SetupScreen 挂载，切换标签页时不丢失安装进度、2FA 与证书撤销确认弹窗 */}
+        {/* 同时保持 SetupScreen 与 DevicesScreen 挂载，切换标签页时不丢失安装与续签进度 */}
         <div style={{ display: tab === 'setup' ? undefined : 'none' }}>
-          <SetupScreen lang={lang} appInfo={appInfo} account={account} onAccountChange={refreshAccount} />
+          <SetupScreen
+            lang={lang}
+            appInfo={appInfo}
+            account={account}
+            settingsVersion={settingsVersion}
+            onAccountChange={refreshAccount}
+            onInstallSuccess={() => setRecordsVersion((v) => v + 1)}
+            onClearTwofa={clearTwofa}
+            onClearCertRevoke={clearCertRevoke}
+          />
         </div>
-        {tab === 'devices' && <DevicesScreen lang={lang} account={account} />}
+        <div style={{ display: tab === 'devices' ? undefined : 'none' }}>
+          <DevicesScreen
+            lang={lang}
+            account={account}
+            active={tab === 'devices'}
+            recordsVersion={recordsVersion}
+            onClearCertRevoke={clearCertRevoke}
+          />
+        </div>
         {tab === 'settings' && (
-          <SettingsScreen lang={lang} onLangChange={changeLang} appInfo={appInfo} />
+          <SettingsScreen
+            lang={lang}
+            onLangChange={changeLang}
+            appInfo={appInfo}
+            onSettingsSaved={() => setSettingsVersion((v) => v + 1)}
+          />
         )}
       </main>
+
+      {/* 顶层 2FA 验证码弹窗 */}
+      {twofa && (
+        <div className="modal-backdrop">
+          <form
+            className="modal"
+            onSubmit={(e) => {
+              e.preventDefault();
+              handleSubmit2fa('submit');
+            }}
+          >
+            <h3>{t.codeTitle}</h3>
+            <p className="muted">{twofa.hint}</p>
+            {twofa.last_error && <div className="banner banner-err">{twofa.last_error}</div>}
+            {twofaError && <div className="banner banner-err">{twofaError}</div>}
+            <input
+              className="input"
+              style={{ marginTop: 12, textAlign: 'center', fontSize: 18, letterSpacing: '0.25em' }}
+              placeholder={t.codePlaceholder}
+              autoComplete="one-time-code"
+              disabled={twofaBusy}
+              value={code}
+              onChange={(e) => setCode(e.target.value)}
+              maxLength={6}
+              autoFocus
+            />
+            <div className="row" style={{ marginTop: 14, justifyContent: 'flex-end' }}>
+              <button
+                className="btn"
+                type="button"
+                disabled={twofaBusy}
+                onClick={() => handleSubmit2fa('cancel')}
+              >
+                {t.cancelBtn}
+              </button>
+              {twofa.unknown || twofa.sms ? (
+                <button
+                  className="btn"
+                  type="button"
+                  disabled={twofaBusy}
+                  onClick={() => handleSubmit2fa('devices')}
+                >
+                  {t.sendDevicesBtn}
+                </button>
+              ) : null}
+              {!twofa.sms && twofa.numbers && twofa.numbers.length > 0 ? (
+                <button
+                  className="btn"
+                  type="button"
+                  disabled={twofaBusy}
+                  onClick={() => handleSubmit2fa('sms', twofa.numbers![0].id)}
+                >
+                  {t.sendSmsBtn}
+                </button>
+              ) : null}
+              <button
+                className="btn"
+                type="button"
+                disabled={twofaBusy}
+                onClick={() => handleSubmit2fa('resend')}
+              >
+                {t.resendBtn}
+              </button>
+              <button
+                className="btn btn-primary"
+                type="submit"
+                disabled={twofaBusy || code.trim().length < 6}
+              >
+                {twofaBusy ? t.verifyingBtn : t.verifyBtn}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* 顶层证书撤销确认弹窗（展示旧证书到期日期，在任意标签页续签均可即时响应） */}
+      {certRevoke && (
+        <div className="modal-backdrop">
+          <div className="modal">
+            <h3>{t.certModalTitle}</h3>
+            <p className="muted">{t.certModalDesc}</p>
+            {certError && <div className="banner banner-err">{certError}</div>}
+            <div style={{ marginTop: 12, display: 'flex', flexDirection: 'column', gap: 8 }}>
+              {certRevoke.certs.map((cert) => {
+                const checked = selectedCerts.includes(cert.serial_number);
+                const expiryText = formatCertExpiry(cert.expiration_date);
+                return (
+                  <label
+                    key={cert.serial_number}
+                    className={`phone-item ${checked ? 'selected' : ''}`}
+                    style={{ marginTop: 0 }}
+                  >
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        disabled={certBusy}
+                        onChange={() => handleToggleCert(cert.serial_number)}
+                      />
+                      <div>
+                        <strong>{cert.machine_name}</strong>
+                        <div className="muted mono" style={{ marginTop: 2 }}>
+                          {cert.name} · {cert.serial_number}
+                        </div>
+                        {expiryText && (
+                          <div className="muted" style={{ marginTop: 2, fontSize: 12 }}>
+                            {t.certExpiresLabel}：{expiryText}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  </label>
+                );
+              })}
+            </div>
+            <div className="row" style={{ marginTop: 14, justifyContent: 'flex-end' }}>
+              <button
+                className="btn"
+                type="button"
+                disabled={certBusy}
+                onClick={() => handleCertDecision(false)}
+              >
+                {t.cancelBtn}
+              </button>
+              <button
+                className="btn btn-primary"
+                type="button"
+                disabled={certBusy || selectedCerts.length === 0}
+                onClick={() => handleCertDecision(true)}
+              >
+                {certBusy ? t.certConfirmingBtn : t.certConfirmBtn}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

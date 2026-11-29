@@ -74,6 +74,45 @@ impl Drop for SigningInGuard {
     }
 }
 
+struct AuthReturnGuard {
+    state: Arc<AppState>,
+    auth: Option<AuthSession>,
+}
+
+impl AuthReturnGuard {
+    fn new(state: Arc<AppState>, auth: AuthSession) -> Self {
+        Self {
+            state,
+            auth: Some(auth),
+        }
+    }
+
+    fn as_mut(&mut self) -> &mut AuthSession {
+        self.auth.as_mut().expect("AuthSession missing")
+    }
+
+    async fn restore_now(mut self) {
+        if let Some(auth) = self.auth.take() {
+            *self.state.auth.lock().await = Some(auth);
+        }
+    }
+}
+
+impl Drop for AuthReturnGuard {
+    fn drop(&mut self) {
+        if let Some(auth) = self.auth.take() {
+            if let Ok(mut guard) = self.state.auth.try_lock() {
+                *guard = Some(auth);
+            } else if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                let st = self.state.clone();
+                handle.spawn(async move {
+                    *st.auth.lock().await = Some(auth);
+                });
+            }
+        }
+    }
+}
+
 fn humanize_sideload_error(raw: &str) -> String {
     let lower = raw.to_ascii_lowercase();
     if lower.contains("maximum number of installed apps")
@@ -86,7 +125,6 @@ fn humanize_sideload_error(raw: &str) -> String {
     if lower.contains("maximum number of registered app ids")
         || lower.contains("10 app ids")
         || lower.contains("limit of 10")
-        || lower.contains("7460")
     {
         return "免费 Apple ID 每 7 天最多注册 10 个 App ID，本周额度已用完。请等待旧 App ID 到期后重试，或换一个 Apple ID 登录。".into();
     }
@@ -416,6 +454,10 @@ pub async fn sign_in(
         return Err(ApiError::msg("正在登录中，请完成当前的验证弹窗或取消后再试。"));
     }
     let _signing_guard = SigningInGuard { state: state.inner().clone() };
+    let _install_guard = state
+        .install_lock
+        .try_lock()
+        .map_err(|_| ApiError::msg("正在签名安装或续签中，请等待当前任务完成后再登录。"))?;
 
     let settings = load_settings();
     let active_anisette_url = select_healthy_anisette(&settings.anisette_url).await;
@@ -622,6 +664,11 @@ pub async fn submit_cert_revoke(
 
 #[tauri::command]
 pub async fn sign_out(state: State<'_, Arc<AppState>>) -> CmdResult<()> {
+    if state.signing_in.load(Ordering::SeqCst) {
+        return Err(ApiError::msg(
+            "正在登录 Apple 账户中，请先完成或取消当前验证弹窗后再切换账户。",
+        ));
+    }
     let _install_guard = state
         .install_lock
         .try_lock()
@@ -681,11 +728,22 @@ pub async fn install(
     state: State<'_, Arc<AppState>>,
     udid: Option<String>,
     local_ipa: Option<String>,
+    source: Option<String>,
 ) -> CmdResult<DeviceRecord> {
+    if state.signing_in.load(Ordering::SeqCst) {
+        return Err(ApiError::msg("正在登录 Apple 账户中，请等待登录完成后再安装。"));
+    }
     let _install_guard = state
         .install_lock
         .try_lock()
         .map_err(|_| ApiError::msg("已有安装或续签任务正在进行，请等待完成后再试。"))?;
+
+    let task_source = source
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("setup")
+        .to_string();
 
     if state.signed_in_apple_id.read().await.is_none() {
         return Err(ApiError::msg("请先在第 2 步登录你的 Apple 账户。"));
@@ -769,44 +827,58 @@ pub async fn install(
         }
         None => {
             let rel = release::latest().await.map_err(ApiError::msg)?;
-            let pb = release::download(&app, &rel).await.map_err(ApiError::msg)?;
+            let pb = release::download(&app, &rel, &task_source)
+                .await
+                .map_err(ApiError::msg)?;
             (pb, rel.tag)
         }
     };
 
     let _ = app.emit(
         "progress",
-        serde_json::json!({ "text": "正在使用个人证书签名并安装「错题本」…", "pct": 45 }),
+        serde_json::json!({
+            "source": task_source,
+            "text": "正在使用个人证书签名并安装「错题本」…",
+            "pct": 45
+        }),
     );
 
     let app_for_cb = app.clone();
+    let source_for_cb = task_source.clone();
     let progress_cb = move |p: f32| {
         let pct = 45 + (p.clamp(0.0, 1.0) * 53.0) as u32;
         let _ = app_for_cb.emit(
             "progress",
-            serde_json::json!({ "text": format!("正在写入并安装到 iPhone… ({pct}%)"), "pct": pct }),
+            serde_json::json!({
+                "source": source_for_cb,
+                "text": format!("正在写入并安装到 iPhone… ({pct}%)"),
+                "pct": pct
+            }),
         );
         std::future::ready(())
     };
 
-    // 取出 AuthSession 避免长时间持锁阻塞其他命令；安装完成后无论成功与否均归还
-    let mut auth = state
+    // 取出 AuthSession 并用 RAII AuthReturnGuard 保护：即使 panic 或提前返回也绝不丢失会话
+    let auth = state
         .auth
         .lock()
         .await
         .take()
         .ok_or_else(|| ApiError::msg("请先在第 2 步登录你的 Apple 账户。"))?;
+    let mut auth_guard = AuthReturnGuard::new(state.inner().clone(), auth);
 
     let install_res = tokio::time::timeout(
         Duration::from_secs(INSTALL_TIMEOUT_SECS),
-        auth.sideloader
+        auth_guard
+            .as_mut()
+            .sideloader
             .install_app(&provider, ipa_path, false, Some(progress_cb), None),
     )
     .await;
 
-    let apple_id = auth.apple_id.clone();
-    let paid_team = auth.paid_team;
-    *state.auth.lock().await = Some(auth);
+    let apple_id = auth_guard.as_mut().apple_id.clone();
+    let paid_team = auth_guard.as_mut().paid_team;
+    auth_guard.restore_now().await;
 
     match install_res {
         Ok(Ok(_)) => {}
@@ -837,7 +909,11 @@ pub async fn install(
     put_record(record.clone()).map_err(ApiError::msg)?;
     let _ = app.emit(
         "progress",
-        serde_json::json!({ "text": "「错题本」已安装到你的 iPhone！", "pct": 100 }),
+        serde_json::json!({
+            "source": task_source,
+            "text": "「错题本」已安装到你的 iPhone！",
+            "pct": 100
+        }),
     );
     Ok(record)
 }
