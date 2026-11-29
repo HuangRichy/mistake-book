@@ -269,11 +269,172 @@ function abortSingleRecForPage(pageId: string): void {
       singleRecControllers.delete(key);
     }
   }
+  let freedSlot = false;
   for (const key of Array.from(inFlightOcrKeys)) {
     if (key.startsWith(prefix)) {
       inFlightOcrKeys.delete(key);
+      freedSlot = true;
     }
   }
+  if (freedSlot) {
+    pumpOcrQueue();
+  }
+}
+
+const RECONCILE_IOU_THRESHOLD = 0.65;
+
+function computeBBoxIoU(a: BBox, b: BBox): number {
+  const y1 = Math.max(a[0], b[0]);
+  const x1 = Math.max(a[1], b[1]);
+  const y2 = Math.min(a[2], b[2]);
+  const x2 = Math.min(a[3], b[3]);
+  const interW = Math.max(0, x2 - x1);
+  const interH = Math.max(0, y2 - y1);
+  const inter = interW * interH;
+  if (inter <= 0) return 0;
+  const areaA = Math.max(1, (a[2] - a[0]) * (a[3] - a[1]));
+  const areaB = Math.max(1, (b[2] - b[0]) * (b[3] - b[1]));
+  return inter / (areaA + areaB - inter);
+}
+
+/**
+ * 阶段一流结束校对：按稳定 tempId 或高 IoU (>= 0.65) 复用已提前启动或已完成的阶段二 OCR 状态，
+ * 杜绝重复发起第二遍 OCR，并收集需中止的孤儿/取消勾选在途 OCR 任务。
+ */
+function reconcileStreamedDraftsWithOcrState(
+  pageId: string,
+  prevQuestions: DraftQuestion[],
+  finalItems: VlmLayoutQuestion[],
+  hasAnyMarked: boolean,
+): { drafts: DraftQuestion[]; cancelTempIds: string[] } {
+  const usedPrevIndices = new Set<number>();
+  const prevIdxByTempId = new Map<string, number>();
+  prevQuestions.forEach((q, idx) => {
+    prevIdxByTempId.set(q.tempId, idx);
+  });
+
+  // 两轮匹配：第一轮精确匹配稳定 tempId，第二轮对剩余项按最高 IoU (>= 0.65) 匹配
+  const matchedPrevIdx: Array<number | null> = finalItems.map(() => null);
+  finalItems.forEach((item, idx) => {
+    if (!item.tempId) return;
+    const prevIdx = prevIdxByTempId.get(item.tempId);
+    if (prevIdx !== undefined && !usedPrevIndices.has(prevIdx)) {
+      usedPrevIndices.add(prevIdx);
+      matchedPrevIdx[idx] = prevIdx;
+    }
+  });
+
+  finalItems.forEach((item, idx) => {
+    if (matchedPrevIdx[idx] !== null) return;
+    let bestIdx = -1;
+    let bestIoU = 0;
+    for (let pIdx = 0; pIdx < prevQuestions.length; pIdx += 1) {
+      if (usedPrevIndices.has(pIdx)) continue;
+      const iou = computeBBoxIoU(prevQuestions[pIdx].questionBBox, item.bbox);
+      if (iou > bestIoU) {
+        bestIoU = iou;
+        bestIdx = pIdx;
+      }
+    }
+    if (bestIdx !== -1 && bestIoU >= RECONCILE_IOU_THRESHOLD) {
+      usedPrevIndices.add(bestIdx);
+      matchedPrevIdx[idx] = bestIdx;
+    }
+  });
+
+  const cancelTempIds: string[] = [];
+  const drafts: DraftQuestion[] = finalItems.map((item, idx) => {
+    const shouldSelect = hasAnyMarked ? Boolean(item.isMarked) : true;
+    const prevIdx = matchedPrevIdx[idx];
+    if (prevIdx === null) {
+      return toLayoutDraftQuestion(item, shouldSelect);
+    }
+
+    const existing = prevQuestions[prevIdx];
+    const lockKey = `${pageId}:${existing.tempId}`;
+    const isQueuedOrInFlight =
+      inFlightOcrKeys.has(lockKey) ||
+      singleRecControllers.has(lockKey) ||
+      pendingOcrQueue.some((t) => t.pageId === pageId && t.tempId === existing.tempId);
+    const hasDoneText = existing.ocrStatus === 'done' || Boolean(existing.markdownContent.trim());
+    const isOcrActive =
+      isQueuedOrInFlight || Boolean(existing.recognizing) || existing.ocrStatus === 'recognizing';
+    const isOcrError = existing.ocrStatus === 'error';
+
+    const stage1Figures = item.figureBBoxes.map((bbox, figIdx) => ({
+      id: `FIG_${figIdx}`,
+      bbox,
+      cleanMode: 'remove_red_blue' as const,
+    }));
+
+    // 1) 已完成识字：完整保留题干、学科、标签、插图与自定义裁剪，绝不重跑 OCR
+    if (hasDoneText) {
+      return {
+        ...existing,
+        label: item.label ?? existing.label,
+        isMarked: Boolean(item.isMarked),
+        markReason: item.markReason ?? existing.markReason,
+        markEvidence: item.markReason ?? existing.markEvidence,
+        selected: shouldSelect,
+        figures: existing.figures.length > 0 ? existing.figures : stage1Figures,
+        ocrStatus: 'done',
+        recognizing: false,
+      };
+    }
+
+    // 2) 仍在途/排队识字：若校对后仍需选中则保留稳定 tempId 与原 questionBBox（保障 sameBBox 校验通过）；
+    //    若校对后变为未选中且尚无正文则取消该题在途 OCR 止损
+    if (isOcrActive) {
+      if (!shouldSelect) {
+        cancelTempIds.push(existing.tempId);
+        return {
+          ...toLayoutDraftQuestion({ ...item, tempId: existing.tempId }, false),
+          customCropBlob: existing.customCropBlob,
+          renderMode: existing.renderMode,
+        };
+      }
+      return {
+        ...existing,
+        label: item.label ?? existing.label,
+        isMarked: Boolean(item.isMarked),
+        markReason: item.markReason ?? existing.markReason,
+        markEvidence: item.markReason ?? existing.markEvidence,
+        selected: true,
+        figures: existing.figures.length > 0 ? existing.figures : stage1Figures,
+        ocrStatus: 'recognizing',
+        recognizing: true,
+      };
+    }
+
+    // 3) 提前识字已报错：保留报错信息与状态，交由用户按需单题重试，不静默重复发起
+    if (isOcrError) {
+      return {
+        ...existing,
+        label: item.label ?? existing.label,
+        isMarked: Boolean(item.isMarked),
+        markReason: item.markReason ?? existing.markReason,
+        markEvidence: item.markReason ?? existing.markEvidence,
+        selected: shouldSelect,
+        figures: existing.figures.length > 0 ? existing.figures : stage1Figures,
+      };
+    }
+
+    // 4) 流式期间未触发 OCR 的空闲草稿：按最终校对框更新并保留稳定 tempId
+    return {
+      ...toLayoutDraftQuestion({ ...item, tempId: existing.tempId }, shouldSelect),
+      customCropBlob: existing.customCropBlob,
+      renderMode: existing.renderMode,
+    };
+  });
+
+  // 清理阶段一最终校对中已被剔除的孤儿流式题框，同步中止其可能已启动的在途 OCR
+  prevQuestions.forEach((prevQ, pIdx) => {
+    if (!usedPrevIndices.has(pIdx)) {
+      cancelTempIds.push(prevQ.tempId);
+    }
+  });
+
+  return { drafts, cancelTempIds };
 }
 
 export async function refreshCaptureVlmConfig(): Promise<VlmConfig> {
@@ -510,12 +671,14 @@ async function executePageTask(pageId: string): Promise<void> {
       recognizedEmptyHint: false,
     }));
 
-    // 按识图清晰度档位生成瞬时压缩送图（本地 normalized.blob 始终保持 2048 高清供裁剪打印）
-    const prepared = await prepareVlmImageDataUrl(normalized.blob, latestAdv.vlmImageQuality);
+    // 按识图清晰度档位生成瞬时压缩送图（仅阶段一全页定位图施加轻量 GPU 对比度增强；本地 normalized.blob 始终保持 2048 高清供裁剪打印）
+    const prepared = await prepareVlmImageDataUrl(normalized.blob, latestAdv.vlmImageQuality, {
+      enhanceMarks: isTwoStage,
+    });
     if (!pageStillExists()) return;
 
     if (isTwoStage) {
-      // ===== 模式一（默认）：两段极速流水线（SSE 真流式逐框定位 + 3 并发局部高清识字） =====
+      // ===== 模式一（默认）：两段极速流水线（SSE 真流式逐框定位 + 边出框边 3 并发局部高清识字） =====
       const layoutRes = await detectPageLayoutFastStream(
         prepared.dataUrl,
         latestCfg,
@@ -526,15 +689,18 @@ async function executePageTask(pageId: string): Promise<void> {
           imageSizeKb: prepared.sizeKb,
         },
         (streamItem) => {
-          // 严格校验任务所有权，杜绝重识别或删页后旧流向画布注入幽灵框
+          // 严格校验任务所有权，杜绝重识别或删页后旧流向画布注入幽灵框或误启阶段二 OCR
           if (pageAbortControllers.get(pageId) !== controller || controller.signal.aborted) {
             return;
           }
-          const draft = toLayoutDraftQuestion(streamItem, Boolean(streamItem.isMarked));
+          const isMarked = Boolean(streamItem.isMarked);
+          const draft = toLayoutDraftQuestion(streamItem, isMarked);
+          let inserted = false;
           updatePageById(pageId, (curr) => {
             if (curr.questions.some((q) => q.tempId === draft.tempId)) {
               return curr;
             }
+            inserted = true;
             const nextQuestions = [...curr.questions, draft];
             return {
               ...curr,
@@ -548,12 +714,24 @@ async function executePageTask(pageId: string): Promise<void> {
               recognizedEmptyHint: false,
             };
           });
+
+          // 流水线重叠：命中标记的图文题立刻投入 3 并发阶段二 OCR 队列；未标记题暂保持 idle 不浪费算力
+          if (
+            inserted &&
+            isMarked &&
+            draft.renderMode !== 'crop_only' &&
+            pageAbortControllers.get(pageId) === controller &&
+            !controller.signal.aborted
+          ) {
+            enqueueOcrTasksForPage(pageId, [draft.tempId]);
+          }
         },
       );
 
       if (pageAbortControllers.get(pageId) !== controller || !pageStillExists()) return;
 
       if (!layoutRes.ok) {
+        abortSingleRecForPage(pageId);
         updatePageById(pageId, (page) => ({
           ...page,
           status: 'error',
@@ -567,35 +745,62 @@ async function executePageTask(pageId: string): Promise<void> {
       }
 
       const hasAnyMarked = layoutRes.items.some((item) => item.isMarked);
-      const drafts = layoutRes.items.map((item) =>
-        toLayoutDraftQuestion(item, hasAnyMarked ? item.isMarked : true),
-      );
-      const firstSelected = drafts.find((d) => d.selected) ?? drafts[0] ?? null;
+      let reconciledDrafts: DraftQuestion[] = [];
+      let cancelTempIds: string[] = [];
 
-      updatePageById(pageId, (page) => ({
-        ...page,
-        status: 'ready',
-        pipelineMode: 'two_stage',
-        streamingLayout: false,
-        streamedCount: drafts.length,
-        layoutDurationMs: layoutRes.durationMs,
-        ocrDurationMs: undefined,
-        questions: drafts,
-        selectedQuestionId: firstSelected?.tempId ?? null,
-        errorStage: null,
-        errorMessage: null,
-        recognizedEmptyHint: drafts.length === 0,
-        rawVlmOutput: drafts.length === 0 ? layoutRes.rawText : '',
-        saved: false,
-        savedIds: [],
-      }));
+      updatePageById(pageId, (page) => {
+        const reconciled = reconcileStreamedDraftsWithOcrState(
+          pageId,
+          page.questions,
+          layoutRes.items,
+          hasAnyMarked,
+        );
+        reconciledDrafts = reconciled.drafts;
+        cancelTempIds = reconciled.cancelTempIds;
+        const firstSelected =
+          reconciledDrafts.find((d) => d.selected) ?? reconciledDrafts[0] ?? null;
 
-      // 阶段二：仅对已勾选且非「仅裁剪」的题目发起 3 并发精准单题裁剪识字
-      const initialOcrIds = drafts
-        .filter((d) => d.selected && d.renderMode !== 'crop_only')
+        return {
+          ...page,
+          status: 'ready',
+          pipelineMode: 'two_stage',
+          streamingLayout: false,
+          streamedCount: reconciledDrafts.length,
+          layoutDurationMs: layoutRes.durationMs,
+          ocrDurationMs: page.ocrDurationMs,
+          questions: reconciledDrafts,
+          selectedQuestionId: firstSelected?.tempId ?? null,
+          errorStage: null,
+          errorMessage: null,
+          recognizedEmptyHint: reconciledDrafts.length === 0,
+          rawVlmOutput: reconciledDrafts.length === 0 ? layoutRes.rawText : '',
+          saved: false,
+          savedIds: [],
+        };
+      });
+
+      for (const tempId of cancelTempIds) {
+        cancelQuestionOcr(pageId, tempId);
+      }
+
+      // 阶段二补齐：对漏掉尚未入队的已选图文题（或 0 标记题自动全选后的全部图文题）发起 3 并发识字，绝不重复跑已启动/已完成的题
+      const remainingOcrIds = reconciledDrafts
+        .filter((d) => {
+          if (!d.selected || d.renderMode === 'crop_only') return false;
+          if (d.ocrStatus === 'done' || d.ocrStatus === 'recognizing' || d.ocrStatus === 'error') {
+            return false;
+          }
+          if (d.recognizing || d.markdownContent.trim()) return false;
+          const lockKey = `${pageId}:${d.tempId}`;
+          if (inFlightOcrKeys.has(lockKey) || singleRecControllers.has(lockKey)) return false;
+          if (pendingOcrQueue.some((t) => t.pageId === pageId && t.tempId === d.tempId)) {
+            return false;
+          }
+          return true;
+        })
         .map((d) => d.tempId);
-      if (initialOcrIds.length > 0) {
-        enqueueOcrTasksForPage(pageId, initialOcrIds);
+      if (remainingOcrIds.length > 0) {
+        enqueueOcrTasksForPage(pageId, remainingOcrIds);
       }
       return;
     }
@@ -651,6 +856,9 @@ async function executePageTask(pageId: string): Promise<void> {
     }));
   } catch (err) {
     if (!pageStillExists()) return;
+    if (pageAbortControllers.get(pageId) === controller) {
+      abortSingleRecForPage(pageId);
+    }
     const message =
       err instanceof Error ? err.message : '识别请求失败，请检查网络或模型配置';
     updatePageById(pageId, (page) => ({

@@ -970,7 +970,9 @@ export async function getAdvancedCaptureConfig(): Promise<AdvancedCaptureConfig>
   const raw = record.value as Partial<AdvancedCaptureConfig>;
   const resolved: AdvancedCaptureConfig = {
     vlmThinkingMode:
-      raw.vlmThinkingMode === 'default' || raw.vlmThinkingMode === 'on'
+      raw.vlmThinkingMode === 'low' ||
+      raw.vlmThinkingMode === 'default' ||
+      raw.vlmThinkingMode === 'on'
         ? raw.vlmThinkingMode
         : 'off',
     capturePipelineMode:

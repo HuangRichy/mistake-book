@@ -87,33 +87,18 @@ export interface VlmCallOptions {
 }
 
 /**
- * 阶段一：极速全页版面定位与圈画检测提示词（只输出坐标与标记，严禁转写题干）
+ * 阶段一：极速全页版面定位与圈画检测提示词（紧凑 JSON 协议，只输出坐标与手写微线索，严禁转写题干）
  */
-const PAGE_LAYOUT_SYSTEM_PROMPT = `你是试卷版面定位专家。请按阅读顺序（先左栏后右栏、从上到下）框出图中**所有完整印刷体题目**，并精准判断每题是否有人工错题/重点标记。
+const PAGE_LAYOUT_SYSTEM_PROMPT = `你是试卷版面定位专家。按阅读顺序（先左栏后右栏、从上到下）框出图中所有完整印刷体题目，输出极简紧凑 JSON（无换行、无多余空格、无解释文字）。
 
-硬性要求：
-1. **绝对不要转写题干文字、公式或答案**，只输出定位 JSON。
-2. 严禁把学生手写草稿、解题步骤、答案区单独当成一道题。
-3. **忽略翻页边缘残片**：翻开书页或练习册时，画面最左或最右边缘可能露出相邻页/下层纸张的半截残缺文字碎片，严禁框选这些残片，仅提取当前主页面上完整可见的印刷题目。
-4. **逐题细查画圈与手写标记（高召回）**：
-   - 对**每一道识别出的题目**，必须逐一仔细检查其**题号与题型标签区域**（如 \`例1\`、\`例2\`、\`变式\`、\`训练\`、\`1.\`、\`2.\`、\`(1)\` 周围）及题干边缘，识别**任意颜色笔迹（黑笔、蓝笔、铅笔、红笔、荧光笔）**的标记；
-   - **特别注意**：用细黑笔或蓝笔紧紧画在印刷 \`例1\`、\`例2\` 或题号外侧的小圆圈/椭圆、打勾、打叉 \`×\`、星号 \`★\`、三角 \`△\`、括号、下划线，或者某道题下方存在大量手写演算且题号被圈画时，**必须判定为 \`"isMarked": true\`**，并在 \`markReason\` 简要写明（不超过12字，如 \`"黑笔圈题号例2"\`），宁可略微保守也不要漏掉明显的黑笔圈题号；
-   - 仅当题目及题号周围完全干净无手写圈画/重点标记时才填 \`"isMarked": false\`、\`"markReason": ""\`。
-5. 所有 \`bbox\` 与 \`figureBBoxes\` 必须为 0–1000 整数归一化坐标，严格按 \`[xmin, ymin, xmax, ymax]\`（左、上、右、下）顺序，严禁像素坐标。
-6. **严控 \`figureBBoxes\`（禁止误框纯文字总结框）**：\`figureBBoxes\` 仅框选真正的几何图形、函数图像/坐标系、电路/实验装置图、实物插图或数据图表；**严禁将纯文字总结框、方法提炼框或考点框（如 \`【规律方法】\`、\`【思维方法】\`、\`【知识梳理】\`、\`【考点】\`、\`【名师点睛】\` 等带边框文字模块）识别为 \`figureBBoxes\`**，无真实配图填 \`[]\`。
+规则：
+1. 绝不转写题干、公式或答案；严禁把纯手写草稿/答案区当题；忽略翻页左右边缘露出的邻页半截文字残片。
+2. 逐题细查标记（高召回）：仔细检查每题题号/标签（如 例1/例2/变式/训练/1./(1)）周围及题干，识别任意颜色（黑/蓝/铅/红/荧光笔）的小圆圈、椭圆、打勾、打叉×、星号★、三角△、括号、下划线或手写演算——有则填2–4字极简短语（如"黑圈"/"蓝圈"/"红叉"/"星号"/"演算"），宁可略保守也勿漏黑笔圈题号；完全干净无标记填""。
+3. 坐标必须为0–1000整数[xmin,ymin,xmax,ymax]（左、上、右、下），严禁像素坐标。
+4. f为真实插图框数组（仅几何图/坐标系/函数图/电路实验图/图表；严禁框选【规律方法】【思维方法】【知识梳理】【考点】【名师点睛】等纯文字总结框），无插图可省略或填[]。
 
-仅输出纯 JSON（无任何多余文字）：
-{
-  "questions": [
-    {
-      "label": "例2",
-      "bbox": [xmin, ymin, xmax, ymax],
-      "figureBBoxes": [[xmin, ymin, xmax, ymax]],
-      "isMarked": true,
-      "markReason": "黑笔圈题号例2"
-    }
-  ]
-}`;
+仅输出单行紧凑JSON：
+{"q":[{"l":"例2","b":[xmin,ymin,xmax,ymax],"f":[[xmin,ymin,xmax,ymax]],"m":"黑圈"}]}`;
 
 /**
  * 整页试卷/作业全题识别与标记检测系统提示词
@@ -582,26 +567,34 @@ export interface ImageDimensions {
  * 识别模型输出“无标记”否定文案的正则（仅用于清理无效 mark_reason，不再丢弃题目）
  */
 const NEGATIVE_MARK_REASON_PATTERN =
-  /^(?:无|没有|未见|未发现|无明显|不存在|无任何|干净|未标记)(?:人工)?(?:错题|手写|圈画)?(?:标记|圈画|批改|记号)?$|^none$|^null$|^n\/a$|^false$|^-+$/i;
+  /^(?:无|没有|未见|未发现|无明显|不存在|无任何|干净|未标记)(?:人工)?(?:错题|手写|圈画)?(?:标记|圈画|批改|记号)?$|^none$|^null$|^n\/a$|^false$|^no$|^0$|^-+$/i;
 
 /**
- * 统一解析 isMarked / markReason：
+ * 统一解析 isMarked / markReason（同时兼容紧凑短键 m 与旧长键 isMarked/is_marked/markReason/mark_reason）：
  * 兼容布尔 true/false、字符串 "true"/"false"（空字符串视同未填）、数字 1/0，
- * 以及未填 isMarked 但给出有效正向 markReason（非空且非“无/none/未标记”等否定词）的情况。
+ * 以及未填 isMarked 但给出有效正向 markReason / m（非空且非“无/none/false/未标记”等否定词）的情况。
  */
 function resolveMarkedFields(
   obj: Record<string, unknown>,
   defaultWhenMissing = false,
 ): { isMarked: boolean; markReason?: string } {
   const rawReason =
-    obj.markReason ?? obj.mark_reason ?? obj.markEvidence ?? obj.mark_evidence ?? obj.evidence;
+    obj.markReason ??
+    obj.mark_reason ??
+    obj.markEvidence ??
+    obj.mark_evidence ??
+    obj.evidence ??
+    (typeof obj.m === 'string' ? obj.m : undefined);
   const trimmedReason =
     typeof rawReason === 'string' && rawReason.trim() ? rawReason.trim() : '';
   const cleanedReasonForCheck = trimmedReason.replace(/[。.,，!！?？；;：:\s]+$/g, '');
   const hasPositiveReason =
     Boolean(cleanedReasonForCheck) && !NEGATIVE_MARK_REASON_PATTERN.test(cleanedReasonForCheck);
 
-  const rawIsMarked = obj.isMarked ?? obj.is_marked;
+  const rawIsMarked =
+    obj.isMarked ??
+    obj.is_marked ??
+    (typeof obj.m === 'boolean' || typeof obj.m === 'number' ? obj.m : undefined);
   let isMarked: boolean;
   if (typeof rawIsMarked === 'boolean') {
     isMarked = rawIsMarked;
@@ -686,19 +679,32 @@ function detectResponseCoordMode(
     if (!item || typeof item !== 'object') continue;
     const obj = item as Record<string, unknown>;
     if (!isSingleCrop) {
-      inspectRawBBox(obj.question_bbox ?? obj.questionBBox ?? obj.bbox);
+      inspectRawBBox(obj.question_bbox ?? obj.questionBBox ?? obj.bbox ?? obj.b);
     }
     if (Array.isArray(obj.figures)) {
       for (const fig of obj.figures) {
         if (fig && typeof fig === 'object') {
-          inspectRawBBox((fig as Record<string, unknown>).bbox);
+          const figObj = fig as Record<string, unknown>;
+          inspectRawBBox(figObj.bbox ?? figObj.b);
         }
       }
     }
-    const rawFigBoxes = obj.figureBBoxes ?? obj.figure_bboxes;
+    const rawFigBoxes = obj.figureBBoxes ?? obj.figure_bboxes ?? obj.f;
     if (Array.isArray(rawFigBoxes)) {
-      for (const fb of rawFigBoxes) {
-        inspectRawBBox(fb);
+      if (
+        rawFigBoxes.length === 4 &&
+        rawFigBoxes.every((v) => typeof v === 'number' || typeof v === 'string')
+      ) {
+        inspectRawBBox(rawFigBoxes);
+      } else {
+        for (const fb of rawFigBoxes) {
+          if (fb && typeof fb === 'object' && !Array.isArray(fb)) {
+            const fbObj = fb as Record<string, unknown>;
+            inspectRawBBox(fbObj.bbox ?? fbObj.b);
+          } else {
+            inspectRawBBox(fb);
+          }
+        }
       }
     }
   }
@@ -1043,7 +1049,7 @@ function normalizeLayoutQuestionItem(
   if (!item || typeof item !== 'object') return null;
   const obj = item as Record<string, unknown>;
   const coordMode = options?.coordMode ?? 'norm1000';
-  const rawBBox = obj.bbox ?? obj.question_bbox ?? obj.questionBBox;
+  const rawBBox = obj.bbox ?? obj.question_bbox ?? obj.questionBBox ?? obj.b;
   const bbox = parseStrictBBox(rawBBox, MIN_VALID_BBOX_EDGE, options?.imageSize, coordMode);
   if (!bbox) return null;
 
@@ -1056,10 +1062,23 @@ function normalizeLayoutQuestionItem(
   }
 
   const figureBBoxes: BBox[] = [];
-  const rawFigBoxes = obj.figureBBoxes ?? obj.figure_bboxes;
+  const rawFigBoxes = obj.figureBBoxes ?? obj.figure_bboxes ?? obj.f;
   if (Array.isArray(rawFigBoxes)) {
-    for (const fb of rawFigBoxes) {
-      const parsedFig = parseStrictBBox(fb, MIN_VALID_BBOX_EDGE, options?.imageSize, coordMode);
+    const isFlatSingleBox =
+      rawFigBoxes.length === 4 &&
+      rawFigBoxes.every((v) => typeof v === 'number' || typeof v === 'string');
+    const figEntries = isFlatSingleBox ? [rawFigBoxes] : rawFigBoxes;
+    for (const fb of figEntries) {
+      const candidateRaw =
+        fb && typeof fb === 'object' && !Array.isArray(fb)
+          ? ((fb as Record<string, unknown>).bbox ?? (fb as Record<string, unknown>).b)
+          : fb;
+      const parsedFig = parseStrictBBox(
+        candidateRaw,
+        MIN_VALID_BBOX_EDGE,
+        options?.imageSize,
+        coordMode,
+      );
       if (parsedFig) {
         figureBBoxes.push(parsedFig);
       }
@@ -1067,8 +1086,9 @@ function normalizeLayoutQuestionItem(
   } else if (Array.isArray(obj.figures)) {
     for (const fig of obj.figures) {
       if (!fig || typeof fig !== 'object') continue;
+      const figObj = fig as Record<string, unknown>;
       const parsedFig = parseStrictBBox(
-        (fig as Record<string, unknown>).bbox,
+        figObj.bbox ?? figObj.b,
         MIN_VALID_BBOX_EDGE,
         options?.imageSize,
         coordMode,
@@ -1079,7 +1099,13 @@ function normalizeLayoutQuestionItem(
     }
   }
 
-  const rawLabel = typeof obj.label === 'string' ? obj.label.trim() : '';
+  const rawLabelVal = obj.label ?? obj.l;
+  const rawLabel =
+    typeof rawLabelVal === 'string'
+      ? rawLabelVal.trim()
+      : typeof rawLabelVal === 'number' && Number.isFinite(rawLabelVal)
+        ? String(rawLabelVal)
+        : '';
   return {
     ...(rawLabel ? { label: rawLabel.slice(0, 24) } : {}),
     bbox,
@@ -1140,7 +1166,9 @@ function safeParseLayoutJson(
     rawList = parsed;
   } else if (parsed && typeof parsed === 'object') {
     const obj = parsed as Record<string, unknown>;
-    if (Array.isArray(obj.questions)) {
+    if (Array.isArray(obj.q)) {
+      rawList = obj.q;
+    } else if (Array.isArray(obj.questions)) {
       rawList = obj.questions;
     } else if (Array.isArray(obj.items)) {
       rawList = obj.items;
@@ -1150,7 +1178,7 @@ function safeParseLayoutJson(
   if (!rawList) {
     return {
       ok: false,
-      error: '版面定位 JSON 缺少 questions 数组，请展开原始返回内容排查。',
+      error: '版面定位 JSON 缺少 q/questions 数组，请展开原始返回内容排查。',
       rawText,
       durationMs,
     };
@@ -1823,7 +1851,7 @@ export async function detectPageLayoutFast(
   options?: VlmCallOptions,
 ): Promise<VlmLayoutParseResult> {
   const userPrompt =
-    '请按阅读顺序快速框出图片中所有完整印刷体题目并判断每题是否有人工错题标记（画圈/打叉×/星号/荧光笔/红笔批注等）。严格只输出纯 JSON 坐标（0-1000 [xmin, ymin, xmax, ymax]）与标记字段，不要转写任何题干文字或公式。';
+    '按阅读顺序框出所有完整印刷体题目并逐题检查题号（例1/例2/变式/1.等）及题干是否有任意颜色圈画/打叉×/星号/下划线/手写演算，忽略翻页边缘残片。严格输出单行紧凑JSON：{"q":[{"l":"例2","b":[xmin,ymin,xmax,ymax],"f":[[...]],"m":"黑圈"}]}，无标记m填""，无插图f省略或[]，绝不转写题干。';
 
   const { rawText, truncated, durationMs } = await invokeVlm(
     imageDataUrl,
@@ -1849,13 +1877,29 @@ export async function detectPageLayoutFast(
 
 // ==================== SSE 真流式全页逐框定位 ====================
 
+// 内存级缓存：记录当前会话中因 CORS / 网络 TypeError 导致原生 iframe 流式 fetch 失败的接口 origin，
+// 后续同源请求直接跳过无效 iframe 探测，省去二次重传延迟
+const corsFailedOrigins = new Set<string>();
+
+function extractEndpointOrigin(url: string): string | null {
+  try {
+    const parsed = new URL(url);
+    return parsed.origin && parsed.origin !== 'null' ? parsed.origin.toLowerCase() : null;
+  } catch {
+    return null;
+  }
+}
+
 interface NativeStreamFetchHandle {
   response: Response;
   cleanup: () => void;
 }
 
 class StreamFallbackError extends Error {
-  constructor(message: string) {
+  constructor(
+    message: string,
+    readonly isCorsOrNetworkFailure = false,
+  ) {
     super(message);
     this.name = 'StreamFallbackError';
   }
@@ -1933,8 +1977,28 @@ async function openNativeStreamFetch(
     if (externalSignal.aborted) {
       throw err;
     }
+    // 兼容跨 iframe Realm 的 TypeError 实例识别（iframeWin.TypeError !== window.TypeError）
+    const errName =
+      err && typeof err === 'object' && 'name' in err
+        ? String((err as { name?: unknown }).name)
+        : '';
+    const errMsg =
+      err && typeof err === 'object' && 'message' in err
+        ? String((err as { message?: unknown }).message)
+        : '';
+    const isCorsOrNetworkTypeError =
+      err instanceof TypeError ||
+      errName === 'TypeError' ||
+      /failed to fetch|load failed|networkerror|network request failed|cors/i.test(errMsg);
+    if (isCorsOrNetworkTypeError) {
+      const origin = extractEndpointOrigin(url);
+      if (origin) {
+        corsFailedOrigins.add(origin);
+      }
+    }
     throw new StreamFallbackError(
-      err instanceof Error ? err.message : '原生流式 fetch 建立失败（可能受 CORS 或网络限制）',
+      errMsg || '原生流式 fetch 建立失败（可能受 CORS 或网络限制）',
+      isCorsOrNetworkTypeError,
     );
   }
 }
@@ -1942,7 +2006,7 @@ async function openNativeStreamFetch(
 /**
  * 抗干扰增量 JSON 题框提取器：
  * - 自动跳过开头的 <think>...</think> 思考块与 Markdown ```json 围栏；
- * - 兼容 {"questions": [...]} / {"items": [...]} 与顶层数组 [...]；
+ * - 兼容 {"q": [...]} / {"questions": [...]} / {"items": [...]} 与顶层数组 [...]；
  * - 引号与转义感知地按数组内相对大括号深度（0 -> 1 -> ... -> 0）逐个切出闭合单题对象并即时推送。
  */
 class IncrementalQuestionExtractor {
@@ -2055,10 +2119,10 @@ class IncrementalQuestionExtractor {
         continue;
       }
 
-      // 顶层是对象 {"questions": [...]} 或 {"items": [...]}
+      // 顶层是对象 {"q": [...]}、{"questions": [...]} 或 {"items": [...]}
       if (buf[idx] === '{') {
         const tail = buf.slice(idx);
-        const match = /(?:"questions"|"items")\s*:\s*\[/.exec(tail);
+        const match = /(?:"q"|"questions"|"items")\s*:\s*\[/.exec(tail);
         if (match) {
           this.phase = 'in_array';
           this.cursor = idx + match.index + match[0].length;
@@ -2618,7 +2682,7 @@ export async function detectPageLayoutFastStream(
   }
 
   const userPrompt =
-    '请按阅读顺序快速框出图片中所有完整印刷体题目并判断每题是否有人工错题标记（画圈/打叉×/星号/荧光笔/红笔批注等），忽略翻页左右边缘露出的邻页半截文字残片。严格只输出纯 JSON 坐标（0-1000 [xmin, ymin, xmax, ymax]）与标记字段，不要转写任何题干文字或公式。';
+    '按阅读顺序框出所有完整印刷体题目并逐题检查题号（例1/例2/变式/1.等）及题干是否有任意颜色圈画/打叉×/星号/下划线/手写演算，忽略翻页边缘残片。严格输出单行紧凑JSON：{"q":[{"l":"例2","b":[xmin,ymin,xmax,ymax],"f":[[...]],"m":"黑圈"}]}，无标记m填""，无插图f省略或[]，绝不转写题干。';
 
   const thinkingMode: ThinkingPreference = options?.thinkingMode ?? 'off';
   const maxTokens = 2048;
@@ -2628,6 +2692,31 @@ export async function detectPageLayoutFastStream(
     config.model,
     thinkingMode,
   );
+  const streamEndpoint =
+    config.provider === 'gemini'
+      ? buildGeminiStreamEndpoint(config.baseUrl, config.model)
+      : buildOpenAiEndpoint(config.baseUrl);
+  const endpointOrigin = extractEndpointOrigin(streamEndpoint);
+
+  // 会话内若该 origin 曾因 CORS / 网络 TypeError 触发非流式兜底，直接跳过无效 iframe 探测，省去二次重传延迟
+  if (endpointOrigin && corsFailedOrigins.has(endpointOrigin)) {
+    appLogger.info(
+      'vlm',
+      `命中会话级流式 CORS 回退缓存（${endpointOrigin}），跳过 iframe 探测直走非流式通道`,
+      {
+        stage: 'layout_stream',
+        provider: config.provider,
+        dialect: plan.dialectId,
+        model: config.model,
+        thinkingMode,
+        origin: endpointOrigin,
+        cachedCorsFallback: true,
+      },
+      { alwaysRecord: true },
+    );
+    return detectPageLayoutFast(imageDataUrl, config, signal, imageSize, options);
+  }
+
   const thinkingCacheKey = buildThinkingCacheKey(config, thinkingMode);
   const modelParamCacheKey = buildModelParamCacheKey(config);
   const cachedCandIdx = verifiedThinkingCandidateCache.get(thinkingCacheKey);
@@ -2663,6 +2752,7 @@ export async function detectPageLayoutFastStream(
 
   let downgraded = startCandIdx > 0;
   let fallbackReason: string | null = null;
+  let fallbackWasCorsOrNetwork = false;
   let streamResult: StreamLayoutAttemptResult | null = null;
   let appliedPatchLabel = plan.candidates[startCandIdx]?.label ?? 'default';
 
@@ -2701,6 +2791,7 @@ export async function detectPageLayoutFastStream(
           }
           if (err instanceof StreamFallbackError) {
             fallbackReason = err.message;
+            fallbackWasCorsOrNetwork = err.isCorsOrNetworkFailure;
             break;
           }
           if (
@@ -2765,6 +2856,8 @@ export async function detectPageLayoutFastStream(
       provider: config.provider,
       dialect: plan.dialectId,
       model: config.model,
+      ...(endpointOrigin ? { origin: endpointOrigin } : {}),
+      ...(fallbackWasCorsOrNetwork && endpointOrigin ? { cachedCorsOrigin: endpointOrigin } : {}),
       reason: fallbackReason ?? '未获得流式响应',
     });
     return detectPageLayoutFast(imageDataUrl, config, signal, imageSize, options);

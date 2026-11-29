@@ -116,6 +116,7 @@ export function buildThinkingPatchCandidates(
   }
 
   const isOff = preference === 'off';
+  const isLow = preference === 'low';
 
   switch (info.dialectId) {
     case 'dashscope': {
@@ -140,6 +141,20 @@ export function buildThinkingPatchCandidates(
               { label: 'fallback_none', patch: {} },
             ];
 
+      const lowCandidates: ThinkingPatchCandidate[] = isOmni
+        ? [
+            { label: 'reasoning_effort:low', patch: { reasoning_effort: 'low' } },
+            { label: 'fallback_none', patch: {} },
+          ]
+        : [
+            {
+              label: 'enable_thinking:true+budget:256',
+              patch: { enable_thinking: true, thinking_budget: 256 },
+            },
+            { label: 'reasoning_effort:low', patch: { reasoning_effort: 'low' } },
+            { label: 'fallback_none', patch: {} },
+          ];
+
       const onCandidates: ThinkingPatchCandidate[] = isOmni
         ? [
             { label: 'reasoning_effort:high', patch: { reasoning_effort: 'high' } },
@@ -159,7 +174,7 @@ export function buildThinkingPatchCandidates(
 
       return {
         ...info,
-        candidates: isOff ? offCandidates : onCandidates,
+        candidates: isOff ? offCandidates : isLow ? lowCandidates : onCandidates,
       };
     }
 
@@ -172,11 +187,17 @@ export function buildThinkingPatchCandidates(
               { label: 'reasoning_effort:none', patch: { reasoning_effort: 'none' } },
               { label: 'fallback_none', patch: {} },
             ]
-          : [
-              { label: 'thinking:enabled', patch: { thinking: { type: 'enabled' } } },
-              { label: 'reasoning_effort:high', patch: { reasoning_effort: 'high' } },
-              { label: 'fallback_none', patch: {} },
-            ],
+          : isLow
+            ? [
+                { label: 'reasoning_effort:low', patch: { reasoning_effort: 'low' } },
+                { label: 'thinking:enabled', patch: { thinking: { type: 'enabled' } } },
+                { label: 'fallback_none', patch: {} },
+              ]
+            : [
+                { label: 'thinking:enabled', patch: { thinking: { type: 'enabled' } } },
+                { label: 'reasoning_effort:high', patch: { reasoning_effort: 'high' } },
+                { label: 'fallback_none', patch: {} },
+              ],
       };
 
     case 'zhipu_kimi_ark':
@@ -202,13 +223,18 @@ export function buildThinkingPatchCandidates(
               { label: 'thinking:disabled', patch: { thinking: { type: 'disabled' } } },
               { label: 'fallback_none', patch: {} },
             ]
-          : [
-              {
-                label: 'thinking:enabled+reasoning_split',
-                patch: { thinking: { type: 'enabled' }, reasoning_split: true },
-              },
-              { label: 'fallback_none', patch: {} },
-            ],
+          : isLow
+            ? [
+                { label: 'thinking:enabled', patch: { thinking: { type: 'enabled' } } },
+                { label: 'fallback_none', patch: {} },
+              ]
+            : [
+                {
+                  label: 'thinking:enabled+reasoning_split',
+                  patch: { thinking: { type: 'enabled' }, reasoning_split: true },
+                },
+                { label: 'fallback_none', patch: {} },
+              ],
       };
 
     case 'openrouter':
@@ -220,10 +246,15 @@ export function buildThinkingPatchCandidates(
               { label: 'reasoning.effort:low', patch: { reasoning: { effort: 'low' } } },
               { label: 'fallback_none', patch: {} },
             ]
-          : [
-              { label: 'reasoning.effort:high', patch: { reasoning: { effort: 'high' } } },
-              { label: 'fallback_none', patch: {} },
-            ],
+          : isLow
+            ? [
+                { label: 'reasoning.effort:low', patch: { reasoning: { effort: 'low' } } },
+                { label: 'fallback_none', patch: {} },
+              ]
+            : [
+                { label: 'reasoning.effort:high', patch: { reasoning: { effort: 'high' } } },
+                { label: 'fallback_none', patch: {} },
+              ],
       };
 
     case 'openai_generic':
@@ -236,10 +267,15 @@ export function buildThinkingPatchCandidates(
               { label: 'thinking:disabled', patch: { thinking: { type: 'disabled' } } },
               { label: 'fallback_none', patch: {} },
             ]
-          : [
-              { label: 'reasoning_effort:high', patch: { reasoning_effort: 'high' } },
-              { label: 'fallback_none', patch: {} },
-            ],
+          : isLow
+            ? [
+                { label: 'reasoning_effort:low', patch: { reasoning_effort: 'low' } },
+                { label: 'fallback_none', patch: {} },
+              ]
+            : [
+                { label: 'reasoning_effort:high', patch: { reasoning_effort: 'high' } },
+                { label: 'fallback_none', patch: {} },
+              ],
       };
 
     case 'gemini_25':
@@ -252,16 +288,21 @@ export function buildThinkingPatchCandidates(
               { label: 'thinkingBudget:128', patch: { thinkingConfig: { thinkingBudget: 128 } } },
               { label: 'fallback_none', patch: {} },
             ]
-          : [
-              { label: 'thinkingBudget:8192', patch: { thinkingConfig: { thinkingBudget: 8192 } } },
-              { label: 'fallback_none', patch: {} },
-            ],
+          : isLow
+            ? [
+                { label: 'thinkingBudget:256', patch: { thinkingConfig: { thinkingBudget: 256 } } },
+                { label: 'fallback_none', patch: {} },
+              ]
+            : [
+                { label: 'thinkingBudget:8192', patch: { thinkingConfig: { thinkingBudget: 8192 } } },
+                { label: 'fallback_none', patch: {} },
+              ],
       };
 
     case 'gemini_4':
       return {
         ...info,
-        candidates: isOff
+        candidates: isOff || isLow
           ? [
               { label: 'thinkingLevel:LOW', patch: { thinkingConfig: { thinkingLevel: 'LOW' } } },
               { label: 'fallback_none', patch: {} },
@@ -285,10 +326,15 @@ export function buildThinkingPatchCandidates(
               { label: 'thinkingLevel:LOW', patch: { thinkingConfig: { thinkingLevel: 'LOW' } } },
               { label: 'fallback_none', patch: {} },
             ]
-          : [
-              { label: 'thinkingLevel:HIGH', patch: { thinkingConfig: { thinkingLevel: 'HIGH' } } },
-              { label: 'fallback_none', patch: {} },
-            ],
+          : isLow
+            ? [
+                { label: 'thinkingLevel:LOW', patch: { thinkingConfig: { thinkingLevel: 'LOW' } } },
+                { label: 'fallback_none', patch: {} },
+              ]
+            : [
+                { label: 'thinkingLevel:HIGH', patch: { thinkingConfig: { thinkingLevel: 'HIGH' } } },
+                { label: 'fallback_none', patch: {} },
+              ],
       };
   }
 }

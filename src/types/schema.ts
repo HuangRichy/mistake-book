@@ -97,7 +97,7 @@ export interface ActiveModelBindings {
 }
 
 // 多厂商视觉模型思考控制策略
-export type ThinkingPreference = 'off' | 'default' | 'on';
+export type ThinkingPreference = 'off' | 'low' | 'default' | 'on';
 
 // 拍题识图流水线模式：两段极速（先全页定位再并发识字）或单次整页
 export type CapturePipelineMode = 'two_stage' | 'single_pass';

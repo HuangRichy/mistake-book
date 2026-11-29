@@ -666,7 +666,7 @@ export const VLM_IMAGE_QUALITY_PRESETS: Record<
   { maxEdge: number; quality: number; label: string }
 > = {
   fast: { maxEdge: 1280, quality: 0.75, label: '极速 (1280)' },
-  balanced: { maxEdge: 1600, quality: 0.85, label: '均衡 (1600)' },
+  balanced: { maxEdge: 1440, quality: 0.80, label: '均衡 (1440)' },
   hd: { maxEdge: 1920, quality: 0.88, label: '高清 (1920)' },
 };
 
@@ -677,12 +677,18 @@ export interface PreparedVlmImage {
   sizeKb: number;
 }
 
+export interface PrepareVlmImageOptions {
+  /** 为阶段一全页定位图施加轻量 GPU 对比度/饱和度增强，提升细黑笔小圈与印刷体分离度 */
+  enhanceMarks?: boolean;
+}
+
 /**
  * 为 VLM 请求生成瞬时压缩后的 JPEG DataURL，并返回实际送图宽高与体积（本地裁剪原图保持 2048 高清不变）
  */
 export async function prepareVlmImageDataUrl(
   sourceBlob: Blob,
   qualityTier: 'fast' | 'balanced' | 'hd' = 'balanced',
+  options?: PrepareVlmImageOptions,
 ): Promise<PreparedVlmImage> {
   const preset = VLM_IMAGE_QUALITY_PRESETS[qualityTier] ?? VLM_IMAGE_QUALITY_PRESETS.balanced;
   const { decoded, release } = await acquireDecodedSource(sourceBlob);
@@ -707,7 +713,18 @@ export async function prepareVlmImageDataUrl(
 
     ctx.fillStyle = '#ffffff';
     ctx.fillRect(0, 0, targetWidth, targetHeight);
-    ctx.drawImage(decoded.source, 0, 0, targetWidth, targetHeight);
+
+    const applyGpuEnhance = Boolean(options?.enhanceMarks) && 'filter' in ctx;
+    if (applyGpuEnhance) {
+      ctx.filter = 'contrast(1.12) saturate(1.15)';
+    }
+    try {
+      ctx.drawImage(decoded.source, 0, 0, targetWidth, targetHeight);
+    } finally {
+      if (applyGpuEnhance) {
+        ctx.filter = 'none';
+      }
+    }
 
     const compressedBlob = await canvasToBlob(canvas, 'image/jpeg', preset.quality);
     const dataUrl = await blobToDataUrl(compressedBlob);

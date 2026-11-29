@@ -81,25 +81,26 @@ export function AdvancedDiagSubpage({
           <div className="space-y-2 p-4">
             <div className="flex items-center justify-between gap-2">
               <span className="text-[14px] font-medium text-[var(--lg-text)]">
-                拍题识图思考模式
+                识图模型思考能力
               </span>
               <span className="truncate text-[11px] text-[var(--lg-text-tertiary)]">
                 {detectedDialectLabel}
               </span>
             </div>
             <LiquidSegmented<ThinkingPreference>
-              ariaLabel="拍题识图思考模式"
+              ariaLabel="识图模型思考能力"
               size="sm"
               value={advancedConfig.vlmThinkingMode}
               onChange={(mode) => onUpdateAdvancedConfig({ vlmThinkingMode: mode })}
               options={[
-                { value: 'off', label: '关闭（极速）', disabled: !configLoaded },
+                { value: 'off', label: '关闭', disabled: !configLoaded },
+                { value: 'low', label: '轻思考', disabled: !configLoaded },
                 { value: 'default', label: '默认', disabled: !configLoaded },
                 { value: 'on', label: '开启', disabled: !configLoaded },
               ]}
             />
             <p className="text-[12px] text-[var(--lg-text-tertiary)]">
-              关闭可显著加快识图速度，不影响错题详解。
+              关闭最快；轻思考可提升小字圈画召回，仅多耗约 1–2 秒。
             </p>
           </div>
 
@@ -139,7 +140,7 @@ export function AdvancedDiagSubpage({
               }
               options={[
                 { value: 'fast', label: '极速 (1280)', disabled: !configLoaded },
-                { value: 'balanced', label: '均衡 (1600)', disabled: !configLoaded },
+                { value: 'balanced', label: '均衡 (1440)', disabled: !configLoaded },
                 { value: 'hd', label: '高清 (1920)', disabled: !configLoaded },
               ]}
             />
