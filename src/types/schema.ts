@@ -147,3 +147,13 @@ export interface SyncProvider {
   uploadBlob(key: string, blob: Blob): Promise<void>;
   downloadBlob(key: string): Promise<Blob | null>;
 }
+
+// iOS 端内自签名续期与应用更新配置（凭据仅存系统 Keychain，此处仅存非敏感偏好设置）
+export interface SelfSigningConfig {
+  autoPrepareEnabled: boolean;
+  expiryReminderEnabled: boolean;
+  anisetteUrl: string;
+  githubMirror: string;
+  loopbackIp: string;
+}
+

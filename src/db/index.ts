@@ -8,6 +8,7 @@ import type {
   MistakeQuestion,
   ModelProviderProfile,
   SavedModelItem,
+  SelfSigningConfig,
   SyncConfig,
   VlmConfig,
 } from '../types/schema';
@@ -26,6 +27,7 @@ const META_KEY_MODEL_PROVIDERS = 'model_providers';
 const META_KEY_ACTIVE_MODEL_BINDINGS = 'active_model_bindings';
 const META_KEY_SYNC_CONFIG = 'sync_config';
 const META_KEY_ADVANCED_CAPTURE_CONFIG = 'advanced_capture_config';
+const META_KEY_SELF_SIGNING_CONFIG = 'self_signing_config';
 const ADVANCED_CONFIG_MIRROR_KEY = 'mistake_book_advanced_capture_config_v1';
 
 const DEFAULT_VLM_CONFIG: VlmConfig = {
@@ -53,6 +55,14 @@ export const DEFAULT_ADVANCED_CAPTURE_CONFIG: AdvancedCaptureConfig = {
   capturePipelineMode: 'two_stage',
   vlmImageQuality: 'balanced',
   enableVerboseLog: true,
+};
+
+export const DEFAULT_SELF_SIGNING_CONFIG: SelfSigningConfig = {
+  autoPrepareEnabled: true,
+  expiryReminderEnabled: true,
+  anisetteUrl: 'https://ani.iloader.app',
+  githubMirror: '',
+  loopbackIp: '10.7.0.1',
 };
 
 export const FOLDER_COLOR_PRESETS = [
@@ -1001,3 +1011,52 @@ export async function saveAdvancedCaptureConfig(cfg: AdvancedCaptureConfig): Pro
   });
   mirrorAdvancedCaptureConfig(cfg);
 }
+
+/**
+ * 读取 iOS 端内自签名续期与更新配置（若未设置则返回默认配置）
+ */
+export async function getSelfSigningConfig(): Promise<SelfSigningConfig> {
+  const record = await db.meta.get(META_KEY_SELF_SIGNING_CONFIG);
+  if (!record || !record.value || typeof record.value !== 'object') {
+    return { ...DEFAULT_SELF_SIGNING_CONFIG };
+  }
+  const raw = record.value as Partial<SelfSigningConfig>;
+  return {
+    autoPrepareEnabled:
+      typeof raw.autoPrepareEnabled === 'boolean'
+        ? raw.autoPrepareEnabled
+        : DEFAULT_SELF_SIGNING_CONFIG.autoPrepareEnabled,
+    expiryReminderEnabled:
+      typeof raw.expiryReminderEnabled === 'boolean'
+        ? raw.expiryReminderEnabled
+        : DEFAULT_SELF_SIGNING_CONFIG.expiryReminderEnabled,
+    anisetteUrl:
+      typeof raw.anisetteUrl === 'string' && raw.anisetteUrl.trim()
+        ? raw.anisetteUrl.trim()
+        : DEFAULT_SELF_SIGNING_CONFIG.anisetteUrl,
+    githubMirror:
+      typeof raw.githubMirror === 'string' ? raw.githubMirror.trim() : '',
+    loopbackIp:
+      typeof raw.loopbackIp === 'string' && raw.loopbackIp.trim()
+        ? raw.loopbackIp.trim()
+        : DEFAULT_SELF_SIGNING_CONFIG.loopbackIp,
+  };
+}
+
+/**
+ * 保存 iOS 端内自签名续期与更新配置
+ */
+export async function saveSelfSigningConfig(cfg: SelfSigningConfig): Promise<void> {
+  await db.meta.put({
+    key: META_KEY_SELF_SIGNING_CONFIG,
+    value: {
+      autoPrepareEnabled: Boolean(cfg.autoPrepareEnabled),
+      expiryReminderEnabled: Boolean(cfg.expiryReminderEnabled),
+      anisetteUrl: cfg.anisetteUrl.trim() || DEFAULT_SELF_SIGNING_CONFIG.anisetteUrl,
+      githubMirror: cfg.githubMirror.trim(),
+      loopbackIp: cfg.loopbackIp.trim() || DEFAULT_SELF_SIGNING_CONFIG.loopbackIp,
+    },
+    updatedAt: Date.now(),
+  });
+}
+

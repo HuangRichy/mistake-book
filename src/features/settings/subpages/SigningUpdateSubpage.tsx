@@ -1,0 +1,1217 @@
+import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
+import {
+  AlertTriangle,
+  CheckCircle2,
+  ChevronDown,
+  ChevronUp,
+  Download,
+  FileKey2,
+  KeyRound,
+  Link2,
+  Loader2,
+  LogOut,
+  RefreshCw,
+  ShieldCheck,
+  Sparkles,
+  Trash2,
+  Wifi,
+} from 'lucide-react';
+import { isNativeIOSPlatform } from 'native-ios-kit';
+import { DEFAULT_SELF_SIGNING_CONFIG } from '../../../db';
+import type { SelfSigningConfig } from '../../../types/schema';
+import {
+  EXPIRY_URGENT_SECONDS,
+  isNewerVersion,
+  normalizeVersionTag,
+  selfSigningService,
+  validateAnisetteUrl,
+  validateHttpsMirrorUrl,
+  validateLoopbackIp,
+  type AppReleaseInfo,
+} from '../../../services/update/selfSigningService';
+import { haptics } from '../../../utils/haptics';
+import {
+  presentNativeAlert,
+  subscribeSelfSigningPairingImported,
+  subscribeSelfSigningProgress,
+  subscribeSelfSigningTwoFactor,
+  type LoopbackCheckResult,
+  type SelfSigningProgressEvent,
+  type SelfSigningTwoFactorEvent,
+  type SigningStatusResult,
+} from '../../../utils/nativeIOSKit';
+import { NoticeBanner, SubpageShell, type StatusNotice } from './shared';
+
+export interface SigningUpdateSubpageProps {
+  onBack: () => void;
+}
+
+function formatExpiryDate(unixSec: number | null): string {
+  if (!unixSec || unixSec <= 0) return '未检测到签名描述文件';
+  const d = new Date(unixSec * 1000);
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+function formatCountdown(remainingSec: number | null): string {
+  if (remainingSec === null) return '';
+  if (remainingSec <= 0) return '已过期';
+  const days = Math.floor(remainingSec / 86400);
+  const hours = Math.floor((remainingSec % 86400) / 3600);
+  const minutes = Math.floor((remainingSec % 3600) / 60);
+  if (days > 0) {
+    return `剩余 ${days} 天 ${hours} 小时 ${minutes} 分`;
+  }
+  if (hours > 0) {
+    return `剩余 ${hours} 小时 ${minutes} 分`;
+  }
+  return `剩余 ${Math.max(1, minutes)} 分钟`;
+}
+
+export function SigningUpdateSubpage({ onBack }: SigningUpdateSubpageProps) {
+  const isNativeIOS = isNativeIOSPlatform();
+
+  const [config, setConfig] = useState<SelfSigningConfig>({ ...DEFAULT_SELF_SIGNING_CONFIG });
+  const [configLoaded, setConfigLoaded] = useState(false);
+
+  const [status, setStatus] = useState<SigningStatusResult | null>(null);
+  const [statusLoading, setStatusLoading] = useState(true);
+  const [nowSec, setNowSec] = useState(() => Math.floor(Date.now() / 1000));
+
+  const [latestRelease, setLatestRelease] = useState<AppReleaseInfo | null>(null);
+  const [checkingRelease, setCheckingRelease] = useState(false);
+  const [releaseError, setReleaseError] = useState<string | null>(null);
+
+  const [notice, setNotice] = useState<StatusNotice | null>(null);
+  const [progress, setProgress] = useState<SelfSigningProgressEvent | null>(null);
+  const [activeTask, setActiveTask] = useState<'none' | 'prepare_update' | 'prepare_renew' | 'install'>('none');
+
+  // Apple 账号登录与 2FA 弹窗状态
+  const [appleIdInput, setAppleIdInput] = useState('');
+  const [passwordInput, setPasswordInput] = useState('');
+  const [authBusy, setAuthBusy] = useState(false);
+  const [twofaEvent, setTwofaEvent] = useState<SelfSigningTwoFactorEvent | null>(null);
+  const [twofaCode, setTwofaCode] = useState('');
+  const [twofaSubmitting, setTwofaSubmitting] = useState(false);
+
+  // 高级设置状态
+  const [advancedOpen, setAdvancedOpen] = useState(false);
+  const [loopbackChecking, setLoopbackChecking] = useState(false);
+  const [loopbackResult, setLoopbackResult] = useState<LoopbackCheckResult | null>(null);
+  const [pairingSchemeInput, setPairingSchemeInput] = useState('');
+  const [pairingImporting, setPairingImporting] = useState(false);
+  const [anisetteDraft, setAnisetteDraft] = useState(DEFAULT_SELF_SIGNING_CONFIG.anisetteUrl);
+  const [mirrorDraft, setMirrorDraft] = useState('');
+  const [loopbackIpDraft, setLoopbackIpDraft] = useState(DEFAULT_SELF_SIGNING_CONFIG.loopbackIp);
+  const [savingAdvanced, setSavingAdvanced] = useState(false);
+
+  const refreshStatus = useCallback(async () => {
+    setStatusLoading(true);
+    try {
+      const next = await selfSigningService.getStatus();
+      setStatus(next);
+      return next;
+    } catch (err) {
+      setNotice({
+        type: 'error',
+        text: err instanceof Error ? err.message : '读取签名状态失败',
+      });
+      return null;
+    } finally {
+      setStatusLoading(false);
+    }
+  }, []);
+
+  const refreshLatestRelease = useCallback(
+    async (mirrorUrl: string, force = false) => {
+      setCheckingRelease(true);
+      setReleaseError(null);
+      try {
+        const rel = await selfSigningService.fetchLatestRelease(mirrorUrl, force);
+        setLatestRelease(rel);
+        return rel;
+      } catch (err) {
+        setReleaseError(err instanceof Error ? err.message : '检查最新版本失败');
+        return null;
+      } finally {
+        setCheckingRelease(false);
+      }
+    },
+    [],
+  );
+
+  // 初始加载配置、签名状态、GitHub 最新版本，并在满足到期前 3 天条件时静默自动准备（绝不自动安装）
+  useEffect(() => {
+    let active = true;
+    selfSigningService.ensureForegroundAutoPrepareListener();
+
+    void (async () => {
+      const loadedCfg = await selfSigningService.getConfig();
+      if (!active) return;
+      setConfig(loadedCfg);
+      setAnisetteDraft(loadedCfg.anisetteUrl);
+      setMirrorDraft(loadedCfg.githubMirror);
+      setLoopbackIpDraft(loadedCfg.loopbackIp);
+      setConfigLoaded(true);
+
+      const [nextStatus, nextRel] = await Promise.all([
+        refreshStatus(),
+        refreshLatestRelease(loadedCfg.githubMirror, false),
+      ]);
+      if (!active) return;
+
+      if (isNativeIOS && nextStatus) {
+        if (loadedCfg.expiryReminderEnabled && nextStatus.expiresAtUnix) {
+          void selfSigningService.scheduleExpiryReminder(nextStatus.expiresAtUnix).catch(() => undefined);
+        }
+        if (loadedCfg.autoPrepareEnabled) {
+          const prepared = await selfSigningService.maybeRunAutoPrepareOnForeground({
+            latestRelease: nextRel,
+          });
+          if (active && prepared) {
+            await refreshStatus();
+          }
+        }
+      }
+    })();
+
+    return () => {
+      active = false;
+    };
+  }, [isNativeIOS, refreshLatestRelease, refreshStatus]);
+
+  // 实时倒计时刷新（每 30 秒更新一次显示）
+  useEffect(() => {
+    const timer = setInterval(() => {
+      setNowSec(Math.floor(Date.now() / 1000));
+    }, 30_000);
+    return () => clearInterval(timer);
+  }, []);
+
+  // 订阅原生进度、2FA 与 URL Scheme 配对文件导入事件
+  useEffect(() => {
+    const unProgress = subscribeSelfSigningProgress((ev) => {
+      setProgress(ev);
+    });
+    const unTwofa = subscribeSelfSigningTwoFactor((ev) => {
+      setTwofaEvent(ev);
+      setTwofaCode('');
+    });
+    const unPairing = subscribeSelfSigningPairingImported((ev) => {
+      if (ev.imported) {
+        setNotice({ type: 'success', text: '已通过链接成功导入设备配对文件。' });
+        void refreshStatus();
+      } else if (ev.error) {
+        setNotice({ type: 'error', text: ev.error });
+      }
+    });
+    return () => {
+      unProgress();
+      unTwofa();
+      unPairing();
+    };
+  }, [refreshStatus]);
+
+  const liveRemainingSeconds = useMemo(() => {
+    if (!status?.isProvisioned || !status.expiresAtUnix) return null;
+    return Math.max(0, status.expiresAtUnix - nowSec);
+  }, [status, nowSec]);
+
+  const isExpiryUrgent =
+    liveRemainingSeconds !== null && liveRemainingSeconds <= EXPIRY_URGENT_SECONDS;
+
+  const hasUpdate = useMemo(() => {
+    if (!status || !latestRelease) return false;
+    return isNewerVersion(status.appVersion, latestRelease.tag);
+  }, [status, latestRelease]);
+
+  const preparedMatchesUpdate = useMemo(() => {
+    if (!status?.hasPreparedPackage || !status.preparedPackage || !latestRelease) return false;
+    return (
+      normalizeVersionTag(status.preparedPackage.version) ===
+      normalizeVersionTag(latestRelease.tag)
+    );
+  }, [status, latestRelease]);
+
+  const isBusy = activeTask !== 'none' || authBusy;
+
+  const handleToggleConfigFlag = async (patch: Partial<SelfSigningConfig>) => {
+    void haptics.selection();
+    const next: SelfSigningConfig = { ...config, ...patch };
+    setConfig(next);
+    await selfSigningService.saveConfig(next);
+    if (patch.expiryReminderEnabled && isNativeIOS && status?.expiresAtUnix) {
+      const res = await selfSigningService.scheduleExpiryReminder(status.expiresAtUnix);
+      setNotice({
+        type: res.authorized ? 'success' : 'info',
+        text: res.authorized
+          ? `已排程 ${res.scheduledCount} 条签名到期本地提醒（48 小时 / 12 小时前）。`
+          : '未获得系统通知权限，请在 iOS「设置 → 通知」允许错题本发送提醒。',
+      });
+    }
+  };
+
+  const handleSignIn = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!isNativeIOS || isBusy) return;
+    if (!appleIdInput.trim() || !passwordInput) {
+      setNotice({ type: 'error', text: '请输入完整的 Apple ID 邮箱与密码。' });
+      return;
+    }
+    setAuthBusy(true);
+    setNotice(null);
+    setTwofaEvent(null);
+    try {
+      const res = await selfSigningService.signIn({
+        appleId: appleIdInput.trim(),
+        password: passwordInput,
+        anisetteUrl: config.anisetteUrl,
+        saveCredentials: true,
+      });
+      setPasswordInput('');
+      setTwofaEvent(null);
+      setNotice({
+        type: 'success',
+        text: `已登录 ${res.appleId ?? appleIdInput.trim()}，凭据已加密保存至本机 iOS 钥匙串。`,
+      });
+      await refreshStatus();
+    } catch (err) {
+      setNotice({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'Apple 账号登录失败',
+      });
+    } finally {
+      setPasswordInput('');
+      setAuthBusy(false);
+    }
+  };
+
+  const handleSubmit2FA = async (
+    action: 'submit' | 'resend' | 'devices' | 'sms' | 'cancel',
+    numberId?: number,
+  ) => {
+    if (!twofaEvent || twofaSubmitting) return;
+    setTwofaSubmitting(true);
+    try {
+      await selfSigningService.submit2FA({
+        nonce: twofaEvent.nonce,
+        action,
+        code: action === 'submit' ? twofaCode.trim() : undefined,
+        numberId,
+      });
+      if (action === 'submit' || action === 'cancel') {
+        setTwofaEvent(null);
+        setTwofaCode('');
+      }
+    } catch (err) {
+      setNotice({
+        type: 'error',
+        text: err instanceof Error ? err.message : '提交双重认证失败',
+      });
+    } finally {
+      setTwofaSubmitting(false);
+    }
+  };
+
+  const handleSignOut = async () => {
+    if (!isNativeIOS || isBusy) return;
+    const actionId = await presentNativeAlert({
+      title: '退出 Apple 账号',
+      message: '退出后将清除本机 iOS 钥匙串中的签名凭据与证书私钥，暂停自动续签准备。',
+      actions: [
+        { id: 'cancel', title: '取消', style: 'cancel' },
+        { id: 'signout', title: '退出登录', style: 'destructive' },
+      ],
+    });
+    if (actionId !== 'signout') return;
+
+    setAuthBusy(true);
+    setNotice(null);
+    try {
+      await selfSigningService.signOut();
+      setNotice({ type: 'info', text: '已退出 Apple 账号并清理本机钥匙串凭据。' });
+      await refreshStatus();
+    } catch (err) {
+      setNotice({
+        type: 'error',
+        text: err instanceof Error ? err.message : '退出登录失败',
+      });
+    } finally {
+      setAuthBusy(false);
+    }
+  };
+
+  const confirmAndInstallPrepared = async (versionLabel?: string) => {
+    if (!isNativeIOS || isBusy) return;
+    const actionId = await presentNativeAlert({
+      title: '安装已准备的签名包',
+      message: `即将通过本机回环（${config.loopbackIp}）覆盖安装${versionLabel ? ` ${versionLabel}` : ''}。安装过程中应用会短暂重启，所有错题与本地数据均会完整保留。请确认 LocalDevVPN / Karing 回环已开启。`,
+      actions: [
+        { id: 'cancel', title: '暂不安装', style: 'cancel' },
+        { id: 'install', title: '立即安装', style: 'default' },
+      ],
+    });
+    if (actionId !== 'install') return;
+
+    setActiveTask('install');
+    setNotice(null);
+    setProgress({
+      phase: 'install',
+      stage: 'connect',
+      message: '正在连接本机回环安装通道…',
+      percent: 4,
+    });
+    try {
+      await selfSigningService.installPrepared(config.loopbackIp);
+      setNotice({
+        type: 'success',
+        text: '安装指令已提交至系统，应用刷新签名后将自动生效。',
+      });
+      await refreshStatus();
+    } catch (err) {
+      setNotice({
+        type: 'error',
+        text: err instanceof Error ? err.message : '本机安装失败',
+      });
+    } finally {
+      setActiveTask('none');
+      setProgress(null);
+    }
+  };
+
+  const handleDownloadAndPrepareUpdate = async () => {
+    if (!isNativeIOS || isBusy || !latestRelease) return;
+    if (preparedMatchesUpdate) {
+      await confirmAndInstallPrepared(latestRelease.tag);
+      return;
+    }
+
+    setActiveTask('prepare_update');
+    setNotice(null);
+    setProgress({
+      phase: 'prepare',
+      stage: 'download',
+      message: `正在拉取官方 ${latestRelease.tag} 安装包…`,
+      percent: 3,
+      targetVersion: latestRelease.tag,
+    });
+    try {
+      const prepared = await selfSigningService.prepareUpdate(latestRelease, config);
+      await refreshStatus();
+      setNotice({
+        type: 'success',
+        text: `版本 ${prepared.version} 已完成官方校验与离线重签名，请点按「安装」生效。`,
+      });
+    } catch (err) {
+      setNotice({
+        type: 'error',
+        text: err instanceof Error ? err.message : '下载或离线重签名更新失败',
+      });
+    } finally {
+      setActiveTask('none');
+      setProgress(null);
+    }
+  };
+
+  const handlePrepareRenewal = async () => {
+    if (!isNativeIOS || isBusy) return;
+    setActiveTask('prepare_renew');
+    setNotice(null);
+    setProgress({
+      phase: 'prepare',
+      stage: 'bundle',
+      message: '正在准备离线续签包…',
+      percent: 5,
+      targetVersion: status?.appVersion ?? null,
+    });
+    try {
+      const prepared = await selfSigningService.prepareRenewal(
+        status?.appVersion ?? 'local',
+        config,
+      );
+      await refreshStatus();
+      setNotice({
+        type: 'success',
+        text: `续签包（${prepared.version}）已离线重签名就绪，点按下方「安装已准备的续签」即可刷新有效期。`,
+      });
+    } catch (err) {
+      setNotice({
+        type: 'error',
+        text: err instanceof Error ? err.message : '准备续签包失败',
+      });
+    } finally {
+      setActiveTask('none');
+      setProgress(null);
+    }
+  };
+
+  const handleClearPrepared = async () => {
+    if (!isNativeIOS || isBusy) return;
+    try {
+      await selfSigningService.clearPrepared();
+      await refreshStatus();
+      setNotice({ type: 'info', text: '已清理暂存的预签安装包缓存。' });
+    } catch (err) {
+      setNotice({
+        type: 'error',
+        text: err instanceof Error ? err.message : '清理缓存失败',
+      });
+    }
+  };
+
+  const handleCheckLoopback = async () => {
+    if (loopbackChecking) return;
+    setLoopbackChecking(true);
+    setNotice(null);
+    try {
+      const res = await selfSigningService.checkLoopback(config.loopbackIp);
+      setLoopbackResult(res);
+    } catch (err) {
+      setNotice({
+        type: 'error',
+        text: err instanceof Error ? err.message : '回环通道检测失败',
+      });
+    } finally {
+      setLoopbackChecking(false);
+    }
+  };
+
+  const handleImportPairingByPicker = async () => {
+    if (!isNativeIOS || pairingImporting) return;
+    setPairingImporting(true);
+    setNotice(null);
+    try {
+      const res = await selfSigningService.importPairingFile();
+      if (res.imported) {
+        setNotice({
+          type: 'success',
+          text: `已导入配对文件至 ${res.path ?? 'Documents/Pairing/pairingFile.plist'}。`,
+        });
+        await refreshStatus();
+      }
+    } catch (err) {
+      setNotice({
+        type: 'error',
+        text: err instanceof Error ? err.message : '导入配对文件失败',
+      });
+    } finally {
+      setPairingImporting(false);
+    }
+  };
+
+  const handleImportPairingByScheme = async () => {
+    if (!isNativeIOS || pairingImporting) return;
+    const raw = pairingSchemeInput.trim();
+    if (!raw) {
+      setNotice({ type: 'error', text: '请先粘贴 mistakebook://pairing?data=... 链接。' });
+      return;
+    }
+    setPairingImporting(true);
+    setNotice(null);
+    try {
+      const res = await selfSigningService.importPairingFile({ url: raw });
+      if (res.imported) {
+        setPairingSchemeInput('');
+        setNotice({ type: 'success', text: '已通过 URL Scheme 成功导入设备配对文件。' });
+        await refreshStatus();
+      }
+    } catch (err) {
+      setNotice({
+        type: 'error',
+        text: err instanceof Error ? err.message : '解析配对链接失败',
+      });
+    } finally {
+      setPairingImporting(false);
+    }
+  };
+
+  const handleSaveAdvancedConfig = async () => {
+    const mirrorCheck = validateHttpsMirrorUrl(mirrorDraft);
+    if (!mirrorCheck.ok) {
+      setNotice({ type: 'error', text: mirrorCheck.error });
+      return;
+    }
+    const aniCheck = validateAnisetteUrl(anisetteDraft);
+    if (!aniCheck.ok) {
+      setNotice({ type: 'error', text: aniCheck.error });
+      return;
+    }
+    const ipCheck = validateLoopbackIp(loopbackIpDraft);
+    if (!ipCheck.ok) {
+      setNotice({ type: 'error', text: ipCheck.error });
+      return;
+    }
+
+    setSavingAdvanced(true);
+    setNotice(null);
+    try {
+      const next: SelfSigningConfig = {
+        ...config,
+        githubMirror: mirrorCheck.value,
+        anisetteUrl: aniCheck.value,
+        loopbackIp: ipCheck.value,
+      };
+      await selfSigningService.saveConfig(next);
+      setConfig(next);
+      setAnisetteDraft(next.anisetteUrl);
+      setMirrorDraft(next.githubMirror);
+      setLoopbackIpDraft(next.loopbackIp);
+      setNotice({ type: 'success', text: '已保存高级签名与网络配置。' });
+      void refreshLatestRelease(next.githubMirror, true);
+    } catch (err) {
+      setNotice({
+        type: 'error',
+        text: err instanceof Error ? err.message : '保存高级配置失败',
+      });
+    } finally {
+      setSavingAdvanced(false);
+    }
+  };
+
+  return (
+    <SubpageShell
+      title="安装签名与更新"
+      onBack={onBack}
+      rightAction={
+        <button
+          type="button"
+          onClick={() => {
+            void refreshStatus();
+            void refreshLatestRelease(config.githubMirror, true);
+          }}
+          disabled={checkingRelease || statusLoading}
+          className="inline-flex h-8 w-8 items-center justify-center rounded-full text-[var(--lg-accent)] active:opacity-65 disabled:opacity-40"
+          aria-label="刷新签名与版本状态"
+        >
+          <RefreshCw className={`h-4 w-4 ${checkingRelease || statusLoading ? 'animate-spin' : ''}`} />
+        </button>
+      }
+      nativeRightItems={[
+        {
+          id: 'refresh',
+          icon: 'arrow.clockwise',
+          loading: checkingRelease || statusLoading,
+        },
+      ]}
+      onNativeRightItemPress={(itemId) => {
+        if (itemId === 'refresh') {
+          void refreshStatus();
+          void refreshLatestRelease(config.githubMirror, true);
+        }
+      }}
+    >
+      {!isNativeIOS && (
+        <div className="flex items-start gap-2 rounded-xl border border-[var(--lg-accent-border)] bg-[var(--lg-accent-soft)] px-3 py-2.5 text-[12px] leading-relaxed text-[var(--lg-accent)]">
+          <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0" />
+          <span>当前为非 iOS 原生环境，页面仅展示版本检测与预览状态；端内离线重签名与 10.7.0.1 回环安装需在 iPhone 端运行。</span>
+        </div>
+      )}
+
+      <NoticeBanner notice={notice} />
+
+      {/* 组 1：版本与签名状态 */}
+      <section className="space-y-2">
+        <h3 className="lg-section-label px-2">版本与签名状态</h3>
+        <div className="lg-inset-group divide-y lg-inset-divider">
+          {/* 当前版本 */}
+          <div className="flex items-center justify-between gap-3 px-4 py-3">
+            <span className="text-[14px] font-medium text-[var(--lg-text)]">版本</span>
+            <div className="text-right">
+              <span className="font-mono text-[13px] font-medium text-[var(--lg-text)]">
+                {status ? `v${normalizeVersionTag(status.appVersion) || status.appVersion}` : '读取中…'}
+              </span>
+              {status?.buildNumber && status.buildNumber !== '0' && (
+                <span className="ml-1.5 text-[12px] text-[var(--lg-text-tertiary)]">
+                  ({status.buildNumber})
+                </span>
+              )}
+              {status?.teamName && (
+                <div className="mt-0.5 text-[11px] text-[var(--lg-text-tertiary)]">
+                  签名团队：{status.teamName}
+                </div>
+              )}
+            </div>
+          </div>
+
+          {/* 最新版本 */}
+          <div className="flex items-center justify-between gap-3 px-4 py-3">
+            <div className="flex items-center gap-2">
+              <span className="text-[14px] font-medium text-[var(--lg-text)]">最新版本</span>
+              {hasUpdate && latestRelease && (
+                <span className="inline-flex items-center gap-1 rounded-full bg-[var(--lg-accent)] px-2 py-0.5 text-[11px] font-semibold text-white">
+                  <Sparkles className="h-3 w-3" />
+                  新版本
+                </span>
+              )}
+            </div>
+            <div className="text-right">
+              {checkingRelease ? (
+                <span className="inline-flex items-center gap-1 text-[12px] text-[var(--lg-text-tertiary)]">
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  检测中…
+                </span>
+              ) : latestRelease ? (
+                <div>
+                  <span className="font-mono text-[13px] font-medium text-[var(--lg-text)]">
+                    {latestRelease.tag}
+                  </span>
+                  <div className="mt-0.5 text-[11px] text-[var(--lg-text-tertiary)]">
+                    {latestRelease.sha256Official
+                      ? '官方 SHA-256 已就绪'
+                      : '未获取到官方 SHA-256（将直连 GitHub）'}
+                  </div>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => void refreshLatestRelease(config.githubMirror, true)}
+                  className="text-[12px] font-medium text-[var(--lg-accent)] active:opacity-65"
+                >
+                  {releaseError ? '检测失败，点此重试' : '点此检查'}
+                </button>
+              )}
+            </div>
+          </div>
+
+          {/* 安装签名有效期至 */}
+          <div className="flex items-center justify-between gap-3 px-4 py-3">
+            <span className="text-[14px] font-medium text-[var(--lg-text)]">
+              安装签名有效期至
+            </span>
+            <div className="text-right">
+              {status?.isProvisioned && status.expiresAtUnix ? (
+                <>
+                  <div
+                    className={`font-mono text-[13px] font-medium ${
+                      isExpiryUrgent ? 'text-[var(--lg-red)]' : 'text-[var(--lg-text)]'
+                    }`}
+                  >
+                    {formatExpiryDate(status.expiresAtUnix)}
+                  </div>
+                  <div
+                    className={`mt-0.5 inline-flex items-center gap-1 text-[11px] font-medium ${
+                      isExpiryUrgent
+                        ? 'text-[var(--lg-red)]'
+                        : 'text-[var(--lg-text-tertiary)]'
+                    }`}
+                  >
+                    {isExpiryUrgent && <AlertTriangle className="h-3 w-3 shrink-0" />}
+                    <span>{formatCountdown(liveRemainingSeconds)}</span>
+                  </div>
+                </>
+              ) : (
+                <span className="text-[12px] text-[var(--lg-text-tertiary)]">
+                  {statusLoading ? '解析中…' : '未嵌入签名描述文件'}
+                </span>
+              )}
+            </div>
+          </div>
+        </div>
+      </section>
+
+      {/* 组 2：更新与续签 */}
+      <section className="space-y-2">
+        <h3 className="lg-section-label px-2">更新与续签</h3>
+        <div className="lg-inset-group space-y-3 p-4">
+          {/* 下载并安装更新 */}
+          <button
+            type="button"
+            disabled={!isNativeIOS || !hasUpdate || isBusy}
+            onClick={() => void handleDownloadAndPrepareUpdate()}
+            className="flex w-full items-center justify-center gap-2 rounded-xl bg-[var(--lg-accent)] px-4 py-2.5 text-[14px] font-semibold text-white transition-opacity active:opacity-80 disabled:opacity-40"
+          >
+            {activeTask === 'prepare_update' ? (
+              <Loader2 className="h-4 w-4 animate-spin" />
+            ) : (
+              <Download className="h-4 w-4" />
+            )}
+            <span>
+              {!hasUpdate
+                ? '当前已是最新版本'
+                : preparedMatchesUpdate
+                  ? `安装已准备的更新 (${latestRelease?.tag})`
+                  : `下载并准备更新 (${latestRelease?.tag})`}
+            </span>
+          </button>
+
+          {/* 已有就绪包时突出显示「安装已准备的续签」 */}
+          {status?.hasPreparedPackage && status.preparedPackage ? (
+            <div className="space-y-2.5 rounded-xl border border-[var(--lg-green)]/30 bg-[var(--lg-green-soft)] p-3">
+              <div className="flex items-start justify-between gap-2">
+                <div className="min-w-0">
+                  <div className="flex items-center gap-1.5 text-[13px] font-semibold text-[var(--lg-green)]">
+                    <CheckCircle2 className="h-4 w-4 shrink-0" />
+                    <span>已准备就绪（{status.preparedPackage.version}）</span>
+                  </div>
+                  {status.preparedPackage.expiresAt && (
+                    <p className="mt-0.5 text-[11px] text-[var(--lg-text-secondary)]">
+                      新签名有效期至：{formatExpiryDate(status.preparedPackage.expiresAt)}
+                    </p>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => void handleClearPrepared()}
+                  disabled={isBusy}
+                  className="inline-flex h-7 w-7 items-center justify-center rounded-lg text-[var(--lg-text-tertiary)] active:opacity-65 disabled:opacity-40"
+                  aria-label="清除已准备的暂存包"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                </button>
+              </div>
+
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  disabled={!isNativeIOS || isBusy}
+                  onClick={() => void confirmAndInstallPrepared(status.preparedPackage?.version)}
+                  className="flex items-center justify-center gap-1.5 rounded-xl bg-[var(--lg-green)] px-3 py-2 text-[13px] font-semibold text-white active:opacity-80 disabled:opacity-45"
+                >
+                  {activeTask === 'install' ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <ShieldCheck className="h-3.5 w-3.5" />
+                  )}
+                  <span>安装已准备的续签</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={!isNativeIOS || isBusy}
+                  onClick={() => void handlePrepareRenewal()}
+                  className="flex items-center justify-center gap-1.5 rounded-xl border border-[var(--lg-separator)] bg-[var(--lg-bg)] px-3 py-2 text-[13px] font-medium text-[var(--lg-text)] active:opacity-75 disabled:opacity-45"
+                >
+                  {activeTask === 'prepare_renew' ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <RefreshCw className="h-3.5 w-3.5" />
+                  )}
+                  <span>重新准备</span>
+                </button>
+              </div>
+            </div>
+          ) : (
+            <button
+              type="button"
+              disabled={!isNativeIOS || isBusy}
+              onClick={() => void handlePrepareRenewal()}
+              className="flex w-full items-center justify-center gap-2 rounded-xl border border-[var(--lg-accent-border)] bg-[var(--lg-accent-soft)] px-4 py-2.5 text-[14px] font-semibold text-[var(--lg-accent)] active:opacity-75 disabled:opacity-40"
+            >
+              {activeTask === 'prepare_renew' ? (
+                <Loader2 className="h-4 w-4 animate-spin" />
+              ) : (
+                <RefreshCw className="h-4 w-4" />
+              )}
+              <span>立即准备续期</span>
+            </button>
+          )}
+        </div>
+        <p className="px-2 text-[12px] leading-relaxed text-[var(--lg-text-tertiary)]">
+          应用会在安装签名到期前 3 天自动准备续期，或在有可用更新时提前准备。点一下「安装」后才会开始安装。
+        </p>
+      </section>
+
+      {/* 组 3：账号与高级 */}
+      <section className="space-y-2">
+        <h3 className="lg-section-label px-2">账号与高级</h3>
+        <div className="lg-inset-group divide-y lg-inset-divider">
+          {/* Apple 账号 */}
+          <div className="space-y-3 p-4">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <KeyRound className="h-4 w-4 text-[var(--lg-accent)]" />
+                <span className="text-[14px] font-medium text-[var(--lg-text)]">Apple 账号</span>
+              </div>
+              {status?.signedIn && (
+                <button
+                  type="button"
+                  disabled={isBusy}
+                  onClick={() => void handleSignOut()}
+                  className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[12px] font-medium text-[var(--lg-red)] active:opacity-70 disabled:opacity-40"
+                >
+                  <LogOut className="h-3.5 w-3.5" />
+                  <span>退出</span>
+                </button>
+              )}
+            </div>
+
+            {status?.signedIn ? (
+              <div className="rounded-xl border border-[var(--lg-green)]/30 bg-[var(--lg-green-soft)] px-3 py-2.5 text-[13px] text-[var(--lg-green)]">
+                <div className="font-medium break-all">{status.appleId ?? '已登录 Apple 账号'}</div>
+                <p className="mt-0.5 text-[11px] text-[var(--lg-text-secondary)]">
+                  凭据仅加密存放在本机 iOS 钥匙串中，无需连线电脑即可自动准备续签。
+                </p>
+              </div>
+            ) : (
+              <form onSubmit={(e) => void handleSignIn(e)} className="space-y-2.5">
+                <input
+                  type="email"
+                  autoComplete="off"
+                  value={appleIdInput}
+                  onChange={(e) => setAppleIdInput(e.target.value)}
+                  placeholder="Apple ID 邮箱（如 name@icloud.com）"
+                  className="w-full rounded-xl border border-[var(--lg-separator)] bg-[var(--lg-bg)] px-3 py-2 text-[14px] text-[var(--lg-text)] outline-none focus:border-[var(--lg-accent)]"
+                  disabled={!isNativeIOS || isBusy}
+                />
+                <input
+                  type="password"
+                  autoComplete="off"
+                  value={passwordInput}
+                  onChange={(e) => setPasswordInput(e.target.value)}
+                  placeholder="Apple ID 密码"
+                  className="w-full rounded-xl border border-[var(--lg-separator)] bg-[var(--lg-bg)] px-3 py-2 text-[14px] text-[var(--lg-text)] outline-none focus:border-[var(--lg-accent)]"
+                  disabled={!isNativeIOS || isBusy}
+                />
+                <button
+                  type="submit"
+                  disabled={!isNativeIOS || isBusy}
+                  className="flex w-full items-center justify-center gap-2 rounded-xl bg-[var(--lg-accent)] px-4 py-2 text-[13px] font-semibold text-white active:opacity-80 disabled:opacity-40"
+                >
+                  {authBusy && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                  <span>{authBusy ? '正在验证 Apple 账号…' : '登录 Apple 账号'}</span>
+                </button>
+                <p className="text-[11px] leading-relaxed text-[var(--lg-text-tertiary)]">
+                  账号密码直连苹果官方 GSA 接口，仅存本机 iOS 钥匙串，严禁上传任何第三方服务器；登录后无需连线电脑即可在手机端直接续签。
+                </p>
+              </form>
+            )}
+
+            {/* 2FA 验证码交互卡片 */}
+            {twofaEvent && (
+              <div className="space-y-2.5 rounded-xl border border-[var(--lg-accent-border)] bg-[var(--lg-accent-soft)] p-3">
+                <div className="text-[13px] font-semibold text-[var(--lg-accent)]">
+                  请输入 6 位双重认证验证码
+                </div>
+                <p className="text-[12px] text-[var(--lg-text-secondary)]">{twofaEvent.hint}</p>
+                {twofaEvent.lastError && (
+                  <p className="text-[12px] font-medium text-[var(--lg-red)]">
+                    {twofaEvent.lastError}
+                  </p>
+                )}
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  maxLength={6}
+                  value={twofaCode}
+                  onChange={(e) => setTwofaCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                  placeholder="6 位数字验证码"
+                  className="w-full rounded-xl border border-[var(--lg-separator)] bg-[var(--lg-bg)] px-3 py-2 text-center font-mono text-[16px] tracking-widest text-[var(--lg-text)] outline-none focus:border-[var(--lg-accent)]"
+                />
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    disabled={twofaSubmitting || twofaCode.trim().length < 6}
+                    onClick={() => void handleSubmit2FA('submit')}
+                    className="flex-1 rounded-xl bg-[var(--lg-accent)] px-3 py-2 text-[13px] font-semibold text-white disabled:opacity-40"
+                  >
+                    确认验证
+                  </button>
+                  <button
+                    type="button"
+                    disabled={twofaSubmitting}
+                    onClick={() => void handleSubmit2FA('resend')}
+                    className="rounded-xl border border-[var(--lg-separator)] bg-[var(--lg-bg)] px-3 py-2 text-[12px] font-medium text-[var(--lg-text)]"
+                  >
+                    重发
+                  </button>
+                  <button
+                    type="button"
+                    disabled={twofaSubmitting}
+                    onClick={() =>
+                      void handleSubmit2FA('sms', twofaEvent.numbers?.[0]?.id ?? 1)
+                    }
+                    className="rounded-xl border border-[var(--lg-separator)] bg-[var(--lg-bg)] px-3 py-2 text-[12px] font-medium text-[var(--lg-text)]"
+                  >
+                    短信验证
+                  </button>
+                  <button
+                    type="button"
+                    disabled={twofaSubmitting}
+                    onClick={() => void handleSubmit2FA('cancel')}
+                    className="rounded-xl border border-[var(--lg-separator)] bg-[var(--lg-bg)] px-3 py-2 text-[12px] font-medium text-[var(--lg-red)]"
+                  >
+                    取消
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* 高级折叠入口 */}
+          <div className="p-4">
+            <button
+              type="button"
+              onClick={() => setAdvancedOpen((v) => !v)}
+              className="flex w-full items-center justify-between text-left"
+            >
+              <div>
+                <div className="text-[14px] font-medium text-[var(--lg-text)]">高级</div>
+                <div className="mt-0.5 text-[12px] text-[var(--lg-text-tertiary)]">
+                  配对文件 · {config.loopbackIp} 回环通道 · Anisette 与镜像设置
+                </div>
+              </div>
+              {advancedOpen ? (
+                <ChevronUp className="h-4 w-4 text-[var(--lg-text-tertiary)]" />
+              ) : (
+                <ChevronDown className="h-4 w-4 text-[var(--lg-text-tertiary)]" />
+              )}
+            </button>
+
+            {advancedOpen && (
+              <div className="mt-4 space-y-4 border-t border-[var(--lg-separator)] pt-4">
+                {/* 自动准备与到期提醒开关 */}
+                <div className="space-y-3">
+                  <div className="flex items-center justify-between gap-3">
+                    <div className="min-w-0 flex-1">
+                      <p className="text-[13px] font-medium text-[var(--lg-text)]">
+                        到期前 3 天自动准备续签
+                      </p>
+                      <p className="mt-0.5 text-[11px] text-[var(--lg-text-tertiary)]">
+                        回到前台时自动完成离线重签名，绝不静默强杀安装。
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      role="switch"
+                      disabled={!configLoaded}
+                      aria-checked={config.autoPrepareEnabled}
+                      aria-label="切换自动准备续签开关"
+                      onClick={() =>
+                        void handleToggleConfigFlag({
+                          autoPrepareEnabled: !config.autoPrepareEnabled,
+                        })
+                      }
+                      className={`relative inline-flex h-7 w-12 shrink-0 items-center rounded-full transition-colors disabled:opacity-45 ${
+                        config.autoPrepareEnabled
+                          ? 'bg-[var(--lg-green)]'
+                          : 'bg-[var(--lg-surface-tertiary)]'
+                      }`}
+                    >
+                      <span
+                        className={`inline-block h-[22px] w-[22px] transform rounded-full bg-white shadow transition-transform ${
+                          config.autoPrepareEnabled ? 'translate-x-[22px]' : 'translate-x-1'
+                        }`}
+                      />
+                    </button>
+                  </div>
+
+                  <div className="flex items-center justify-between gap-3">
+                    <div className="min-w-0 flex-1">
+                      <p className="text-[13px] font-medium text-[var(--lg-text)]">
+                        签名到期本地通知提醒
+                      </p>
+                      <p className="mt-0.5 text-[11px] text-[var(--lg-text-tertiary)]">
+                        在到期前 48 小时与 12 小时各发送一条去重本地提醒。
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      role="switch"
+                      disabled={!configLoaded}
+                      aria-checked={config.expiryReminderEnabled}
+                      aria-label="切换签名到期提醒开关"
+                      onClick={() =>
+                        void handleToggleConfigFlag({
+                          expiryReminderEnabled: !config.expiryReminderEnabled,
+                        })
+                      }
+                      className={`relative inline-flex h-7 w-12 shrink-0 items-center rounded-full transition-colors disabled:opacity-45 ${
+                        config.expiryReminderEnabled
+                          ? 'bg-[var(--lg-green)]'
+                          : 'bg-[var(--lg-surface-tertiary)]'
+                      }`}
+                    >
+                      <span
+                        className={`inline-block h-[22px] w-[22px] transform rounded-full bg-white shadow transition-transform ${
+                          config.expiryReminderEnabled ? 'translate-x-[22px]' : 'translate-x-1'
+                        }`}
+                      />
+                    </button>
+                  </div>
+                </div>
+
+                {/* 配对文件状态与导入 */}
+                <div className="space-y-2 border-t border-[var(--lg-separator)] pt-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5 text-[13px] font-medium text-[var(--lg-text)]">
+                      <FileKey2 className="h-4 w-4 text-[var(--lg-accent)]" />
+                      <span>设备配对文件（Pairing File）</span>
+                    </div>
+                    <span
+                      className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${
+                        status?.hasPairingFile
+                          ? 'bg-[var(--lg-green-soft)] text-[var(--lg-green)]'
+                          : 'bg-[var(--lg-red-soft)] text-[var(--lg-red)]'
+                      }`}
+                    >
+                      {status?.hasPairingFile ? '已就绪' : '未导入'}
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-[var(--lg-text-tertiary)]">
+                    {status?.hasPairingFile
+                      ? `已保存在沙盒：${status.pairingFilePath ?? 'Documents/Pairing/pairingFile.plist'}`
+                      : '桌面安装助手首次 USB 安装时会自动写入；也可通过下方文件选择器或 URL Scheme 兜底导入。'}
+                  </p>
+                  <button
+                    type="button"
+                    disabled={!isNativeIOS || pairingImporting}
+                    onClick={() => void handleImportPairingByPicker()}
+                    className="flex w-full items-center justify-center gap-1.5 rounded-xl border border-[var(--lg-separator)] bg-[var(--lg-bg)] px-3 py-2 text-[13px] font-medium text-[var(--lg-text)] active:opacity-75 disabled:opacity-40"
+                  >
+                    <FileKey2 className="h-3.5 w-3.5" />
+                    <span>{pairingImporting ? '正在导入…' : '从「文件」选择导入 .plist 配对文件'}</span>
+                  </button>
+                  <div className="flex gap-2">
+                    <input
+                      type="text"
+                      value={pairingSchemeInput}
+                      onChange={(e) => setPairingSchemeInput(e.target.value)}
+                      placeholder="粘贴 mistakebook://pairing?data=... 链接"
+                      className="min-w-0 flex-1 rounded-xl border border-[var(--lg-separator)] bg-[var(--lg-bg)] px-3 py-2 text-[12px] text-[var(--lg-text)] outline-none focus:border-[var(--lg-accent)]"
+                      disabled={!isNativeIOS || pairingImporting}
+                    />
+                    <button
+                      type="button"
+                      disabled={!isNativeIOS || pairingImporting || !pairingSchemeInput.trim()}
+                      onClick={() => void handleImportPairingByScheme()}
+                      className="inline-flex shrink-0 items-center gap-1 rounded-xl bg-[var(--lg-accent)] px-3 py-2 text-[12px] font-semibold text-white disabled:opacity-40"
+                    >
+                      <Link2 className="h-3.5 w-3.5" />
+                      <span>导入</span>
+                    </button>
+                  </div>
+                </div>
+
+                {/* 10.7.0.1 回环通道探测与配置指引 */}
+                <div className="space-y-2 border-t border-[var(--lg-separator)] pt-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5 text-[13px] font-medium text-[var(--lg-text)]">
+                      <Wifi className="h-4 w-4 text-[var(--lg-accent)]" />
+                      <span>本机回环通道（{config.loopbackIp}）</span>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={loopbackChecking}
+                      onClick={() => void handleCheckLoopback()}
+                      className="inline-flex items-center gap-1 rounded-lg bg-[var(--lg-accent-soft)] px-2.5 py-1 text-[12px] font-medium text-[var(--lg-accent)] active:opacity-75 disabled:opacity-40"
+                    >
+                      {loopbackChecking ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      ) : (
+                        <RefreshCw className="h-3.5 w-3.5" />
+                      )}
+                      <span>检测连通性</span>
+                    </button>
+                  </div>
+
+                  {loopbackResult && (
+                    <div
+                      className={`rounded-xl border px-3 py-2.5 text-[12px] leading-relaxed ${
+                        loopbackResult.lockdownSessionOk && loopbackResult.installationProxyReachable
+                          ? 'border-[var(--lg-green)]/30 bg-[var(--lg-green-soft)] text-[var(--lg-green)]'
+                          : 'border-[var(--lg-accent-border)] bg-[var(--lg-accent-soft)] text-[var(--lg-text)]'
+                      }`}
+                    >
+                      <p className="font-medium">{loopbackResult.message}</p>
+                      <div className="mt-1.5 flex flex-wrap gap-x-3 gap-y-1 text-[11px] opacity-85">
+                        <span>配对文件：{loopbackResult.pairingValid ? '有效' : '异常'}</span>
+                        <span>Lockdown：{loopbackResult.lockdownSessionOk ? '已连通' : '未连通'}</span>
+                        <span>Misagent：{loopbackResult.misagentReachable ? '正常' : '不可达'}</span>
+                        <span>安装代理：{loopbackResult.installationProxyReachable ? '就绪' : '不可达'}</span>
+                      </div>
+                    </div>
+                  )}
+
+                  <div className="rounded-xl border border-[var(--lg-separator)] bg-[var(--lg-bg)] p-3 text-[11px] leading-relaxed text-[var(--lg-text-secondary)]">
+                    <p className="font-semibold text-[var(--lg-text)]">
+                      LocalDevVPN / Karing / Shadowrocket 回环指引
+                    </p>
+                    <ul className="mt-1 list-disc space-y-0.5 pl-4">
+                      <li>推荐直接开启 <strong>LocalDevVPN</strong>（零配置自动提供 10.7.0.1 回环，无需常驻，仅点按「安装」时开启即可）。</li>
+                      <li>若使用 <strong>Karing</strong> 或 <strong>Shadowrocket</strong>，请将 `10.7.0.1/32`（TCP 62078）配置为直连/本机回环路由并开启本地 VPN 开关。</li>
+                      <li>离线重签名准备阶段可无需开启回环 VPN；仅最终点按「安装」覆盖本机时需要回环通道。</li>
+                    </ul>
+                  </div>
+                </div>
+
+                {/* 自定义 Anisette、回环 IP 与 GitHub 镜像 */}
+                <div className="space-y-2.5 border-t border-[var(--lg-separator)] pt-3">
+                  <div className="space-y-1">
+                    <label className="block text-[12px] font-medium text-[var(--lg-text)]">
+                      Anisette v3 认证服务器
+                    </label>
+                    <input
+                      type="url"
+                      value={anisetteDraft}
+                      onChange={(e) => setAnisetteDraft(e.target.value)}
+                      placeholder={DEFAULT_SELF_SIGNING_CONFIG.anisetteUrl}
+                      className="w-full rounded-xl border border-[var(--lg-separator)] bg-[var(--lg-bg)] px-3 py-2 text-[13px] text-[var(--lg-text)] outline-none focus:border-[var(--lg-accent)]"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="block text-[12px] font-medium text-[var(--lg-text)]">
+                      GitHub 下载加速镜像（仅支持 https://，留空直连）
+                    </label>
+                    <input
+                      type="url"
+                      value={mirrorDraft}
+                      onChange={(e) => setMirrorDraft(e.target.value)}
+                      placeholder="例如 https://gh-proxy.com/"
+                      className="w-full rounded-xl border border-[var(--lg-separator)] bg-[var(--lg-bg)] px-3 py-2 text-[13px] text-[var(--lg-text)] outline-none focus:border-[var(--lg-accent)]"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="block text-[12px] font-medium text-[var(--lg-text)]">
+                      本机回环 IP 地址
+                    </label>
+                    <input
+                      type="text"
+                      value={loopbackIpDraft}
+                      onChange={(e) => setLoopbackIpDraft(e.target.value)}
+                      placeholder="10.7.0.1"
+                      className="w-full rounded-xl border border-[var(--lg-separator)] bg-[var(--lg-bg)] px-3 py-2 font-mono text-[13px] text-[var(--lg-text)] outline-none focus:border-[var(--lg-accent)]"
+                    />
+                  </div>
+                  <button
+                    type="button"
+                    disabled={savingAdvanced}
+                    onClick={() => void handleSaveAdvancedConfig()}
+                    className="flex w-full items-center justify-center gap-1.5 rounded-xl bg-[var(--lg-accent)] px-4 py-2 text-[13px] font-semibold text-white active:opacity-80 disabled:opacity-45"
+                  >
+                    {savingAdvanced && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                    <span>保存高级配置</span>
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      </section>
+
+      {/* 底部实时进度条 */}
+      {progress && (
+        <div
+          role="progressbar"
+          aria-valuenow={progress.percent}
+          aria-valuemin={0}
+          aria-valuemax={100}
+          className="sticky bottom-3 z-20 rounded-2xl border border-[var(--lg-accent-border)] bg-[var(--lg-bg)]/95 p-3.5 shadow-lg backdrop-blur-md"
+        >
+          <div className="flex items-center justify-between gap-2 text-[12px]">
+            <span className="truncate font-medium text-[var(--lg-text)]">
+              {progress.message}
+            </span>
+            <span className="shrink-0 font-mono font-semibold text-[var(--lg-accent)]">
+              {Math.max(0, Math.min(100, progress.percent))}%
+            </span>
+          </div>
+          <div className="mt-2 h-2 w-full overflow-hidden rounded-full bg-[var(--lg-surface-tertiary)]">
+            <div
+              className="h-full rounded-full bg-[var(--lg-accent)] transition-[width] duration-200"
+              style={{ width: `${Math.max(2, Math.min(100, progress.percent))}%` }}
+            />
+          </div>
+        </div>
+      )}
+    </SubpageShell>
+  );
+}

@@ -2,24 +2,58 @@ import { useEffect, useId, useRef } from 'react';
 import {
   isNativeIOSPlatform,
   NativeIOSKit,
+  type AppleAccountResult,
+  type AppleSignInOptions,
+  type ImportPairingFileOptions,
+  type ImportPairingFileResult,
+  type InstallPreparedPackageOptions,
+  type LoopbackCheckOptions,
+  type LoopbackCheckResult,
   type NativeAlertAction,
   type NativeFloatingBarAction,
   type NativeTopBarItem,
   type NativeTopBarMenuOption,
+  type PreparedPackageInfo,
+  type PrepareRenewalOrUpdateOptions,
   type PresentAlertOptions,
+  type ScheduleExpiryReminderOptions,
+  type ScheduleExpiryReminderResult,
+  type SelfSigningPairingImportedEvent,
+  type SelfSigningProgressEvent,
+  type SelfSigningTrustedNumber,
+  type SelfSigningTwoFactorEvent,
   type SetTopBarOptions,
   type ShowFloatingActionBarOptions,
+  type SigningStatusResult,
+  type Submit2FAOptions,
 } from 'native-ios-kit';
 import { useIsNativeTabBarSuppressed } from './nativeTabBar';
 
 export type {
+  AppleAccountResult,
+  AppleSignInOptions,
+  ImportPairingFileOptions,
+  ImportPairingFileResult,
+  InstallPreparedPackageOptions,
+  LoopbackCheckOptions,
+  LoopbackCheckResult,
   NativeAlertAction,
   NativeFloatingBarAction,
   NativeTopBarItem,
   NativeTopBarMenuOption,
+  PreparedPackageInfo,
+  PrepareRenewalOrUpdateOptions,
   PresentAlertOptions,
+  ScheduleExpiryReminderOptions,
+  ScheduleExpiryReminderResult,
+  SelfSigningPairingImportedEvent,
+  SelfSigningProgressEvent,
+  SelfSigningTrustedNumber,
+  SelfSigningTwoFactorEvent,
   SetTopBarOptions,
   ShowFloatingActionBarOptions,
+  SigningStatusResult,
+  Submit2FAOptions,
 };
 
 export interface NativeTopBarHookConfig extends SetTopBarOptions {
@@ -451,3 +485,123 @@ export async function presentNativeActionSheet(
     isAlertPresenting = false;
   }
 }
+
+// MARK: - iOS 端内自签名续期与更新原生桥接薄封装
+
+export async function getNativeSigningStatus(): Promise<SigningStatusResult> {
+  return NativeIOSKit.getSigningStatus();
+}
+
+export async function checkNativeLoopbackAndPairing(
+  options?: LoopbackCheckOptions,
+): Promise<LoopbackCheckResult> {
+  return NativeIOSKit.checkLoopbackAndPairing(options);
+}
+
+export async function signInNativeAppleAccount(
+  options: AppleSignInOptions,
+): Promise<AppleAccountResult> {
+  return NativeIOSKit.appleSignIn(options);
+}
+
+export async function submitNative2FA(
+  options: Submit2FAOptions,
+): Promise<{ submitted: boolean }> {
+  return NativeIOSKit.submit2FA(options);
+}
+
+export async function signOutNativeAppleAccount(): Promise<{ signedOut: boolean }> {
+  return NativeIOSKit.appleSignOut();
+}
+
+export async function prepareNativeRenewalOrUpdate(
+  options?: PrepareRenewalOrUpdateOptions,
+): Promise<PreparedPackageInfo> {
+  return NativeIOSKit.prepareRenewalOrUpdate(options);
+}
+
+export async function installNativePreparedPackage(
+  options?: InstallPreparedPackageOptions,
+): Promise<PreparedPackageInfo> {
+  return NativeIOSKit.installPreparedPackage(options);
+}
+
+export async function clearNativePreparedPackage(): Promise<{ cleared: boolean }> {
+  return NativeIOSKit.clearPreparedPackage();
+}
+
+export async function importNativePairingFile(
+  options?: ImportPairingFileOptions,
+): Promise<ImportPairingFileResult> {
+  return NativeIOSKit.importPairingFile(options);
+}
+
+export async function scheduleNativeExpiryReminder(
+  options?: ScheduleExpiryReminderOptions,
+): Promise<ScheduleExpiryReminderResult> {
+  return NativeIOSKit.scheduleExpiryReminder(options);
+}
+
+export function subscribeSelfSigningProgress(
+  listener: (event: SelfSigningProgressEvent) => void,
+): () => void {
+  if (!isNativeIOSPlatform()) return () => undefined;
+  let disposed = false;
+  let removeHandle: (() => Promise<void>) | null = null;
+  void NativeIOSKit.addListener('selfSigningProgress', listener)
+    .then((handle) => {
+      if (disposed) {
+        void handle.remove();
+      } else {
+        removeHandle = () => handle.remove();
+      }
+    })
+    .catch(() => undefined);
+  return () => {
+    disposed = true;
+    void removeHandle?.();
+  };
+}
+
+export function subscribeSelfSigningTwoFactor(
+  listener: (event: SelfSigningTwoFactorEvent) => void,
+): () => void {
+  if (!isNativeIOSPlatform()) return () => undefined;
+  let disposed = false;
+  let removeHandle: (() => Promise<void>) | null = null;
+  void NativeIOSKit.addListener('selfSigningTwoFactorRequired', listener)
+    .then((handle) => {
+      if (disposed) {
+        void handle.remove();
+      } else {
+        removeHandle = () => handle.remove();
+      }
+    })
+    .catch(() => undefined);
+  return () => {
+    disposed = true;
+    void removeHandle?.();
+  };
+}
+
+export function subscribeSelfSigningPairingImported(
+  listener: (event: SelfSigningPairingImportedEvent) => void,
+): () => void {
+  if (!isNativeIOSPlatform()) return () => undefined;
+  let disposed = false;
+  let removeHandle: (() => Promise<void>) | null = null;
+  void NativeIOSKit.addListener('selfSigningPairingImported', listener)
+    .then((handle) => {
+      if (disposed) {
+        void handle.remove();
+      } else {
+        removeHandle = () => handle.remove();
+      }
+    })
+    .catch(() => undefined);
+  return () => {
+    disposed = true;
+    void removeHandle?.();
+  };
+}
+

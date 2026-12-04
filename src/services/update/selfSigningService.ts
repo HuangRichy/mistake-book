@@ -1,0 +1,711 @@
+import { isNativeIOSPlatform } from 'native-ios-kit';
+import {
+  DEFAULT_SELF_SIGNING_CONFIG,
+  getSelfSigningConfig,
+  saveSelfSigningConfig,
+} from '../../db';
+import type { SelfSigningConfig } from '../../types/schema';
+import {
+  checkNativeLoopbackAndPairing,
+  clearNativePreparedPackage,
+  getNativeSigningStatus,
+  importNativePairingFile,
+  installNativePreparedPackage,
+  prepareNativeRenewalOrUpdate,
+  scheduleNativeExpiryReminder,
+  signInNativeAppleAccount,
+  signOutNativeAppleAccount,
+  submitNative2FA,
+  type AppleAccountResult,
+  type AppleSignInOptions,
+  type ImportPairingFileOptions,
+  type ImportPairingFileResult,
+  type LoopbackCheckResult,
+  type PreparedPackageInfo,
+  type SigningStatusResult,
+  type Submit2FAOptions,
+} from '../../utils/nativeIOSKit';
+
+export const GITHUB_REPO = 'HuangRichy/mistake-book';
+export const DEFAULT_IPA_ASSET_NAME = 'MistakeBook-unsigned.ipa';
+export const AUTO_RENEW_LEAD_SECONDS = 3 * 24 * 3600; // 到期前 3 天自动准备续签
+export const EXPIRY_URGENT_SECONDS = 24 * 3600; // 不足 24 小时标红提示
+
+const RELEASE_CACHE_TTL_MS = 10 * 60 * 1000; // 10 分钟缓存
+const RELEASE_CACHE_STORAGE_KEY = 'mistake_book_ios_release_cache_v1';
+const AUTO_PREPARE_COOLDOWN_MS = 15 * 60 * 1000; // 后台静默失败退避 15 分钟，避免高频打苹果接口
+
+export interface AppReleaseInfo {
+  tag: string;
+  version: string;
+  name: string;
+  assetName: string;
+  downloadUrl: string;
+  size: number;
+  publishedAt: string;
+  sha256: string | null;
+  sha256Official: boolean;
+  sha256SumsUrl: string | null;
+  checkedAt: number;
+}
+
+interface ReleaseCacheEntry {
+  mirrorKey: string;
+  fetchedAt: number;
+  info: AppReleaseInfo;
+}
+
+interface GhAsset {
+  name?: string;
+  browser_download_url?: string;
+  size?: number;
+  digest?: string | null;
+}
+
+interface GhRelease {
+  tag_name?: string;
+  name?: string | null;
+  published_at?: string | null;
+  draft?: boolean;
+  prerelease?: boolean;
+  assets?: GhAsset[];
+}
+
+let memoryReleaseCache: ReleaseCacheEntry | null = null;
+let autoPrepareInFlight: Promise<PreparedPackageInfo | null> | null = null;
+let lastAutoPrepareAttemptAt = 0;
+let foregroundListenerInstalled = false;
+
+export function normalizeVersionTag(raw: string | null | undefined): string {
+  if (!raw) return '';
+  return raw.trim().replace(/^v/i, '');
+}
+
+function parseSemverParts(raw: string): number[] {
+  const cleaned = normalizeVersionTag(raw).split('-')[0] ?? '';
+  return cleaned
+    .split('.')
+    .map((seg) => {
+      const m = seg.match(/^\d+/);
+      return m ? Number.parseInt(m[0], 10) : 0;
+    });
+}
+
+/**
+ * 比较两个语义化版本号：a > b 返回 1，a < b 返回 -1，相等返回 0
+ */
+export function compareVersions(a: string, b: string): number {
+  const pa = parseSemverParts(a);
+  const pb = parseSemverParts(b);
+  const len = Math.max(pa.length, pb.length);
+  for (let i = 0; i < len; i += 1) {
+    const va = pa[i] ?? 0;
+    const vb = pb[i] ?? 0;
+    if (va > vb) return 1;
+    if (va < vb) return -1;
+  }
+  return 0;
+}
+
+export function isNewerVersion(currentVersion: string, latestTagOrVersion: string): boolean {
+  const cur = normalizeVersionTag(currentVersion);
+  const lat = normalizeVersionTag(latestTagOrVersion);
+  if (!lat || !cur || cur === 'web' || cur === '0.0.0') {
+    return Boolean(lat && cur !== lat);
+  }
+  return compareVersions(lat, cur) > 0;
+}
+
+export function validateHttpsMirrorUrl(raw: string): { ok: true; value: string } | { ok: false; error: string } {
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    return { ok: true, value: '' };
+  }
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'https:') {
+      return { ok: false, error: '为防篡改安装包，GitHub 镜像仅支持 https:// 地址。' };
+    }
+    if (!parsed.hostname) {
+      return { ok: false, error: 'GitHub 镜像缺少有效域名。' };
+    }
+    if (parsed.username || parsed.password) {
+      return { ok: false, error: 'GitHub 镜像地址不允许包含账号或密码。' };
+    }
+    if (parsed.search || parsed.hash) {
+      return { ok: false, error: 'GitHub 镜像地址不允许包含查询参数（?）或锚点（#）。' };
+    }
+    return { ok: true, value: trimmed };
+  } catch {
+    return { ok: false, error: 'GitHub 镜像地址格式无效，请填写完整 https:// 网址或留空。' };
+  }
+}
+
+export function validateAnisetteUrl(raw: string): { ok: true; value: string } | { ok: false; error: string } {
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    return { ok: true, value: DEFAULT_SELF_SIGNING_CONFIG.anisetteUrl };
+  }
+  try {
+    const parsed = new URL(trimmed);
+    if (!parsed.hostname) {
+      return { ok: false, error: 'Anisette 服务器地址缺少有效主机名。' };
+    }
+    if (parsed.username || parsed.password) {
+      return { ok: false, error: 'Anisette 地址不允许包含账号或密码。' };
+    }
+    const isLocal =
+      parsed.hostname === 'localhost' ||
+      parsed.hostname === '127.0.0.1' ||
+      parsed.hostname === '[::1]';
+    if (parsed.protocol === 'https:' || (parsed.protocol === 'http:' && isLocal)) {
+      return { ok: true, value: trimmed.replace(/\/+$/, '') };
+    }
+    return {
+      ok: false,
+      error: 'Anisette 服务器必须使用 https://（仅 localhost / 127.0.0.1 允许 http://）。',
+    };
+  } catch {
+    return { ok: false, error: 'Anisette 服务器地址格式无效。' };
+  }
+}
+
+export function validateLoopbackIp(raw: string): { ok: true; value: string } | { ok: false; error: string } {
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    return { ok: true, value: DEFAULT_SELF_SIGNING_CONFIG.loopbackIp };
+  }
+  const ipv4Re = /^(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(\.(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}$/;
+  if (ipv4Re.test(trimmed)) {
+    return { ok: true, value: trimmed };
+  }
+  return { ok: false, error: '回环地址格式无效，推荐使用默认 10.7.0.1。' };
+}
+
+function isOfficialGitHubUrl(raw: string): boolean {
+  try {
+    const parsed = new URL(raw);
+    if (parsed.protocol !== 'https:') return false;
+    return (
+      parsed.hostname === 'github.com' ||
+      parsed.hostname === 'api.github.com' ||
+      parsed.hostname === 'objects.githubusercontent.com' ||
+      parsed.hostname === 'release-assets.githubusercontent.com'
+    );
+  } catch {
+    return false;
+  }
+}
+
+function applyMirrorPrefix(url: string, mirror: string): string {
+  const trimmed = mirror.trim();
+  if (!trimmed) return url;
+  return trimmed.endsWith('/') ? `${trimmed}${url}` : `${trimmed}/${url}`;
+}
+
+function parseSha256Hex(raw: string | null | undefined): string | null {
+  if (!raw) return null;
+  const cleaned = raw.trim().replace(/^sha256:/i, '').trim();
+  return /^[0-9a-f]{64}$/i.test(cleaned) ? cleaned.toLowerCase() : null;
+}
+
+function parseSha256Sums(body: string, targetAsset: string): string | null {
+  const lowerTarget = targetAsset.toLowerCase();
+  for (const line of body.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith('#')) continue;
+    const parts = trimmed.split(/\s+/);
+    if (parts.length < 2) continue;
+    const hash = parseSha256Hex(parts[0]);
+    if (!hash) continue;
+    const rawFile = parts[1].replace(/^\*/, '');
+    const baseName = rawFile.split(/[\\/]/).pop() ?? rawFile;
+    if (baseName.toLowerCase() === lowerTarget) {
+      return hash;
+    }
+  }
+  return null;
+}
+
+async function fetchWithTimeout(url: string, init: RequestInit = {}, timeoutMs = 15000): Promise<Response> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...init, signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * 严格仅从 GitHub 官方域拉取 SHA256SUMS.txt，绝不信任第三方镜像提供的哈希值
+ */
+async function fetchOfficialSha256FromSums(sumsUrl: string, assetName: string): Promise<string | null> {
+  if (!isOfficialGitHubUrl(sumsUrl)) return null;
+  try {
+    const resp = await fetchWithTimeout(sumsUrl, { cache: 'no-store' }, 12000);
+    if (!resp.ok) return null;
+    const text = await resp.text();
+    return parseSha256Sums(text, assetName);
+  } catch {
+    return null;
+  }
+}
+
+function extractTagFromReleaseUrl(raw: string): string | null {
+  const marker = '/releases/tag/';
+  const idx = raw.indexOf(marker);
+  if (idx < 0) return null;
+  const tail = raw.slice(idx + marker.length);
+  const tag = tail.split(/[?#/'"<>]/)[0]?.trim() ?? '';
+  if (!tag || tag.length > 64 || tag.startsWith('setup-v')) return null;
+  return tag;
+}
+
+function extractAppTagFromAtom(xml: string): string | null {
+  const marker = '/releases/tag/';
+  let offset = 0;
+  while (true) {
+    const pos = xml.indexOf(marker, offset);
+    if (pos < 0) break;
+    const tag = extractTagFromReleaseUrl(xml.slice(pos));
+    if (tag) return tag;
+    offset = pos + marker.length;
+  }
+  return null;
+}
+
+function extractIpaAssetFromExpandedHtml(html: string, tag: string): string | null {
+  const prefix = `/releases/download/${tag}/`;
+  let offset = 0;
+  while (true) {
+    const pos = html.indexOf(prefix, offset);
+    if (pos < 0) break;
+    const start = pos + prefix.length;
+    const tail = html.slice(start);
+    const name = tail.split(/["'?#<>\s]/)[0]?.trim() ?? '';
+    if (
+      name &&
+      !name.includes('/') &&
+      !name.includes('..') &&
+      name.toLowerCase().endsWith('.ipa')
+    ) {
+      return name;
+    }
+    offset = start;
+  }
+  return null;
+}
+
+function readCachedRelease(mirrorKey: string): AppReleaseInfo | null {
+  const now = Date.now();
+  if (
+    memoryReleaseCache &&
+    memoryReleaseCache.mirrorKey === mirrorKey &&
+    now - memoryReleaseCache.fetchedAt < RELEASE_CACHE_TTL_MS
+  ) {
+    return memoryReleaseCache.info;
+  }
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      const raw = window.localStorage.getItem(RELEASE_CACHE_STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw) as Partial<ReleaseCacheEntry>;
+        if (
+          parsed.mirrorKey === mirrorKey &&
+          typeof parsed.fetchedAt === 'number' &&
+          now - parsed.fetchedAt < RELEASE_CACHE_TTL_MS &&
+          parsed.info?.tag &&
+          parsed.info?.downloadUrl
+        ) {
+          memoryReleaseCache = parsed as ReleaseCacheEntry;
+          return parsed.info;
+        }
+      }
+    }
+  } catch {
+    // 忽略缓存读取异常
+  }
+  return null;
+}
+
+function writeCachedRelease(mirrorKey: string, info: AppReleaseInfo): void {
+  const entry: ReleaseCacheEntry = {
+    mirrorKey,
+    fetchedAt: Date.now(),
+    info,
+  };
+  memoryReleaseCache = entry;
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      window.localStorage.setItem(RELEASE_CACHE_STORAGE_KEY, JSON.stringify(entry));
+    }
+  } catch {
+    // 忽略存储配额受限
+  }
+}
+
+export function invalidateReleaseCache(): void {
+  memoryReleaseCache = null;
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      window.localStorage.removeItem(RELEASE_CACHE_STORAGE_KEY);
+    }
+  } catch {
+    // ignore
+  }
+}
+
+async function discoverReleaseViaMirrorAtom(mirrorKey: string): Promise<AppReleaseInfo | null> {
+  if (!mirrorKey) return null;
+  const atomUrl = applyMirrorPrefix(`https://github.com/${GITHUB_REPO}/releases.atom`, mirrorKey);
+  try {
+    const resp = await fetchWithTimeout(atomUrl, { cache: 'no-store' }, 12000);
+    if (!resp.ok) return null;
+    const xml = await resp.text();
+    const tag = extractAppTagFromAtom(xml);
+    if (!tag) return null;
+
+    let assetName = DEFAULT_IPA_ASSET_NAME;
+    const expandedUrl = applyMirrorPrefix(
+      `https://github.com/${GITHUB_REPO}/releases/expanded_assets/${tag}`,
+      mirrorKey,
+    );
+    try {
+      const expResp = await fetchWithTimeout(expandedUrl, { cache: 'no-store' }, 10000);
+      if (expResp.ok) {
+        const html = await expResp.text();
+        assetName = extractIpaAssetFromExpandedHtml(html, tag) ?? DEFAULT_IPA_ASSET_NAME;
+      }
+    } catch {
+      // 回退默认文件名
+    }
+
+    const downloadUrl = `https://github.com/${GITHUB_REPO}/releases/download/${tag}/${assetName}`;
+    const sumsUrl = `https://github.com/${GITHUB_REPO}/releases/download/${tag}/SHA256SUMS.txt`;
+    // 即使版本发现走镜像，SHA-256 仍严格只从 GitHub 官方源直连拉取
+    const officialSha = await fetchOfficialSha256FromSums(sumsUrl, assetName);
+
+    return {
+      tag,
+      version: normalizeVersionTag(tag),
+      name: `MistakeBook ${tag}`,
+      assetName,
+      downloadUrl,
+      size: 0,
+      publishedAt: '',
+      sha256: officialSha,
+      sha256Official: officialSha !== null,
+      sha256SumsUrl: sumsUrl,
+      checkedAt: Date.now(),
+    };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * 检查 GitHub Releases 最新 iOS App 版本：
+ * - 自动跳过 draft 与 setup-v* 桌面安装器标签；
+ * - 支持镜像回退；
+ * - 强制仅采信官方 API digest 或直连 GitHub 官方 SHA256SUMS.txt；
+ * - 内置 10 分钟缓存。
+ */
+export async function fetchLatestAppRelease(
+  mirrorUrl?: string,
+  forceRefresh = false,
+): Promise<AppReleaseInfo> {
+  const mirrorCheck = validateHttpsMirrorUrl(mirrorUrl ?? '');
+  const mirrorKey = mirrorCheck.ok ? mirrorCheck.value : '';
+
+  if (!forceRefresh) {
+    const cached = readCachedRelease(mirrorKey);
+    if (cached) return cached;
+  }
+
+  const officialApiUrl = `https://api.github.com/repos/${GITHUB_REPO}/releases?per_page=30`;
+  const candidates: Array<{ url: string; official: boolean }> = [
+    { url: officialApiUrl, official: true },
+  ];
+  if (mirrorKey) {
+    const mirroredApi = applyMirrorPrefix(officialApiUrl, mirrorKey);
+    if (mirroredApi !== officialApiUrl) {
+      candidates.push({ url: mirroredApi, official: false });
+    }
+  }
+
+  let releases: GhRelease[] | null = null;
+  let fromOfficialApi = false;
+  let lastError = '';
+
+  for (const candidate of candidates) {
+    try {
+      const resp = await fetchWithTimeout(
+        candidate.url,
+        {
+          headers: { Accept: 'application/vnd.github+json' },
+          cache: 'no-store',
+        },
+        15000,
+      );
+      if (resp.status === 403 || resp.status === 429) {
+        lastError = 'GitHub 匿名查询请求暂时达到限流上限，请稍后再试。';
+        continue;
+      }
+      if (!resp.ok) {
+        lastError = `查询 GitHub Releases 失败（HTTP ${resp.status}）。`;
+        continue;
+      }
+      const list = (await resp.json()) as unknown;
+      if (Array.isArray(list)) {
+        releases = list as GhRelease[];
+        fromOfficialApi = candidate.official;
+        break;
+      }
+    } catch (err) {
+      lastError =
+        err instanceof Error
+          ? `无法连接 GitHub 检查最新版本（可在高级设置配置 https:// 镜像）：${err.message}`
+          : '无法连接 GitHub 检查最新版本。';
+    }
+  }
+
+  if (!releases && mirrorKey) {
+    const fallback = await discoverReleaseViaMirrorAtom(mirrorKey);
+    if (fallback) {
+      writeCachedRelease(mirrorKey, fallback);
+      return fallback;
+    }
+  }
+
+  if (!releases) {
+    throw new Error(lastError || '获取最新版本失败，请检查网络连接后重试。');
+  }
+
+  for (const rel of releases) {
+    if (rel.draft) continue;
+    const tag = (rel.tag_name ?? '').trim();
+    if (!tag || tag.startsWith('setup-v')) continue;
+    const assets = Array.isArray(rel.assets) ? rel.assets : [];
+    const ipaAsset = assets.find((a) => (a.name ?? '').toLowerCase().endsWith('.ipa'));
+    if (!ipaAsset || !ipaAsset.name || !ipaAsset.browser_download_url) continue;
+
+    const sumsAsset = assets.find((a) => (a.name ?? '').toLowerCase() === 'sha256sums.txt');
+    const sumsUrl =
+      sumsAsset?.browser_download_url ??
+      `https://github.com/${GITHUB_REPO}/releases/download/${tag}/SHA256SUMS.txt`;
+
+    let officialSha = fromOfficialApi ? parseSha256Hex(ipaAsset.digest) : null;
+    if (!officialSha && sumsUrl) {
+      officialSha = await fetchOfficialSha256FromSums(sumsUrl, ipaAsset.name);
+    }
+
+    const info: AppReleaseInfo = {
+      tag,
+      version: normalizeVersionTag(tag),
+      name: (rel.name ?? '').trim() || `MistakeBook ${tag}`,
+      assetName: ipaAsset.name,
+      downloadUrl: ipaAsset.browser_download_url,
+      size: typeof ipaAsset.size === 'number' ? ipaAsset.size : 0,
+      publishedAt: rel.published_at ?? '',
+      sha256: officialSha,
+      sha256Official: officialSha !== null,
+      sha256SumsUrl: sumsUrl,
+      checkedAt: Date.now(),
+    };
+    writeCachedRelease(mirrorKey, info);
+    return info;
+  }
+
+  throw new Error('GitHub Releases 中暂未找到适用于 iOS 的 .ipa 发布包。');
+}
+
+export interface AutoPrepareDecision {
+  shouldPrepare: boolean;
+  reason: 'none' | 'update' | 'expiring_soon';
+  targetRelease: AppReleaseInfo | null;
+}
+
+/**
+ * 判断当前是否满足「到期前 3 天自动准备续期，或有可用更新时提前准备」条件。
+ * 注意：仅决定是否静默离线重签名准备，绝不自动覆盖安装。
+ */
+export function evaluateAutoPrepareNeed(
+  status: SigningStatusResult,
+  latestRelease: AppReleaseInfo | null,
+): AutoPrepareDecision {
+  if (!isNativeIOSPlatform() || !status.rustSignerLinked) {
+    return { shouldPrepare: false, reason: 'none', targetRelease: null };
+  }
+  if (!status.signedIn || !status.hasPairingFile) {
+    return { shouldPrepare: false, reason: 'none', targetRelease: null };
+  }
+
+  const preparedVersion = normalizeVersionTag(status.preparedPackage?.version);
+  const preparedExpiresAt = status.preparedPackage?.expiresAt ?? null;
+  const nowSec = Math.floor(Date.now() / 1000);
+  const preparedStillFresh =
+    Boolean(status.hasPreparedPackage && status.preparedPackage) &&
+    (preparedExpiresAt === null || preparedExpiresAt - nowSec > AUTO_RENEW_LEAD_SECONDS);
+
+  // 1. 优先判断是否有可用的官方新版本（且官方 SHA-256 就绪，且尚未为该版本准备好）
+  if (
+    latestRelease &&
+    isNewerVersion(status.appVersion, latestRelease.tag) &&
+    latestRelease.sha256Official &&
+    preparedVersion !== normalizeVersionTag(latestRelease.tag)
+  ) {
+    return { shouldPrepare: true, reason: 'update', targetRelease: latestRelease };
+  }
+
+  // 2. 判断当前签名是否距离到期 <= 3 天（且尚未准备好新鲜的续签包）
+  if (
+    status.isProvisioned &&
+    typeof status.remainingSeconds === 'number' &&
+    status.remainingSeconds <= AUTO_RENEW_LEAD_SECONDS &&
+    !preparedStillFresh
+  ) {
+    return { shouldPrepare: true, reason: 'expiring_soon', targetRelease: null };
+  }
+
+  return { shouldPrepare: false, reason: 'none', targetRelease: null };
+}
+
+/**
+ * 启动或回到前台时触发：
+ * 1) 排程去重 48h / 12h 本地到期提醒；
+ * 2) 若满足到期前 3 天或存在新版本条件，静默离线准备已签名更新/续签包（绝不强杀覆盖安装）。
+ */
+export async function maybeRunAutoPrepareOnForeground(options?: {
+  force?: boolean;
+  latestRelease?: AppReleaseInfo | null;
+}): Promise<PreparedPackageInfo | null> {
+  if (!isNativeIOSPlatform()) return null;
+  if (autoPrepareInFlight) return autoPrepareInFlight;
+
+  const now = Date.now();
+  if (!options?.force && now - lastAutoPrepareAttemptAt < AUTO_PREPARE_COOLDOWN_MS) {
+    return null;
+  }
+
+  const task = (async (): Promise<PreparedPackageInfo | null> => {
+    lastAutoPrepareAttemptAt = Date.now();
+    try {
+      const [config, status] = await Promise.all([
+        getSelfSigningConfig(),
+        getNativeSigningStatus(),
+      ]);
+
+      if (config.expiryReminderEnabled && status.expiresAtUnix) {
+        void scheduleNativeExpiryReminder({ expiresAtUnix: status.expiresAtUnix }).catch(
+          () => undefined,
+        );
+      }
+
+      if (!config.autoPrepareEnabled) return null;
+
+      let latest = options?.latestRelease ?? null;
+      if (!latest) {
+        try {
+          latest = await fetchLatestAppRelease(config.githubMirror, false);
+        } catch {
+          latest = null;
+        }
+      }
+
+      const decision = evaluateAutoPrepareNeed(status, latest);
+      if (!decision.shouldPrepare) return null;
+
+      if (decision.reason === 'update' && decision.targetRelease) {
+        return await prepareNativeRenewalOrUpdate({
+          ipaUrl: decision.targetRelease.downloadUrl,
+          expectedSha256: decision.targetRelease.sha256 ?? undefined,
+          targetVersion: decision.targetRelease.tag,
+          mirrorUrl: config.githubMirror || undefined,
+          anisetteUrl: config.anisetteUrl || undefined,
+          loopbackIp: config.loopbackIp || undefined,
+          silent: true,
+        });
+      }
+
+      return await prepareNativeRenewalOrUpdate({
+        targetVersion: status.appVersion,
+        anisetteUrl: config.anisetteUrl || undefined,
+        loopbackIp: config.loopbackIp || undefined,
+        silent: true,
+      });
+    } catch {
+      return null;
+    } finally {
+      autoPrepareInFlight = null;
+    }
+  })();
+
+  autoPrepareInFlight = task;
+  return task;
+}
+
+/**
+ * 安装全局前后台切换监听（幂等，重复调用安全），在回到前台时自动检查到期前 3 天静默续签准备。
+ */
+export function ensureForegroundAutoPrepareListener(): void {
+  if (foregroundListenerInstalled || typeof document === 'undefined' || !isNativeIOSPlatform()) {
+    return;
+  }
+  foregroundListenerInstalled = true;
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') {
+      void maybeRunAutoPrepareOnForeground();
+    }
+  });
+}
+
+// 统一导出面向 UI 层的业务方法，隔离底层桥接与持久化细节
+export const selfSigningService = {
+  getConfig: getSelfSigningConfig,
+  saveConfig: async (cfg: SelfSigningConfig): Promise<void> => {
+    await saveSelfSigningConfig(cfg);
+    invalidateReleaseCache();
+  },
+  getStatus: getNativeSigningStatus,
+  checkLoopback: (loopbackIp?: string): Promise<LoopbackCheckResult> =>
+    checkNativeLoopbackAndPairing(loopbackIp ? { loopbackIp } : undefined),
+  signIn: (options: AppleSignInOptions): Promise<AppleAccountResult> =>
+    signInNativeAppleAccount(options),
+  submit2FA: (options: Submit2FAOptions): Promise<{ submitted: boolean }> =>
+    submitNative2FA(options),
+  signOut: (): Promise<{ signedOut: boolean }> => signOutNativeAppleAccount(),
+  fetchLatestRelease: fetchLatestAppRelease,
+  prepareUpdate: (
+    release: AppReleaseInfo,
+    config: SelfSigningConfig,
+  ): Promise<PreparedPackageInfo> =>
+    prepareNativeRenewalOrUpdate({
+      ipaUrl: release.downloadUrl,
+      expectedSha256: release.sha256 ?? undefined,
+      targetVersion: release.tag,
+      mirrorUrl: config.githubMirror || undefined,
+      anisetteUrl: config.anisetteUrl || undefined,
+      loopbackIp: config.loopbackIp || undefined,
+      silent: false,
+    }),
+  prepareRenewal: (
+    currentVersion: string,
+    config: SelfSigningConfig,
+  ): Promise<PreparedPackageInfo> =>
+    prepareNativeRenewalOrUpdate({
+      targetVersion: currentVersion,
+      anisetteUrl: config.anisetteUrl || undefined,
+      loopbackIp: config.loopbackIp || undefined,
+      silent: false,
+    }),
+  installPrepared: (loopbackIp?: string): Promise<PreparedPackageInfo> =>
+    installNativePreparedPackage(loopbackIp ? { loopbackIp } : undefined),
+  clearPrepared: (): Promise<{ cleared: boolean }> => clearNativePreparedPackage(),
+  importPairingFile: (options?: ImportPairingFileOptions): Promise<ImportPairingFileResult> =>
+    importNativePairingFile(options),
+  scheduleExpiryReminder: (expiresAtUnix?: number) =>
+    scheduleNativeExpiryReminder(expiresAtUnix ? { expiresAtUnix } : undefined),
+  maybeRunAutoPrepareOnForeground,
+  ensureForegroundAutoPrepareListener,
+};
