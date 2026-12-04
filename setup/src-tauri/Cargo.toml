@@ -21,7 +21,7 @@ tauri-plugin-dialog = "~2.8.4"
 tauri-plugin-log = "~2.10.2"
 tauri-plugin-single-instance = "~2.5.5"
 isideload = "0.5.2"
-idevice = { version = "0.1.61", default-features = false, features = ["usbmuxd", "ring", "pair", "amfi", "installation_proxy"] }
+idevice = { version = "0.1.61", default-features = false, features = ["usbmuxd", "ring", "pair", "amfi", "installation_proxy", "house_arrest", "afc"] }
 rootcause = "0.12.0"
 rustls = { version = "0.23", default-features = false, features = ["ring"] }
 tokio = { version = "1.43", features = ["rt-multi-thread", "macros", "sync", "time", "fs", "io-util"] }
@@ -33,6 +33,7 @@ directories = "6"
 uuid = { version = "1", features = ["v4"] }
 sha2 = "0.10"
 hex = "0.4"
+base64 = "0.22"
 zeroize = "1"
 url = "2"
 tracing = { version = "0.1", features = ["log"] }

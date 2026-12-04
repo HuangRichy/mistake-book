@@ -255,6 +255,12 @@ pub struct DeviceRecord {
     pub expires_at: i64,
     #[serde(default)]
     pub paid_team: bool,
+    #[serde(default)]
+    pub pairing_injected: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub installed_bundle_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pairing_error: Option<String>,
 }
 
 fn read_records_unlocked() -> Vec<DeviceRecord> {
@@ -299,6 +305,7 @@ pub enum ActiveOperation {
 
 pub struct AuthSession {
     pub apple_id: String,
+    pub team_id: Option<String>,
     pub paid_team: bool,
     pub sideloader: Sideloader<MaxCertsCallbackBox, ExtensionsBehaviorCallbackBox>,
 }

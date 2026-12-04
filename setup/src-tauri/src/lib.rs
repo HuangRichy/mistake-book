@@ -1,4 +1,5 @@
 mod commands;
+mod pairing;
 mod release;
 mod state;
 
@@ -81,6 +82,9 @@ pub fn run() {
             commands::records,
             commands::forget_phone,
             commands::install,
+            commands::inject_pairing_file,
+            commands::export_pairing_file,
+            commands::get_pairing_scheme_url,
         ])
         .build(tauri::generate_context!())
         .expect("MistakeBook Setup failed to build");
