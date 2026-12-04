@@ -1,0 +1,546 @@
+use crate::auth::{ActiveAuthOp, OpGuard, SIGNER_STATE, humanize_apple_error};
+use crate::loopback::{install_signed_bundle_over_loopback, resolve_device_identity};
+use isideload::dev::devices::DevicesApi;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+const MAX_IPA_BYTES: u64 = 512 * 1024 * 1024;
+const SIGN_TIMEOUT_SECS: u64 = 300;
+const PREPARED_SUBDIR: &str = "prepared";
+const MANIFEST_FILENAME: &str = "manifest.json";
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PreparedPackageInfo {
+    pub version: String,
+    pub bundle_id: String,
+    pub team_id: String,
+    pub team_name: String,
+    pub prepared_at: i64,
+    pub expires_at: Option<i64>,
+    pub source_sha256: String,
+    pub app_dir_name: String,
+    pub bundle_digest: String,
+}
+
+fn now_unix() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+fn normalize_sha256_hex(raw: Option<&str>) -> Option<String> {
+    let trimmed = raw?.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let hex_part = trimmed
+        .strip_prefix("sha256:")
+        .or_else(|| trimmed.strip_prefix("SHA256:"))
+        .unwrap_or(trimmed)
+        .trim();
+    if hex_part.len() == 64 && hex_part.chars().all(|c| c.is_ascii_hexdigit()) {
+        Some(hex_part.to_ascii_lowercase())
+    } else {
+        None
+    }
+}
+
+fn validate_and_hash_ipa(path: &Path, expected_sha256: Option<&str>) -> Result<String, String> {
+    let meta = std::fs::metadata(path)
+        .map_err(|e| format!("无法访问待签名安装包 {}：{e}", path.display()))?;
+    if !meta.is_file() {
+        return Err("待签名安装包路径不是有效文件。".into());
+    }
+    let len = meta.len();
+    if len == 0 {
+        return Err("待签名安装包为空，请重新下载。".into());
+    }
+    if len > MAX_IPA_BYTES {
+        return Err("待签名安装包体积超过 512 MB 安全上限，已拒绝处理。".into());
+    }
+
+    let mut file = std::fs::File::open(path).map_err(|e| format!("打开安装包失败：{e}"))?;
+    let mut magic = [0u8; 4];
+    file.read_exact(&mut magic)
+        .map_err(|_| "安装包文件过小或已损坏（无法读取 ZIP 文件头）。".to_string())?;
+    if magic != [0x50, 0x4B, 0x03, 0x04] {
+        return Err("安装包不是有效的 IPA/ZIP 压缩包（文件头魔数校验失败）。".into());
+    }
+
+    let mut hasher = Sha256::new();
+    hasher.update(magic);
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        let n = file.read(&mut buf).map_err(|e| format!("读取安装包失败：{e}"))?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    let actual = hex::encode(hasher.finalize());
+
+    if let Some(expected_raw) = expected_sha256.filter(|s| !s.trim().is_empty()) {
+        let expected = normalize_sha256_hex(Some(expected_raw))
+            .ok_or_else(|| "传入的官方 SHA-256 格式无效，已中止签名。".to_string())?;
+        if !actual.eq_ignore_ascii_case(&expected) {
+            return Err("安装包 SHA-256 与官方校验值不匹配，可能被篡改或下载损坏，已中止签名。".into());
+        }
+    }
+
+    Ok(actual)
+}
+
+fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<(), String> {
+    std::fs::create_dir_all(dst)
+        .map_err(|e| format!("创建目标目录 {} 失败：{e}", dst.display()))?;
+    let entries = std::fs::read_dir(src)
+        .map_err(|e| format!("读取目录 {} 失败：{e}", src.display()))?;
+    for entry in entries {
+        let entry = entry.map_err(|e| format!("遍历目录项失败：{e}"))?;
+        let src_path = entry.path();
+        let dst_path = dst.join(entry.file_name());
+        let file_type = entry
+            .file_type()
+            .map_err(|e| format!("读取文件类型失败：{e}"))?;
+        if file_type.is_symlink() {
+            #[cfg(unix)]
+            {
+                let link_target = std::fs::read_link(&src_path)
+                    .map_err(|e| format!("读取符号链接失败：{e}"))?;
+                std::os::unix::fs::symlink(&link_target, &dst_path)
+                    .map_err(|e| format!("创建符号链接失败：{e}"))?;
+            }
+            #[cfg(not(unix))]
+            {
+                std::fs::copy(&src_path, &dst_path)
+                    .map_err(|e| format!("复制链接目标失败：{e}"))?;
+            }
+        } else if file_type.is_dir() {
+            copy_dir_recursive(&src_path, &dst_path)?;
+        } else {
+            std::fs::copy(&src_path, &dst_path)
+                .map_err(|e| format!("复制文件 {} 失败：{e}", src_path.display()))?;
+        }
+    }
+    Ok(())
+}
+
+/// 若输入的 `.ipa` 内部 `.app` 的 `CFBundleIdentifier` 已经带有 `.{team_id}` 后缀，
+/// 提前剥离该后缀至临时 `.app` 目录，确保 `isideload::Sideloader::sign_app` 不会重复追加 `.{team_id}`，
+/// 从而严格保留原安装应用的 Bundle ID 与沙盒数据。
+fn normalize_input_for_signing(
+    ipa_path: &Path,
+    team_id: &str,
+    work_dir: &Path,
+) -> Result<(PathBuf, Option<PathBuf>), String> {
+    if ipa_path.is_dir() {
+        let app_name = ipa_path
+            .file_name()
+            .ok_or_else(|| "无效的 .app 目录名".to_string())?;
+        let copied_app = work_dir.join(app_name);
+        copy_dir_recursive(ipa_path, &copied_app)?;
+        strip_team_suffix_in_app(&copied_app, team_id)?;
+        return Ok((copied_app, Some(work_dir.to_path_buf())));
+    }
+
+    // 检查 IPA 内的 Info.plist 是否已含 team_id 后缀
+    let suffix = format!(".{team_id}");
+    let needs_extract = {
+        let file = std::fs::File::open(ipa_path)
+            .map_err(|e| format!("打开 IPA 压缩包失败：{e}"))?;
+        let mut archive = zip::ZipArchive::new(file)
+            .map_err(|e| format!("解析 IPA ZIP 结构失败：{e}"))?;
+        let mut found_suffixed = false;
+        for i in 0..archive.len() {
+            if let Ok(mut entry) = archive.by_index(i) {
+                let name = match entry.name() {
+                    Ok(n) => n.to_string(),
+                    Err(_) => continue,
+                };
+                if name.starts_with("Payload/") && name.ends_with(".app/Info.plist") {
+                    let mut bytes = Vec::new();
+                    if entry.read_to_end(&mut bytes).is_ok() {
+                        if let Ok(plist::Value::Dictionary(dict)) = plist::from_bytes(&bytes) {
+                            if let Some(bid) =
+                                dict.get("CFBundleIdentifier").and_then(|v| v.as_string())
+                            {
+                                if bid.ends_with(&suffix) {
+                                    found_suffixed = true;
+                                }
+                            }
+                        }
+                    }
+                    break;
+                }
+            }
+        }
+        found_suffixed
+    };
+
+    if !needs_extract {
+        return Ok((ipa_path.to_path_buf(), None));
+    }
+
+    std::fs::create_dir_all(work_dir)
+        .map_err(|e| format!("创建签名工作目录失败：{e}"))?;
+    let file = std::fs::File::open(ipa_path)
+        .map_err(|e| format!("打开 IPA 压缩包失败：{e}"))?;
+    let mut archive = zip::ZipArchive::new(file)
+        .map_err(|e| format!("解析 IPA ZIP 结构失败：{e}"))?;
+    archive
+        .extract(work_dir)
+        .map_err(|e| format!("解压 IPA 压缩包失败：{e}"))?;
+
+    let payload_dir = work_dir.join("Payload");
+    let app_dir = std::fs::read_dir(&payload_dir)
+        .map_err(|e| format!("读取 IPA Payload 目录失败：{e}"))?
+        .filter_map(Result::ok)
+        .map(|e| e.path())
+        .find(|p| p.is_dir() && p.extension().is_some_and(|ext| ext == "app"))
+        .ok_or_else(|| "IPA 压缩包内未找到 .app 应用目录。".to_string())?;
+
+    strip_team_suffix_in_app(&app_dir, team_id)?;
+    Ok((app_dir, Some(work_dir.to_path_buf())))
+}
+
+fn strip_team_suffix_in_app(app_dir: &Path, team_id: &str) -> Result<(), String> {
+    let suffix = format!(".{team_id}");
+    let info_plist_path = app_dir.join("Info.plist");
+    if !info_plist_path.is_file() {
+        return Ok(());
+    }
+    let bytes = std::fs::read(&info_plist_path)
+        .map_err(|e| format!("读取 Info.plist 失败：{e}"))?;
+    let mut val: plist::Value =
+        plist::from_bytes(&bytes).map_err(|e| format!("解析 Info.plist 失败：{e}"))?;
+    if let Some(dict) = val.as_dictionary_mut() {
+        if let Some(bid) = dict
+            .get("CFBundleIdentifier")
+            .and_then(|v| v.as_string())
+            .map(str::to_string)
+        {
+            if let Some(base) = bid.strip_suffix(&suffix) {
+                dict.insert(
+                    "CFBundleIdentifier".to_string(),
+                    plist::Value::String(base.to_string()),
+                );
+                let mut out = Vec::new();
+                plist::to_writer_xml(&mut out, &val)
+                    .map_err(|e| format!("写回 Info.plist 失败：{e}"))?;
+                std::fs::write(&info_plist_path, out)
+                    .map_err(|e| format!("保存 Info.plist 失败：{e}"))?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// 从 CMS/PKCS#7 包裹的 `embedded.mobileprovision` 字节中提取 XML plist 片段并解析到期时间与 TeamName。
+fn parse_mobileprovision_summary(bytes: &[u8]) -> (Option<i64>, Option<String>) {
+    let start_marker = b"<?xml";
+    let end_marker = b"</plist>";
+    let Some(start) = bytes
+        .windows(start_marker.len())
+        .position(|w| w == start_marker)
+    else {
+        return (None, None);
+    };
+    let tail = &bytes[start..];
+    let Some(rel_end) = tail
+        .windows(end_marker.len())
+        .position(|w| w == end_marker)
+    else {
+        return (None, None);
+    };
+    let xml_slice = &tail[..rel_end + end_marker.len()];
+    let Ok(plist::Value::Dictionary(dict)) = plist::from_bytes(xml_slice) else {
+        return (None, None);
+    };
+    let expires_at = dict
+        .get("ExpirationDate")
+        .and_then(|v| v.as_date())
+        .and_then(|d| {
+            let st: SystemTime = d.into();
+            st.duration_since(UNIX_EPOCH).ok().map(|dur| dur.as_secs() as i64)
+        });
+    let team_name = dict
+        .get("TeamName")
+        .and_then(|v| v.as_string())
+        .map(str::to_string);
+    (expires_at, team_name)
+}
+
+/// 计算已签名 `.app` 包关键文件（Info.plist、embedded.mobileprovision、主二进制与 CodeResources）的完整性摘要。
+fn compute_bundle_digest(app_dir: &Path) -> Result<(String, String), String> {
+    let info_path = app_dir.join("Info.plist");
+    let info_bytes =
+        std::fs::read(&info_path).map_err(|e| format!("读取已签名 Info.plist 失败：{e}"))?;
+    let info_val: plist::Value =
+        plist::from_bytes(&info_bytes).map_err(|e| format!("解析已签名 Info.plist 失败：{e}"))?;
+    let dict = info_val
+        .as_dictionary()
+        .ok_or_else(|| "已签名 Info.plist 结构无效。".to_string())?;
+    let bundle_id = dict
+        .get("CFBundleIdentifier")
+        .and_then(|v| v.as_string())
+        .ok_or_else(|| "已签名 Info.plist 缺少 CFBundleIdentifier。".to_string())?
+        .to_string();
+    let executable = dict
+        .get("CFBundleExecutable")
+        .and_then(|v| v.as_string())
+        .unwrap_or("App");
+
+    let mut hasher = Sha256::new();
+    hasher.update(&info_bytes);
+
+    let prov_path = app_dir.join("embedded.mobileprovision");
+    let prov_bytes = std::fs::read(&prov_path)
+        .map_err(|e| format!("已签名包缺少 embedded.mobileprovision：{e}"))?;
+    hasher.update(&prov_bytes);
+
+    let code_res_path = app_dir.join("_CodeSignature").join("CodeResources");
+    if code_res_path.is_file() {
+        if let Ok(cr) = std::fs::read(&code_res_path) {
+            hasher.update(&cr);
+        }
+    }
+
+    let exec_path = app_dir.join(executable);
+    if exec_path.is_file() {
+        let mut f = std::fs::File::open(&exec_path)
+            .map_err(|e| format!("读取已签名主二进制失败：{e}"))?;
+        let mut buf = [0u8; 64 * 1024];
+        loop {
+            let n = f.read(&mut buf).map_err(|e| format!("哈希主二进制失败：{e}"))?;
+            if n == 0 {
+                break;
+            }
+            hasher.update(&buf[..n]);
+        }
+    }
+
+    Ok((bundle_id, hex::encode(hasher.finalize())))
+}
+
+/// 离线准备已签名安装包（校验 SHA-256 与 ZIP 魔数 -> 注册设备/申请描述文件 -> 离线重签名 -> 暂存至 cache_dir/prepared/）。
+/// 绝不自动强杀或覆盖安装运行中的应用。
+pub async fn prepare_signed_ipa<F>(
+    ipa_path: &Path,
+    expected_sha256: Option<&str>,
+    target_version: &str,
+    cache_dir: &Path,
+    pairing_path: &Path,
+    loopback_ip: Option<&str>,
+    progress_cb: F,
+) -> Result<PreparedPackageInfo, String>
+where
+    F: Fn(&str, &str, u32) + Send + Sync + 'static,
+{
+    let _guard = OpGuard::try_acquire(ActiveAuthOp::Preparing)?;
+    let progress_cb = Arc::new(progress_cb);
+
+    progress_cb("verify", "正在校验安装包完整性与 SHA-256…", 5);
+    let source_sha256 = if ipa_path.is_file() {
+        let path_owned = ipa_path.to_path_buf();
+        let expected_owned = expected_sha256.map(str::to_string);
+        tokio::task::spawn_blocking(move || {
+            validate_and_hash_ipa(&path_owned, expected_owned.as_deref())
+        })
+        .await
+        .map_err(|e| format!("校验任务异常中断：{e}"))??
+    } else if ipa_path.is_dir() {
+        "local-bundle".to_string()
+    } else {
+        return Err("待签名安装包路径不存在。".into());
+    };
+
+    progress_cb("device", "正在读取本机配对凭证与设备标识…", 12);
+    let (udid, device_name) = resolve_device_identity(pairing_path, loopback_ip).await?;
+
+    let mut auth_guard = SIGNER_STATE.auth.clone().lock_owned().await;
+    let session = auth_guard
+        .as_mut()
+        .ok_or_else(|| "请先登录你的 Apple 账号，再准备续签或更新。".to_string())?;
+
+    progress_cb("apple", "正在验证 Apple 开发者团队与设备注册状态…", 18);
+    let team = session
+        .sideloader
+        .get_team()
+        .await
+        .map_err(|e| humanize_apple_error(&format!("获取 Apple 开发者团队失败：{e}")))?;
+
+    session
+        .sideloader
+        .get_dev_session()
+        .ensure_device_registered(&team, &device_name, &udid, None)
+        .await
+        .map_err(|e| humanize_apple_error(&format!("注册当前 iPhone 到开发者账号失败：{e}")))?;
+
+    let work_dir = cache_dir.join(format!("work-{}", uuid::Uuid::new_v4()));
+    let (normalized_input, cleanup_work_dir) =
+        normalize_input_for_signing(ipa_path, &team.team_id, &work_dir)?;
+
+    progress_cb("sign", "正在申请个人证书并执行离线重签名…", 25);
+    let cb_for_sign = progress_cb.clone();
+    let sign_progress = move |p: f32| {
+        let clamped = p.clamp(0.0, 1.0);
+        let pct = 25 + (clamped * 60.0) as u32;
+        let msg = if clamped < 0.2 {
+            format!("正在刷新个人开发证书与描述文件… ({pct}%)")
+        } else if clamped < 0.5 {
+            format!("正在写入权限与描述文件… ({pct}%)")
+        } else {
+            format!("正在离线重签名应用二进制… ({pct}%)")
+        };
+        cb_for_sign("sign", &msg, pct);
+        std::future::ready(())
+    };
+
+    let sign_res = tokio::time::timeout(
+        Duration::from_secs(SIGN_TIMEOUT_SECS),
+        session.sideloader.sign_app(
+            normalized_input,
+            Some(team.clone()),
+            false,
+            Some(sign_progress),
+            None,
+            Some(&udid),
+        ),
+    )
+    .await;
+
+    drop(auth_guard);
+    if let Some(dir) = cleanup_work_dir {
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    let (signed_app_path, _special) = match sign_res {
+        Ok(Ok(pair)) => pair,
+        Ok(Err(e)) => {
+            return Err(humanize_apple_error(&format!("离线重签名失败：{e}")));
+        }
+        Err(_) => {
+            return Err("离线重签名超时（超过 5 分钟），请检查网络连接后重试。".into());
+        }
+    };
+
+    progress_cb("stage", "正在校验并暂存就绪安装包…", 90);
+
+    let app_dir_name = signed_app_path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("App.app")
+        .to_string();
+
+    let staging_dir = cache_dir.join(format!("staging-{}", uuid::Uuid::new_v4()));
+    let staged_app_dir = staging_dir.join(&app_dir_name);
+    copy_dir_recursive(&signed_app_path, &staged_app_dir)?;
+    let _ = std::fs::remove_dir_all(&signed_app_path);
+
+    let (bundle_id, bundle_digest) = compute_bundle_digest(&staged_app_dir)?;
+    let prov_bytes = std::fs::read(staged_app_dir.join("embedded.mobileprovision"))
+        .unwrap_or_default();
+    let (expires_at, parsed_team_name) = parse_mobileprovision_summary(&prov_bytes);
+
+    let info = PreparedPackageInfo {
+        version: target_version.trim().to_string(),
+        bundle_id,
+        team_id: team.team_id.clone(),
+        team_name: parsed_team_name
+            .or_else(|| team.name.clone())
+            .unwrap_or_else(|| team.team_id.clone()),
+        prepared_at: now_unix(),
+        expires_at,
+        source_sha256,
+        app_dir_name,
+        bundle_digest,
+    };
+
+    let manifest_bytes = serde_json::to_vec_pretty(&info)
+        .map_err(|e| format!("序列化就绪包清单失败：{e}"))?;
+    std::fs::write(staging_dir.join(MANIFEST_FILENAME), manifest_bytes)
+        .map_err(|e| format!("写入就绪包清单失败：{e}"))?;
+
+    let final_prepared_dir = cache_dir.join(PREPARED_SUBDIR);
+    if final_prepared_dir.exists() {
+        let _ = std::fs::remove_dir_all(&final_prepared_dir);
+    }
+    if let Some(parent) = final_prepared_dir.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    std::fs::rename(&staging_dir, &final_prepared_dir).map_err(|e| {
+        let _ = std::fs::remove_dir_all(&staging_dir);
+        format!("切换就绪包缓存目录失败：{e}")
+    })?;
+
+    progress_cb("ready", "离线重签名已完成，随时可点按「安装」生效。", 100);
+    Ok(info)
+}
+
+pub fn get_prepared_info(cache_dir: &Path) -> Result<Option<PreparedPackageInfo>, String> {
+    let prepared_dir = cache_dir.join(PREPARED_SUBDIR);
+    let manifest_path = prepared_dir.join(MANIFEST_FILENAME);
+    if !manifest_path.is_file() {
+        return Ok(None);
+    }
+    let raw = std::fs::read_to_string(&manifest_path)
+        .map_err(|e| format!("读取就绪包清单失败：{e}"))?;
+    let info: PreparedPackageInfo =
+        serde_json::from_str(&raw).map_err(|e| format!("解析就绪包清单失败：{e}"))?;
+    let app_dir = prepared_dir.join(&info.app_dir_name);
+    if !app_dir.is_dir() {
+        return Ok(None);
+    }
+    Ok(Some(info))
+}
+
+pub fn clear_prepared(cache_dir: &Path) -> Result<(), String> {
+    let prepared_dir = cache_dir.join(PREPARED_SUBDIR);
+    if prepared_dir.exists() {
+        std::fs::remove_dir_all(&prepared_dir)
+            .map_err(|e| format!("清理就绪包缓存失败：{e}"))?;
+    }
+    Ok(())
+}
+
+/// 仅在用户主动点按「安装」时调用：校验暂存包完整性后，通过 10.7.0.1 回环通道覆盖安装。
+pub async fn install_prepared_ipa<F>(
+    cache_dir: &Path,
+    pairing_path: &Path,
+    loopback_ip: Option<&str>,
+    progress_cb: F,
+) -> Result<PreparedPackageInfo, String>
+where
+    F: Fn(&str, &str, u32) + Send + Sync + 'static,
+{
+    let _guard = OpGuard::try_acquire(ActiveAuthOp::Installing)?;
+
+    let info = get_prepared_info(cache_dir)?
+        .ok_or_else(|| "当前没有已准备好的续签或更新包，请先点击「立即准备续期」或下载更新。".to_string())?;
+
+    let app_dir = cache_dir.join(PREPARED_SUBDIR).join(&info.app_dir_name);
+    if !app_dir.is_dir() {
+        return Err("暂存的已签名安装包已丢失，请重新准备。".into());
+    }
+
+    progress_cb("verify", "正在复核已签名安装包的完整性…", 2);
+    let (actual_bundle_id, actual_digest) = compute_bundle_digest(&app_dir)?;
+    if actual_bundle_id != info.bundle_id || actual_digest != info.bundle_digest {
+        return Err("暂存的已签名安装包完整性校验未通过，为安全起见已中止安装，请重新准备。".into());
+    }
+
+    if let Some(exp) = info.expires_at {
+        if exp <= now_unix() + 60 {
+            return Err("暂存的续签包描述文件已临近或超过有效期，请重新准备一份新的续签包。".into());
+        }
+    }
+
+    install_signed_bundle_over_loopback(pairing_path, loopback_ip, &app_dir, progress_cb).await?;
+    Ok(info)
+}

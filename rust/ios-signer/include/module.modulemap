@@ -1,0 +1,4 @@
+module MistakeBookSigner {
+    header "mistakebook_signer.h"
+    export *
+}
