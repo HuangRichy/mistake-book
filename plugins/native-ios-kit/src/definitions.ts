@@ -119,6 +119,147 @@ export interface PresentAlertResult {
   actionId: string | null;
 }
 
+export interface PreparedPackageInfo {
+  version: string;
+  bundleId: string;
+  teamId: string;
+  teamName: string;
+  preparedAt: number;
+  expiresAt?: number | null;
+  sourceSha256: string;
+  appDirName?: string;
+  bundleDigest?: string;
+}
+
+export interface SigningStatusResult {
+  appVersion: string;
+  buildNumber: string;
+  bundleId: string;
+  isProvisioned: boolean;
+  teamName: string | null;
+  teamId: string | null;
+  expiresAtIso: string | null;
+  expiresAtUnix: number | null;
+  remainingSeconds: number | null;
+  hasPairingFile: boolean;
+  pairingFilePath: string | null;
+  signedIn: boolean;
+  appleId: string | null;
+  hasSavedCredentials: boolean;
+  paidTeam: boolean;
+  hasPreparedPackage: boolean;
+  preparedPackage: PreparedPackageInfo | null;
+  rustSignerLinked: boolean;
+}
+
+export interface LoopbackCheckOptions {
+  loopbackIp?: string;
+}
+
+export interface LoopbackCheckResult {
+  pairingPresent: boolean;
+  pairingValid: boolean;
+  loopbackIp: string;
+  loopbackReachable: boolean;
+  lockdownSessionOk: boolean;
+  misagentReachable: boolean;
+  installationProxyReachable: boolean;
+  deviceUdid: string | null;
+  deviceName: string | null;
+  iosVersion: string | null;
+  message: string;
+}
+
+export interface AppleSignInOptions {
+  appleId: string;
+  password: string;
+  anisetteUrl?: string;
+  saveCredentials?: boolean;
+}
+
+export interface AppleAccountResult {
+  signedIn: boolean;
+  appleId: string | null;
+  teamName?: string | null;
+  paidTeam?: boolean;
+}
+
+export interface SelfSigningTrustedNumber {
+  numberWithDialCode: string;
+  lastTwoDigits: string;
+  pushMode: string;
+  id: number;
+}
+
+export interface SelfSigningTwoFactorEvent {
+  nonce: number;
+  sms: boolean;
+  unknown: boolean;
+  hint: string;
+  lastError?: string | null;
+  numbers?: SelfSigningTrustedNumber[];
+}
+
+export interface Submit2FAOptions {
+  nonce: number;
+  action: 'submit' | 'resend' | 'devices' | 'sms' | 'cancel';
+  code?: string;
+  numberId?: number;
+}
+
+export interface PrepareRenewalOrUpdateOptions {
+  ipaUrl?: string;
+  expectedSha256?: string;
+  targetVersion?: string;
+  mirrorUrl?: string;
+  anisetteUrl?: string;
+  loopbackIp?: string;
+  silent?: boolean;
+}
+
+export interface InstallPreparedPackageOptions {
+  loopbackIp?: string;
+}
+
+export interface ImportPairingFileOptions {
+  url?: string;
+  contentBase64?: string;
+  contentUtf8?: string;
+}
+
+export interface ImportPairingFileResult {
+  imported: boolean;
+  cancelled?: boolean;
+  path?: string | null;
+  udid?: string | null;
+}
+
+export interface ScheduleExpiryReminderOptions {
+  expiresAtUnix?: number;
+}
+
+export interface ScheduleExpiryReminderResult {
+  authorized: boolean;
+  scheduledCount: number;
+  reminders: Array<{ id: string; fireAtUnix: number }>;
+}
+
+export interface SelfSigningProgressEvent {
+  phase: 'prepare' | 'install';
+  stage: string;
+  message: string;
+  percent: number;
+  targetVersion?: string | null;
+}
+
+export interface SelfSigningPairingImportedEvent {
+  imported: boolean;
+  source: string;
+  path?: string | null;
+  udid?: string | null;
+  error?: string;
+}
+
 export interface NativeIOSKitPlugin {
   showTabBar(options: ShowTabBarOptions): Promise<void>;
   hideTabBar(): Promise<void>;
@@ -132,6 +273,16 @@ export interface NativeIOSKitPlugin {
   hideFloatingActionBar(): Promise<void>;
   presentAlert(options: PresentAlertOptions): Promise<PresentAlertResult>;
   presentActionSheet(options: PresentAlertOptions): Promise<PresentAlertResult>;
+  getSigningStatus(): Promise<SigningStatusResult>;
+  checkLoopbackAndPairing(options?: LoopbackCheckOptions): Promise<LoopbackCheckResult>;
+  appleSignIn(options: AppleSignInOptions): Promise<AppleAccountResult>;
+  submit2FA(options: Submit2FAOptions): Promise<{ submitted: boolean }>;
+  appleSignOut(): Promise<{ signedOut: boolean }>;
+  prepareRenewalOrUpdate(options?: PrepareRenewalOrUpdateOptions): Promise<PreparedPackageInfo>;
+  installPreparedPackage(options?: InstallPreparedPackageOptions): Promise<PreparedPackageInfo>;
+  clearPreparedPackage(): Promise<{ cleared: boolean }>;
+  importPairingFile(options?: ImportPairingFileOptions): Promise<ImportPairingFileResult>;
+  scheduleExpiryReminder(options?: ScheduleExpiryReminderOptions): Promise<ScheduleExpiryReminderResult>;
   addListener(
     eventName: 'tabSelected',
     listenerFunc: (event: TabSelectedEvent) => void,
@@ -159,6 +310,18 @@ export interface NativeIOSKitPlugin {
   addListener(
     eventName: 'floatingActionBarMenuSelected',
     listenerFunc: (event: FloatingActionBarMenuSelectedEvent) => void,
+  ): Promise<PluginListenerHandle>;
+  addListener(
+    eventName: 'selfSigningProgress',
+    listenerFunc: (event: SelfSigningProgressEvent) => void,
+  ): Promise<PluginListenerHandle>;
+  addListener(
+    eventName: 'selfSigningTwoFactorRequired',
+    listenerFunc: (event: SelfSigningTwoFactorEvent) => void,
+  ): Promise<PluginListenerHandle>;
+  addListener(
+    eventName: 'selfSigningPairingImported',
+    listenerFunc: (event: SelfSigningPairingImportedEvent) => void,
   ): Promise<PluginListenerHandle>;
   removeAllListeners(): Promise<void>;
 }

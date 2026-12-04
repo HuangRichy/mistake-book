@@ -23,7 +23,17 @@ public class NativeIOSKitPlugin: CAPPlugin, CAPBridgedPlugin {
         CAPPluginMethod(name: "showFloatingActionBar", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "hideFloatingActionBar", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "presentAlert", returnType: CAPPluginReturnPromise),
-        CAPPluginMethod(name: "presentActionSheet", returnType: CAPPluginReturnPromise)
+        CAPPluginMethod(name: "presentActionSheet", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "getSigningStatus", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "checkLoopbackAndPairing", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "appleSignIn", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "submit2FA", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "appleSignOut", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "prepareRenewalOrUpdate", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "installPreparedPackage", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "clearPreparedPackage", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "importPairingFile", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "scheduleExpiryReminder", returnType: CAPPluginReturnPromise)
     ]
 
     private var tabBarCoordinator: NativeTabBarCoordinator?
@@ -34,6 +44,7 @@ public class NativeIOSKitPlugin: CAPPlugin, CAPBridgedPlugin {
 
     public override func load() {
         super.load()
+        SelfSignerRuntime.shared.ensureInitialized()
 
         let center = NotificationCenter.default
         let reduceTransparencyObserver = center.addObserver(
@@ -56,7 +67,20 @@ public class NativeIOSKitPlugin: CAPPlugin, CAPBridgedPlugin {
                 plugin.emitSystemGlassPreferencesIfNeeded()
             }
         }
-        accessibilityObservers = [reduceTransparencyObserver, darkerColorsObserver]
+        let openUrlObserver = center.addObserver(
+            forName: Notification.Name.capacitorOpenURL,
+            object: nil,
+            queue: .main
+        ) { [weak self] notification in
+            guard let plugin = self,
+                  let url = notification.userInfo?["url"] as? URL else {
+                return
+            }
+            Task { @MainActor in
+                plugin.handleIncomingPairingDeepLink(url)
+            }
+        }
+        accessibilityObservers = [reduceTransparencyObserver, darkerColorsObserver, openUrlObserver]
     }
 
     deinit {

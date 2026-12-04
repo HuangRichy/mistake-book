@@ -1,15 +1,28 @@
 import { Capacitor, WebPlugin, registerPlugin } from '@capacitor/core';
 import type {
+  AppleAccountResult,
+  AppleSignInOptions,
   ExportPdfOptions,
   ExportPdfResult,
+  ImportPairingFileOptions,
+  ImportPairingFileResult,
+  InstallPreparedPackageOptions,
+  LoopbackCheckOptions,
+  LoopbackCheckResult,
   NativeIOSKitPlugin,
+  PreparedPackageInfo,
+  PrepareRenewalOrUpdateOptions,
   PresentAlertOptions,
   PresentAlertResult,
+  ScheduleExpiryReminderOptions,
+  ScheduleExpiryReminderResult,
   SetActiveTabOptions,
   SetGlassStyleOptions,
   SetTopBarOptions,
   ShowFloatingActionBarOptions,
   ShowTabBarOptions,
+  SigningStatusResult,
+  Submit2FAOptions,
   SystemGlassPreferences,
 } from './definitions';
 
@@ -71,6 +84,79 @@ class NativeIOSKitWeb extends WebPlugin implements NativeIOSKitPlugin {
 
   async presentActionSheet(_options: PresentAlertOptions): Promise<PresentAlertResult> {
     return { actionId: null };
+  }
+
+  async getSigningStatus(): Promise<SigningStatusResult> {
+    return {
+      appVersion: 'web',
+      buildNumber: '0',
+      bundleId: 'com.local.mistakebook',
+      isProvisioned: false,
+      teamName: null,
+      teamId: null,
+      expiresAtIso: null,
+      expiresAtUnix: null,
+      remainingSeconds: null,
+      hasPairingFile: false,
+      pairingFilePath: null,
+      signedIn: false,
+      appleId: null,
+      hasSavedCredentials: false,
+      paidTeam: false,
+      hasPreparedPackage: false,
+      preparedPackage: null,
+      rustSignerLinked: false,
+    };
+  }
+
+  async checkLoopbackAndPairing(options?: LoopbackCheckOptions): Promise<LoopbackCheckResult> {
+    return {
+      pairingPresent: false,
+      pairingValid: false,
+      loopbackIp: options?.loopbackIp?.trim() || '10.7.0.1',
+      loopbackReachable: false,
+      lockdownSessionOk: false,
+      misagentReachable: false,
+      installationProxyReachable: false,
+      deviceUdid: null,
+      deviceName: null,
+      iosVersion: null,
+      message: '端内自签名与 10.7.0.1 回环检测仅在 iOS App 内可用。',
+    };
+  }
+
+  async appleSignIn(_options: AppleSignInOptions): Promise<AppleAccountResult> {
+    throw this.unavailable('端内 Apple 账号签名仅在 iOS App 内可用');
+  }
+
+  async submit2FA(_options: Submit2FAOptions): Promise<{ submitted: boolean }> {
+    throw this.unavailable('端内双重认证仅在 iOS App 内可用');
+  }
+
+  async appleSignOut(): Promise<{ signedOut: boolean }> {
+    return { signedOut: true };
+  }
+
+  async prepareRenewalOrUpdate(_options?: PrepareRenewalOrUpdateOptions): Promise<PreparedPackageInfo> {
+    throw this.unavailable('离线重签名准备仅在 iOS App 内可用');
+  }
+
+  async installPreparedPackage(_options?: InstallPreparedPackageOptions): Promise<PreparedPackageInfo> {
+    throw this.unavailable('本机覆盖安装仅在 iOS App 内可用');
+  }
+
+  async clearPreparedPackage(): Promise<{ cleared: boolean }> {
+    return { cleared: true };
+  }
+
+  async importPairingFile(_options?: ImportPairingFileOptions): Promise<ImportPairingFileResult> {
+    throw this.unavailable('导入设备配对文件仅在 iOS App 内可用');
+  }
+
+  async scheduleExpiryReminder(
+    _options?: ScheduleExpiryReminderOptions,
+  ): Promise<ScheduleExpiryReminderResult> {
+    return { authorized: false, scheduledCount: 0, reminders: [] };
   }
 }
 

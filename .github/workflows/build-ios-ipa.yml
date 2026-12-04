@@ -31,6 +31,57 @@ jobs:
         with:
           xcode-version: latest-stable
 
+      - name: 安装 Rust 工具链与 aarch64-apple-ios 目标
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios
+
+      - name: 缓存 Rust 签名核心依赖
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            rust/ios-signer/target
+          key: ios-signer-cargo-${{ hashFiles('rust/ios-signer/Cargo.lock', 'rust/ios-signer/Cargo.toml') }}
+          restore-keys: |
+            ios-signer-cargo-
+
+      - name: 编译 rust/ios-signer 静态库并封装 MistakeBookSigner.xcframework
+        run: |
+          set -euo pipefail
+          (
+            cd rust/ios-signer
+            IPHONEOS_DEPLOYMENT_TARGET=15.0 cargo build --release --target aarch64-apple-ios
+          )
+
+          LIB_PATH="rust/ios-signer/target/aarch64-apple-ios/release/libmistakebook_signer.a"
+          HEADERS_DIR="rust/ios-signer/include"
+          XCFRAMEWORK_OUT="plugins/native-ios-kit/ios/Frameworks/MistakeBookSigner.xcframework"
+
+          if [ ! -f "$LIB_PATH" ]; then
+            echo "::error::未找到编译产物 $LIB_PATH"
+            exit 1
+          fi
+          if [ ! -f "$HEADERS_DIR/mistakebook_signer.h" ] || [ ! -f "$HEADERS_DIR/module.modulemap" ]; then
+            echo "::error::缺少 C ABI 头文件或 module.modulemap（$HEADERS_DIR）"
+            exit 1
+          fi
+
+          rm -rf "$XCFRAMEWORK_OUT"
+          mkdir -p "$(dirname "$XCFRAMEWORK_OUT")"
+          xcodebuild -create-xcframework \
+            -library "$LIB_PATH" \
+            -headers "$HEADERS_DIR" \
+            -output "$XCFRAMEWORK_OUT"
+
+          if [ ! -f "$XCFRAMEWORK_OUT/Info.plist" ]; then
+            echo "::error::MistakeBookSigner.xcframework 生成失败"
+            exit 1
+          fi
+          echo "已生成 MistakeBookSigner.xcframework："
+          ls -la "$XCFRAMEWORK_OUT"
+
       - name: 安装项目依赖
         run: |
           if [ -f package-lock.json ]; then
@@ -53,7 +104,7 @@ jobs:
           npx cap sync ios
           npx cap ls ios
 
-      - name: 校验原生插件已链接
+      - name: 校验原生插件与 Rust 签名库已链接
         run: |
           # Capacitor 8 默认使用 SPM（CapApp-SPM/Package.swift），兼容旧版 CocoaPods 工程（Podfile）
           MANIFESTS=""
@@ -72,6 +123,11 @@ jobs:
             echo "已链接原生插件：$PLUGIN"
           done
 
+          if [ ! -f "plugins/native-ios-kit/ios/Frameworks/MistakeBookSigner.xcframework/Info.plist" ]; then
+            echo "::error::未检测到 plugins/native-ios-kit/ios/Frameworks/MistakeBookSigner.xcframework"
+            exit 1
+          fi
+
           CAP_CONFIG="ios/App/App/capacitor.config.json"
           if [ ! -f "$CAP_CONFIG" ]; then
             echo "::error::未找到生成的 $CAP_CONFIG，无法校验原生插件注册表"
@@ -88,7 +144,7 @@ jobs:
             console.log("已确认 packageClassList 注册 NativeIOSKitPlugin:", JSON.stringify(list));
           ' "$CAP_CONFIG"
 
-      - name: 写入中文区域、ATS 与权限声明到 Info.plist
+      - name: 写入中文区域、ATS、URL Scheme 与权限声明到 Info.plist
         run: |
           PLIST="ios/App/App/Info.plist"
           set_plist_string() {
@@ -102,11 +158,20 @@ jobs:
           /usr/libexec/PlistBuddy -c "Add :CFBundleLocalizations:0 string zh_CN" "$PLIST"
           set_plist_string CFBundleDisplayName "错题本"
 
+          # 注册 mistakebook:// 自定义 URL Scheme（用于配对文件导入兜底）
+          /usr/libexec/PlistBuddy -c "Delete :CFBundleURLTypes" "$PLIST" 2>/dev/null || true
+          /usr/libexec/PlistBuddy -c "Add :CFBundleURLTypes array" "$PLIST"
+          /usr/libexec/PlistBuddy -c "Add :CFBundleURLTypes:0 dict" "$PLIST"
+          /usr/libexec/PlistBuddy -c "Add :CFBundleURLTypes:0:CFBundleTypeRole string Editor" "$PLIST"
+          /usr/libexec/PlistBuddy -c "Add :CFBundleURLTypes:0:CFBundleURLName string com.local.mistakebook" "$PLIST"
+          /usr/libexec/PlistBuddy -c "Add :CFBundleURLTypes:0:CFBundleURLSchemes array" "$PLIST"
+          /usr/libexec/PlistBuddy -c "Add :CFBundleURLTypes:0:CFBundleURLSchemes:0 string mistakebook" "$PLIST"
+
           # 允许局域网 HTTP 调试/本地服务访问并补充局域网权限说明
           /usr/libexec/PlistBuddy -c "Add :NSAppTransportSecurity dict" "$PLIST" 2>/dev/null || true
           /usr/libexec/PlistBuddy -c "Set :NSAppTransportSecurity:NSAllowsLocalNetworking true" "$PLIST" 2>/dev/null || \
             /usr/libexec/PlistBuddy -c "Add :NSAppTransportSecurity:NSAllowsLocalNetworking bool true" "$PLIST"
-          set_plist_string NSLocalNetworkUsageDescription "需要访问局域网以连接本地模型接口、WebDAV 或打印设备"
+          set_plist_string NSLocalNetworkUsageDescription "需要访问局域网与本机回环通道以连接模型接口、WebDAV、打印设备或端内续签服务"
 
           # 相机与相册权限声明
           set_plist_string NSCameraUsageDescription "需要使用相机拍摄纸质错题与试卷照片"
@@ -215,6 +280,18 @@ jobs:
           if [ -z "$APP_PATH" ]; then
             echo "未在 xcarchive 中找到 .app 构建产物"
             exit 1
+          fi
+          DSYM_BIN=$(find "$PWD/build/MistakeBook.xcarchive/dSYMs" -type f -path "*.dSYM/Contents/Resources/DWARF/*" | head -n 1)
+          if [ -n "$DSYM_BIN" ] && nm "$DSYM_BIN" 2>/dev/null | grep -q "mb_signer_prepare_signed_ipa"; then
+            echo "已确认归档产物成功链接 Rust 静态库符号 mb_signer_prepare_signed_ipa"
+          else
+            APP_EXEC="$APP_PATH/$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$APP_PATH/Info.plist")"
+            if nm "$APP_EXEC" 2>/dev/null | grep -q "mb_signer_prepare_signed_ipa"; then
+              echo "已确认主二进制成功链接 Rust 静态库符号 mb_signer_prepare_signed_ipa"
+            else
+              echo "::error::未在归档二进制或 dSYM 中检测到 mb_signer_prepare_signed_ipa，请检查 MistakeBookSigner.xcframework 链接配置"
+              exit 1
+            fi
           fi
           rm -rf "$PWD/build/ipa"
           mkdir -p "$PWD/build/ipa/Payload"
