@@ -11,7 +11,8 @@ export type SettingsSubpageId =
   | 'ai_models'
   | 'sync'
   | 'data_backup'
-  | 'advanced';
+  | 'advanced'
+  | 'signing_update';
 
 export interface StatusNotice {
   type: 'success' | 'error' | 'info';

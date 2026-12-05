@@ -8,6 +8,10 @@ import { useHasCapturePages } from './features/capture/captureStore';
 import { LibraryPage } from './features/library/LibraryPage';
 import { PrintPage } from './features/print/PrintPage';
 import { SettingsPage } from './features/settings/SettingsPage';
+import {
+  ensureForegroundAutoPrepareListener,
+  maybeRunAutoPrepareOnForeground,
+} from './services/update/selfSigningService';
 import { dispatchBackPress } from './utils/androidBack';
 import { haptics } from './utils/haptics';
 import { setNativeOverlaysSuppressed } from './utils/nativeIOSKit';
@@ -282,6 +286,37 @@ export function App() {
     return () => {
       window.removeEventListener('beforeprint', handleBeforePrint);
       window.removeEventListener('afterprint', handleAfterPrint);
+    };
+  }, [isNativeIOS]);
+
+  // iOS 原生端：挂载应用启动与回到前台时的端内续签静默准备监听（绝不自动强杀覆盖安装）
+  useEffect(() => {
+    if (!isNativeIOS) return;
+
+    ensureForegroundAutoPrepareListener();
+    void maybeRunAutoPrepareOnForeground();
+
+    let disposed = false;
+    let removeStateListener: (() => Promise<void>) | null = null;
+    void CapacitorApp.addListener('appStateChange', ({ isActive }) => {
+      if (isActive) {
+        void maybeRunAutoPrepareOnForeground();
+      }
+    })
+      .then((handle) => {
+        if (disposed) {
+          void handle.remove();
+        } else {
+          removeStateListener = () => handle.remove();
+        }
+      })
+      .catch(() => undefined);
+
+    return () => {
+      disposed = true;
+      if (removeStateListener) {
+        void removeStateListener().catch(() => undefined);
+      }
     };
   }, [isNativeIOS]);
 

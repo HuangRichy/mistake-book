@@ -818,44 +818,42 @@ export function SigningUpdateSubpage({ onBack }: SigningUpdateSubpageProps) {
       }}
     >
       {!isNativeIOS && (
-        <div className="flex items-start gap-2 rounded-xl border border-[var(--lg-accent-border)] bg-[var(--lg-accent-soft)] px-3 py-2.5 text-[12px] leading-relaxed text-[var(--lg-accent)]">
-          <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0" />
-          <span>当前为非 iOS 原生环境，页面仅展示版本检测与预览状态；端内离线重签名与 10.7.0.1 回环安装需在 iPhone 端运行。</span>
+        <div role="status" data-tone="info" className="lg-banner">
+          <ShieldCheck className="lg-banner-icon h-4 w-4" />
+          <span className="min-w-0 flex-1 break-words">
+            当前为非 iOS 原生环境，页面仅展示版本检测与预览状态；端内离线重签名与 10.7.0.1 回环安装需在 iPhone 端运行。
+          </span>
         </div>
       )}
 
       <NoticeBanner notice={notice} />
 
       {/* 组 1：版本与签名状态 */}
-      <section className="space-y-2">
-        <h3 className="lg-section-label px-2">版本与签名状态</h3>
-        <div className="lg-inset-group divide-y lg-inset-divider">
+      <section>
+        <h3 className="lg-group-header">版本与签名状态</h3>
+        <div className="lg-inset-group">
           {/* 当前版本 */}
-          <div className="flex items-center justify-between gap-3 px-4 py-3">
-            <span className="text-[14px] font-medium text-[var(--lg-text)]">版本</span>
+          <div className="lg-list-row justify-between py-3">
+            <span className="lg-row-title">版本</span>
             <div className="text-right">
-              <span className="font-mono text-[13px] font-medium text-[var(--lg-text)]">
+              <span className="font-mono text-[14px] font-medium text-[var(--lg-text)]">
                 {status ? `v${normalizeVersionTag(status.appVersion) || status.appVersion}` : '读取中…'}
               </span>
               {status?.buildNumber && status.buildNumber !== '0' && (
-                <span className="ml-1.5 text-[12px] text-[var(--lg-text-tertiary)]">
-                  ({status.buildNumber})
-                </span>
+                <span className="lg-meta ml-1.5">({status.buildNumber})</span>
               )}
               {status?.teamName && (
-                <div className="mt-0.5 text-[11px] text-[var(--lg-text-tertiary)]">
-                  签名团队：{status.teamName}
-                </div>
+                <div className="lg-meta mt-0.5">签名团队：{status.teamName}</div>
               )}
             </div>
           </div>
 
           {/* 最新版本 */}
-          <div className="flex items-center justify-between gap-3 px-4 py-3">
-            <div className="flex items-center gap-2">
-              <span className="text-[14px] font-medium text-[var(--lg-text)]">最新版本</span>
+          <div className="lg-list-row justify-between py-3">
+            <div className="flex min-w-0 items-center gap-2">
+              <span className="lg-row-title flex-none">最新版本</span>
               {hasUpdate && latestRelease && (
-                <span className="inline-flex items-center gap-1 rounded-full bg-[var(--lg-accent)] px-2 py-0.5 text-[11px] font-semibold text-white">
+                <span className="lg-tag" data-tone="accent">
                   <Sparkles className="h-3 w-3" />
                   新版本
                 </span>
@@ -863,16 +861,16 @@ export function SigningUpdateSubpage({ onBack }: SigningUpdateSubpageProps) {
             </div>
             <div className="text-right">
               {checkingRelease ? (
-                <span className="inline-flex items-center gap-1 text-[12px] text-[var(--lg-text-tertiary)]">
+                <span className="lg-meta inline-flex items-center gap-1">
                   <Loader2 className="h-3.5 w-3.5 animate-spin" />
                   检测中…
                 </span>
               ) : latestRelease ? (
                 <div>
-                  <span className="font-mono text-[13px] font-medium text-[var(--lg-text)]">
+                  <span className="font-mono text-[14px] font-medium text-[var(--lg-text)]">
                     {latestRelease.tag}
                   </span>
-                  <div className="mt-0.5 text-[11px] text-[var(--lg-text-tertiary)]">
+                  <div className="lg-meta mt-0.5">
                     {latestRelease.sha256Official
                       ? '官方 SHA-256 已就绪'
                       : '未获取到官方 SHA-256（将直连 GitHub）'}
@@ -882,7 +880,7 @@ export function SigningUpdateSubpage({ onBack }: SigningUpdateSubpageProps) {
                 <button
                   type="button"
                   onClick={() => void refreshLatestRelease(config.githubMirror, true)}
-                  className="text-[12px] font-medium text-[var(--lg-accent)] active:opacity-65"
+                  className="text-[13px] font-medium text-[var(--lg-accent)] active:opacity-65"
                 >
                   {releaseError ? '检测失败，点此重试' : '点此检查'}
                 </button>
@@ -891,25 +889,23 @@ export function SigningUpdateSubpage({ onBack }: SigningUpdateSubpageProps) {
           </div>
 
           {/* 安装签名有效期至 */}
-          <div className="flex items-center justify-between gap-3 px-4 py-3">
-            <span className="text-[14px] font-medium text-[var(--lg-text)]">
-              安装签名有效期至
-            </span>
+          <div className="lg-list-row justify-between py-3">
+            <span className="lg-row-title">安装签名有效期至</span>
             <div className="text-right">
               {status?.isProvisioned && status.expiresAtUnix ? (
                 <>
                   <div
-                    className={`font-mono text-[13px] font-medium ${
+                    className={`font-mono text-[14px] font-medium ${
                       isExpiryUrgent ? 'text-[var(--lg-red)]' : 'text-[var(--lg-text)]'
                     }`}
                   >
                     {formatExpiryDate(status.expiresAtUnix)}
                   </div>
                   <div
-                    className={`mt-0.5 inline-flex items-center gap-1 text-[11px] font-medium ${
+                    className={`mt-0.5 inline-flex items-center gap-1 text-[12px] font-medium ${
                       isExpiryUrgent
                         ? 'text-[var(--lg-red)]'
-                        : 'text-[var(--lg-text-tertiary)]'
+                        : 'text-[var(--lg-text-secondary)]'
                     }`}
                   >
                     {isExpiryUrgent && <AlertTriangle className="h-3 w-3 shrink-0" />}
@@ -917,7 +913,7 @@ export function SigningUpdateSubpage({ onBack }: SigningUpdateSubpageProps) {
                   </div>
                 </>
               ) : (
-                <span className="text-[12px] text-[var(--lg-text-tertiary)]">
+                <span className="lg-meta">
                   {statusLoading ? '解析中…' : '未嵌入签名描述文件'}
                 </span>
               )}
@@ -927,173 +923,174 @@ export function SigningUpdateSubpage({ onBack }: SigningUpdateSubpageProps) {
       </section>
 
       {/* 组 2：更新与续签 */}
-      <section className="space-y-2">
-        <h3 className="lg-section-label px-2">更新与续签</h3>
-        <div className="lg-inset-group space-y-3 p-4">
-          {/* 下载并安装更新 */}
-          <button
-            type="button"
-            disabled={!isNativeIOS || !hasUpdate || isBusy}
-            onClick={() => void handleDownloadAndPrepareUpdate()}
-            className="flex w-full items-center justify-center gap-2 rounded-xl bg-[var(--lg-accent)] px-4 py-2.5 text-[14px] font-semibold text-white transition-opacity active:opacity-80 disabled:opacity-40"
-          >
-            {activeTask === 'prepare_update' ? (
-              <Loader2 className="h-4 w-4 animate-spin" />
-            ) : (
-              <Download className="h-4 w-4" />
-            )}
-            <span>
-              {!hasUpdate
-                ? '当前已是最新版本'
-                : preparedMatchesUpdate
-                  ? `安装已准备的更新 (${latestRelease?.tag})`
-                  : `下载并准备更新 (${latestRelease?.tag})`}
-            </span>
-          </button>
-
-          {/* 已有就绪包时突出显示「安装已准备的续签」 */}
-          {status?.hasPreparedPackage && status.preparedPackage ? (
-            <div className="space-y-2.5 rounded-xl border border-[var(--lg-green)]/30 bg-[var(--lg-green-soft)] p-3">
-              <div className="flex items-start justify-between gap-2">
-                <div className="min-w-0">
-                  <div className="flex items-center gap-1.5 text-[13px] font-semibold text-[var(--lg-green)]">
-                    <CheckCircle2 className="h-4 w-4 shrink-0" />
-                    <span>已准备就绪（{status.preparedPackage.version}）</span>
-                  </div>
-                  {status.preparedPackage.expiresAt && (
-                    <p className="mt-0.5 text-[11px] text-[var(--lg-text-secondary)]">
-                      新签名有效期至：{formatExpiryDate(status.preparedPackage.expiresAt)}
-                    </p>
-                  )}
-                </div>
-                <button
-                  type="button"
-                  onClick={() => void handleClearPrepared()}
-                  disabled={isBusy}
-                  className="inline-flex h-7 w-7 items-center justify-center rounded-lg text-[var(--lg-text-tertiary)] active:opacity-65 disabled:opacity-40"
-                  aria-label="清除已准备的暂存包"
-                >
-                  <Trash2 className="h-3.5 w-3.5" />
-                </button>
-              </div>
-
-              <div className="grid grid-cols-2 gap-2">
-                <button
-                  type="button"
-                  disabled={!isNativeIOS || isBusy}
-                  onClick={() => void confirmAndInstallPrepared(status.preparedPackage?.version)}
-                  className="flex items-center justify-center gap-1.5 rounded-xl bg-[var(--lg-green)] px-3 py-2 text-[13px] font-semibold text-white active:opacity-80 disabled:opacity-45"
-                >
-                  {activeTask === 'install' ? (
-                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                  ) : (
-                    <ShieldCheck className="h-3.5 w-3.5" />
-                  )}
-                  <span>安装已准备的续签</span>
-                </button>
-                <button
-                  type="button"
-                  disabled={!isNativeIOS || isBusy}
-                  onClick={() => void handlePrepareRenewal()}
-                  className="flex items-center justify-center gap-1.5 rounded-xl border border-[var(--lg-separator)] bg-[var(--lg-bg)] px-3 py-2 text-[13px] font-medium text-[var(--lg-text)] active:opacity-75 disabled:opacity-45"
-                >
-                  {activeTask === 'prepare_renew' ? (
-                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                  ) : (
-                    <RefreshCw className="h-3.5 w-3.5" />
-                  )}
-                  <span>重新准备</span>
-                </button>
-              </div>
-            </div>
-          ) : (
+      <section>
+        <h3 className="lg-group-header">更新与续签</h3>
+        <div className="lg-inset-group">
+          <div className="lg-list-row flex-col items-stretch gap-3 py-3.5">
+            {/* 下载并安装更新 */}
             <button
               type="button"
-              disabled={!isNativeIOS || isBusy}
-              onClick={() => void handlePrepareRenewal()}
-              className="flex w-full items-center justify-center gap-2 rounded-xl border border-[var(--lg-accent-border)] bg-[var(--lg-accent-soft)] px-4 py-2.5 text-[14px] font-semibold text-[var(--lg-accent)] active:opacity-75 disabled:opacity-40"
+              disabled={!isNativeIOS || !hasUpdate || isBusy}
+              onClick={() => void handleDownloadAndPrepareUpdate()}
+              className="lg-primary-pill min-h-[44px] w-full px-4 text-[15px] font-semibold"
             >
-              {activeTask === 'prepare_renew' ? (
+              {activeTask === 'prepare_update' ? (
                 <Loader2 className="h-4 w-4 animate-spin" />
               ) : (
-                <RefreshCw className="h-4 w-4" />
+                <Download className="h-4 w-4" />
               )}
-              <span>立即准备续期</span>
+              <span>
+                {!hasUpdate
+                  ? '当前已是最新版本'
+                  : preparedMatchesUpdate
+                    ? `安装已准备的更新 (${latestRelease?.tag})`
+                    : `下载并准备更新 (${latestRelease?.tag})`}
+              </span>
             </button>
-          )}
 
-          {/* 从 iPhone「文件」选择本地 IPA 更新本应用或安装其他 App */}
-          <div className="border-t border-[var(--lg-separator)] pt-3">
-            <button
-              type="button"
-              disabled={!isNativeIOS || isBusy || pickingLocalIpa}
-              onClick={() => void handlePickLocalIpa()}
-              className="flex w-full items-center justify-between gap-2 rounded-xl border border-[var(--lg-separator)] bg-[var(--lg-bg)] px-3.5 py-2.5 text-left active:opacity-75 disabled:opacity-45"
-            >
-              <div className="flex min-w-0 items-center gap-2.5">
-                {pickingLocalIpa ? (
-                  <Loader2 className="h-4 w-4 shrink-0 animate-spin text-[var(--lg-accent)]" />
-                ) : (
-                  <FolderOpen className="h-4 w-4 shrink-0 text-[var(--lg-accent)]" />
-                )}
-                <div className="min-w-0">
-                  <div className="truncate text-[14px] font-medium text-[var(--lg-text)]">
-                    从文件选择 IPA 更新 / 安装
+            {/* 已有就绪包时突出显示「安装已准备的续签」 */}
+            {status?.hasPreparedPackage && status.preparedPackage ? (
+              <div className="space-y-3 rounded-[var(--lg-radius-inner)] bg-[var(--lg-green-soft)] p-3.5">
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-1.5 text-[14px] font-semibold text-[var(--lg-green)]">
+                      <CheckCircle2 className="h-4 w-4 shrink-0" />
+                      <span>已准备就绪（{status.preparedPackage.version}）</span>
+                    </div>
+                    {status.preparedPackage.expiresAt && (
+                      <p className="lg-meta mt-0.5">
+                        新签名有效期至：{formatExpiryDate(status.preparedPackage.expiresAt)}
+                      </p>
+                    )}
                   </div>
-                  <div className="truncate text-[11px] text-[var(--lg-text-tertiary)]">
-                    {pickingLocalIpa
-                      ? '正在流式读取并解析安装包信息…'
-                      : '支持离线更新错题本或签名安装其他 .ipa 应用'}
-                  </div>
+                  <button
+                    type="button"
+                    onClick={() => void handleClearPrepared()}
+                    disabled={isBusy}
+                    className="lg-icon-btn"
+                    aria-label="清除已准备的暂存包"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    disabled={!isNativeIOS || isBusy}
+                    onClick={() => void confirmAndInstallPrepared(status.preparedPackage?.version)}
+                    className="inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-full bg-[var(--lg-icon-green)] px-3 text-[13px] font-semibold text-white transition-transform active:scale-[0.96] disabled:opacity-45"
+                  >
+                    {activeTask === 'install' ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <ShieldCheck className="h-3.5 w-3.5" />
+                    )}
+                    <span>安装已准备的续签</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={!isNativeIOS || isBusy}
+                    onClick={() => void handlePrepareRenewal()}
+                    className="lg-pill-btn min-h-[40px] px-3 text-[13px] font-medium"
+                  >
+                    {activeTask === 'prepare_renew' ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <RefreshCw className="h-3.5 w-3.5" />
+                    )}
+                    <span>重新准备</span>
+                  </button>
                 </div>
               </div>
-              <ChevronRight className="h-4 w-4 shrink-0 text-[var(--lg-text-tertiary)]" />
-            </button>
+            ) : (
+              <button
+                type="button"
+                disabled={!isNativeIOS || isBusy}
+                onClick={() => void handlePrepareRenewal()}
+                className="lg-pill-btn min-h-[44px] w-full px-4 text-[15px] font-semibold text-[var(--lg-accent)]"
+              >
+                {activeTask === 'prepare_renew' ? (
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                ) : (
+                  <RefreshCw className="h-4 w-4" />
+                )}
+                <span>立即准备续期</span>
+              </button>
+            )}
+          </div>
 
-            {/* 选定本地 IPA 后的信息预览与确认面板 */}
-            {pickedIpa && (
-              <div className="mt-3 space-y-3 rounded-xl border border-[var(--lg-accent-border)] bg-[var(--lg-bg)] p-3.5">
-                <div className="flex items-start justify-between gap-2">
-                  <div className="min-w-0 flex-1">
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <span className="truncate text-[14px] font-semibold text-[var(--lg-text)]">
-                        {pickedIpa.appName}
-                      </span>
-                      <span
-                        className={`inline-flex items-center rounded-full px-2 py-0.5 text-[11px] font-semibold ${
-                          pickedIpa.isSelfUpdate
-                            ? 'bg-[var(--lg-green-soft)] text-[var(--lg-green)]'
-                            : 'bg-[var(--lg-accent-soft)] text-[var(--lg-accent)]'
-                        }`}
-                      >
-                        {pickedIpa.isSelfUpdate ? '更新错题本' : '安装其他应用'}
-                      </span>
+          {/* 从 iPhone「文件」选择本地 IPA 更新本应用或安装其他 App */}
+          <button
+            type="button"
+            disabled={!isNativeIOS || isBusy || pickingLocalIpa}
+            onClick={() => void handlePickLocalIpa()}
+            className="lg-list-row min-h-[52px] py-3"
+          >
+            <span
+              aria-hidden="true"
+              className="lg-row-icon"
+              style={{ background: 'var(--lg-icon-blue)' }}
+            >
+              {pickingLocalIpa ? (
+                <Loader2 className="h-[17px] w-[17px] animate-spin" />
+              ) : (
+                <FolderOpen className="h-[17px] w-[17px]" strokeWidth={2.1} />
+              )}
+            </span>
+            <div className="min-w-0 flex-1">
+              <div className="lg-row-title truncate">从文件选择 IPA 更新 / 安装</div>
+              <div className="lg-meta mt-0.5 truncate">
+                {pickingLocalIpa
+                  ? '正在流式读取并解析安装包信息…'
+                  : '支持离线更新错题本或签名安装其他 .ipa 应用'}
+              </div>
+            </div>
+            <ChevronRight
+              aria-hidden="true"
+              className="lg-row-chevron -mr-1 h-[18px] w-[18px]"
+              strokeWidth={2.2}
+            />
+          </button>
+
+          {/* 选定本地 IPA 后的信息预览与确认面板 */}
+          {pickedIpa && (
+            <div className="lg-list-row flex-col items-stretch gap-3 py-3.5">
+              <div className="space-y-3 rounded-[var(--lg-radius-inner)] bg-[var(--lg-surface-secondary)] p-3.5">
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="truncate text-[15px] font-semibold text-[var(--lg-text)]">
+                      {pickedIpa.appName}
+                    </span>
+                    <span
+                      className="lg-tag"
+                      data-tone={pickedIpa.isSelfUpdate ? 'green' : 'accent'}
+                    >
+                      {pickedIpa.isSelfUpdate ? '更新错题本' : '安装其他应用'}
+                    </span>
+                  </div>
+                  <div className="lg-meta mt-1 space-y-0.5">
+                    <div className="font-mono">
+                      版本：v{normalizeVersionTag(pickedIpa.version) || pickedIpa.version}
+                      {pickedIpa.buildNumber && pickedIpa.buildNumber !== '0'
+                        ? ` (${pickedIpa.buildNumber})`
+                        : ''}
+                      {' · '}
+                      {formatBytes(pickedIpa.fileSizeBytes)}
                     </div>
-                    <div className="mt-1 space-y-0.5 text-[11px] text-[var(--lg-text-secondary)]">
-                      <div className="font-mono">
-                        版本：v{normalizeVersionTag(pickedIpa.version) || pickedIpa.version}
-                        {pickedIpa.buildNumber && pickedIpa.buildNumber !== '0'
-                          ? ` (${pickedIpa.buildNumber})`
-                          : ''}
-                        {' · '}
-                        {formatBytes(pickedIpa.fileSizeBytes)}
-                      </div>
-                      <div className="truncate font-mono text-[var(--lg-text-tertiary)]">
-                        Bundle ID：{pickedIpa.bundleId}
-                      </div>
-                    </div>
+                    <div className="truncate font-mono">Bundle ID：{pickedIpa.bundleId}</div>
                   </div>
                 </div>
 
                 {!pickedIpa.isSelfUpdate && (
-                  <div className="space-y-2.5 border-t border-[var(--lg-separator)] pt-2.5">
+                  <div className="space-y-3 border-t border-[var(--lg-separator)] pt-3">
                     {/* 开关 1：移除应用扩展（推荐） */}
                     <div className="flex items-center justify-between gap-3">
                       <div className="min-w-0 flex-1">
-                        <p className="text-[13px] font-medium text-[var(--lg-text)]">
+                        <p className="text-[14px] font-medium text-[var(--lg-text)]">
                           移除应用扩展（推荐）
                         </p>
-                        <p className="mt-0.5 text-[11px] text-[var(--lg-text-tertiary)]">
+                        <p className="lg-meta mt-0.5">
                           {pickedIpa.extensions.length > 0
                             ? `检测到 ${pickedIpa.extensions.length} 个扩展，移除可节省免费 Apple ID 每周 10 个 App ID 额度。`
                             : '未检测到 PlugIns 应用扩展。'}
@@ -1109,15 +1106,15 @@ export function SigningUpdateSubpage({ onBack }: SigningUpdateSubpageProps) {
                           void haptics.selection();
                           setRemoveExtensionsOpt((v) => !v);
                         }}
-                        className={`relative inline-flex h-7 w-12 shrink-0 items-center rounded-full transition-colors disabled:opacity-45 ${
+                        className={`relative inline-flex h-[31px] w-[51px] shrink-0 items-center rounded-full transition-colors disabled:opacity-45 ${
                           removeExtensionsOpt
                             ? 'bg-[var(--lg-green)]'
                             : 'bg-[var(--lg-surface-tertiary)]'
                         }`}
                       >
                         <span
-                          className={`inline-block h-[22px] w-[22px] transform rounded-full bg-white shadow transition-transform ${
-                            removeExtensionsOpt ? 'translate-x-[22px]' : 'translate-x-1'
+                          className={`inline-block h-[27px] w-[27px] transform rounded-full bg-white shadow transition-transform ${
+                            removeExtensionsOpt ? 'translate-x-[22px]' : 'translate-x-[2px]'
                           }`}
                         />
                       </button>
@@ -1126,10 +1123,10 @@ export function SigningUpdateSubpage({ onBack }: SigningUpdateSubpageProps) {
                     {/* 开关 2：缓存 IPA 以便 7 天后一键续签 */}
                     <div className="flex items-center justify-between gap-3">
                       <div className="min-w-0 flex-1">
-                        <p className="text-[13px] font-medium text-[var(--lg-text)]">
+                        <p className="text-[14px] font-medium text-[var(--lg-text)]">
                           缓存 IPA 以便 7 天后一键续签
                         </p>
-                        <p className="mt-0.5 text-[11px] text-[var(--lg-text-tertiary)]">
+                        <p className="lg-meta mt-0.5">
                           将保留原包副本（约占用 {formatBytes(pickedIpa.fileSizeBytes)}），后续可一键原地续签保数据。
                         </p>
                       </div>
@@ -1143,15 +1140,15 @@ export function SigningUpdateSubpage({ onBack }: SigningUpdateSubpageProps) {
                           void haptics.selection();
                           setCacheForRenewalOpt((v) => !v);
                         }}
-                        className={`relative inline-flex h-7 w-12 shrink-0 items-center rounded-full transition-colors disabled:opacity-45 ${
+                        className={`relative inline-flex h-[31px] w-[51px] shrink-0 items-center rounded-full transition-colors disabled:opacity-45 ${
                           cacheForRenewalOpt
                             ? 'bg-[var(--lg-green)]'
                             : 'bg-[var(--lg-surface-tertiary)]'
                         }`}
                       >
                         <span
-                          className={`inline-block h-[22px] w-[22px] transform rounded-full bg-white shadow transition-transform ${
-                            cacheForRenewalOpt ? 'translate-x-[22px]' : 'translate-x-1'
+                          className={`inline-block h-[27px] w-[27px] transform rounded-full bg-white shadow transition-transform ${
+                            cacheForRenewalOpt ? 'translate-x-[22px]' : 'translate-x-[2px]'
                           }`}
                         />
                       </button>
@@ -1159,7 +1156,7 @@ export function SigningUpdateSubpage({ onBack }: SigningUpdateSubpageProps) {
                   </div>
                 )}
 
-                <p className="text-[11px] leading-relaxed text-[var(--lg-text-tertiary)]">
+                <p className="lg-meta leading-relaxed">
                   免费 Apple ID 最多同时激活 3 个自签应用（含错题本），安装与续签需开启 10.7.0.1 本机回环通道。
                 </p>
 
@@ -1168,7 +1165,7 @@ export function SigningUpdateSubpage({ onBack }: SigningUpdateSubpageProps) {
                     type="button"
                     disabled={isBusy}
                     onClick={() => void handleCancelPickedIpa()}
-                    className="rounded-xl border border-[var(--lg-separator)] bg-[var(--lg-bg)] px-3 py-2 text-[13px] font-medium text-[var(--lg-text)] active:opacity-75 disabled:opacity-45"
+                    className="lg-pill-btn min-h-[40px] px-3 text-[14px] font-medium"
                   >
                     取消
                   </button>
@@ -1176,7 +1173,7 @@ export function SigningUpdateSubpage({ onBack }: SigningUpdateSubpageProps) {
                     type="button"
                     disabled={isBusy}
                     onClick={() => void handleConfirmLocalIpa()}
-                    className="flex items-center justify-center gap-1.5 rounded-xl bg-[var(--lg-accent)] px-3 py-2 text-[13px] font-semibold text-white active:opacity-80 disabled:opacity-45"
+                    className="lg-primary-pill min-h-[40px] px-3 text-[14px] font-semibold"
                   >
                     {activeTask === 'local_ipa' && (
                       <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -1185,19 +1182,19 @@ export function SigningUpdateSubpage({ onBack }: SigningUpdateSubpageProps) {
                   </button>
                 </div>
               </div>
-            )}
-          </div>
+            </div>
+          )}
         </div>
-        <p className="px-2 text-[12px] leading-relaxed text-[var(--lg-text-tertiary)]">
+        <p className="lg-group-footer">
           应用会在安装签名到期前 3 天自动准备续期，或在有可用更新时提前准备。点一下「安装」后才会开始安装。
         </p>
       </section>
 
       {/* 已安装的其他自签应用列表（仅在本地有记录时展示） */}
       {installedThirdPartyApps.length > 0 && (
-        <section className="space-y-2">
-          <h3 className="lg-section-label px-2">已安装的其他应用</h3>
-          <div className="lg-inset-group divide-y lg-inset-divider">
+        <section>
+          <h3 className="lg-group-header">已安装的其他应用</h3>
+          <div className="lg-inset-group">
             {installedThirdPartyApps.map((app) => {
               const appRemainingSec =
                 typeof app.expiresAt === 'number' && app.expiresAt > 0
@@ -1210,65 +1207,63 @@ export function SigningUpdateSubpage({ onBack }: SigningUpdateSubpageProps) {
               const hasCachedIpa = Boolean(app.cachedIpaPath && app.cachedSizeBytes > 0);
 
               return (
-                <div key={app.id} className="space-y-2.5 px-4 py-3">
-                  <div className="flex items-start justify-between gap-2">
-                    <div className="min-w-0 flex-1">
-                      <div className="flex items-center gap-1.5">
-                        <Package className="h-4 w-4 shrink-0 text-[var(--lg-accent)]" />
-                        <span className="truncate text-[14px] font-medium text-[var(--lg-text)]">
-                          {app.appName}
-                        </span>
-                        <span className="shrink-0 font-mono text-[11px] text-[var(--lg-text-tertiary)]">
-                          v{normalizeVersionTag(app.version) || app.version}
-                        </span>
-                      </div>
-                      <div className="mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[11px]">
-                        <span
-                          className={`inline-flex items-center gap-1 font-medium ${
-                            appUrgent
-                              ? 'text-[var(--lg-red)]'
-                              : 'text-[var(--lg-text-secondary)]'
-                          }`}
-                        >
-                          {appUrgent && <AlertTriangle className="h-3 w-3 shrink-0" />}
-                          <span>
-                            {appRemainingSec !== null
-                              ? formatCountdown(appRemainingSec)
-                              : '有效期未知'}
-                          </span>
-                        </span>
-                        <span className="text-[var(--lg-text-tertiary)]">
-                          {hasCachedIpa
-                            ? `已缓存 ${formatBytes(app.cachedSizeBytes)}`
-                            : '未缓存原包'}
-                        </span>
-                      </div>
+                <div key={app.id} className="lg-list-row justify-between py-3">
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-1.5">
+                      <Package className="h-4 w-4 shrink-0 text-[var(--lg-accent)]" />
+                      <span className="truncate text-[15px] font-medium text-[var(--lg-text)]">
+                        {app.appName}
+                      </span>
+                      <span className="lg-meta shrink-0 font-mono">
+                        v{normalizeVersionTag(app.version) || app.version}
+                      </span>
                     </div>
+                    <div className="mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[12px]">
+                      <span
+                        className={`inline-flex items-center gap-1 font-medium ${
+                          appUrgent
+                            ? 'text-[var(--lg-red)]'
+                            : 'text-[var(--lg-text-secondary)]'
+                        }`}
+                      >
+                        {appUrgent && <AlertTriangle className="h-3 w-3 shrink-0" />}
+                        <span>
+                          {appRemainingSec !== null
+                            ? formatCountdown(appRemainingSec)
+                            : '有效期未知'}
+                        </span>
+                      </span>
+                      <span className="lg-meta">
+                        {hasCachedIpa
+                          ? `已缓存 ${formatBytes(app.cachedSizeBytes)}`
+                          : '未缓存原包'}
+                      </span>
+                    </div>
+                  </div>
 
-                    <div className="flex shrink-0 items-center gap-1.5">
-                      <button
-                        type="button"
-                        disabled={!isNativeIOS || isBusy}
-                        onClick={() => void handleRenewThirdPartyApp(app)}
-                        className="inline-flex items-center gap-1 rounded-lg bg-[var(--lg-accent-soft)] px-2.5 py-1.5 text-[12px] font-semibold text-[var(--lg-accent)] active:opacity-75 disabled:opacity-40"
-                      >
-                        {isRenewingThis ? (
-                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                        ) : (
-                          <RefreshCw className="h-3.5 w-3.5" />
-                        )}
-                        <span>{isRenewingThis ? '续签中' : '续签'}</span>
-                      </button>
-                      <button
-                        type="button"
-                        disabled={isBusy}
-                        onClick={() => void handleManageThirdPartyApp(app)}
-                        className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-[var(--lg-separator)] bg-[var(--lg-bg)] text-[var(--lg-text-tertiary)] active:opacity-70 disabled:opacity-40"
-                        aria-label={`清理缓存或移除 ${app.appName}`}
-                      >
-                        <Trash2 className="h-3.5 w-3.5" />
-                      </button>
-                    </div>
+                  <div className="flex shrink-0 items-center gap-1.5">
+                    <button
+                      type="button"
+                      disabled={!isNativeIOS || isBusy}
+                      onClick={() => void handleRenewThirdPartyApp(app)}
+                      className="lg-pill-btn min-h-[32px] px-3 text-[12px] font-semibold text-[var(--lg-accent)]"
+                    >
+                      {isRenewingThis ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      ) : (
+                        <RefreshCw className="h-3.5 w-3.5" />
+                      )}
+                      <span>{isRenewingThis ? '续签中' : '续签'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isBusy}
+                      onClick={() => void handleManageThirdPartyApp(app)}
+                      className="lg-icon-btn"
+                      aria-label={`清理缓存或移除 ${app.appName}`}
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
                   </div>
                 </div>
               );
@@ -1278,22 +1273,22 @@ export function SigningUpdateSubpage({ onBack }: SigningUpdateSubpageProps) {
       )}
 
       {/* 组 3：账号与高级 */}
-      <section className="space-y-2">
-        <h3 className="lg-section-label px-2">账号与高级</h3>
-        <div className="lg-inset-group divide-y lg-inset-divider">
+      <section>
+        <h3 className="lg-group-header">账号与高级</h3>
+        <div className="lg-inset-group">
           {/* Apple 账号 */}
-          <div className="space-y-3 p-4">
+          <div className="lg-list-row flex-col items-stretch gap-3 py-3.5">
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2">
                 <KeyRound className="h-4 w-4 text-[var(--lg-accent)]" />
-                <span className="text-[14px] font-medium text-[var(--lg-text)]">Apple 账号</span>
+                <span className="text-[15px] font-medium text-[var(--lg-text)]">Apple 账号</span>
               </div>
               {status?.signedIn && (
                 <button
                   type="button"
                   disabled={isBusy}
                   onClick={() => void handleSignOut()}
-                  className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[12px] font-medium text-[var(--lg-red)] active:opacity-70 disabled:opacity-40"
+                  className="inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[13px] font-medium text-[var(--lg-red)] active:opacity-70 disabled:opacity-40"
                 >
                   <LogOut className="h-3.5 w-3.5" />
                   <span>退出</span>
@@ -1302,11 +1297,14 @@ export function SigningUpdateSubpage({ onBack }: SigningUpdateSubpageProps) {
             </div>
 
             {status?.signedIn ? (
-              <div className="rounded-xl border border-[var(--lg-green)]/30 bg-[var(--lg-green-soft)] px-3 py-2.5 text-[13px] text-[var(--lg-green)]">
-                <div className="font-medium break-all">{status.appleId ?? '已登录 Apple 账号'}</div>
-                <p className="mt-0.5 text-[11px] text-[var(--lg-text-secondary)]">
-                  凭据仅加密存放在本机 iOS 钥匙串中，无需连线电脑即可自动准备续签。
-                </p>
+              <div role="status" data-tone="success" className="lg-banner">
+                <CheckCircle2 className="lg-banner-icon h-4 w-4" />
+                <div className="min-w-0 flex-1">
+                  <div className="font-medium break-all">{status.appleId ?? '已登录 Apple 账号'}</div>
+                  <p className="lg-meta mt-0.5">
+                    凭据仅加密存放在本机 iOS 钥匙串中，无需连线电脑即可自动准备续签。
+                  </p>
+                </div>
               </div>
             ) : (
               <form onSubmit={(e) => void handleSignIn(e)} className="space-y-2.5">
@@ -1316,7 +1314,7 @@ export function SigningUpdateSubpage({ onBack }: SigningUpdateSubpageProps) {
                   value={appleIdInput}
                   onChange={(e) => setAppleIdInput(e.target.value)}
                   placeholder="Apple ID 邮箱（如 name@icloud.com）"
-                  className="w-full rounded-xl border border-[var(--lg-separator)] bg-[var(--lg-bg)] px-3 py-2 text-[14px] text-[var(--lg-text)] outline-none focus:border-[var(--lg-accent)]"
+                  className="lg-input h-10 px-3 text-[15px]"
                   disabled={!isNativeIOS || isBusy}
                 />
                 <input
@@ -1325,18 +1323,18 @@ export function SigningUpdateSubpage({ onBack }: SigningUpdateSubpageProps) {
                   value={passwordInput}
                   onChange={(e) => setPasswordInput(e.target.value)}
                   placeholder="Apple ID 密码"
-                  className="w-full rounded-xl border border-[var(--lg-separator)] bg-[var(--lg-bg)] px-3 py-2 text-[14px] text-[var(--lg-text)] outline-none focus:border-[var(--lg-accent)]"
+                  className="lg-input h-10 px-3 text-[15px]"
                   disabled={!isNativeIOS || isBusy}
                 />
                 <button
                   type="submit"
                   disabled={!isNativeIOS || isBusy}
-                  className="flex w-full items-center justify-center gap-2 rounded-xl bg-[var(--lg-accent)] px-4 py-2 text-[13px] font-semibold text-white active:opacity-80 disabled:opacity-40"
+                  className="lg-primary-pill min-h-[42px] w-full px-4 text-[14px] font-semibold"
                 >
                   {authBusy && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
                   <span>{authBusy ? '正在验证 Apple 账号…' : '登录 Apple 账号'}</span>
                 </button>
-                <p className="text-[11px] leading-relaxed text-[var(--lg-text-tertiary)]">
+                <p className="lg-meta leading-relaxed">
                   账号密码直连苹果官方 GSA 接口，仅存本机 iOS 钥匙串，严禁上传任何第三方服务器；登录后无需连线电脑即可在手机端直接续签。
                 </p>
               </form>
@@ -1344,13 +1342,13 @@ export function SigningUpdateSubpage({ onBack }: SigningUpdateSubpageProps) {
 
             {/* 2FA 验证码交互卡片 */}
             {twofaEvent && (
-              <div className="space-y-2.5 rounded-xl border border-[var(--lg-accent-border)] bg-[var(--lg-accent-soft)] p-3">
-                <div className="text-[13px] font-semibold text-[var(--lg-accent)]">
+              <div className="space-y-2.5 rounded-[var(--lg-radius-inner)] bg-[var(--lg-accent-soft)] p-3.5">
+                <div className="text-[14px] font-semibold text-[var(--lg-accent)]">
                   请输入 6 位双重认证验证码
                 </div>
-                <p className="text-[12px] text-[var(--lg-text-secondary)]">{twofaEvent.hint}</p>
+                <p className="text-[13px] text-[var(--lg-text-secondary)]">{twofaEvent.hint}</p>
                 {twofaEvent.lastError && (
-                  <p className="text-[12px] font-medium text-[var(--lg-red)]">
+                  <p className="text-[13px] font-medium text-[var(--lg-red)]">
                     {twofaEvent.lastError}
                   </p>
                 )}
@@ -1361,14 +1359,14 @@ export function SigningUpdateSubpage({ onBack }: SigningUpdateSubpageProps) {
                   value={twofaCode}
                   onChange={(e) => setTwofaCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
                   placeholder="6 位数字验证码"
-                  className="w-full rounded-xl border border-[var(--lg-separator)] bg-[var(--lg-bg)] px-3 py-2 text-center font-mono text-[16px] tracking-widest text-[var(--lg-text)] outline-none focus:border-[var(--lg-accent)]"
+                  className="lg-input h-11 px-3 text-center font-mono text-[17px] tracking-widest"
                 />
                 <div className="flex flex-wrap gap-2">
                   <button
                     type="button"
                     disabled={twofaSubmitting || twofaCode.trim().length < 6}
                     onClick={() => void handleSubmit2FA('submit')}
-                    className="flex-1 rounded-xl bg-[var(--lg-accent)] px-3 py-2 text-[13px] font-semibold text-white disabled:opacity-40"
+                    className="lg-primary-pill min-h-[38px] flex-1 px-3 text-[13px] font-semibold"
                   >
                     确认验证
                   </button>
@@ -1376,7 +1374,7 @@ export function SigningUpdateSubpage({ onBack }: SigningUpdateSubpageProps) {
                     type="button"
                     disabled={twofaSubmitting}
                     onClick={() => void handleSubmit2FA('resend')}
-                    className="rounded-xl border border-[var(--lg-separator)] bg-[var(--lg-bg)] px-3 py-2 text-[12px] font-medium text-[var(--lg-text)]"
+                    className="lg-pill-btn min-h-[38px] px-3 text-[13px] font-medium"
                   >
                     重发
                   </button>
@@ -1386,7 +1384,7 @@ export function SigningUpdateSubpage({ onBack }: SigningUpdateSubpageProps) {
                     onClick={() =>
                       void handleSubmit2FA('sms', twofaEvent.numbers?.[0]?.id ?? 1)
                     }
-                    className="rounded-xl border border-[var(--lg-separator)] bg-[var(--lg-bg)] px-3 py-2 text-[12px] font-medium text-[var(--lg-text)]"
+                    className="lg-pill-btn min-h-[38px] px-3 text-[13px] font-medium"
                   >
                     短信验证
                   </button>
@@ -1394,7 +1392,7 @@ export function SigningUpdateSubpage({ onBack }: SigningUpdateSubpageProps) {
                     type="button"
                     disabled={twofaSubmitting}
                     onClick={() => void handleSubmit2FA('cancel')}
-                    className="rounded-xl border border-[var(--lg-separator)] bg-[var(--lg-bg)] px-3 py-2 text-[12px] font-medium text-[var(--lg-red)]"
+                    className="lg-pill-btn min-h-[38px] px-3 text-[13px] font-medium text-[var(--lg-red)]"
                   >
                     取消
                   </button>
@@ -1404,253 +1402,253 @@ export function SigningUpdateSubpage({ onBack }: SigningUpdateSubpageProps) {
           </div>
 
           {/* 高级折叠入口 */}
-          <div className="p-4">
-            <button
-              type="button"
-              onClick={() => setAdvancedOpen((v) => !v)}
-              className="flex w-full items-center justify-between text-left"
-            >
-              <div>
-                <div className="text-[14px] font-medium text-[var(--lg-text)]">高级</div>
-                <div className="mt-0.5 text-[12px] text-[var(--lg-text-tertiary)]">
-                  配对文件 · {config.loopbackIp} 回环通道 · Anisette 与镜像设置
-                </div>
+          <button
+            type="button"
+            onClick={() => {
+              void haptics.selection();
+              setAdvancedOpen((v) => !v);
+            }}
+            className="lg-list-row justify-between py-3"
+          >
+            <div className="min-w-0 flex-1">
+              <div className="lg-row-title">高级</div>
+              <div className="lg-meta mt-0.5 truncate">
+                配对文件 · {config.loopbackIp} 回环通道 · Anisette 与镜像设置
               </div>
-              {advancedOpen ? (
-                <ChevronUp className="h-4 w-4 text-[var(--lg-text-tertiary)]" />
-              ) : (
-                <ChevronDown className="h-4 w-4 text-[var(--lg-text-tertiary)]" />
-              )}
-            </button>
-
-            {advancedOpen && (
-              <div className="mt-4 space-y-4 border-t border-[var(--lg-separator)] pt-4">
-                {/* 自动准备与到期提醒开关 */}
-                <div className="space-y-3">
-                  <div className="flex items-center justify-between gap-3">
-                    <div className="min-w-0 flex-1">
-                      <p className="text-[13px] font-medium text-[var(--lg-text)]">
-                        到期前 3 天自动准备续签
-                      </p>
-                      <p className="mt-0.5 text-[11px] text-[var(--lg-text-tertiary)]">
-                        回到前台时自动完成离线重签名，绝不静默强杀安装。
-                      </p>
-                    </div>
-                    <button
-                      type="button"
-                      role="switch"
-                      disabled={!configLoaded}
-                      aria-checked={config.autoPrepareEnabled}
-                      aria-label="切换自动准备续签开关"
-                      onClick={() =>
-                        void handleToggleConfigFlag({
-                          autoPrepareEnabled: !config.autoPrepareEnabled,
-                        })
-                      }
-                      className={`relative inline-flex h-7 w-12 shrink-0 items-center rounded-full transition-colors disabled:opacity-45 ${
-                        config.autoPrepareEnabled
-                          ? 'bg-[var(--lg-green)]'
-                          : 'bg-[var(--lg-surface-tertiary)]'
-                      }`}
-                    >
-                      <span
-                        className={`inline-block h-[22px] w-[22px] transform rounded-full bg-white shadow transition-transform ${
-                          config.autoPrepareEnabled ? 'translate-x-[22px]' : 'translate-x-1'
-                        }`}
-                      />
-                    </button>
-                  </div>
-
-                  <div className="flex items-center justify-between gap-3">
-                    <div className="min-w-0 flex-1">
-                      <p className="text-[13px] font-medium text-[var(--lg-text)]">
-                        签名到期本地通知提醒
-                      </p>
-                      <p className="mt-0.5 text-[11px] text-[var(--lg-text-tertiary)]">
-                        在到期前 48 小时与 12 小时各发送一条去重本地提醒。
-                      </p>
-                    </div>
-                    <button
-                      type="button"
-                      role="switch"
-                      disabled={!configLoaded}
-                      aria-checked={config.expiryReminderEnabled}
-                      aria-label="切换签名到期提醒开关"
-                      onClick={() =>
-                        void handleToggleConfigFlag({
-                          expiryReminderEnabled: !config.expiryReminderEnabled,
-                        })
-                      }
-                      className={`relative inline-flex h-7 w-12 shrink-0 items-center rounded-full transition-colors disabled:opacity-45 ${
-                        config.expiryReminderEnabled
-                          ? 'bg-[var(--lg-green)]'
-                          : 'bg-[var(--lg-surface-tertiary)]'
-                      }`}
-                    >
-                      <span
-                        className={`inline-block h-[22px] w-[22px] transform rounded-full bg-white shadow transition-transform ${
-                          config.expiryReminderEnabled ? 'translate-x-[22px]' : 'translate-x-1'
-                        }`}
-                      />
-                    </button>
-                  </div>
-                </div>
-
-                {/* 配对文件状态与导入 */}
-                <div className="space-y-2 border-t border-[var(--lg-separator)] pt-3">
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-1.5 text-[13px] font-medium text-[var(--lg-text)]">
-                      <FileKey2 className="h-4 w-4 text-[var(--lg-accent)]" />
-                      <span>设备配对文件（Pairing File）</span>
-                    </div>
-                    <span
-                      className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${
-                        status?.hasPairingFile
-                          ? 'bg-[var(--lg-green-soft)] text-[var(--lg-green)]'
-                          : 'bg-[var(--lg-red-soft)] text-[var(--lg-red)]'
-                      }`}
-                    >
-                      {status?.hasPairingFile ? '已就绪' : '未导入'}
-                    </span>
-                  </div>
-                  <p className="text-[11px] text-[var(--lg-text-tertiary)]">
-                    {status?.hasPairingFile
-                      ? `已保存在沙盒：${status.pairingFilePath ?? 'Documents/Pairing/pairingFile.plist'}`
-                      : '桌面安装助手首次 USB 安装时会自动写入；也可通过下方文件选择器或 URL Scheme 兜底导入。'}
-                  </p>
-                  <button
-                    type="button"
-                    disabled={!isNativeIOS || pairingImporting}
-                    onClick={() => void handleImportPairingByPicker()}
-                    className="flex w-full items-center justify-center gap-1.5 rounded-xl border border-[var(--lg-separator)] bg-[var(--lg-bg)] px-3 py-2 text-[13px] font-medium text-[var(--lg-text)] active:opacity-75 disabled:opacity-40"
-                  >
-                    <FileKey2 className="h-3.5 w-3.5" />
-                    <span>{pairingImporting ? '正在导入…' : '从「文件」选择导入 .plist 配对文件'}</span>
-                  </button>
-                  <div className="flex gap-2">
-                    <input
-                      type="text"
-                      value={pairingSchemeInput}
-                      onChange={(e) => setPairingSchemeInput(e.target.value)}
-                      placeholder="粘贴 mistakebook://pairing?data=... 链接"
-                      className="min-w-0 flex-1 rounded-xl border border-[var(--lg-separator)] bg-[var(--lg-bg)] px-3 py-2 text-[12px] text-[var(--lg-text)] outline-none focus:border-[var(--lg-accent)]"
-                      disabled={!isNativeIOS || pairingImporting}
-                    />
-                    <button
-                      type="button"
-                      disabled={!isNativeIOS || pairingImporting || !pairingSchemeInput.trim()}
-                      onClick={() => void handleImportPairingByScheme()}
-                      className="inline-flex shrink-0 items-center gap-1 rounded-xl bg-[var(--lg-accent)] px-3 py-2 text-[12px] font-semibold text-white disabled:opacity-40"
-                    >
-                      <Link2 className="h-3.5 w-3.5" />
-                      <span>导入</span>
-                    </button>
-                  </div>
-                </div>
-
-                {/* 10.7.0.1 回环通道探测与配置指引 */}
-                <div className="space-y-2 border-t border-[var(--lg-separator)] pt-3">
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-1.5 text-[13px] font-medium text-[var(--lg-text)]">
-                      <Wifi className="h-4 w-4 text-[var(--lg-accent)]" />
-                      <span>本机回环通道（{config.loopbackIp}）</span>
-                    </div>
-                    <button
-                      type="button"
-                      disabled={loopbackChecking}
-                      onClick={() => void handleCheckLoopback()}
-                      className="inline-flex items-center gap-1 rounded-lg bg-[var(--lg-accent-soft)] px-2.5 py-1 text-[12px] font-medium text-[var(--lg-accent)] active:opacity-75 disabled:opacity-40"
-                    >
-                      {loopbackChecking ? (
-                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                      ) : (
-                        <RefreshCw className="h-3.5 w-3.5" />
-                      )}
-                      <span>检测连通性</span>
-                    </button>
-                  </div>
-
-                  {loopbackResult && (
-                    <div
-                      className={`rounded-xl border px-3 py-2.5 text-[12px] leading-relaxed ${
-                        loopbackResult.lockdownSessionOk && loopbackResult.installationProxyReachable
-                          ? 'border-[var(--lg-green)]/30 bg-[var(--lg-green-soft)] text-[var(--lg-green)]'
-                          : 'border-[var(--lg-accent-border)] bg-[var(--lg-accent-soft)] text-[var(--lg-text)]'
-                      }`}
-                    >
-                      <p className="font-medium">{loopbackResult.message}</p>
-                      <div className="mt-1.5 flex flex-wrap gap-x-3 gap-y-1 text-[11px] opacity-85">
-                        <span>配对文件：{loopbackResult.pairingValid ? '有效' : '异常'}</span>
-                        <span>Lockdown：{loopbackResult.lockdownSessionOk ? '已连通' : '未连通'}</span>
-                        <span>Misagent：{loopbackResult.misagentReachable ? '正常' : '不可达'}</span>
-                        <span>安装代理：{loopbackResult.installationProxyReachable ? '就绪' : '不可达'}</span>
-                      </div>
-                    </div>
-                  )}
-
-                  <div className="rounded-xl border border-[var(--lg-separator)] bg-[var(--lg-bg)] p-3 text-[11px] leading-relaxed text-[var(--lg-text-secondary)]">
-                    <p className="font-semibold text-[var(--lg-text)]">
-                      LocalDevVPN / Karing / Shadowrocket 回环指引
-                    </p>
-                    <ul className="mt-1 list-disc space-y-0.5 pl-4">
-                      <li>推荐直接开启 <strong>LocalDevVPN</strong>（零配置自动提供 10.7.0.1 回环，无需常驻，仅点按「安装」时开启即可）。</li>
-                      <li>若使用 <strong>Karing</strong> 或 <strong>Shadowrocket</strong>，请将 `10.7.0.1/32`（TCP 62078）配置为直连/本机回环路由并开启本地 VPN 开关。</li>
-                      <li>离线重签名准备阶段可无需开启回环 VPN；仅最终点按「安装」覆盖本机时需要回环通道。</li>
-                    </ul>
-                  </div>
-                </div>
-
-                {/* 自定义 Anisette、回环 IP 与 GitHub 镜像 */}
-                <div className="space-y-2.5 border-t border-[var(--lg-separator)] pt-3">
-                  <div className="space-y-1">
-                    <label className="block text-[12px] font-medium text-[var(--lg-text)]">
-                      Anisette v3 认证服务器
-                    </label>
-                    <input
-                      type="url"
-                      value={anisetteDraft}
-                      onChange={(e) => setAnisetteDraft(e.target.value)}
-                      placeholder={DEFAULT_SELF_SIGNING_CONFIG.anisetteUrl}
-                      className="w-full rounded-xl border border-[var(--lg-separator)] bg-[var(--lg-bg)] px-3 py-2 text-[13px] text-[var(--lg-text)] outline-none focus:border-[var(--lg-accent)]"
-                    />
-                  </div>
-                  <div className="space-y-1">
-                    <label className="block text-[12px] font-medium text-[var(--lg-text)]">
-                      GitHub 下载加速镜像（仅支持 https://，留空直连）
-                    </label>
-                    <input
-                      type="url"
-                      value={mirrorDraft}
-                      onChange={(e) => setMirrorDraft(e.target.value)}
-                      placeholder="例如 https://gh-proxy.com/"
-                      className="w-full rounded-xl border border-[var(--lg-separator)] bg-[var(--lg-bg)] px-3 py-2 text-[13px] text-[var(--lg-text)] outline-none focus:border-[var(--lg-accent)]"
-                    />
-                  </div>
-                  <div className="space-y-1">
-                    <label className="block text-[12px] font-medium text-[var(--lg-text)]">
-                      本机回环 IP 地址
-                    </label>
-                    <input
-                      type="text"
-                      value={loopbackIpDraft}
-                      onChange={(e) => setLoopbackIpDraft(e.target.value)}
-                      placeholder="10.7.0.1"
-                      className="w-full rounded-xl border border-[var(--lg-separator)] bg-[var(--lg-bg)] px-3 py-2 font-mono text-[13px] text-[var(--lg-text)] outline-none focus:border-[var(--lg-accent)]"
-                    />
-                  </div>
-                  <button
-                    type="button"
-                    disabled={savingAdvanced}
-                    onClick={() => void handleSaveAdvancedConfig()}
-                    className="flex w-full items-center justify-center gap-1.5 rounded-xl bg-[var(--lg-accent)] px-4 py-2 text-[13px] font-semibold text-white active:opacity-80 disabled:opacity-45"
-                  >
-                    {savingAdvanced && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-                    <span>保存高级配置</span>
-                  </button>
-                </div>
-              </div>
+            </div>
+            {advancedOpen ? (
+              <ChevronUp className="lg-row-chevron h-[18px] w-[18px]" />
+            ) : (
+              <ChevronDown className="lg-row-chevron h-[18px] w-[18px]" />
             )}
-          </div>
+          </button>
+
+          {advancedOpen && (
+            <div className="lg-list-row flex-col items-stretch gap-4 py-4">
+              {/* 自动准备与到期提醒开关 */}
+              <div className="space-y-3">
+                <div className="flex items-center justify-between gap-3">
+                  <div className="min-w-0 flex-1">
+                    <p className="text-[14px] font-medium text-[var(--lg-text)]">
+                      到期前 3 天自动准备续签
+                    </p>
+                    <p className="lg-meta mt-0.5">
+                      回到前台时自动完成离线重签名，绝不静默强杀安装。
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    disabled={!configLoaded}
+                    aria-checked={config.autoPrepareEnabled}
+                    aria-label="切换自动准备续签开关"
+                    onClick={() =>
+                      void handleToggleConfigFlag({
+                        autoPrepareEnabled: !config.autoPrepareEnabled,
+                      })
+                    }
+                    className={`relative inline-flex h-[31px] w-[51px] shrink-0 items-center rounded-full transition-colors disabled:opacity-45 ${
+                      config.autoPrepareEnabled
+                        ? 'bg-[var(--lg-green)]'
+                        : 'bg-[var(--lg-surface-tertiary)]'
+                    }`}
+                  >
+                    <span
+                      className={`inline-block h-[27px] w-[27px] transform rounded-full bg-white shadow transition-transform ${
+                        config.autoPrepareEnabled ? 'translate-x-[22px]' : 'translate-x-[2px]'
+                      }`}
+                    />
+                  </button>
+                </div>
+
+                <div className="flex items-center justify-between gap-3">
+                  <div className="min-w-0 flex-1">
+                    <p className="text-[14px] font-medium text-[var(--lg-text)]">
+                      签名到期本地通知提醒
+                    </p>
+                    <p className="lg-meta mt-0.5">
+                      在到期前 48 小时与 12 小时各发送一条去重本地提醒。
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    disabled={!configLoaded}
+                    aria-checked={config.expiryReminderEnabled}
+                    aria-label="切换签名到期提醒开关"
+                    onClick={() =>
+                      void handleToggleConfigFlag({
+                        expiryReminderEnabled: !config.expiryReminderEnabled,
+                      })
+                    }
+                    className={`relative inline-flex h-[31px] w-[51px] shrink-0 items-center rounded-full transition-colors disabled:opacity-45 ${
+                      config.expiryReminderEnabled
+                        ? 'bg-[var(--lg-green)]'
+                        : 'bg-[var(--lg-surface-tertiary)]'
+                    }`}
+                  >
+                    <span
+                      className={`inline-block h-[27px] w-[27px] transform rounded-full bg-white shadow transition-transform ${
+                        config.expiryReminderEnabled ? 'translate-x-[22px]' : 'translate-x-[2px]'
+                      }`}
+                    />
+                  </button>
+                </div>
+              </div>
+
+              {/* 配对文件状态与导入 */}
+              <div className="space-y-2.5 border-t border-[var(--lg-separator)] pt-3.5">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5 text-[14px] font-medium text-[var(--lg-text)]">
+                    <FileKey2 className="h-4 w-4 text-[var(--lg-accent)]" />
+                    <span>设备配对文件（Pairing File）</span>
+                  </div>
+                  <span
+                    className="lg-tag"
+                    data-tone={status?.hasPairingFile ? 'green' : 'red'}
+                  >
+                    {status?.hasPairingFile ? '已就绪' : '未导入'}
+                  </span>
+                </div>
+                <p className="lg-meta leading-relaxed">
+                  {status?.hasPairingFile
+                    ? `已保存在沙盒：${status.pairingFilePath ?? 'Documents/Pairing/pairingFile.plist'}`
+                    : '桌面安装助手首次 USB 安装时会自动写入；也可通过下方文件选择器或 URL Scheme 兜底导入。'}
+                </p>
+                <button
+                  type="button"
+                  disabled={!isNativeIOS || pairingImporting}
+                  onClick={() => void handleImportPairingByPicker()}
+                  className="lg-pill-btn min-h-[40px] w-full px-3 text-[13px] font-medium"
+                >
+                  <FileKey2 className="h-3.5 w-3.5" />
+                  <span>{pairingImporting ? '正在导入…' : '从「文件」选择导入 .plist 配对文件'}</span>
+                </button>
+                <div className="flex gap-2">
+                  <input
+                    type="text"
+                    value={pairingSchemeInput}
+                    onChange={(e) => setPairingSchemeInput(e.target.value)}
+                    placeholder="粘贴 mistakebook://pairing?data=... 链接"
+                    className="lg-input h-10 min-w-0 flex-1 px-3 text-[14px]"
+                    disabled={!isNativeIOS || pairingImporting}
+                  />
+                  <button
+                    type="button"
+                    disabled={!isNativeIOS || pairingImporting || !pairingSchemeInput.trim()}
+                    onClick={() => void handleImportPairingByScheme()}
+                    className="lg-primary-pill min-h-[40px] shrink-0 px-3.5 text-[13px] font-semibold"
+                  >
+                    <Link2 className="h-3.5 w-3.5" />
+                    <span>导入</span>
+                  </button>
+                </div>
+              </div>
+
+              {/* 10.7.0.1 回环通道探测与配置指引 */}
+              <div className="space-y-2.5 border-t border-[var(--lg-separator)] pt-3.5">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5 text-[14px] font-medium text-[var(--lg-text)]">
+                    <Wifi className="h-4 w-4 text-[var(--lg-accent)]" />
+                    <span>本机回环通道（{config.loopbackIp}）</span>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={loopbackChecking}
+                    onClick={() => void handleCheckLoopback()}
+                    className="lg-pill-btn min-h-[32px] px-3 text-[12px] font-semibold text-[var(--lg-accent)]"
+                  >
+                    {loopbackChecking ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <RefreshCw className="h-3.5 w-3.5" />
+                    )}
+                    <span>检测连通性</span>
+                  </button>
+                </div>
+
+                {loopbackResult && (
+                  <div
+                    role="status"
+                    data-tone={
+                      loopbackResult.lockdownSessionOk && loopbackResult.installationProxyReachable
+                        ? 'success'
+                        : 'info'
+                    }
+                    className="lg-banner flex-col gap-1.5"
+                  >
+                    <p className="font-medium">{loopbackResult.message}</p>
+                    <div className="lg-meta flex flex-wrap gap-x-3 gap-y-1">
+                      <span>配对文件：{loopbackResult.pairingValid ? '有效' : '异常'}</span>
+                      <span>Lockdown：{loopbackResult.lockdownSessionOk ? '已连通' : '未连通'}</span>
+                      <span>Misagent：{loopbackResult.misagentReachable ? '正常' : '不可达'}</span>
+                      <span>安装代理：{loopbackResult.installationProxyReachable ? '就绪' : '不可达'}</span>
+                    </div>
+                  </div>
+                )}
+
+                <div className="rounded-[var(--lg-radius-inner)] bg-[var(--lg-surface-secondary)] p-3 text-[12px] leading-relaxed text-[var(--lg-text-secondary)]">
+                  <p className="font-semibold text-[var(--lg-text)]">
+                    LocalDevVPN / Karing / Shadowrocket 回环指引
+                  </p>
+                  <ul className="mt-1 list-disc space-y-0.5 pl-4">
+                    <li>推荐直接开启 <strong>LocalDevVPN</strong>（零配置自动提供 10.7.0.1 回环，无需常驻，仅点按「安装」时开启即可）。</li>
+                    <li>若使用 <strong>Karing</strong> 或 <strong>Shadowrocket</strong>，请将 `10.7.0.1/32`（TCP 62078）配置为直连/本机回环路由并开启本地 VPN 开关。</li>
+                    <li>离线重签名准备阶段可无需开启回环 VPN；仅最终点按「安装」覆盖本机时需要回环通道。</li>
+                  </ul>
+                </div>
+              </div>
+
+              {/* 自定义 Anisette、回环 IP 与 GitHub 镜像 */}
+              <div className="space-y-3 border-t border-[var(--lg-separator)] pt-3.5">
+                <div className="space-y-1.5">
+                  <label className="block text-[13px] font-medium text-[var(--lg-text-secondary)]">
+                    Anisette v3 认证服务器
+                  </label>
+                  <input
+                    type="url"
+                    value={anisetteDraft}
+                    onChange={(e) => setAnisetteDraft(e.target.value)}
+                    placeholder={DEFAULT_SELF_SIGNING_CONFIG.anisetteUrl}
+                    className="lg-input h-10 px-3 text-[15px]"
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <label className="block text-[13px] font-medium text-[var(--lg-text-secondary)]">
+                    GitHub 下载加速镜像（仅支持 https://，留空直连）
+                  </label>
+                  <input
+                    type="url"
+                    value={mirrorDraft}
+                    onChange={(e) => setMirrorDraft(e.target.value)}
+                    placeholder="例如 https://gh-proxy.com/"
+                    className="lg-input h-10 px-3 text-[15px]"
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <label className="block text-[13px] font-medium text-[var(--lg-text-secondary)]">
+                    本机回环 IP 地址
+                  </label>
+                  <input
+                    type="text"
+                    value={loopbackIpDraft}
+                    onChange={(e) => setLoopbackIpDraft(e.target.value)}
+                    placeholder="10.7.0.1"
+                    className="lg-input h-10 px-3 font-mono text-[15px]"
+                  />
+                </div>
+                <button
+                  type="button"
+                  disabled={savingAdvanced}
+                  onClick={() => void handleSaveAdvancedConfig()}
+                  className="lg-primary-pill min-h-[42px] w-full px-4 text-[14px] font-semibold"
+                >
+                  {savingAdvanced && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                  <span>保存高级配置</span>
+                </button>
+              </div>
+            </div>
+          )}
         </div>
       </section>
 
@@ -1661,9 +1659,9 @@ export function SigningUpdateSubpage({ onBack }: SigningUpdateSubpageProps) {
           aria-valuenow={progress.percent}
           aria-valuemin={0}
           aria-valuemax={100}
-          className="sticky bottom-3 z-20 rounded-2xl border border-[var(--lg-accent-border)] bg-[var(--lg-bg)]/95 p-3.5 shadow-lg backdrop-blur-md"
+          className="lg-popover sticky bottom-3 z-20 p-3.5"
         >
-          <div className="flex items-center justify-between gap-2 text-[12px]">
+          <div className="flex items-center justify-between gap-2 text-[13px]">
             <span className="truncate font-medium text-[var(--lg-text)]">
               {progress.message}
             </span>
@@ -1671,9 +1669,8 @@ export function SigningUpdateSubpage({ onBack }: SigningUpdateSubpageProps) {
               {Math.max(0, Math.min(100, progress.percent))}%
             </span>
           </div>
-          <div className="mt-2 h-2 w-full overflow-hidden rounded-full bg-[var(--lg-surface-tertiary)]">
-            <div
-              className="h-full rounded-full bg-[var(--lg-accent)] transition-[width] duration-200"
+          <div className="lg-progress mt-2">
+            <span
               style={{ width: `${Math.max(2, Math.min(100, progress.percent))}%` }}
             />
           </div>

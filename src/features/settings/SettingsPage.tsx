@@ -13,10 +13,12 @@ import {
   Cloud,
   Palette,
   RefreshCw,
+  ShieldCheck,
   Sparkles,
   Wrench,
   type LucideIcon,
 } from 'lucide-react';
+import { isNativeIOSPlatform } from 'native-ios-kit';
 import {
   DEFAULT_ACTIVE_MODEL_BINDINGS,
   DEFAULT_ADVANCED_CAPTURE_CONFIG,
@@ -39,6 +41,7 @@ import {
   runSyncWithConfig,
   type SyncLogEntry,
 } from '../../services/sync';
+import { selfSigningService } from '../../services/update/selfSigningService';
 import type {
   ActiveModelBindings,
   AdvancedCaptureConfig,
@@ -72,6 +75,7 @@ import {
   type SettingsSubpageId,
   type StatusNotice,
 } from './subpages/shared';
+import { SigningUpdateSubpage } from './subpages/SigningUpdateSubpage';
 import {
   SyncSubpage,
   type SupabaseFormState,
@@ -867,6 +871,57 @@ export function SettingsPage() {
     }
   };
 
+  // ---------------- 5. 安装签名与更新摘要 ----------------
+  const isNativeIOS = isNativeIOSPlatform();
+  const [signingSummary, setSigningSummary] = useState<string>(() =>
+    isNativeIOS ? '读取中…' : '版本检测',
+  );
+
+  useEffect(() => {
+    if (!isNativeIOS) {
+      setSigningSummary('版本检测');
+      return;
+    }
+    if (activeSubpage === 'signing_update') return;
+
+    let active = true;
+    void selfSigningService
+      .getStatus()
+      .then((status) => {
+        if (!active) return;
+        if (status.hasPreparedPackage) {
+          setSigningSummary('就绪可安装');
+          return;
+        }
+        if (status.isProvisioned && status.expiresAtUnix) {
+          const remaining = Math.max(
+            0,
+            status.expiresAtUnix - Math.floor(Date.now() / 1000),
+          );
+          if (remaining <= 0) {
+            setSigningSummary('已过期');
+          } else if (remaining < 86400) {
+            const hours = Math.max(1, Math.ceil(remaining / 3600));
+            setSigningSummary(`剩 ${hours} 小时`);
+          } else {
+            const days = Math.ceil(remaining / 86400);
+            setSigningSummary(`已签名 · 剩 ${days} 天`);
+          }
+          return;
+        }
+        setSigningSummary(status.isProvisioned ? '已签名' : '未签名');
+      })
+      .catch(() => {
+        if (active) {
+          setSigningSummary('查看状态');
+        }
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [isNativeIOS, activeSubpage]);
+
   // ---------------- 一级索引右侧精简摘要 ----------------
   const appearanceSummary =
     themeMode === 'system' ? '跟随系统' : themeMode === 'dark' ? '深色' : '浅色';
@@ -943,7 +998,7 @@ export function SettingsPage() {
         </div>
       </section>
 
-      {/* 分组 3：数据与备份 & 高级与诊断（末尾为并行分支预留挂载位） */}
+      {/* 分组 3：数据与备份 & 高级与诊断 & 安装签名与更新 */}
       <section aria-label="数据与系统">
         <div className="lg-inset-group">
           <SettingsIndexRow
@@ -960,29 +1015,17 @@ export function SettingsPage() {
             iconColor="var(--lg-icon-gray)"
             onClick={() => handleOpenSubpage('advanced')}
           />
-          {/*
-           * ===================== [挂载位] 安装签名与更新 =====================
-           * 并行分支（端侧自签 / SigningUpdateSubpage）合流时，在此处追加一行即可：
-           *
-           *   <SettingsIndexRow
-           *     title="安装签名与更新"
-           *     value={signingSummary}            // 例：'已签名 · 剩 6 天' / '未签名'
-           *     icon={ShieldCheck}                // 从 lucide-react 引入
-           *     iconColor="var(--lg-icon-indigo)" // 已在 liquid-glass.css 预置令牌
-           *     onClick={() => handleOpenSubpage('signing_update')}
-           *   />
-           *
-           * 并同步：
-           *   1) subpages/shared.tsx 的 SettingsSubpageId 联合类型追加 'signing_update'；
-           *   2) 在下方「二级子页」区块末尾的 [挂载位] 渲染 <SigningUpdateSubpage onBack={handleCloseSubpage} />，
-           *      子页沿用 SubpageShell（原生顶栏 / Web 吸顶栏 / Android 返回键 / bodyScrollLock 全部自动生效）。
-           * 发丝分隔线由 .lg-list-row 相邻兄弟选择器自动绘制，无需额外 divide-y。
-           * ==================================================================
-           */}
+          <SettingsIndexRow
+            title="安装签名与更新"
+            value={signingSummary}
+            icon={ShieldCheck}
+            iconColor="var(--lg-icon-indigo)"
+            onClick={() => handleOpenSubpage('signing_update')}
+          />
         </div>
       </section>
 
-      {/* ==================== 5 个原生风格二级子页 ==================== */}
+      {/* ==================== 6 个原生风格二级子页 ==================== */}
       {activeSubpage === 'appearance' && (
         <AppearanceSubpage
           themeMode={themeMode}
@@ -1068,12 +1111,9 @@ export function SettingsPage() {
         />
       )}
 
-      {/*
-       * [挂载位] 安装签名与更新二级子页（并行分支合流后启用）：
-       *   {activeSubpage === 'signing_update' && (
-       *     <SigningUpdateSubpage onBack={handleCloseSubpage} />
-       *   )}
-       */}
+      {activeSubpage === 'signing_update' && (
+        <SigningUpdateSubpage onBack={handleCloseSubpage} />
+      )}
     </div>
   );
 }
