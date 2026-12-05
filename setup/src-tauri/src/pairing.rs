@@ -64,7 +64,14 @@ pub async fn build_device_pairing_bytes(
         .map_err(|e| format!("序列化设备配对文件失败：{e}"))
 }
 
-/// 在已安装的用户应用中定位当前设备上的 MistakeBook 实际 Bundle ID（形如 com.local.mistakebook.<TEAM_ID>）。
+const LOOKUP_RETRY_DELAY: Duration = Duration::from_secs(1);
+const MAX_LOOKUP_RETRIES: usize = 2;
+
+fn is_installation_lookup_failed(err: &str) -> bool {
+    err.contains("InstallationLookupFailed")
+}
+
+/// 在已安装的用户应用中定位当前设备上的 MistakeBook 真实 `CFBundleIdentifier`（绝不猜测拼接未验证包名）。
 pub async fn resolve_installed_mistakebook_bundle_id(
     provider: &dyn IdeviceProvider,
     preferred_team_id: Option<&str>,
@@ -99,31 +106,34 @@ pub async fn resolve_installed_mistakebook_bundle_id(
         return Ok(bundle_id.clone());
     }
 
-    if let Some(target) = preferred {
-        return Ok(target);
+    // 大小写不敏感兜底匹配基础前缀
+    let base_lower = BUNDLE_ID.to_ascii_lowercase();
+    let prefix_lower = format!("{base_lower}.");
+    if let Some((bundle_id, _)) = apps.iter().find(|(bid, _)| {
+        let lower = bid.to_ascii_lowercase();
+        lower == base_lower || lower.starts_with(&prefix_lower)
+    }) {
+        return Ok(bundle_id.clone());
     }
 
-    Err("未在 iPhone 上找到已安装的「错题本」应用，请先完成安装后再写入续签凭证。".into())
+    Err("未在 iPhone 已安装的用户应用中找到「错题本」（InstallationLookupFailed），请确认应用已安装完成并解锁屏幕后重试。".into())
 }
 
-/// 通过 House Arrest + AFC 将设备配对文件原子写入 MistakeBook App 沙盒容器的 `Documents/Pairing/pairingFile.plist`。
-pub async fn inject_pairing_into_sandbox(
+async fn resolve_with_retries(
     provider: &dyn IdeviceProvider,
-    bundle_id: &str,
-    pairing_bytes: &[u8],
-) -> Result<(), String> {
+    preferred_team_id: Option<&str>,
+) -> Result<String, String> {
     let mut last_err = String::new();
-    for attempt in 0..3 {
+    for attempt in 0..=MAX_LOOKUP_RETRIES {
         if attempt > 0 {
-            tokio::time::sleep(Duration::from_millis(800)).await;
+            tokio::time::sleep(LOOKUP_RETRY_DELAY).await;
         }
-        match try_inject_once(provider, bundle_id, pairing_bytes).await {
-            Ok(()) => return Ok(()),
+        match resolve_installed_mistakebook_bundle_id(provider, preferred_team_id).await {
+            Ok(bid) => return Ok(bid),
             Err(e) => {
                 log::warn!(
-                    "House Arrest pairing injection attempt {} for {} failed: {}",
+                    "Resolve installed MistakeBook bundle ID attempt {} failed: {}",
                     attempt + 1,
-                    bundle_id,
                     e
                 );
                 last_err = e;
@@ -133,25 +143,130 @@ pub async fn inject_pairing_into_sandbox(
     Err(last_err)
 }
 
+/// 通过 House Arrest（优先 `vend_container`，失败回退 `vend_documents`）+ AFC 将设备配对文件原子写入
+/// MistakeBook App 沙盒容器的 `/Documents/Pairing/pairingFile.plist`。
+///
+/// 返回实际写入成功的真实 `CFBundleIdentifier` 以便调用方持久化到 `devices.json`。
+pub async fn inject_pairing_into_sandbox(
+    provider: &dyn IdeviceProvider,
+    initial_bundle_id: Option<&str>,
+    preferred_team_id: Option<&str>,
+    pairing_bytes: &[u8],
+) -> Result<String, String> {
+    let mut current_bundle_id = match initial_bundle_id.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(bid) => bid.to_string(),
+        None => resolve_with_retries(provider, preferred_team_id).await?,
+    };
+
+    let mut last_err = String::new();
+    for attempt in 0..=MAX_LOOKUP_RETRIES {
+        if attempt > 0 {
+            tokio::time::sleep(LOOKUP_RETRY_DELAY).await;
+        }
+        match try_inject_once(provider, &current_bundle_id, pairing_bytes).await {
+            Ok(()) => return Ok(current_bundle_id),
+            Err(e) => {
+                log::warn!(
+                    "House Arrest pairing injection attempt {} for {} failed: {}",
+                    attempt + 1,
+                    current_bundle_id,
+                    e
+                );
+                last_err = e;
+
+                // 若遇到 InstallationLookupFailed，通过 installation_proxy 查询设备上真实已安装的 CFBundleIdentifier 再重试
+                if is_installation_lookup_failed(&last_err) && attempt < MAX_LOOKUP_RETRIES {
+                    match resolve_installed_mistakebook_bundle_id(provider, preferred_team_id).await
+                    {
+                        Ok(resolved) => {
+                            if resolved != current_bundle_id {
+                                log::info!(
+                                    "Resolved actual installed Bundle ID via installation_proxy: {} -> {}",
+                                    current_bundle_id,
+                                    resolved
+                                );
+                                current_bundle_id = resolved;
+                            }
+                        }
+                        Err(resolve_err) => {
+                            log::warn!(
+                                "installation_proxy re-lookup after InstallationLookupFailed failed: {}",
+                                resolve_err
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Err(last_err)
+}
+
+async fn open_sandbox_afc(
+    provider: &dyn IdeviceProvider,
+    bundle_id: &str,
+) -> Result<idevice::afc::AfcClient, String> {
+    let house_arrest = tokio::time::timeout(RPC_TIMEOUT, HouseArrestClient::connect(provider))
+        .await
+        .map_err(|_| "连接 House Arrest 沙盒服务超时，请解锁 iPhone 后重试。".to_string())?
+        .map_err(|e| format!("连接 House Arrest 沙盒服务失败：{e}"))?;
+
+    // 自签应用带有 get-task-allow，优先使用 vend_container 访问完整沙盒容器（无需开启 UIFileSharingEnabled）
+    match tokio::time::timeout(RPC_TIMEOUT, house_arrest.vend_container(bundle_id.to_string()))
+        .await
+    {
+        Ok(Ok(afc)) => Ok(afc),
+        Ok(Err(container_err)) => {
+            log::warn!(
+                "House Arrest vend_container failed for {} ({}), falling back to vend_documents",
+                bundle_id,
+                container_err
+            );
+            let house_arrest_fallback =
+                tokio::time::timeout(RPC_TIMEOUT, HouseArrestClient::connect(provider))
+                    .await
+                    .map_err(|_| {
+                        format!(
+                            "打开应用沙盒容器失败（{bundle_id}）：{container_err}；回退连接 House Arrest 超时"
+                        )
+                    })?
+                    .map_err(|e| {
+                        format!(
+                            "打开应用沙盒容器失败（{bundle_id}）：{container_err}；回退连接失败：{e}"
+                        )
+                    })?;
+
+            tokio::time::timeout(
+                RPC_TIMEOUT,
+                house_arrest_fallback.vend_documents(bundle_id.to_string()),
+            )
+            .await
+            .map_err(|_| {
+                format!(
+                    "打开应用沙盒容器失败（{bundle_id}）：{container_err}；回退 Documents 容器超时"
+                )
+            })?
+            .map_err(|doc_err| {
+                format!(
+                    "打开应用沙盒容器失败（{bundle_id}）：vend_container={container_err}；vend_documents={doc_err}"
+                )
+            })
+        }
+        Err(_) => Err(format!("打开应用沙盒容器超时（{bundle_id}）。")),
+    }
+}
+
 async fn try_inject_once(
     provider: &dyn IdeviceProvider,
     bundle_id: &str,
     pairing_bytes: &[u8],
 ) -> Result<(), String> {
-    let house_arrest = tokio::time::timeout(RPC_TIMEOUT, HouseArrestClient::connect(provider))
-        .await
-        .map_err(|_| "连接 House Arrest 沙盒服务超时，请解锁 iPhone 后重试。".to_string())?
-        .map_err(|e| format!("连接 House Arrest 沙盒服务失败：{e}"))?;
-    let mut afc =
-        tokio::time::timeout(RPC_TIMEOUT, house_arrest.vend_documents(bundle_id.to_string()))
-            .await
-            .map_err(|_| format!("打开应用沙盒 Documents 容器超时（{bundle_id}）。"))?
-            .map_err(|e| format!("打开应用沙盒 Documents 容器失败（{bundle_id}）：{e}"))?;
+    let mut afc = open_sandbox_afc(provider, bundle_id).await?;
 
     // 确保 /Documents/Pairing 目录存在
     let _ = tokio::time::timeout(RPC_TIMEOUT, afc.mk_dir(SANDBOX_PAIRING_DIR)).await;
 
-    // 先写入临时文件，再通过 AFC rename_path 原子替换目标 pairingFile.plist，避免半写损坏
+    // 先写入临时文件，再通过 AFC rename 原子替换目标 pairingFile.plist，避免半写损坏
     let mut remote_file =
         tokio::time::timeout(RPC_TIMEOUT, afc.open(SANDBOX_PAIRING_TMP_PATH, AfcFopenMode::Wr))
             .await

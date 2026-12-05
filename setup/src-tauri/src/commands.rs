@@ -915,32 +915,20 @@ pub async fn install(
 
     match pairing::build_device_pairing_bytes(&mut mux, &provider, &target_udid).await {
         Ok(pairing_bytes) => {
-            match pairing::resolve_installed_mistakebook_bundle_id(
+            match pairing::inject_pairing_into_sandbox(
                 &provider,
+                None,
                 team_id.as_deref(),
+                &pairing_bytes,
             )
             .await
             {
-                Ok(bundle_id) => {
-                    installed_bundle_id = Some(bundle_id.clone());
-                    match pairing::inject_pairing_into_sandbox(
-                        &provider,
-                        &bundle_id,
-                        &pairing_bytes,
-                    )
-                    .await
-                    {
-                        Ok(()) => {
-                            pairing_injected = true;
-                        }
-                        Err(e) => {
-                            log::warn!("Auto pairing injection failed (non-fatal): {e}");
-                            pairing_error = Some(e);
-                        }
-                    }
+                Ok(actual_bundle_id) => {
+                    installed_bundle_id = Some(actual_bundle_id);
+                    pairing_injected = true;
                 }
                 Err(e) => {
-                    log::warn!("Resolve installed bundle ID failed (non-fatal): {e}");
+                    log::warn!("Auto pairing injection failed (non-fatal): {e}");
                     pairing_error = Some(e);
                 }
             }
@@ -1027,21 +1015,26 @@ pub async fn inject_pairing_file(
     state: State<'_, Arc<AppState>>,
     udid: String,
 ) -> CmdResult<PairingInjectResult> {
-    // 读取独立 RwLock 缓存的 team_id，避免 install 持有 state.auth 锁时阻塞本命令
+    // 读取独立 RwLock 缓存的 team_id 与历史已记录的真实包名，避免 install 持有 state.auth 锁时阻塞本命令
     let preferred_team_id = state.team_id.read().await.clone();
+    let saved_bundle_id = load_records()
+        .into_iter()
+        .find(|r| r.udid == udid)
+        .and_then(|r| r.installed_bundle_id);
     let (mut mux, provider) = connect_device_for_pairing(&udid).await?;
     let pairing_bytes = pairing::build_device_pairing_bytes(&mut mux, &provider, &udid)
         .await
         .map_err(ApiError::msg)?;
-    let bundle_id =
-        pairing::resolve_installed_mistakebook_bundle_id(&provider, preferred_team_id.as_deref())
-            .await
-            .map_err(ApiError::msg)?;
-    pairing::inject_pairing_into_sandbox(&provider, &bundle_id, &pairing_bytes)
-        .await
-        .map_err(ApiError::msg)?;
+    let bundle_id = pairing::inject_pairing_into_sandbox(
+        &provider,
+        saved_bundle_id.as_deref(),
+        preferred_team_id.as_deref(),
+        &pairing_bytes,
+    )
+    .await
+    .map_err(ApiError::msg)?;
 
-    // 在单一持久化互斥锁下原子更新 devices.json，消除跨锁读改写丢更新 TOCTOU
+    // 在单一持久化互斥锁下原子更新 devices.json，持久化真实 CFBundleIdentifier
     let _ = update_record_pairing(&udid, &bundle_id);
 
     Ok(PairingInjectResult {
