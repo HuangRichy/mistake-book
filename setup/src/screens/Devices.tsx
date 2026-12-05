@@ -32,8 +32,10 @@ export default function DevicesScreen({
   const t = dict[lang];
   const [records, setRecords] = useState<DeviceRecord[]>([]);
   const [busyUdid, setBusyUdid] = useState<string | null>(null);
+  const [pairingBusyUdid, setPairingBusyUdid] = useState<string | null>(null);
   const [progress, setProgress] = useState<ProgressEvent | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     try {
@@ -82,6 +84,7 @@ export default function DevicesScreen({
     setBusyUdid(udid);
     setProgress({ source: 'devices', text: t.renewing, pct: 8 });
     setError(null);
+    setNotice(null);
     try {
       await api.install(udid, null, 'devices');
       await load();
@@ -93,9 +96,59 @@ export default function DevicesScreen({
     }
   };
 
+  const handleInjectPairing = async (udid: string) => {
+    if (anyInstallBusy || pairingBusyUdid !== null) return;
+    setPairingBusyUdid(udid);
+    setError(null);
+    setNotice(null);
+    try {
+      const res = await api.injectPairingFile(udid);
+      setNotice(t.pairingInjectedSuccess(res.sandbox_path));
+      await load();
+    } catch (err) {
+      setError(parseError(err).message);
+    } finally {
+      setPairingBusyUdid(null);
+    }
+  };
+
+  const handleExportPairing = async (udid: string) => {
+    if (anyInstallBusy || pairingBusyUdid !== null) return;
+    setPairingBusyUdid(udid);
+    setError(null);
+    setNotice(null);
+    try {
+      const savePath = await api.pickPairingSavePath();
+      if (!savePath) return;
+      const res = await api.exportPairingFile(udid, savePath);
+      setNotice(t.pairingExportSuccess(res.path));
+    } catch (err) {
+      setError(parseError(err).message);
+    } finally {
+      setPairingBusyUdid(null);
+    }
+  };
+
+  const handleCopyPairingUrl = async (udid: string) => {
+    if (anyInstallBusy || pairingBusyUdid !== null) return;
+    setPairingBusyUdid(udid);
+    setError(null);
+    setNotice(null);
+    try {
+      const res = await api.getPairingSchemeUrl(udid);
+      await navigator.clipboard.writeText(res.url);
+      setNotice(t.pairingUrlCopied);
+    } catch (err) {
+      setError(parseError(err).message);
+    } finally {
+      setPairingBusyUdid(null);
+    }
+  };
+
   const handleForget = async (udid: string) => {
     if (anyInstallBusy) return;
     setError(null);
+    setNotice(null);
     try {
       await api.forgetPhone(udid);
       await load();
@@ -116,6 +169,7 @@ export default function DevicesScreen({
       </div>
 
       {error && <div className="banner banner-err">{error}</div>}
+      {notice && <div className="banner banner-ok">{notice}</div>}
 
       {records.length === 0 ? (
         <div className="card">
@@ -137,16 +191,20 @@ export default function DevicesScreen({
               ? 'badge-warn'
               : 'badge-ok';
           const isRenewingThis = busyUdid === rec.udid;
+          const isPairingBusyThis = pairingBusyUdid === rec.udid;
 
           return (
             <div key={rec.udid} className="card">
               <div className="between">
                 <div>
-                  <div className="row">
+                  <div className="row" style={{ flexWrap: 'wrap' }}>
                     <strong>{rec.phone_name}</strong>
                     {rec.ios && <span className="badge badge-info">iOS {rec.ios}</span>}
                     {rec.paid_team && <span className="badge badge-info">{t.paidBadge}</span>}
                     <span className={`badge ${badgeClass}`}>{t.daysLeft(daysLeft)}</span>
+                    <span className={`badge ${rec.pairing_injected ? 'badge-ok' : 'badge-warn'}`}>
+                      {rec.pairing_injected ? t.pairingInjectedBadge : t.pairingMissingBadge}
+                    </span>
                   </div>
                   <div className="muted mono" style={{ marginTop: 4 }}>
                     {rec.release_tag} · {rec.apple_id}
@@ -155,19 +213,43 @@ export default function DevicesScreen({
                 <div className="row">
                   <button
                     className="btn btn-primary"
-                    disabled={anyInstallBusy}
+                    disabled={anyInstallBusy || pairingBusyUdid !== null}
                     onClick={() => handleRenew(rec.udid)}
                   >
                     {isRenewingThis ? t.renewing : t.renewNow}
                   </button>
                   <button
                     className="btn btn-danger"
-                    disabled={anyInstallBusy}
+                    disabled={anyInstallBusy || pairingBusyUdid !== null}
                     onClick={() => handleForget(rec.udid)}
                   >
                     {t.forget}
                   </button>
                 </div>
+              </div>
+
+              <div className="row" style={{ marginTop: 10, flexWrap: 'wrap' }}>
+                <button
+                  className="btn"
+                  disabled={anyInstallBusy || pairingBusyUdid !== null}
+                  onClick={() => handleInjectPairing(rec.udid)}
+                >
+                  {isPairingBusyThis ? t.injectingPairingBtn : t.injectPairingBtn}
+                </button>
+                <button
+                  className="btn"
+                  disabled={anyInstallBusy || pairingBusyUdid !== null}
+                  onClick={() => handleExportPairing(rec.udid)}
+                >
+                  {t.exportPairingBtn}
+                </button>
+                <button
+                  className="btn"
+                  disabled={anyInstallBusy || pairingBusyUdid !== null}
+                  onClick={() => handleCopyPairingUrl(rec.udid)}
+                >
+                  {t.copyPairingUrlBtn}
+                </button>
               </div>
 
               {isRenewingThis && progress ? (

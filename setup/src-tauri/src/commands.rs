@@ -1,8 +1,9 @@
+use crate::pairing;
 use crate::release::{self, ReleaseInfo};
 use crate::state::{
     ActiveOperation, AppSettings, AppState, AuthSession, BUNDLE_ID, DEFAULT_ANISETTE_NODES,
-    DEFAULT_ANISETTE_V3_URL, DeviceRecord, GITHUB_REPO, KEYRING_SERVICE, data_dir, load_records,
-    load_settings, now_unix, put_record, remove_record, save_settings,
+    DEFAULT_ANISETTE_V3_URL, DeviceRecord, GITHUB_REPO, KEYRING_SERVICE, apply_file_permissions,
+    data_dir, load_records, load_settings, now_unix, put_record, remove_record, save_settings,
 };
 use idevice::amfi::AmfiClient;
 use idevice::lockdown::LockdownClient;
@@ -505,13 +506,20 @@ pub async fn sign_in(
         .await
         .map_err(|e| ApiError::msg(humanize_sideload_error(&format!("获取 Apple 开发者会话失败：{e}"))))?;
 
-    let paid_team = match dev_session.list_teams().await {
-        Ok(teams) => teams
-            .first()
-            .and_then(|t| t.r#type.as_deref())
-            .map(|ty| !ty.is_empty() && !ty.eq_ignore_ascii_case("free"))
-            .unwrap_or(false),
-        Err(_) => false,
+    let (team_id, paid_team) = match dev_session.list_teams().await {
+        Ok(teams) => {
+            if let Some(t) = teams.first() {
+                let is_paid = t
+                    .r#type
+                    .as_deref()
+                    .map(|ty| !ty.is_empty() && !ty.eq_ignore_ascii_case("free"))
+                    .unwrap_or(false);
+                (Some(t.team_id.clone()), is_paid)
+            } else {
+                (None, false)
+            }
+        }
+        Err(_) => (None, false),
     };
 
     // 当账户开发证书达上限时弹窗征得用户确认，严禁静默吊销 SideStore/AltStore 等第三方证书
@@ -583,6 +591,7 @@ pub async fn sign_in(
 
     *state.auth.lock().await = Some(AuthSession {
         apple_id: email.clone(),
+        team_id,
         paid_team,
         sideloader,
     });
@@ -850,7 +859,7 @@ pub async fn install(
     // 直接持有 OwnedMutexGuard<Option<AuthSession>>，不再 take() + tokio::spawn 回写，彻底杜绝与 sign_out 竞态复活幽灵会话
     let mut auth_guard: OwnedMutexGuard<Option<AuthSession>> =
         state.auth.clone().lock_owned().await;
-    let (install_res, apple_id, paid_team) = {
+    let (install_res, apple_id, team_id, paid_team) = {
         let session = auth_guard
             .as_mut()
             .ok_or_else(|| ApiError::msg("请先在第 2 步登录你的 Apple 账户。"))?;
@@ -861,7 +870,12 @@ pub async fn install(
                 .install_app(&provider, ipa_path, false, Some(progress_cb), None),
         )
         .await;
-        (res, session.apple_id.clone(), session.paid_team)
+        (
+            res,
+            session.apple_id.clone(),
+            session.team_id.clone(),
+            session.paid_team,
+        )
     };
     drop(auth_guard);
 
@@ -879,6 +893,58 @@ pub async fn install(
         }
     }
 
+    // 首次 USB 安装完成后，自动通过 House Arrest + AFC 将设备 Pairing File 写入 MistakeBook 沙盒容器
+    let _ = app.emit(
+        "progress",
+        serde_json::json!({
+            "source": task_source,
+            "text": "正在写入本机续签凭证（Pairing File）到「错题本」沙盒…",
+            "pct": 96
+        }),
+    );
+
+    let mut pairing_injected = false;
+    let mut installed_bundle_id: Option<String> = None;
+    let mut pairing_error: Option<String> = None;
+
+    match pairing::build_device_pairing_bytes(&mut mux, &provider, &target_udid).await {
+        Ok(pairing_bytes) => {
+            match pairing::resolve_installed_mistakebook_bundle_id(
+                &provider,
+                team_id.as_deref(),
+            )
+            .await
+            {
+                Ok(bundle_id) => {
+                    installed_bundle_id = Some(bundle_id.clone());
+                    match pairing::inject_pairing_into_sandbox(
+                        &provider,
+                        &bundle_id,
+                        &pairing_bytes,
+                    )
+                    .await
+                    {
+                        Ok(()) => {
+                            pairing_injected = true;
+                        }
+                        Err(e) => {
+                            log::warn!("Auto pairing injection failed (non-fatal): {e}");
+                            pairing_error = Some(e);
+                        }
+                    }
+                }
+                Err(e) => {
+                    log::warn!("Resolve installed bundle ID failed (non-fatal): {e}");
+                    pairing_error = Some(e);
+                }
+            }
+        }
+        Err(e) => {
+            log::warn!("Build device pairing bytes failed (non-fatal): {e}");
+            pairing_error = Some(e);
+        }
+    }
+
     let now = now_unix();
     let valid_days: i64 = if paid_team { 365 } else { 7 };
     let record = DeviceRecord {
@@ -890,15 +956,133 @@ pub async fn install(
         signed_at: now,
         expires_at: now + valid_days * 86_400,
         paid_team,
+        pairing_injected,
+        installed_bundle_id,
+        pairing_error,
     };
     put_record(record.clone()).map_err(ApiError::msg)?;
     let _ = app.emit(
         "progress",
         serde_json::json!({
             "source": task_source,
-            "text": "「错题本」已安装到你的 iPhone！",
+            "text": if pairing_injected {
+                "「错题本」已安装并写入本机续签凭证，后续可在手机端直接续签！"
+            } else {
+                "「错题本」已安装到你的 iPhone！"
+            },
             "pct": 100
         }),
     );
     Ok(record)
 }
+
+#[derive(Serialize)]
+pub struct PairingInjectResult {
+    pub udid: String,
+    pub bundle_id: String,
+    pub sandbox_path: String,
+}
+
+#[derive(Serialize)]
+pub struct PairingExportResult {
+    pub udid: String,
+    pub path: String,
+    pub size: usize,
+}
+
+#[derive(Serialize)]
+pub struct PairingSchemeResult {
+    pub udid: String,
+    pub url: String,
+}
+
+async fn connect_device_for_pairing(
+    udid: &str,
+) -> CmdResult<(UsbmuxdConnection, idevice::provider::UsbmuxdProvider)> {
+    let mut mux = UsbmuxdConnection::default()
+        .await
+        .map_err(|_| ApiError::usbmuxd(usbmuxd_missing_msg()))?;
+    let mut devs = mux
+        .get_devices()
+        .await
+        .map_err(|e| ApiError::msg(format!("读取设备列表失败：{e}")))?;
+    devs.sort_by_key(|d| connection_priority(&d.connection_type));
+    let dev = devs
+        .into_iter()
+        .find(|d| d.udid == udid)
+        .ok_or_else(|| ApiError::msg("未找到选中的 iPhone，请检查 USB 数据线连接并解锁屏幕。"))?;
+    let provider =
+        dev.to_provider(UsbmuxdAddr::from_env_var().unwrap_or_default(), "mistakebook-setup");
+    Ok((mux, provider))
+}
+
+#[tauri::command]
+pub async fn inject_pairing_file(
+    state: State<'_, Arc<AppState>>,
+    udid: String,
+) -> CmdResult<PairingInjectResult> {
+    let preferred_team_id = {
+        let guard = state.auth.lock().await;
+        guard.as_ref().and_then(|s| s.team_id.clone())
+    };
+    let (mut mux, provider) = connect_device_for_pairing(&udid).await?;
+    let pairing_bytes = pairing::build_device_pairing_bytes(&mut mux, &provider, &udid)
+        .await
+        .map_err(ApiError::msg)?;
+    let bundle_id =
+        pairing::resolve_installed_mistakebook_bundle_id(&provider, preferred_team_id.as_deref())
+            .await
+            .map_err(ApiError::msg)?;
+    pairing::inject_pairing_into_sandbox(&provider, &bundle_id, &pairing_bytes)
+        .await
+        .map_err(ApiError::msg)?;
+
+    // 同步更新本地已安装设备记录的凭证状态
+    if let Some(mut rec) = load_records().into_iter().find(|r| r.udid == udid) {
+        rec.pairing_injected = true;
+        rec.installed_bundle_id = Some(bundle_id.clone());
+        rec.pairing_error = None;
+        let _ = put_record(rec);
+    }
+
+    Ok(PairingInjectResult {
+        udid,
+        bundle_id,
+        sandbox_path: pairing::SANDBOX_PAIRING_PATH.to_string(),
+    })
+}
+
+#[tauri::command]
+pub async fn export_pairing_file(
+    udid: String,
+    save_path: String,
+) -> CmdResult<PairingExportResult> {
+    let trimmed_path = save_path.trim();
+    if trimmed_path.is_empty() {
+        return Err(ApiError::msg("请选择配对文件保存位置。"));
+    }
+    let (mut mux, provider) = connect_device_for_pairing(&udid).await?;
+    let pairing_bytes = pairing::build_device_pairing_bytes(&mut mux, &provider, &udid)
+        .await
+        .map_err(ApiError::msg)?;
+    let dest = PathBuf::from(trimmed_path);
+    std::fs::write(&dest, &pairing_bytes)
+        .map_err(|e| ApiError::msg(format!("导出配对文件失败：{e}")))?;
+    apply_file_permissions(&dest);
+    Ok(PairingExportResult {
+        udid,
+        path: dest.to_string_lossy().to_string(),
+        size: pairing_bytes.len(),
+    })
+}
+
+#[tauri::command]
+pub async fn get_pairing_scheme_url(udid: String) -> CmdResult<PairingSchemeResult> {
+    let (mut mux, provider) = connect_device_for_pairing(&udid).await?;
+    let pairing_bytes = pairing::build_device_pairing_bytes(&mut mux, &provider, &udid)
+        .await
+        .map_err(ApiError::msg)?;
+    let url = pairing::build_pairing_scheme_url(&pairing_bytes);
+    Ok(PairingSchemeResult { udid, url })
+}
+

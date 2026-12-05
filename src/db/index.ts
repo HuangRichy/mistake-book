@@ -5,9 +5,11 @@ import type {
   AnalysisModelConfig,
   BlobRecord,
   FolderItem,
+  InstalledThirdPartyAppRecord,
   MistakeQuestion,
   ModelProviderProfile,
   SavedModelItem,
+  SelfSigningConfig,
   SyncConfig,
   VlmConfig,
 } from '../types/schema';
@@ -26,6 +28,8 @@ const META_KEY_MODEL_PROVIDERS = 'model_providers';
 const META_KEY_ACTIVE_MODEL_BINDINGS = 'active_model_bindings';
 const META_KEY_SYNC_CONFIG = 'sync_config';
 const META_KEY_ADVANCED_CAPTURE_CONFIG = 'advanced_capture_config';
+const META_KEY_SELF_SIGNING_CONFIG = 'self_signing_config';
+const META_KEY_INSTALLED_THIRD_PARTY_APPS = 'installed_third_party_apps';
 const ADVANCED_CONFIG_MIRROR_KEY = 'mistake_book_advanced_capture_config_v1';
 
 const DEFAULT_VLM_CONFIG: VlmConfig = {
@@ -53,6 +57,14 @@ export const DEFAULT_ADVANCED_CAPTURE_CONFIG: AdvancedCaptureConfig = {
   capturePipelineMode: 'two_stage',
   vlmImageQuality: 'balanced',
   enableVerboseLog: true,
+};
+
+export const DEFAULT_SELF_SIGNING_CONFIG: SelfSigningConfig = {
+  autoPrepareEnabled: true,
+  expiryReminderEnabled: true,
+  anisetteUrl: 'https://ani.iloader.app',
+  githubMirror: '',
+  loopbackIp: '10.7.0.1',
 };
 
 export const FOLDER_COLOR_PRESETS = [
@@ -1001,3 +1013,165 @@ export async function saveAdvancedCaptureConfig(cfg: AdvancedCaptureConfig): Pro
   });
   mirrorAdvancedCaptureConfig(cfg);
 }
+
+/**
+ * 读取 iOS 端内自签名续期与更新配置（若未设置则返回默认配置）
+ */
+export async function getSelfSigningConfig(): Promise<SelfSigningConfig> {
+  const record = await db.meta.get(META_KEY_SELF_SIGNING_CONFIG);
+  if (!record || !record.value || typeof record.value !== 'object') {
+    return { ...DEFAULT_SELF_SIGNING_CONFIG };
+  }
+  const raw = record.value as Partial<SelfSigningConfig>;
+  return {
+    autoPrepareEnabled:
+      typeof raw.autoPrepareEnabled === 'boolean'
+        ? raw.autoPrepareEnabled
+        : DEFAULT_SELF_SIGNING_CONFIG.autoPrepareEnabled,
+    expiryReminderEnabled:
+      typeof raw.expiryReminderEnabled === 'boolean'
+        ? raw.expiryReminderEnabled
+        : DEFAULT_SELF_SIGNING_CONFIG.expiryReminderEnabled,
+    anisetteUrl:
+      typeof raw.anisetteUrl === 'string' && raw.anisetteUrl.trim()
+        ? raw.anisetteUrl.trim()
+        : DEFAULT_SELF_SIGNING_CONFIG.anisetteUrl,
+    githubMirror:
+      typeof raw.githubMirror === 'string' ? raw.githubMirror.trim() : '',
+    loopbackIp:
+      typeof raw.loopbackIp === 'string' && raw.loopbackIp.trim()
+        ? raw.loopbackIp.trim()
+        : DEFAULT_SELF_SIGNING_CONFIG.loopbackIp,
+  };
+}
+
+/**
+ * 保存 iOS 端内自签名续期与更新配置
+ */
+export async function saveSelfSigningConfig(cfg: SelfSigningConfig): Promise<void> {
+  await db.meta.put({
+    key: META_KEY_SELF_SIGNING_CONFIG,
+    value: {
+      autoPrepareEnabled: Boolean(cfg.autoPrepareEnabled),
+      expiryReminderEnabled: Boolean(cfg.expiryReminderEnabled),
+      anisetteUrl: cfg.anisetteUrl.trim() || DEFAULT_SELF_SIGNING_CONFIG.anisetteUrl,
+      githubMirror: cfg.githubMirror.trim(),
+      loopbackIp: cfg.loopbackIp.trim() || DEFAULT_SELF_SIGNING_CONFIG.loopbackIp,
+    },
+    updatedAt: Date.now(),
+  });
+}
+
+function sanitizeThirdPartyApps(raw: unknown): InstalledThirdPartyAppRecord[] {
+  if (!Array.isArray(raw)) return [];
+  const result: InstalledThirdPartyAppRecord[] = [];
+  const seen = new Set<string>();
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const obj = item as Partial<InstalledThirdPartyAppRecord>;
+    const originalBundleId =
+      typeof obj.originalBundleId === 'string' ? obj.originalBundleId.trim() : '';
+    const signedBundleId =
+      typeof obj.signedBundleId === 'string' ? obj.signedBundleId.trim() : '';
+    if (!originalBundleId || !signedBundleId) continue;
+    const id =
+      typeof obj.id === 'string' && obj.id.trim()
+        ? obj.id.trim()
+        : generateLocalId('app');
+    if (seen.has(id)) continue;
+    seen.add(id);
+    result.push({
+      id,
+      appName:
+        typeof obj.appName === 'string' && obj.appName.trim()
+          ? obj.appName.trim()
+          : originalBundleId,
+      originalBundleId,
+      signedBundleId,
+      version: typeof obj.version === 'string' ? obj.version.trim() : '0.0.0',
+      buildNumber:
+        typeof obj.buildNumber === 'string' && obj.buildNumber.trim()
+          ? obj.buildNumber.trim()
+          : undefined,
+      installedAt: typeof obj.installedAt === 'number' ? obj.installedAt : 0,
+      expiresAt: typeof obj.expiresAt === 'number' ? obj.expiresAt : null,
+      removeExtensions: Boolean(obj.removeExtensions),
+      cachedIpaPath:
+        typeof obj.cachedIpaPath === 'string' && obj.cachedIpaPath.trim()
+          ? obj.cachedIpaPath.trim()
+          : undefined,
+      cachedSizeBytes:
+        typeof obj.cachedSizeBytes === 'number' && obj.cachedSizeBytes > 0
+          ? obj.cachedSizeBytes
+          : 0,
+    });
+  }
+  result.sort((a, b) => b.installedAt - a.installedAt);
+  return result;
+}
+
+/**
+ * 读取已通过本地 IPA 安装的其他自签名应用列表
+ */
+export async function getInstalledThirdPartyApps(): Promise<InstalledThirdPartyAppRecord[]> {
+  const record = await db.meta.get(META_KEY_INSTALLED_THIRD_PARTY_APPS);
+  return sanitizeThirdPartyApps(record?.value);
+}
+
+async function saveInstalledThirdPartyApps(
+  apps: InstalledThirdPartyAppRecord[],
+): Promise<InstalledThirdPartyAppRecord[]> {
+  const clean = sanitizeThirdPartyApps(apps);
+  await db.meta.put({
+    key: META_KEY_INSTALLED_THIRD_PARTY_APPS,
+    value: clean,
+    updatedAt: Date.now(),
+  });
+  return clean;
+}
+
+/**
+ * 新增或更新一条已安装的第三方自签名应用记录（按 originalBundleId 去重）
+ */
+export async function upsertInstalledThirdPartyApp(
+  entry: Omit<InstalledThirdPartyAppRecord, 'id'> & { id?: string },
+): Promise<InstalledThirdPartyAppRecord[]> {
+  const list = await getInstalledThirdPartyApps();
+  const existing = list.find(
+    (item) =>
+      item.originalBundleId.toLowerCase() === entry.originalBundleId.trim().toLowerCase() ||
+      item.signedBundleId.toLowerCase() === entry.signedBundleId.trim().toLowerCase(),
+  );
+  const nextItem: InstalledThirdPartyAppRecord = {
+    ...entry,
+    id: entry.id?.trim() || existing?.id || generateLocalId('app'),
+  };
+  const filtered = list.filter((item) => item.id !== nextItem.id);
+  return saveInstalledThirdPartyApps([nextItem, ...filtered]);
+}
+
+/**
+ * 仅清除某条第三方应用记录的本地 IPA 缓存字段（保留安装记录）
+ */
+export async function clearInstalledThirdPartyAppCacheRecord(
+  id: string,
+): Promise<InstalledThirdPartyAppRecord[]> {
+  const list = await getInstalledThirdPartyApps();
+  const updated = list.map((item) =>
+    item.id === id
+      ? { ...item, cachedIpaPath: undefined, cachedSizeBytes: 0 }
+      : item,
+  );
+  return saveInstalledThirdPartyApps(updated);
+}
+
+/**
+ * 从本地移除一条第三方自签名应用记录
+ */
+export async function removeInstalledThirdPartyAppRecord(
+  id: string,
+): Promise<InstalledThirdPartyAppRecord[]> {
+  const list = await getInstalledThirdPartyApps();
+  return saveInstalledThirdPartyApps(list.filter((item) => item.id !== id));
+}
+

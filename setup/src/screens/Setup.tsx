@@ -62,6 +62,8 @@ export default function SetupScreen({
   const [progress, setProgress] = useState<ProgressEvent | null>(null);
   const [installError, setInstallError] = useState<ApiError | null>(null);
   const [installedRec, setInstalledRec] = useState<DeviceRecord | null>(null);
+  const [pairingActionBusy, setPairingActionBusy] = useState(false);
+  const [pairingNotice, setPairingNotice] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
 
   const loadPhones = useCallback(async (manual = false) => {
     if (phonePollBusyRef.current) return;
@@ -179,6 +181,7 @@ export default function SetupScreen({
     setInstalling(true);
     setInstallError(null);
     setInstalledRec(null);
+    setPairingNotice(null);
     setProgress({ source: 'setup', text: t.installing, pct: 8 });
     try {
       const rec = await api.install(selectedUdid, localIpa, 'setup');
@@ -189,6 +192,54 @@ export default function SetupScreen({
     } finally {
       setInstalling(false);
       onReleaseInstallSource('setup');
+    }
+  };
+
+  const handleInjectPairing = async (udid: string) => {
+    setPairingActionBusy(true);
+    setPairingNotice(null);
+    try {
+      const res = await api.injectPairingFile(udid);
+      setInstalledRec((prev) =>
+        prev && prev.udid === udid
+          ? { ...prev, pairing_injected: true, installed_bundle_id: res.bundle_id, pairing_error: null }
+          : prev
+      );
+      setPairingNotice({ kind: 'ok', text: t.pairingInjectedSuccess(res.sandbox_path) });
+      onInstallSuccess();
+    } catch (err) {
+      setPairingNotice({ kind: 'err', text: parseError(err).message });
+    } finally {
+      setPairingActionBusy(false);
+    }
+  };
+
+  const handleExportPairing = async (udid: string) => {
+    setPairingActionBusy(true);
+    setPairingNotice(null);
+    try {
+      const savePath = await api.pickPairingSavePath();
+      if (!savePath) return;
+      const res = await api.exportPairingFile(udid, savePath);
+      setPairingNotice({ kind: 'ok', text: t.pairingExportSuccess(res.path) });
+    } catch (err) {
+      setPairingNotice({ kind: 'err', text: parseError(err).message });
+    } finally {
+      setPairingActionBusy(false);
+    }
+  };
+
+  const handleCopyPairingUrl = async (udid: string) => {
+    setPairingActionBusy(true);
+    setPairingNotice(null);
+    try {
+      const res = await api.getPairingSchemeUrl(udid);
+      await navigator.clipboard.writeText(res.url);
+      setPairingNotice({ kind: 'ok', text: t.pairingUrlCopied });
+    } catch (err) {
+      setPairingNotice({ kind: 'err', text: parseError(err).message });
+    } finally {
+      setPairingActionBusy(false);
     }
   };
 
@@ -418,7 +469,48 @@ export default function SetupScreen({
         {installedRec && (
           <div className="banner banner-ok">
             <strong>{t.successTitle}</strong>
-            <p style={{ marginTop: 6, fontWeight: 600 }}>{t.trustGuideTitle}</p>
+            <p style={{ marginTop: 6, fontWeight: 600 }}>
+              {installedRec.pairing_injected ? t.pairingInjectedNote : t.pairingPendingNote}
+            </p>
+            {installedRec.pairing_error && !installedRec.pairing_injected && (
+              <p className="muted" style={{ marginTop: 4, fontSize: 12 }}>
+                {installedRec.pairing_error}
+              </p>
+            )}
+            <div className="row" style={{ marginTop: 10, flexWrap: 'wrap' }}>
+              {!installedRec.pairing_injected && (
+                <button
+                  className="btn btn-primary"
+                  disabled={pairingActionBusy}
+                  onClick={() => handleInjectPairing(installedRec.udid)}
+                >
+                  {pairingActionBusy ? t.injectingPairingBtn : t.injectPairingBtn}
+                </button>
+              )}
+              <button
+                className="btn"
+                disabled={pairingActionBusy}
+                onClick={() => handleExportPairing(installedRec.udid)}
+              >
+                {t.exportPairingBtn}
+              </button>
+              <button
+                className="btn"
+                disabled={pairingActionBusy}
+                onClick={() => handleCopyPairingUrl(installedRec.udid)}
+              >
+                {t.copyPairingUrlBtn}
+              </button>
+            </div>
+            {pairingNotice && (
+              <div
+                className={`banner ${pairingNotice.kind === 'ok' ? 'banner-ok' : 'banner-err'}`}
+                style={{ marginTop: 8 }}
+              >
+                {pairingNotice.text}
+              </div>
+            )}
+            <p style={{ marginTop: 10, fontWeight: 600 }}>{t.trustGuideTitle}</p>
             <ol className="trust-list">
               <li>{t.trustStep1}</li>
               <li>{t.trustStep2}</li>

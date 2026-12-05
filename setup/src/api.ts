@@ -1,6 +1,6 @@
 import { invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
-import { open as openDialog } from '@tauri-apps/plugin-dialog';
+import { open as openDialog, save as saveDialog } from '@tauri-apps/plugin-dialog';
 import { openUrl } from '@tauri-apps/plugin-opener';
 
 export interface AppInfo {
@@ -79,6 +79,26 @@ export interface DeviceRecord {
   signed_at: number;
   expires_at: number;
   paid_team?: boolean;
+  pairing_injected?: boolean;
+  installed_bundle_id?: string | null;
+  pairing_error?: string | null;
+}
+
+export interface PairingInjectResult {
+  udid: string;
+  bundle_id: string;
+  sandbox_path: string;
+}
+
+export interface PairingExportResult {
+  udid: string;
+  path: string;
+  size: number;
+}
+
+export interface PairingSchemeResult {
+  udid: string;
+  url: string;
 }
 
 export interface ProgressEvent {
@@ -132,11 +152,24 @@ export const api = {
     localIpa: string | null,
     source: 'setup' | 'devices' = 'setup'
   ) => invoke<DeviceRecord>('install', { udid, localIpa, source }),
+  injectPairingFile: (udid: string) => invoke<PairingInjectResult>('inject_pairing_file', { udid }),
+  exportPairingFile: (udid: string, savePath: string) =>
+    invoke<PairingExportResult>('export_pairing_file', { udid, savePath }),
+  getPairingSchemeUrl: (udid: string) =>
+    invoke<PairingSchemeResult>('get_pairing_scheme_url', { udid }),
 
   pickIpaFile: async (): Promise<string | null> => {
     const selected = await openDialog({
       multiple: false,
       filters: [{ name: 'iOS App (.ipa)', extensions: ['ipa'] }],
+    });
+    return typeof selected === 'string' ? selected : null;
+  },
+
+  pickPairingSavePath: async (): Promise<string | null> => {
+    const selected = await saveDialog({
+      defaultPath: 'pairingFile.plist',
+      filters: [{ name: 'Pairing File (.plist)', extensions: ['plist', 'mobiledevicepairing'] }],
     });
     return typeof selected === 'string' ? selected : null;
   },

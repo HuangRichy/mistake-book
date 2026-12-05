@@ -1,0 +1,421 @@
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
+use std::fs::File;
+use std::io::{Read, Seek, SeekFrom};
+use std::path::{Component, Path, PathBuf};
+use zip::ZipArchive;
+
+/// 本地手动选择的 IPA 体积上限：1.5 GB
+pub const MAX_LOCAL_IPA_BYTES: u64 = 1536 * 1024 * 1024;
+const MAX_INFO_PLIST_BYTES: u64 = 4 * 1024 * 1024;
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct IpaInspectionInfo {
+    pub app_name: String,
+    pub bundle_id: String,
+    pub version: String,
+    pub build_number: String,
+    pub min_os_version: String,
+    pub extensions: Vec<String>,
+    pub file_size_bytes: u64,
+    pub is_self_update: bool,
+}
+
+/// 校验 ZIP 条目相对路径，严格拦截绝对路径、盘符前缀、反斜杠与 `..` 路径穿越。
+pub fn validate_zip_entry_path(raw_name: &str) -> Result<PathBuf, String> {
+    if raw_name.is_empty() || raw_name.contains('\0') {
+        return Err("IPA 压缩包包含空路径或非法空字符条目，已拒绝处理。".into());
+    }
+    if raw_name.starts_with('/') || raw_name.starts_with('\\') || raw_name.contains('\\') {
+        return Err(format!("IPA 压缩包包含非法路径条目（{raw_name}），疑似路径穿越攻击。"));
+    }
+    let path = Path::new(raw_name);
+    let mut normalized = PathBuf::new();
+    for comp in path.components() {
+        match comp {
+            Component::Normal(seg) => {
+                let s = seg.to_string_lossy();
+                if s.contains(':') {
+                    return Err(format!("IPA 压缩包包含非法路径条目（{raw_name}），已拒绝处理。"));
+                }
+                normalized.push(seg);
+            }
+            Component::CurDir => {}
+            Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
+                return Err(format!(
+                    "IPA 压缩包检测到路径穿越条目（{raw_name}），已拒绝解析。"
+                ));
+            }
+        }
+    }
+    Ok(normalized)
+}
+
+/// 若 Bundle ID 末尾带有 10 位大写字母数字的 Apple Team ID 后缀（如 `.A1B2C3D4E5`），剥离之以获取基础 Bundle ID。
+pub fn strip_team_id_suffix(bundle_id: &str) -> &str {
+    let trimmed = bundle_id.trim();
+    if let Some((base, suffix)) = trimmed.rsplit_once('.') {
+        let is_team_id = suffix.len() == 10
+            && suffix
+                .bytes()
+                .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit());
+        if is_team_id && !base.is_empty() {
+            return base;
+        }
+    }
+    trimmed
+}
+
+/// 判断给定 IPA 的 Bundle ID（去掉可能的 `.team_id` 后缀后）是否与当前运行应用匹配。
+pub fn is_same_base_bundle_id(ipa_bundle_id: &str, current_bundle_id: Option<&str>) -> bool {
+    let Some(cur) = current_bundle_id.map(str::trim).filter(|s| !s.is_empty()) else {
+        return false;
+    };
+    let ipa_base = strip_team_id_suffix(ipa_bundle_id);
+    let cur_base = strip_team_id_suffix(cur);
+    !ipa_base.is_empty() && ipa_base.eq_ignore_ascii_case(cur_base)
+}
+
+fn read_bounded_zip_entry(entry: &mut impl Read, max_bytes: u64) -> Result<Vec<u8>, String> {
+    let mut buf = Vec::new();
+    let mut limited = entry.take(max_bytes + 1);
+    limited
+        .read_to_end(&mut buf)
+        .map_err(|e| format!("读取 IPA 内部元数据失败：{e}"))?;
+    if (buf.len() as u64) > max_bytes {
+        return Err("IPA 内部 Info.plist 体积异常过大，已拒绝解析。".into());
+    }
+    Ok(buf)
+}
+
+/// 流式检视磁盘上的 `.ipa` 文件（绝不将整包读入内存）：
+/// - 校验文件体积（<= 1.5 GB）、ZIP 文件头魔数与全量条目路径穿越；
+/// - 解析主 `Payload/*.app/Info.plist` 与 `PlugIns/*.appex` 扩展列表；
+/// - 对比基础 Bundle ID 判定 `isSelfUpdate`。
+pub fn inspect_ipa(
+    ipa_path: &Path,
+    current_bundle_id: Option<&str>,
+) -> Result<IpaInspectionInfo, String> {
+    let meta = std::fs::metadata(ipa_path)
+        .map_err(|e| format!("无法访问 IPA 文件 {}：{e}", ipa_path.display()))?;
+    if !meta.is_file() {
+        return Err("所选 IPA 路径不是普通文件。".into());
+    }
+    let file_size_bytes = meta.len();
+    if file_size_bytes < 4 {
+        return Err("所选 IPA 文件为空或已损坏。".into());
+    }
+    if file_size_bytes > MAX_LOCAL_IPA_BYTES {
+        return Err("所选 IPA 体积超过 1.5 GB 安全上限，暂不支持端内直接重签。".into());
+    }
+
+    let mut file = File::open(ipa_path).map_err(|e| format!("打开 IPA 文件失败：{e}"))?;
+    let mut magic = [0u8; 4];
+    file.read_exact(&mut magic)
+        .map_err(|_| "无法读取 IPA 文件头，文件可能已损坏。".to_string())?;
+    if magic != [0x50, 0x4B, 0x03, 0x04] {
+        return Err("所选文件不是有效的 IPA/ZIP 压缩包（文件头魔数校验失败）。".into());
+    }
+    file.seek(SeekFrom::Start(0))
+        .map_err(|e| format!("重置 IPA 文件指针失败：{e}"))?;
+
+    let mut archive =
+        ZipArchive::new(file).map_err(|e| format!("解析 IPA ZIP 目录结构失败：{e}"))?;
+
+    let mut main_app_dir_name: Option<String> = None;
+    let mut main_info_index: Option<usize> = None;
+    let mut extension_names: BTreeSet<String> = BTreeSet::new();
+    let mut extension_plist_indices: Vec<(String, usize)> = Vec::new();
+
+    for i in 0..archive.len() {
+        let entry = archive
+            .by_index(i)
+            .map_err(|e| format!("读取 IPA 压缩包条目失败：{e}"))?;
+        let raw_name = entry
+            .name()
+            .map_err(|e| format!("IPA 压缩包包含无效文件名编码：{e}"))?
+            .to_string();
+        let rel_path = validate_zip_entry_path(&raw_name)?;
+
+        let parts: Vec<String> = rel_path
+            .components()
+            .filter_map(|c| match c {
+                Component::Normal(s) => Some(s.to_string_lossy().to_string()),
+                _ => None,
+            })
+            .collect();
+
+        if parts.len() >= 2 && parts[0] == "Payload" && parts[1].ends_with(".app") {
+            let app_dir = &parts[1];
+            match &main_app_dir_name {
+                None => main_app_dir_name = Some(app_dir.clone()),
+                Some(existing) if existing != app_dir => {
+                    return Err("IPA 压缩包内包含多个 .app 应用目录，格式不规范。".into());
+                }
+                _ => {}
+            }
+
+            // 主包 Info.plist：严格深度 3（Payload/<App>.app/Info.plist）
+            if parts.len() == 3 && parts[2] == "Info.plist" {
+                main_info_index = Some(i);
+            }
+
+            // 应用扩展：Payload/<App>.app/PlugIns/<Ext>.appex/...
+            if parts.len() >= 4 && parts[2] == "PlugIns" && parts[3].ends_with(".appex") {
+                extension_names.insert(parts[3].clone());
+                if parts.len() == 5 && parts[4] == "Info.plist" {
+                    extension_plist_indices.push((parts[3].clone(), i));
+                }
+            }
+        }
+    }
+
+    let app_dir_name = main_app_dir_name
+        .ok_or_else(|| "IPA 压缩包内未找到 Payload/*.app 应用目录。".to_string())?;
+    let info_idx = main_info_index
+        .ok_or_else(|| "IPA 应用包内缺少主 Info.plist 文件。".to_string())?;
+
+    let info_bytes = {
+        let mut entry = archive
+            .by_index(info_idx)
+            .map_err(|e| format!("读取主 Info.plist 失败：{e}"))?;
+        read_bounded_zip_entry(&mut entry, MAX_INFO_PLIST_BYTES)?
+    };
+
+    let info_val: plist::Value =
+        plist::from_bytes(&info_bytes).map_err(|e| format!("解析主 Info.plist 失败：{e}"))?;
+    let dict = info_val
+        .as_dictionary()
+        .ok_or_else(|| "主 Info.plist 根节点不是有效的字典结构。".to_string())?;
+
+    let bundle_id = dict
+        .get("CFBundleIdentifier")
+        .and_then(|v| v.as_string())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "主 Info.plist 缺少 CFBundleIdentifier。".to_string())?
+        .to_string();
+
+    let fallback_name = app_dir_name
+        .strip_suffix(".app")
+        .unwrap_or(&app_dir_name)
+        .to_string();
+    let app_name = dict
+        .get("CFBundleDisplayName")
+        .and_then(|v| v.as_string())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            dict.get("CFBundleName")
+                .and_then(|v| v.as_string())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        })
+        .unwrap_or(&fallback_name)
+        .to_string();
+
+    let build_number = dict
+        .get("CFBundleVersion")
+        .and_then(|v| v.as_string())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("0")
+        .to_string();
+
+    let version = dict
+        .get("CFBundleShortVersionString")
+        .and_then(|v| v.as_string())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(&build_number)
+        .to_string();
+
+    let min_os_version = dict
+        .get("MinimumOSVersion")
+        .and_then(|v| v.as_string())
+        .map(str::trim)
+        .unwrap_or("")
+        .to_string();
+
+    // 为每个发现的扩展优先提取可读名称或 Bundle ID
+    let mut resolved_extensions: BTreeSet<String> = BTreeSet::new();
+    let mut handled_ext_dirs: BTreeSet<String> = BTreeSet::new();
+    for (ext_dir, idx) in extension_plist_indices {
+        if let Ok(mut entry) = archive.by_index(idx) {
+            if let Ok(bytes) = read_bounded_zip_entry(&mut entry, MAX_INFO_PLIST_BYTES) {
+                if let Ok(plist::Value::Dictionary(ed)) = plist::from_bytes(&bytes) {
+                    let ext_id = ed
+                        .get("CFBundleIdentifier")
+                        .and_then(|v| v.as_string())
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty());
+                    let ext_name = ed
+                        .get("CFBundleDisplayName")
+                        .or_else(|| ed.get("CFBundleName"))
+                        .and_then(|v| v.as_string())
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty());
+                    let label = match (ext_name, ext_id) {
+                        (Some(n), Some(id)) => format!("{n} ({id})"),
+                        (None, Some(id)) => id.to_string(),
+                        (Some(n), None) => format!("{n} ({ext_dir})"),
+                        (None, None) => ext_dir.clone(),
+                    };
+                    resolved_extensions.insert(label);
+                    handled_ext_dirs.insert(ext_dir);
+                }
+            }
+        }
+    }
+    for ext_dir in extension_names {
+        if !handled_ext_dirs.contains(&ext_dir) {
+            resolved_extensions.insert(ext_dir);
+        }
+    }
+
+    let is_self_update = is_same_base_bundle_id(&bundle_id, current_bundle_id);
+
+    Ok(IpaInspectionInfo {
+        app_name,
+        bundle_id,
+        version,
+        build_number,
+        min_os_version,
+        extensions: resolved_extensions.into_iter().collect(),
+        file_size_bytes,
+        is_self_update,
+    })
+}
+
+/// 以流式拷贝安全解压 IPA 至指定工作目录（校验路径穿越，可选跳过 `PlugIns/` 与旧签名目录），返回解压出的 `.app` 路径。
+pub fn extract_ipa_streaming(
+    ipa_path: &Path,
+    dest_dir: &Path,
+    skip_extensions: bool,
+) -> Result<PathBuf, String> {
+    std::fs::create_dir_all(dest_dir)
+        .map_err(|e| format!("创建解压工作目录失败：{e}"))?;
+
+    let file = File::open(ipa_path).map_err(|e| format!("打开 IPA 压缩包失败：{e}"))?;
+    let mut archive = ZipArchive::new(file).map_err(|e| format!("解析 IPA ZIP 失败：{e}"))?;
+
+    for i in 0..archive.len() {
+        let mut entry = archive
+            .by_index(i)
+            .map_err(|e| format!("读取 IPA 条目失败：{e}"))?;
+        let raw_name = entry
+            .name()
+            .map_err(|e| format!("IPA 包含无效文件名编码：{e}"))?
+            .to_string();
+        let rel_path = validate_zip_entry_path(&raw_name)?;
+        if rel_path.as_os_str().is_empty() {
+            continue;
+        }
+
+        let parts: Vec<String> = rel_path
+            .components()
+            .filter_map(|c| match c {
+                Component::Normal(s) => Some(s.to_string_lossy().to_string()),
+                _ => None,
+            })
+            .collect();
+
+        // 若启用了移除扩展，直接在解压阶段跳过 PlugIns/ 与 Watch/，同时省磁盘 I/O 与内存
+        if skip_extensions
+            && parts.len() >= 3
+            && parts[0] == "Payload"
+            && parts[1].ends_with(".app")
+            && (parts[2] == "PlugIns" || parts[2] == "Watch" || parts[2] == "Extensions")
+        {
+            continue;
+        }
+
+        let out_path = dest_dir.join(&rel_path);
+        if !out_path.starts_with(dest_dir) {
+            return Err(format!("检测到非法解压路径（{raw_name}），已中止。"));
+        }
+
+        if entry.is_dir() {
+            std::fs::create_dir_all(&out_path)
+                .map_err(|e| format!("创建目录 {} 失败：{e}", out_path.display()))?;
+        } else if entry.is_symlink() {
+            // 仅允许相对目标且不逃逸出工作目录的符号链接
+            let mut target_buf = Vec::new();
+            entry
+                .read_to_end(&mut target_buf)
+                .map_err(|e| format!("读取符号链接目标失败：{e}"))?;
+            let target_str = String::from_utf8_lossy(&target_buf).to_string();
+            if target_str.starts_with('/') || target_str.contains("..") {
+                continue;
+            }
+            if let Some(parent) = out_path.parent() {
+                std::fs::create_dir_all(parent)
+                    .map_err(|e| format!("创建父目录失败：{e}"))?;
+            }
+            #[cfg(unix)]
+            {
+                let _ = std::fs::remove_file(&out_path);
+                std::os::unix::fs::symlink(&target_str, &out_path)
+                    .map_err(|e| format!("创建符号链接失败：{e}"))?;
+            }
+        } else {
+            if let Some(parent) = out_path.parent() {
+                std::fs::create_dir_all(parent)
+                    .map_err(|e| format!("创建父目录失败：{e}"))?;
+            }
+            let mut out_file = File::create(&out_path)
+                .map_err(|e| format!("创建文件 {} 失败：{e}", out_path.display()))?;
+            std::io::copy(&mut entry, &mut out_file)
+                .map_err(|e| format!("流式解压文件 {} 失败：{e}", out_path.display()))?;
+            #[cfg(unix)]
+            if let Some(mode) = entry.unix_mode() {
+                use std::os::unix::fs::PermissionsExt;
+                let sanitized = mode & 0o777;
+                if sanitized != 0 {
+                    let _ = std::fs::set_permissions(
+                        &out_path,
+                        std::fs::Permissions::from_mode(sanitized),
+                    );
+                }
+            }
+        }
+    }
+
+    let payload_dir = dest_dir.join("Payload");
+    let app_dir = std::fs::read_dir(&payload_dir)
+        .map_err(|e| format!("读取解压后的 Payload 目录失败：{e}"))?
+        .filter_map(Result::ok)
+        .map(|e| e.path())
+        .find(|p| p.is_dir() && p.extension().is_some_and(|ext| ext == "app"))
+        .ok_or_else(|| "解压 IPA 后未找到 .app 应用目录。".to_string())?;
+
+    if skip_extensions {
+        remove_extensions_from_app_bundle(&app_dir)?;
+    }
+
+    Ok(app_dir)
+}
+
+/// 安全移除 `.app` 目录下的 `PlugIns/`、`Extensions/`、`Watch/` 及其扩展目录，减少免费 Apple ID App ID 占用。
+pub fn remove_extensions_from_app_bundle(app_dir: &Path) -> Result<usize, String> {
+    let mut removed = 0usize;
+    for subdir in ["PlugIns", "Extensions", "Watch"] {
+        let target = app_dir.join(subdir);
+        if target.exists() {
+            if let Ok(entries) = std::fs::read_dir(&target) {
+                removed += entries.count();
+            }
+            std::fs::remove_dir_all(&target)
+                .map_err(|e| format!("移除应用扩展目录 {subdir} 失败：{e}"))?;
+        }
+    }
+    // 清理旧的 _CodeSignature 与 SC_Info，避免剔除扩展后遗留失效签名清单
+    for stale in ["_CodeSignature", "SC_Info"] {
+        let p = app_dir.join(stale);
+        if p.exists() {
+            let _ = std::fs::remove_dir_all(&p);
+        }
+    }
+    Ok(removed)
+}

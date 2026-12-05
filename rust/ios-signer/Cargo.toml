@@ -1,0 +1,37 @@
+[package]
+name = "mistakebook_signer"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+authors = ["HuangRichy"]
+description = "Pure-MIT on-device iOS self-resigning and loopback installation core for MistakeBook."
+repository = "https://github.com/HuangRichy/mistake-book"
+
+[lib]
+name = "mistakebook_signer"
+crate-type = ["staticlib", "rlib"]
+
+[dependencies]
+# MIT-licensed signing and Apple developer portal client (without desktop keyring crate for iOS compatibility)
+isideload = { version = "0.6.0", default-features = false, features = ["install", "tokio-mt"] }
+# MIT-licensed iOS lockdownd / misagent / afc / installation_proxy over TCP loopback (10.7.0.1)
+idevice = { version = "0.1.68", default-features = false, features = ["ring", "tcp", "afc", "installation_proxy", "misagent"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "tls12", "std"] }
+rootcause = "0.13.0"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "fs", "io-util", "net"] }
+reqwest = { version = "0.13.5", default-features = false, features = ["json", "gzip", "rustls-no-provider"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+plist = "1.8"
+sha2 = "0.10"
+hex = "0.4"
+zeroize = "1"
+uuid = { version = "1", features = ["v4"] }
+tracing = "0.1"
+zip = { version = "9", default-features = false, features = ["deflate"] }
+
+[profile.release]
+opt-level = "z"
+lto = "thin"
+codegen-units = 1
+strip = false

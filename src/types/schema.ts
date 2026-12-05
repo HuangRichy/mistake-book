@@ -147,3 +147,28 @@ export interface SyncProvider {
   uploadBlob(key: string, blob: Blob): Promise<void>;
   downloadBlob(key: string): Promise<Blob | null>;
 }
+
+// iOS 端内自签名续期与应用更新配置（凭据仅存系统 Keychain，此处仅存非敏感偏好设置）
+export interface SelfSigningConfig {
+  autoPrepareEnabled: boolean;
+  expiryReminderEnabled: boolean;
+  anisetteUrl: string;
+  githubMirror: string;
+  loopbackIp: string;
+}
+
+// 通过端内本地 IPA 安装的其他自签名应用记录（支持 7 天后一键原地续签）
+export interface InstalledThirdPartyAppRecord {
+  id: string;
+  appName: string;
+  originalBundleId: string;
+  signedBundleId: string;
+  version: string;
+  buildNumber?: string;
+  installedAt: number;
+  expiresAt: number | null;
+  removeExtensions: boolean;
+  cachedIpaPath?: string;
+  cachedSizeBytes: number;
+}
+

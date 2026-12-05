@@ -16,6 +16,7 @@
   "files": [
     "src/",
     "ios/Sources",
+    "ios/Frameworks",
     "Package.swift"
   ],
   "keywords": [
