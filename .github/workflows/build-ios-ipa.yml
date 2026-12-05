@@ -144,13 +144,47 @@ jobs:
             console.log("已确认 packageClassList 注册 NativeIOSKitPlugin:", JSON.stringify(list));
           ' "$CAP_CONFIG"
 
-      - name: 写入中文区域、ATS、URL Scheme 与权限声明到 Info.plist
+      - name: 解析应用版本号与构建号
         run: |
+          set -euo pipefail
+          PKG_VERSION=$(node -e '
+            const pkg = require("./package.json");
+            const v = String(pkg.version || "").trim().replace(/^v/i, "");
+            if (!v || !/^\d+\.\d+(\.\d+)?([+-].+)?$/.test(v)) {
+              console.error("::error::package.json 中未找到合法的 version 字段:", pkg.version);
+              process.exit(1);
+            }
+            process.stdout.write(v);
+          ')
+          APP_VERSION="$PKG_VERSION"
+          if [ "${GITHUB_REF_TYPE:-}" = "tag" ] && [[ "${GITHUB_REF_NAME:-}" == v* ]]; then
+            TAG_VERSION="${GITHUB_REF_NAME#v}"
+            if [ "$TAG_VERSION" != "$PKG_VERSION" ]; then
+              echo "::error::Git Tag (${GITHUB_REF_NAME}) 与 package.json version (${PKG_VERSION}) 不一致，请先同步版本号"
+              exit 1
+            fi
+            APP_VERSION="$TAG_VERSION"
+          fi
+          BUILD_NUMBER="${{ github.run_number }}"
+          if ! [[ "$BUILD_NUMBER" =~ ^[0-9]+$ ]] || [ "$BUILD_NUMBER" -le 0 ]; then
+            BUILD_NUMBER="1"
+          fi
+          echo "APP_VERSION=$APP_VERSION" >> "$GITHUB_ENV"
+          echo "BUILD_NUMBER=$BUILD_NUMBER" >> "$GITHUB_ENV"
+          echo "已解析应用版本号：APP_VERSION=${APP_VERSION}，BUILD_NUMBER=${BUILD_NUMBER}"
+
+      - name: 写入版本号、中文区域、ATS、URL Scheme 与权限声明到 Info.plist
+        run: |
+          set -euo pipefail
           PLIST="ios/App/App/Info.plist"
           set_plist_string() {
             /usr/libexec/PlistBuddy -c "Set :$1 $2" "$PLIST" 2>/dev/null || \
               /usr/libexec/PlistBuddy -c "Add :$1 string $2" "$PLIST"
           }
+          # 同步真实版本号与构建号（防止 Capacitor 默认保持 1.0）
+          set_plist_string CFBundleShortVersionString "$APP_VERSION"
+          set_plist_string CFBundleVersion "$BUILD_NUMBER"
+
           # 强制中文系统弹窗与应用显示名称
           set_plist_string CFBundleDevelopmentRegion "zh_CN"
           /usr/libexec/PlistBuddy -c "Delete :CFBundleLocalizations" "$PLIST" 2>/dev/null || true
@@ -272,6 +306,8 @@ jobs:
             -configuration Release \
             -destination 'generic/platform=iOS' \
             -archivePath "$ARCHIVE_PATH" \
+            MARKETING_VERSION="$APP_VERSION" \
+            CURRENT_PROJECT_VERSION="$BUILD_NUMBER" \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY=""
@@ -282,6 +318,18 @@ jobs:
           APP_PATH=$(find "$PWD/build/MistakeBook.xcarchive/Products/Applications" -maxdepth 1 -name "*.app" | head -n 1)
           if [ -z "$APP_PATH" ]; then
             echo "::error::未在 xcarchive 中找到 .app 构建产物"
+            exit 1
+          fi
+
+          ARCHIVED_VERSION=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP_PATH/Info.plist")
+          ARCHIVED_BUILD=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$APP_PATH/Info.plist")
+          echo "归档产物版本信息：CFBundleShortVersionString=${ARCHIVED_VERSION}，CFBundleVersion=${ARCHIVED_BUILD}"
+          if [ "$ARCHIVED_VERSION" != "$APP_VERSION" ] || [ "$ARCHIVED_VERSION" = "1.0" ]; then
+            echo "::error::归档产物版本号校验失败：期望 ${APP_VERSION}，实际 ${ARCHIVED_VERSION}（禁止退化为 1.0）"
+            exit 1
+          fi
+          if [ "$ARCHIVED_BUILD" != "$BUILD_NUMBER" ]; then
+            echo "::error::归档产物构建号校验失败：期望 ${BUILD_NUMBER}，实际 ${ARCHIVED_BUILD}"
             exit 1
           fi
 

@@ -63,6 +63,60 @@ jobs:
           npx cap sync android
           npx cap ls android
 
+      - name: 解析应用版本号并同步到 android/app/build.gradle
+        run: |
+          set -euo pipefail
+          PKG_VERSION=$(node -e '
+            const pkg = require("./package.json");
+            const v = String(pkg.version || "").trim().replace(/^v/i, "");
+            if (!v || !/^\d+\.\d+(\.\d+)?([+-].+)?$/.test(v)) {
+              console.error("::error::package.json 中未找到合法的 version 字段:", pkg.version);
+              process.exit(1);
+            }
+            process.stdout.write(v);
+          ')
+          APP_VERSION="$PKG_VERSION"
+          if [ "${GITHUB_REF_TYPE:-}" = "tag" ] && [[ "${GITHUB_REF_NAME:-}" == v* ]]; then
+            TAG_VERSION="${GITHUB_REF_NAME#v}"
+            if [ "$TAG_VERSION" != "$PKG_VERSION" ]; then
+              echo "::error::Git Tag (${GITHUB_REF_NAME}) 与 package.json version (${PKG_VERSION}) 不一致，请先同步版本号"
+              exit 1
+            fi
+            APP_VERSION="$TAG_VERSION"
+          fi
+          BUILD_NUMBER="${{ github.run_number }}"
+          if ! [[ "$BUILD_NUMBER" =~ ^[0-9]+$ ]] || [ "$BUILD_NUMBER" -le 0 ]; then
+            BUILD_NUMBER="1"
+          fi
+          echo "APP_VERSION=$APP_VERSION" >> "$GITHUB_ENV"
+          echo "BUILD_NUMBER=$BUILD_NUMBER" >> "$GITHUB_ENV"
+
+          APP_VERSION="$APP_VERSION" BUILD_NUMBER="$BUILD_NUMBER" node -e '
+            const fs = require("fs");
+            const gradlePath = "android/app/build.gradle";
+            const appVersion = process.env.APP_VERSION;
+            const buildNumber = process.env.BUILD_NUMBER;
+            let gradle = fs.readFileSync(gradlePath, "utf8");
+
+            const codeRe = /\bversionCode\s+\d+/;
+            const nameRe = /\bversionName\s+"[^"]*"/;
+            if (!codeRe.test(gradle) || !nameRe.test(gradle)) {
+              console.error("::error::android/app/build.gradle 缺少 versionCode 或 versionName 字段");
+              process.exit(1);
+            }
+
+            gradle = gradle.replace(codeRe, `versionCode ${buildNumber}`);
+            gradle = gradle.replace(nameRe, `versionName "${appVersion}"`);
+            fs.writeFileSync(gradlePath, gradle, "utf8");
+
+            const updated = fs.readFileSync(gradlePath, "utf8");
+            if (!updated.includes(`versionCode ${buildNumber}`) || !updated.includes(`versionName "${appVersion}"`)) {
+              console.error("::error::android/app/build.gradle 版本号写入校验失败");
+              process.exit(1);
+            }
+            console.log(`已同步 Android 版本号：versionName="${appVersion}", versionCode=${buildNumber}`);
+          '
+
       - name: 设置应用名称为「错题本」并补齐 AndroidManifest 权限与网络安全配置
         env:
           CAP_SERVER_URL: ${{ inputs.server_url }}
