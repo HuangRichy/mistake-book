@@ -150,6 +150,35 @@ char *mb_signer_install_prepared_ipa(
     void *progress_ctx
 );
 
+/**
+ * Inspects a local `.ipa` file on disk using streaming ZIP reading (up to 1.5 GB, no full-file buffering).
+ * Validates ZIP magic and rejects path-traversal entries, parses main Info.plist and PlugIns/*.appex,
+ * and determines `isSelfUpdate` by comparing base Bundle IDs (stripping `.TEAMID` suffix).
+ * Returns a heap-allocated JSON envelope.
+ */
+char *mb_signer_inspect_ipa(
+    const char *ipa_path,
+    const char *current_bundle_id
+);
+
+/**
+ * Dual-mode local IPA signer/installer (skips GitHub SHA-256 check, keeps ZIP/signature validation):
+ * - If `isSelfUpdate == true`: signs offline into `<cache_dir>/prepared/` without killing the running app.
+ * - If `isSelfUpdate == false`: optionally removes `PlugIns/` extensions to save App IDs, signs with
+ *   `.team_id` suffix, and directly installs via 10.7.0.1 loopback while reporting progress to 100%.
+ * Returns a heap-allocated JSON envelope.
+ */
+char *mb_signer_sign_and_install_local_ipa(
+    const char *ipa_path,
+    const char *current_bundle_id,
+    bool remove_extensions,
+    const char *cache_dir,
+    const char *pairing_path,
+    const char *loopback_ip,
+    MbProgressCallback progress_cb,
+    void *progress_ctx
+);
+
 #ifdef __cplusplus
 }
 #endif

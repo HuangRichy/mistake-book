@@ -2,18 +2,24 @@ import { Capacitor, WebPlugin, registerPlugin } from '@capacitor/core';
 import type {
   AppleAccountResult,
   AppleSignInOptions,
+  DeleteCachedThirdPartyIpaOptions,
+  DiscardStagedIpaOptions,
   ExportPdfOptions,
   ExportPdfResult,
   ImportPairingFileOptions,
   ImportPairingFileResult,
+  InstallLocalIpaOptions,
+  InstallLocalIpaResult,
   InstallPreparedPackageOptions,
   LoopbackCheckOptions,
   LoopbackCheckResult,
   NativeIOSKitPlugin,
+  PickLocalIpaResult,
   PreparedPackageInfo,
   PrepareRenewalOrUpdateOptions,
   PresentAlertOptions,
   PresentAlertResult,
+  RenewCachedThirdPartyAppOptions,
   ScheduleExpiryReminderOptions,
   ScheduleExpiryReminderResult,
   SetActiveTabOptions,
@@ -24,6 +30,7 @@ import type {
   SigningStatusResult,
   Submit2FAOptions,
   SystemGlassPreferences,
+  ThirdPartyInstalledOutcome,
 } from './definitions';
 
 export * from './definitions';
@@ -157,6 +164,30 @@ class NativeIOSKitWeb extends WebPlugin implements NativeIOSKitPlugin {
     _options?: ScheduleExpiryReminderOptions,
   ): Promise<ScheduleExpiryReminderResult> {
     return { authorized: false, scheduledCount: 0, reminders: [] };
+  }
+
+  async pickLocalIpa(): Promise<PickLocalIpaResult> {
+    throw this.unavailable('从「文件」选择本地 IPA 仅在 iOS App 内可用');
+  }
+
+  async discardStagedIpa(_options: DiscardStagedIpaOptions): Promise<{ discarded: boolean }> {
+    return { discarded: true };
+  }
+
+  async installLocalIpa(_options: InstallLocalIpaOptions): Promise<InstallLocalIpaResult> {
+    throw this.unavailable('本地 IPA 重签与安装仅在 iOS App 内可用');
+  }
+
+  async renewCachedThirdPartyApp(
+    _options: RenewCachedThirdPartyAppOptions,
+  ): Promise<ThirdPartyInstalledOutcome> {
+    throw this.unavailable('第三方应用原地续签仅在 iOS App 内可用');
+  }
+
+  async deleteCachedThirdPartyIpa(
+    _options: DeleteCachedThirdPartyIpaOptions,
+  ): Promise<{ deleted: boolean }> {
+    return { deleted: true };
   }
 }
 

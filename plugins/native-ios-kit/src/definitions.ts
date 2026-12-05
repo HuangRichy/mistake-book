@@ -245,7 +245,7 @@ export interface ScheduleExpiryReminderResult {
 }
 
 export interface SelfSigningProgressEvent {
-  phase: 'prepare' | 'install';
+  phase: 'prepare' | 'install' | 'local_install' | 'local_renew';
   stage: string;
   message: string;
   percent: number;
@@ -258,6 +258,71 @@ export interface SelfSigningPairingImportedEvent {
   path?: string | null;
   udid?: string | null;
   error?: string;
+}
+
+export interface LocalIpaInspectionInfo {
+  appName: string;
+  bundleId: string;
+  version: string;
+  buildNumber: string;
+  minOsVersion: string;
+  extensions: string[];
+  fileSizeBytes: number;
+  isSelfUpdate: boolean;
+}
+
+export type PickLocalIpaResult =
+  | { cancelled: true }
+  | ({
+      cancelled: false;
+      stagedPath: string;
+    } & LocalIpaInspectionInfo);
+
+export interface DiscardStagedIpaOptions {
+  stagedPath: string;
+}
+
+export interface InstallLocalIpaOptions {
+  stagedPath: string;
+  removeExtensions?: boolean;
+  cacheForRenewal?: boolean;
+  anisetteUrl?: string;
+  loopbackIp?: string;
+}
+
+export interface ThirdPartyInstalledOutcome {
+  mode: 'third_party_installed';
+  appName: string;
+  originalBundleId: string;
+  signedBundleId: string;
+  version: string;
+  buildNumber: string;
+  teamId?: string;
+  teamName?: string;
+  removedExtensions: boolean;
+  installedAt: number;
+  expiresAt: number | null;
+  cachedIpaPath: string | null;
+  cachedSizeBytes: number;
+}
+
+export interface SelfPreparedLocalOutcome {
+  mode: 'self_prepared';
+  preparedInfo: PreparedPackageInfo;
+  inspection: LocalIpaInspectionInfo;
+}
+
+export type InstallLocalIpaResult = SelfPreparedLocalOutcome | ThirdPartyInstalledOutcome;
+
+export interface RenewCachedThirdPartyAppOptions {
+  cachedIpaPath: string;
+  removeExtensions?: boolean;
+  anisetteUrl?: string;
+  loopbackIp?: string;
+}
+
+export interface DeleteCachedThirdPartyIpaOptions {
+  cachedIpaPath: string;
 }
 
 export interface NativeIOSKitPlugin {
@@ -283,6 +348,11 @@ export interface NativeIOSKitPlugin {
   clearPreparedPackage(): Promise<{ cleared: boolean }>;
   importPairingFile(options?: ImportPairingFileOptions): Promise<ImportPairingFileResult>;
   scheduleExpiryReminder(options?: ScheduleExpiryReminderOptions): Promise<ScheduleExpiryReminderResult>;
+  pickLocalIpa(): Promise<PickLocalIpaResult>;
+  discardStagedIpa(options: DiscardStagedIpaOptions): Promise<{ discarded: boolean }>;
+  installLocalIpa(options: InstallLocalIpaOptions): Promise<InstallLocalIpaResult>;
+  renewCachedThirdPartyApp(options: RenewCachedThirdPartyAppOptions): Promise<ThirdPartyInstalledOutcome>;
+  deleteCachedThirdPartyIpa(options: DeleteCachedThirdPartyIpaOptions): Promise<{ deleted: boolean }>;
   addListener(
     eventName: 'tabSelected',
     listenerFunc: (event: TabSelectedEvent) => void,

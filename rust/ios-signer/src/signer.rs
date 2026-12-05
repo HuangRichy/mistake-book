@@ -1,4 +1,8 @@
 use crate::auth::{ActiveAuthOp, OpGuard, SIGNER_STATE, humanize_apple_error};
+use crate::ipa::{
+    IpaInspectionInfo, MAX_LOCAL_IPA_BYTES, extract_ipa_streaming, inspect_ipa,
+    strip_team_id_suffix,
+};
 use crate::loopback::{install_signed_bundle_over_loopback, resolve_device_identity};
 use isideload::dev::devices::DevicesApi;
 use serde::{Deserialize, Serialize};
@@ -13,6 +17,16 @@ const SIGN_TIMEOUT_SECS: u64 = 300;
 const PREPARED_SUBDIR: &str = "prepared";
 const MANIFEST_FILENAME: &str = "manifest.json";
 
+struct TempDirGuard(PathBuf);
+
+impl Drop for TempDirGuard {
+    fn drop(&mut self) {
+        if self.0.exists() {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PreparedPackageInfo {
@@ -25,6 +39,29 @@ pub struct PreparedPackageInfo {
     pub source_sha256: String,
     pub app_dir_name: String,
     pub bundle_digest: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(tag = "mode", rename_all = "snake_case")]
+pub enum LocalIpaInstallOutcome {
+    #[serde(rename_all = "camelCase")]
+    SelfPrepared {
+        prepared_info: PreparedPackageInfo,
+        inspection: IpaInspectionInfo,
+    },
+    #[serde(rename_all = "camelCase")]
+    ThirdPartyInstalled {
+        app_name: String,
+        original_bundle_id: String,
+        signed_bundle_id: String,
+        version: String,
+        build_number: String,
+        team_id: String,
+        team_name: String,
+        removed_extensions: bool,
+        installed_at: i64,
+        expires_at: Option<i64>,
+    },
 }
 
 fn now_unix() -> i64 {
@@ -51,7 +88,11 @@ fn normalize_sha256_hex(raw: Option<&str>) -> Option<String> {
     }
 }
 
-fn validate_and_hash_ipa(path: &Path, expected_sha256: Option<&str>) -> Result<String, String> {
+fn validate_and_hash_ipa(
+    path: &Path,
+    expected_sha256: Option<&str>,
+    max_bytes: u64,
+) -> Result<String, String> {
     let meta = std::fs::metadata(path)
         .map_err(|e| format!("无法访问待签名安装包 {}：{e}", path.display()))?;
     if !meta.is_file() {
@@ -61,8 +102,9 @@ fn validate_and_hash_ipa(path: &Path, expected_sha256: Option<&str>) -> Result<S
     if len == 0 {
         return Err("待签名安装包为空，请重新下载。".into());
     }
-    if len > MAX_IPA_BYTES {
-        return Err("待签名安装包体积超过 512 MB 安全上限，已拒绝处理。".into());
+    if len > max_bytes {
+        let limit_mb = max_bytes / (1024 * 1024);
+        return Err(format!("待签名安装包体积超过 {limit_mb} MB 安全上限，已拒绝处理。"));
     }
 
     let mut file = std::fs::File::open(path).map_err(|e| format!("打开安装包失败：{e}"))?;
@@ -187,24 +229,7 @@ fn normalize_input_for_signing(
         return Ok((ipa_path.to_path_buf(), None));
     }
 
-    std::fs::create_dir_all(work_dir)
-        .map_err(|e| format!("创建签名工作目录失败：{e}"))?;
-    let file = std::fs::File::open(ipa_path)
-        .map_err(|e| format!("打开 IPA 压缩包失败：{e}"))?;
-    let mut archive = zip::ZipArchive::new(file)
-        .map_err(|e| format!("解析 IPA ZIP 结构失败：{e}"))?;
-    archive
-        .extract(work_dir)
-        .map_err(|e| format!("解压 IPA 压缩包失败：{e}"))?;
-
-    let payload_dir = work_dir.join("Payload");
-    let app_dir = std::fs::read_dir(&payload_dir)
-        .map_err(|e| format!("读取 IPA Payload 目录失败：{e}"))?
-        .filter_map(Result::ok)
-        .map(|e| e.path())
-        .find(|p| p.is_dir() && p.extension().is_some_and(|ext| ext == "app"))
-        .ok_or_else(|| "IPA 压缩包内未找到 .app 应用目录。".to_string())?;
-
+    let app_dir = extract_ipa_streaming(ipa_path, work_dir, false)?;
     strip_team_suffix_in_app(&app_dir, team_id)?;
     Ok((app_dir, Some(work_dir.to_path_buf())))
 }
@@ -225,10 +250,13 @@ fn strip_team_suffix_in_app(app_dir: &Path, team_id: &str) -> Result<(), String>
             .and_then(|v| v.as_string())
             .map(str::to_string)
         {
-            if let Some(base) = bid.strip_suffix(&suffix) {
+            let stripped = bid
+                .strip_suffix(&suffix)
+                .unwrap_or_else(|| strip_team_id_suffix(&bid));
+            if stripped != bid {
                 dict.insert(
                     "CFBundleIdentifier".to_string(),
-                    plist::Value::String(base.to_string()),
+                    plist::Value::String(stripped.to_string()),
                 );
                 let mut out = Vec::new();
                 plist::to_writer_xml(&mut out, &val)
@@ -342,15 +370,42 @@ pub async fn prepare_signed_ipa<F>(
 where
     F: Fn(&str, &str, u32) + Send + Sync + 'static,
 {
+    prepare_signed_ipa_with_limit(
+        ipa_path,
+        expected_sha256,
+        target_version,
+        cache_dir,
+        pairing_path,
+        loopback_ip,
+        MAX_IPA_BYTES,
+        progress_cb,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn prepare_signed_ipa_with_limit<F>(
+    ipa_path: &Path,
+    expected_sha256: Option<&str>,
+    target_version: &str,
+    cache_dir: &Path,
+    pairing_path: &Path,
+    loopback_ip: Option<&str>,
+    max_ipa_bytes: u64,
+    progress_cb: F,
+) -> Result<PreparedPackageInfo, String>
+where
+    F: Fn(&str, &str, u32) + Send + Sync + 'static,
+{
     let _guard = OpGuard::try_acquire(ActiveAuthOp::Preparing)?;
     let progress_cb = Arc::new(progress_cb);
 
-    progress_cb("verify", "正在校验安装包完整性与 SHA-256…", 5);
+    progress_cb("verify", "正在校验安装包完整性…", 5);
     let source_sha256 = if ipa_path.is_file() {
         let path_owned = ipa_path.to_path_buf();
         let expected_owned = expected_sha256.map(str::to_string);
         tokio::task::spawn_blocking(move || {
-            validate_and_hash_ipa(&path_owned, expected_owned.as_deref())
+            validate_and_hash_ipa(&path_owned, expected_owned.as_deref(), max_ipa_bytes)
         })
         .await
         .map_err(|e| format!("校验任务异常中断：{e}"))??
@@ -543,4 +598,176 @@ where
 
     install_signed_bundle_over_loopback(pairing_path, loopback_ip, &app_dir, progress_cb).await?;
     Ok(info)
+}
+
+/// 本地用户选择的 IPA 双模式处理入口（跳过 GitHub 官方 SHA-256，保留 ZIP 魔数、路径穿越与签名完整性校验）：
+/// 1. 若判定为本应用更新（`isSelfUpdate == true`）：离线重签名暂存到 `<cache_dir>/prepared/`，等待用户确认安装；
+/// 2. 若判定为安装其他应用（`isSelfUpdate == false`）：支持 `remove_extensions` 剔除 `PlugIns/` 省 App ID，
+///    完成重签名后直接通过 `10.7.0.1` 回环推送安装至本机并返回最终 `signedBundleId` 与 `expiresAt`。
+#[allow(clippy::too_many_arguments)]
+pub async fn sign_and_install_local_ipa<F>(
+    ipa_path: &Path,
+    current_bundle_id: Option<&str>,
+    remove_extensions: bool,
+    cache_dir: &Path,
+    pairing_path: &Path,
+    loopback_ip: Option<&str>,
+    progress_cb: F,
+) -> Result<LocalIpaInstallOutcome, String>
+where
+    F: Fn(&str, &str, u32) + Send + Sync + 'static,
+{
+    let progress_cb = Arc::new(progress_cb);
+    progress_cb("inspect", "正在解析本地 IPA 安装包信息…", 2);
+
+    let ipa_owned = ipa_path.to_path_buf();
+    let cur_bid_owned = current_bundle_id.map(str::to_string);
+    let inspection = tokio::task::spawn_blocking(move || {
+        inspect_ipa(&ipa_owned, cur_bid_owned.as_deref())
+    })
+    .await
+    .map_err(|e| format!("解析本地 IPA 异常中断：{e}"))??;
+
+    // 模式 1：更新错题本自身 -> 仅离线重签名并暂存，绝不强杀自身
+    if inspection.is_self_update {
+        let cb_clone = progress_cb.clone();
+        let prepared_info = prepare_signed_ipa_with_limit(
+            ipa_path,
+            None,
+            &inspection.version,
+            cache_dir,
+            pairing_path,
+            loopback_ip,
+            MAX_LOCAL_IPA_BYTES,
+            move |stage, msg, pct| cb_clone(stage, msg, pct),
+        )
+        .await?;
+        return Ok(LocalIpaInstallOutcome::SelfPrepared {
+            prepared_info,
+            inspection,
+        });
+    }
+
+    // 模式 2：安装其他 App -> 流式解压（可选移除扩展）-> 签名 -> 直接 10.7.0.1 回环安装
+    let _guard = OpGuard::try_acquire(ActiveAuthOp::Installing)?;
+
+    progress_cb("device", "正在读取本机配对凭证与设备标识…", 6);
+    let (udid, device_name) = resolve_device_identity(pairing_path, loopback_ip).await?;
+
+    let work_dir = cache_dir.join(format!("local-ipa-{}", uuid::Uuid::new_v4()));
+    let _work_guard = TempDirGuard(work_dir.clone());
+
+    progress_cb(
+        "extract",
+        if remove_extensions {
+            "正在流式解压 IPA 并移除应用扩展…"
+        } else {
+            "正在流式解压本地 IPA…"
+        },
+        10,
+    );
+    let ipa_for_extract = ipa_path.to_path_buf();
+    let work_for_extract = work_dir.clone();
+    let app_dir = tokio::task::spawn_blocking(move || {
+        extract_ipa_streaming(&ipa_for_extract, &work_for_extract, remove_extensions)
+    })
+    .await
+    .map_err(|e| format!("解压任务异常中断：{e}"))??;
+
+    let mut auth_guard = SIGNER_STATE.auth.clone().lock_owned().await;
+    let session = auth_guard
+        .as_mut()
+        .ok_or_else(|| "请先登录你的 Apple 账号，再签名安装本地 IPA。".to_string())?;
+
+    progress_cb("apple", "正在验证 Apple 开发者团队与设备注册状态…", 16);
+    let team = session
+        .sideloader
+        .get_team()
+        .await
+        .map_err(|e| humanize_apple_error(&format!("获取 Apple 开发者团队失败：{e}")))?;
+
+    session
+        .sideloader
+        .get_dev_session()
+        .ensure_device_registered(&team, &device_name, &udid, None)
+        .await
+        .map_err(|e| humanize_apple_error(&format!("注册当前 iPhone 到开发者账号失败：{e}")))?;
+
+    // 若本地 IPA 已含 team_id 后缀则先剥离，确保 isideload 追加一次 `.team_id` 避免重复后缀
+    strip_team_suffix_in_app(&app_dir, &team.team_id)?;
+
+    progress_cb("sign", "正在申请个人证书并重签名应用…", 20);
+    let cb_for_sign = progress_cb.clone();
+    let sign_progress = move |p: f32| {
+        let clamped = p.clamp(0.0, 1.0);
+        let pct = 20 + (clamped * 35.0) as u32;
+        let msg = if clamped < 0.25 {
+            format!("正在申请 App ID 与描述文件… ({pct}%)")
+        } else if clamped < 0.55 {
+            format!("正在写入权限与签名配置… ({pct}%)")
+        } else {
+            format!("正在重签名应用二进制… ({pct}%)")
+        };
+        cb_for_sign("sign", &msg, pct);
+        std::future::ready(())
+    };
+
+    let sign_res = tokio::time::timeout(
+        Duration::from_secs(SIGN_TIMEOUT_SECS),
+        session.sideloader.sign_app(
+            app_dir,
+            Some(team.clone()),
+            false,
+            Some(sign_progress),
+            None,
+            Some(&udid),
+        ),
+    )
+    .await;
+
+    drop(auth_guard);
+
+    let (signed_app_path, _special) = match sign_res {
+        Ok(Ok(pair)) => pair,
+        Ok(Err(e)) => {
+            return Err(humanize_apple_error(&format!("签名失败：{e}")));
+        }
+        Err(_) => {
+            return Err("签名超时（超过 5 分钟），请检查网络连接后重试。".into());
+        }
+    };
+    let _signed_guard = TempDirGuard(signed_app_path.clone());
+
+    let (signed_bundle_id, _digest) = compute_bundle_digest(&signed_app_path)?;
+    let prov_bytes =
+        std::fs::read(signed_app_path.join("embedded.mobileprovision")).unwrap_or_default();
+    let (expires_at, parsed_team_name) = parse_mobileprovision_summary(&prov_bytes);
+
+    let cb_for_install = progress_cb.clone();
+    install_signed_bundle_over_loopback(
+        pairing_path,
+        loopback_ip,
+        &signed_app_path,
+        move |stage, msg, pct| {
+            let mapped = 56 + (pct.min(100) * 44 / 100);
+            cb_for_install(stage, msg, mapped);
+        },
+    )
+    .await?;
+
+    progress_cb("done", "安装完成！", 100);
+    Ok(LocalIpaInstallOutcome::ThirdPartyInstalled {
+        app_name: inspection.app_name,
+        original_bundle_id: inspection.bundle_id,
+        signed_bundle_id,
+        version: inspection.version,
+        build_number: inspection.build_number,
+        team_id: team.team_id.clone(),
+        team_name: parsed_team_name
+            .or_else(|| team.name.clone())
+            .unwrap_or_else(|| team.team_id.clone()),
+        removed_extensions: remove_extensions,
+        installed_at: now_unix(),
+        expires_at,
+    })
 }

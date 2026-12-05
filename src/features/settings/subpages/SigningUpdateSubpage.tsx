@@ -1,15 +1,18 @@
-import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
   ChevronDown,
+  ChevronRight,
   ChevronUp,
   Download,
   FileKey2,
+  FolderOpen,
   KeyRound,
   Link2,
   Loader2,
   LogOut,
+  Package,
   RefreshCw,
   ShieldCheck,
   Sparkles,
@@ -18,7 +21,10 @@ import {
 } from 'lucide-react';
 import { isNativeIOSPlatform } from 'native-ios-kit';
 import { DEFAULT_SELF_SIGNING_CONFIG } from '../../../db';
-import type { SelfSigningConfig } from '../../../types/schema';
+import type {
+  InstalledThirdPartyAppRecord,
+  SelfSigningConfig,
+} from '../../../types/schema';
 import {
   EXPIRY_URGENT_SECONDS,
   isNewerVersion,
@@ -36,11 +42,14 @@ import {
   subscribeSelfSigningProgress,
   subscribeSelfSigningTwoFactor,
   type LoopbackCheckResult,
+  type PickLocalIpaResult,
   type SelfSigningProgressEvent,
   type SelfSigningTwoFactorEvent,
   type SigningStatusResult,
 } from '../../../utils/nativeIOSKit';
-import { NoticeBanner, SubpageShell, type StatusNotice } from './shared';
+import { formatBytes, NoticeBanner, SubpageShell, type StatusNotice } from './shared';
+
+type StagedLocalIpaPreview = Extract<PickLocalIpaResult, { cancelled: false }>;
 
 export interface SigningUpdateSubpageProps {
   onBack: () => void;
@@ -84,7 +93,21 @@ export function SigningUpdateSubpage({ onBack }: SigningUpdateSubpageProps) {
 
   const [notice, setNotice] = useState<StatusNotice | null>(null);
   const [progress, setProgress] = useState<SelfSigningProgressEvent | null>(null);
-  const [activeTask, setActiveTask] = useState<'none' | 'prepare_update' | 'prepare_renew' | 'install'>('none');
+  const [activeTask, setActiveTask] = useState<
+    'none' | 'prepare_update' | 'prepare_renew' | 'install' | 'local_ipa' | 'renew_third_party'
+  >('none');
+
+  // 本地 IPA 选择与第三方已安装应用管理状态
+  const [pickingLocalIpa, setPickingLocalIpa] = useState(false);
+  const [pickedIpa, setPickedIpa] = useState<StagedLocalIpaPreview | null>(null);
+  const [removeExtensionsOpt, setRemoveExtensionsOpt] = useState(true);
+  const [cacheForRenewalOpt, setCacheForRenewalOpt] = useState(true);
+  const [installedThirdPartyApps, setInstalledThirdPartyApps] = useState<
+    InstalledThirdPartyAppRecord[]
+  >([]);
+  const [renewingAppId, setRenewingAppId] = useState<string | null>(null);
+  const activeStagedPathRef = useRef<string | null>(null);
+  activeStagedPathRef.current = pickedIpa?.stagedPath ?? null;
 
   // Apple 账号登录与 2FA 弹窗状态
   const [appleIdInput, setAppleIdInput] = useState('');
@@ -140,18 +163,22 @@ export function SigningUpdateSubpage({ onBack }: SigningUpdateSubpageProps) {
     [],
   );
 
-  // 初始加载配置、签名状态、GitHub 最新版本，并在满足到期前 3 天条件时静默自动准备（绝不自动安装）
+  // 初始加载配置、签名状态、第三方已安装应用列表与 GitHub 最新版本，并在满足到期前 3 天条件时静默自动准备（绝不自动安装）
   useEffect(() => {
     let active = true;
     selfSigningService.ensureForegroundAutoPrepareListener();
 
     void (async () => {
-      const loadedCfg = await selfSigningService.getConfig();
+      const [loadedCfg, thirdPartyList] = await Promise.all([
+        selfSigningService.getConfig(),
+        selfSigningService.getInstalledThirdPartyApps(),
+      ]);
       if (!active) return;
       setConfig(loadedCfg);
       setAnisetteDraft(loadedCfg.anisetteUrl);
       setMirrorDraft(loadedCfg.githubMirror);
       setLoopbackIpDraft(loadedCfg.loopbackIp);
+      setInstalledThirdPartyApps(thirdPartyList);
       setConfigLoaded(true);
 
       const [nextStatus, nextRel] = await Promise.all([
@@ -177,6 +204,10 @@ export function SigningUpdateSubpage({ onBack }: SigningUpdateSubpageProps) {
 
     return () => {
       active = false;
+      const leftover = activeStagedPathRef.current;
+      if (leftover) {
+        void selfSigningService.discardStagedIpa(leftover).catch(() => undefined);
+      }
     };
   }, [isNativeIOS, refreshLatestRelease, refreshStatus]);
 
@@ -568,6 +599,192 @@ export function SigningUpdateSubpage({ onBack }: SigningUpdateSubpageProps) {
     }
   };
 
+  const handlePickLocalIpa = async () => {
+    if (!isNativeIOS || isBusy || pickingLocalIpa) return;
+    setPickingLocalIpa(true);
+    setNotice(null);
+    try {
+      const prevStaged = pickedIpa?.stagedPath ?? null;
+      const result = await selfSigningService.pickLocalIpa();
+      if (result.cancelled) {
+        return;
+      }
+      if (prevStaged && prevStaged !== result.stagedPath) {
+        void selfSigningService.discardStagedIpa(prevStaged).catch(() => undefined);
+      }
+      setPickedIpa(result);
+      setRemoveExtensionsOpt(result.extensions.length > 0);
+      setCacheForRenewalOpt(true);
+    } catch (err) {
+      setNotice({
+        type: 'error',
+        text: err instanceof Error ? err.message : '读取所选 IPA 文件失败',
+      });
+    } finally {
+      setPickingLocalIpa(false);
+    }
+  };
+
+  const handleCancelPickedIpa = async () => {
+    const staged = pickedIpa?.stagedPath;
+    setPickedIpa(null);
+    if (staged) {
+      await selfSigningService.discardStagedIpa(staged).catch(() => undefined);
+    }
+  };
+
+  const handleConfirmLocalIpa = async () => {
+    if (!isNativeIOS || isBusy || !pickedIpa) return;
+    const target = pickedIpa;
+    setActiveTask('local_ipa');
+    setNotice(null);
+    setProgress({
+      phase: 'local_install',
+      stage: 'inspect',
+      message: target.isSelfUpdate
+        ? `正在离线重签名「${target.appName}」更新包…`
+        : `正在签名并安装「${target.appName}」…`,
+      percent: 4,
+      targetVersion: target.version,
+    });
+    try {
+      const { outcome, installedApps } = await selfSigningService.installLocalIpa({
+        stagedPath: target.stagedPath,
+        removeExtensions: target.isSelfUpdate ? false : removeExtensionsOpt,
+        cacheForRenewal: target.isSelfUpdate ? false : cacheForRenewalOpt,
+        config,
+      });
+      setPickedIpa(null);
+      setInstalledThirdPartyApps(installedApps);
+
+      if (outcome.mode === 'self_prepared') {
+        await refreshStatus();
+        setNotice({
+          type: 'success',
+          text: `本地更新包（v${outcome.preparedInfo.version}）已离线重签名就绪，请点按上方「安装已准备的续签」开始安装。`,
+        });
+      } else {
+        setNotice({
+          type: 'success',
+          text: outcome.cachedIpaPath
+            ? `「${outcome.appName}」已安装到 iPhone，并已缓存原 IPA（${formatBytes(outcome.cachedSizeBytes)}）供 7 天后一键续签。`
+            : `「${outcome.appName}」已签名并安装到你的 iPhone！`,
+        });
+      }
+    } catch (err) {
+      setNotice({
+        type: 'error',
+        text: err instanceof Error ? err.message : '本地 IPA 处理失败',
+      });
+    } finally {
+      setActiveTask('none');
+      setProgress(null);
+    }
+  };
+
+  const handleRenewThirdPartyApp = async (record: InstalledThirdPartyAppRecord) => {
+    if (!isNativeIOS || isBusy) return;
+    if (!record.cachedIpaPath) {
+      const actionId = await presentNativeAlert({
+        title: '未缓存原 IPA 文件',
+        message: `「${record.appName}」此前未开启缓存或缓存已被清理。请重新从「文件」选择该应用的 .ipa 安装包，使用同一 Apple ID 安装即可保留全部数据。`,
+        actions: [
+          { id: 'cancel', title: '取消', style: 'cancel' },
+          { id: 'pick', title: '选择 IPA 文件', style: 'default' },
+        ],
+      });
+      if (actionId === 'pick') {
+        void handlePickLocalIpa();
+      }
+      return;
+    }
+
+    setActiveTask('renew_third_party');
+    setRenewingAppId(record.id);
+    setNotice(null);
+    setProgress({
+      phase: 'local_renew',
+      stage: 'sign',
+      message: `正在原地重签并续期「${record.appName}」…`,
+      percent: 5,
+      targetVersion: record.version,
+    });
+    try {
+      const { outcome, installedApps } = await selfSigningService.renewThirdPartyApp(
+        record,
+        config,
+      );
+      setInstalledThirdPartyApps(installedApps);
+      setNotice({
+        type: 'success',
+        text: `「${outcome.appName}」已原地续签完成，有效期已刷新至 ${formatExpiryDate(outcome.expiresAt)}。`,
+      });
+    } catch (err) {
+      setNotice({
+        type: 'error',
+        text: err instanceof Error ? err.message : `续签「${record.appName}」失败`,
+      });
+    } finally {
+      setActiveTask('none');
+      setRenewingAppId(null);
+      setProgress(null);
+    }
+  };
+
+  const handleManageThirdPartyApp = async (record: InstalledThirdPartyAppRecord) => {
+    if (isBusy) return;
+    const hasCache = Boolean(record.cachedIpaPath && record.cachedSizeBytes > 0);
+    let choice: string | null = null;
+
+    if (isNativeIOS) {
+      const actions = hasCache
+        ? [
+            { id: 'cancel', title: '取消', style: 'cancel' as const },
+            {
+              id: 'clear_cache',
+              title: `仅清理缓存 (${formatBytes(record.cachedSizeBytes)})`,
+              style: 'default' as const,
+            },
+            { id: 'remove_record', title: '清理缓存并移除记录', style: 'destructive' as const },
+          ]
+        : [
+            { id: 'cancel', title: '取消', style: 'cancel' as const },
+            { id: 'remove_record', title: '移除记录', style: 'destructive' as const },
+          ];
+      choice = await presentNativeAlert({
+        title: `管理「${record.appName}」`,
+        message: hasCache
+          ? '清理缓存可释放手机存储空间（不影响已安装的应用），但下次续签需重新选择原 IPA；移除记录不会卸载桌面上的应用。'
+          : '仅从本列表移除该应用的续签记录，不会卸载手机桌面上的应用。',
+        actions,
+      });
+    } else {
+      choice = 'remove_record';
+    }
+
+    if (!choice || choice === 'cancel') return;
+    setNotice(null);
+    try {
+      if (choice === 'clear_cache') {
+        const updated = await selfSigningService.clearThirdPartyAppCache(record);
+        setInstalledThirdPartyApps(updated);
+        setNotice({
+          type: 'info',
+          text: `已清理「${record.appName}」的本地缓存（释放 ${formatBytes(record.cachedSizeBytes)}）。`,
+        });
+      } else if (choice === 'remove_record') {
+        const updated = await selfSigningService.removeThirdPartyAppRecord(record);
+        setInstalledThirdPartyApps(updated);
+        setNotice({ type: 'info', text: `已移除「${record.appName}」记录。` });
+      }
+    } catch (err) {
+      setNotice({
+        type: 'error',
+        text: err instanceof Error ? err.message : '操作失败',
+      });
+    }
+  };
+
   return (
     <SubpageShell
       title="安装签名与更新"
@@ -804,11 +1021,261 @@ export function SigningUpdateSubpage({ onBack }: SigningUpdateSubpageProps) {
               <span>立即准备续期</span>
             </button>
           )}
+
+          {/* 从 iPhone「文件」选择本地 IPA 更新本应用或安装其他 App */}
+          <div className="border-t border-[var(--lg-separator)] pt-3">
+            <button
+              type="button"
+              disabled={!isNativeIOS || isBusy || pickingLocalIpa}
+              onClick={() => void handlePickLocalIpa()}
+              className="flex w-full items-center justify-between gap-2 rounded-xl border border-[var(--lg-separator)] bg-[var(--lg-bg)] px-3.5 py-2.5 text-left active:opacity-75 disabled:opacity-45"
+            >
+              <div className="flex min-w-0 items-center gap-2.5">
+                {pickingLocalIpa ? (
+                  <Loader2 className="h-4 w-4 shrink-0 animate-spin text-[var(--lg-accent)]" />
+                ) : (
+                  <FolderOpen className="h-4 w-4 shrink-0 text-[var(--lg-accent)]" />
+                )}
+                <div className="min-w-0">
+                  <div className="truncate text-[14px] font-medium text-[var(--lg-text)]">
+                    从文件选择 IPA 更新 / 安装
+                  </div>
+                  <div className="truncate text-[11px] text-[var(--lg-text-tertiary)]">
+                    {pickingLocalIpa
+                      ? '正在流式读取并解析安装包信息…'
+                      : '支持离线更新错题本或签名安装其他 .ipa 应用'}
+                  </div>
+                </div>
+              </div>
+              <ChevronRight className="h-4 w-4 shrink-0 text-[var(--lg-text-tertiary)]" />
+            </button>
+
+            {/* 选定本地 IPA 后的信息预览与确认面板 */}
+            {pickedIpa && (
+              <div className="mt-3 space-y-3 rounded-xl border border-[var(--lg-accent-border)] bg-[var(--lg-bg)] p-3.5">
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="truncate text-[14px] font-semibold text-[var(--lg-text)]">
+                        {pickedIpa.appName}
+                      </span>
+                      <span
+                        className={`inline-flex items-center rounded-full px-2 py-0.5 text-[11px] font-semibold ${
+                          pickedIpa.isSelfUpdate
+                            ? 'bg-[var(--lg-green-soft)] text-[var(--lg-green)]'
+                            : 'bg-[var(--lg-accent-soft)] text-[var(--lg-accent)]'
+                        }`}
+                      >
+                        {pickedIpa.isSelfUpdate ? '更新错题本' : '安装其他应用'}
+                      </span>
+                    </div>
+                    <div className="mt-1 space-y-0.5 text-[11px] text-[var(--lg-text-secondary)]">
+                      <div className="font-mono">
+                        版本：v{normalizeVersionTag(pickedIpa.version) || pickedIpa.version}
+                        {pickedIpa.buildNumber && pickedIpa.buildNumber !== '0'
+                          ? ` (${pickedIpa.buildNumber})`
+                          : ''}
+                        {' · '}
+                        {formatBytes(pickedIpa.fileSizeBytes)}
+                      </div>
+                      <div className="truncate font-mono text-[var(--lg-text-tertiary)]">
+                        Bundle ID：{pickedIpa.bundleId}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                {!pickedIpa.isSelfUpdate && (
+                  <div className="space-y-2.5 border-t border-[var(--lg-separator)] pt-2.5">
+                    {/* 开关 1：移除应用扩展（推荐） */}
+                    <div className="flex items-center justify-between gap-3">
+                      <div className="min-w-0 flex-1">
+                        <p className="text-[13px] font-medium text-[var(--lg-text)]">
+                          移除应用扩展（推荐）
+                        </p>
+                        <p className="mt-0.5 text-[11px] text-[var(--lg-text-tertiary)]">
+                          {pickedIpa.extensions.length > 0
+                            ? `检测到 ${pickedIpa.extensions.length} 个扩展，移除可节省免费 Apple ID 每周 10 个 App ID 额度。`
+                            : '未检测到 PlugIns 应用扩展。'}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        role="switch"
+                        disabled={isBusy}
+                        aria-checked={removeExtensionsOpt}
+                        aria-label="切换移除应用扩展开关"
+                        onClick={() => {
+                          void haptics.selection();
+                          setRemoveExtensionsOpt((v) => !v);
+                        }}
+                        className={`relative inline-flex h-7 w-12 shrink-0 items-center rounded-full transition-colors disabled:opacity-45 ${
+                          removeExtensionsOpt
+                            ? 'bg-[var(--lg-green)]'
+                            : 'bg-[var(--lg-surface-tertiary)]'
+                        }`}
+                      >
+                        <span
+                          className={`inline-block h-[22px] w-[22px] transform rounded-full bg-white shadow transition-transform ${
+                            removeExtensionsOpt ? 'translate-x-[22px]' : 'translate-x-1'
+                          }`}
+                        />
+                      </button>
+                    </div>
+
+                    {/* 开关 2：缓存 IPA 以便 7 天后一键续签 */}
+                    <div className="flex items-center justify-between gap-3">
+                      <div className="min-w-0 flex-1">
+                        <p className="text-[13px] font-medium text-[var(--lg-text)]">
+                          缓存 IPA 以便 7 天后一键续签
+                        </p>
+                        <p className="mt-0.5 text-[11px] text-[var(--lg-text-tertiary)]">
+                          将保留原包副本（约占用 {formatBytes(pickedIpa.fileSizeBytes)}），后续可一键原地续签保数据。
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        role="switch"
+                        disabled={isBusy}
+                        aria-checked={cacheForRenewalOpt}
+                        aria-label="切换缓存 IPA 以便续签开关"
+                        onClick={() => {
+                          void haptics.selection();
+                          setCacheForRenewalOpt((v) => !v);
+                        }}
+                        className={`relative inline-flex h-7 w-12 shrink-0 items-center rounded-full transition-colors disabled:opacity-45 ${
+                          cacheForRenewalOpt
+                            ? 'bg-[var(--lg-green)]'
+                            : 'bg-[var(--lg-surface-tertiary)]'
+                        }`}
+                      >
+                        <span
+                          className={`inline-block h-[22px] w-[22px] transform rounded-full bg-white shadow transition-transform ${
+                            cacheForRenewalOpt ? 'translate-x-[22px]' : 'translate-x-1'
+                          }`}
+                        />
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                <p className="text-[11px] leading-relaxed text-[var(--lg-text-tertiary)]">
+                  免费 Apple ID 最多同时激活 3 个自签应用（含错题本），安装与续签需开启 10.7.0.1 本机回环通道。
+                </p>
+
+                <div className="grid grid-cols-2 gap-2 pt-0.5">
+                  <button
+                    type="button"
+                    disabled={isBusy}
+                    onClick={() => void handleCancelPickedIpa()}
+                    className="rounded-xl border border-[var(--lg-separator)] bg-[var(--lg-bg)] px-3 py-2 text-[13px] font-medium text-[var(--lg-text)] active:opacity-75 disabled:opacity-45"
+                  >
+                    取消
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isBusy}
+                    onClick={() => void handleConfirmLocalIpa()}
+                    className="flex items-center justify-center gap-1.5 rounded-xl bg-[var(--lg-accent)] px-3 py-2 text-[13px] font-semibold text-white active:opacity-80 disabled:opacity-45"
+                  >
+                    {activeTask === 'local_ipa' && (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    )}
+                    <span>{pickedIpa.isSelfUpdate ? '准备更新' : '签名并安装'}</span>
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
         </div>
         <p className="px-2 text-[12px] leading-relaxed text-[var(--lg-text-tertiary)]">
           应用会在安装签名到期前 3 天自动准备续期，或在有可用更新时提前准备。点一下「安装」后才会开始安装。
         </p>
       </section>
+
+      {/* 已安装的其他自签应用列表（仅在本地有记录时展示） */}
+      {installedThirdPartyApps.length > 0 && (
+        <section className="space-y-2">
+          <h3 className="lg-section-label px-2">已安装的其他应用</h3>
+          <div className="lg-inset-group divide-y lg-inset-divider">
+            {installedThirdPartyApps.map((app) => {
+              const appRemainingSec =
+                typeof app.expiresAt === 'number' && app.expiresAt > 0
+                  ? Math.max(0, app.expiresAt - nowSec)
+                  : null;
+              const appUrgent =
+                appRemainingSec !== null && appRemainingSec <= EXPIRY_URGENT_SECONDS;
+              const isRenewingThis =
+                activeTask === 'renew_third_party' && renewingAppId === app.id;
+              const hasCachedIpa = Boolean(app.cachedIpaPath && app.cachedSizeBytes > 0);
+
+              return (
+                <div key={app.id} className="space-y-2.5 px-4 py-3">
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-1.5">
+                        <Package className="h-4 w-4 shrink-0 text-[var(--lg-accent)]" />
+                        <span className="truncate text-[14px] font-medium text-[var(--lg-text)]">
+                          {app.appName}
+                        </span>
+                        <span className="shrink-0 font-mono text-[11px] text-[var(--lg-text-tertiary)]">
+                          v{normalizeVersionTag(app.version) || app.version}
+                        </span>
+                      </div>
+                      <div className="mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[11px]">
+                        <span
+                          className={`inline-flex items-center gap-1 font-medium ${
+                            appUrgent
+                              ? 'text-[var(--lg-red)]'
+                              : 'text-[var(--lg-text-secondary)]'
+                          }`}
+                        >
+                          {appUrgent && <AlertTriangle className="h-3 w-3 shrink-0" />}
+                          <span>
+                            {appRemainingSec !== null
+                              ? formatCountdown(appRemainingSec)
+                              : '有效期未知'}
+                          </span>
+                        </span>
+                        <span className="text-[var(--lg-text-tertiary)]">
+                          {hasCachedIpa
+                            ? `已缓存 ${formatBytes(app.cachedSizeBytes)}`
+                            : '未缓存原包'}
+                        </span>
+                      </div>
+                    </div>
+
+                    <div className="flex shrink-0 items-center gap-1.5">
+                      <button
+                        type="button"
+                        disabled={!isNativeIOS || isBusy}
+                        onClick={() => void handleRenewThirdPartyApp(app)}
+                        className="inline-flex items-center gap-1 rounded-lg bg-[var(--lg-accent-soft)] px-2.5 py-1.5 text-[12px] font-semibold text-[var(--lg-accent)] active:opacity-75 disabled:opacity-40"
+                      >
+                        {isRenewingThis ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        ) : (
+                          <RefreshCw className="h-3.5 w-3.5" />
+                        )}
+                        <span>{isRenewingThis ? '续签中' : '续签'}</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={() => void handleManageThirdPartyApp(app)}
+                        className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-[var(--lg-separator)] bg-[var(--lg-bg)] text-[var(--lg-text-tertiary)] active:opacity-70 disabled:opacity-40"
+                        aria-label={`清理缓存或移除 ${app.appName}`}
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </section>
+      )}
 
       {/* 组 3：账号与高级 */}
       <section className="space-y-2">

@@ -33,7 +33,12 @@ public class NativeIOSKitPlugin: CAPPlugin, CAPBridgedPlugin {
         CAPPluginMethod(name: "installPreparedPackage", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "clearPreparedPackage", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "importPairingFile", returnType: CAPPluginReturnPromise),
-        CAPPluginMethod(name: "scheduleExpiryReminder", returnType: CAPPluginReturnPromise)
+        CAPPluginMethod(name: "scheduleExpiryReminder", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "pickLocalIpa", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "discardStagedIpa", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "installLocalIpa", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "renewCachedThirdPartyApp", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "deleteCachedThirdPartyIpa", returnType: CAPPluginReturnPromise)
     ]
 
     private var tabBarCoordinator: NativeTabBarCoordinator?

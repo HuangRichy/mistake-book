@@ -1,4 +1,5 @@
 use crate::auth::{self, TwoFactorPromptEvent};
+use crate::ipa;
 use crate::loopback;
 use crate::signer;
 use crate::storage::{MbKeychainCallbacks, register_keychain_callbacks};
@@ -324,4 +325,74 @@ pub unsafe extern "C" fn mb_signer_install_prepared_ipa(
         signer::install_prepared_ipa(&cache, &pairing, ip_opt.as_deref(), progress).await
     });
     into_c_json(res.map_err(|m| ("install_failed", m)))
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mb_signer_inspect_ipa(
+    ipa_path: *const c_char,
+    current_bundle_id: *const c_char,
+) -> *mut c_char {
+    crate::ensure_runtime_initialized();
+    let ipa_file = match unsafe { req_c_str(ipa_path, "ipa_path") } {
+        Ok(v) => PathBuf::from(v),
+        Err(e) => return into_c_json::<serde_json::Value>(Err(e)),
+    };
+    let current_bid = match unsafe { opt_c_str(current_bundle_id) } {
+        Ok(v) => v,
+        Err(e) => return into_c_json::<serde_json::Value>(Err(e)),
+    };
+
+    match ipa::inspect_ipa(&ipa_file, current_bid.as_deref()) {
+        Ok(info) => into_c_json(Ok(info)),
+        Err(m) => into_c_json::<serde_json::Value>(Err(("inspect_failed", m))),
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mb_signer_sign_and_install_local_ipa(
+    ipa_path: *const c_char,
+    current_bundle_id: *const c_char,
+    remove_extensions: bool,
+    cache_dir: *const c_char,
+    pairing_path: *const c_char,
+    loopback_ip: *const c_char,
+    progress_cb: MbProgressCallback,
+    progress_ctx: *mut c_void,
+) -> *mut c_char {
+    crate::ensure_runtime_initialized();
+    let ipa_file = match unsafe { req_c_str(ipa_path, "ipa_path") } {
+        Ok(v) => PathBuf::from(v),
+        Err(e) => return into_c_json::<serde_json::Value>(Err(e)),
+    };
+    let current_bid = match unsafe { opt_c_str(current_bundle_id) } {
+        Ok(v) => v,
+        Err(e) => return into_c_json::<serde_json::Value>(Err(e)),
+    };
+    let cache = match unsafe { req_c_str(cache_dir, "cache_dir") } {
+        Ok(v) => PathBuf::from(v),
+        Err(e) => return into_c_json::<serde_json::Value>(Err(e)),
+    };
+    let pairing = match unsafe { req_c_str(pairing_path, "pairing_path") } {
+        Ok(v) => PathBuf::from(v),
+        Err(e) => return into_c_json::<serde_json::Value>(Err(e)),
+    };
+    let ip_opt = match unsafe { opt_c_str(loopback_ip) } {
+        Ok(v) => v,
+        Err(e) => return into_c_json::<serde_json::Value>(Err(e)),
+    };
+
+    let progress = make_progress_closure(progress_cb, progress_ctx);
+    let res = crate::run_async(async move {
+        signer::sign_and_install_local_ipa(
+            &ipa_file,
+            current_bid.as_deref(),
+            remove_extensions,
+            &cache,
+            &pairing,
+            ip_opt.as_deref(),
+            progress,
+        )
+        .await
+    });
+    into_c_json(res.map_err(|m| ("local_install_failed", m)))
 }

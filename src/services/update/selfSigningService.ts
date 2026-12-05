@@ -1,17 +1,29 @@
 import { isNativeIOSPlatform } from 'native-ios-kit';
 import {
+  clearInstalledThirdPartyAppCacheRecord,
   DEFAULT_SELF_SIGNING_CONFIG,
+  getInstalledThirdPartyApps,
   getSelfSigningConfig,
+  removeInstalledThirdPartyAppRecord,
   saveSelfSigningConfig,
+  upsertInstalledThirdPartyApp,
 } from '../../db';
-import type { SelfSigningConfig } from '../../types/schema';
+import type {
+  InstalledThirdPartyAppRecord,
+  SelfSigningConfig,
+} from '../../types/schema';
 import {
   checkNativeLoopbackAndPairing,
   clearNativePreparedPackage,
+  deleteNativeCachedThirdPartyIpa,
+  discardNativeStagedIpa,
   getNativeSigningStatus,
   importNativePairingFile,
+  installNativeLocalIpa,
   installNativePreparedPackage,
+  pickNativeLocalIpa,
   prepareNativeRenewalOrUpdate,
+  renewNativeCachedThirdPartyApp,
   scheduleNativeExpiryReminder,
   signInNativeAppleAccount,
   signOutNativeAppleAccount,
@@ -20,10 +32,13 @@ import {
   type AppleSignInOptions,
   type ImportPairingFileOptions,
   type ImportPairingFileResult,
+  type InstallLocalIpaResult,
   type LoopbackCheckResult,
+  type PickLocalIpaResult,
   type PreparedPackageInfo,
   type SigningStatusResult,
   type Submit2FAOptions,
+  type ThirdPartyInstalledOutcome,
 } from '../../utils/nativeIOSKit';
 
 export const GITHUB_REPO = 'HuangRichy/mistake-book';
@@ -706,6 +721,94 @@ export const selfSigningService = {
     importNativePairingFile(options),
   scheduleExpiryReminder: (expiresAtUnix?: number) =>
     scheduleNativeExpiryReminder(expiresAtUnix ? { expiresAtUnix } : undefined),
+  getInstalledThirdPartyApps: (): Promise<InstalledThirdPartyAppRecord[]> =>
+    getInstalledThirdPartyApps(),
+  pickLocalIpa: (): Promise<PickLocalIpaResult> => pickNativeLocalIpa(),
+  discardStagedIpa: (stagedPath: string): Promise<{ discarded: boolean }> =>
+    discardNativeStagedIpa({ stagedPath }),
+  installLocalIpa: async (params: {
+    stagedPath: string;
+    removeExtensions: boolean;
+    cacheForRenewal: boolean;
+    config: SelfSigningConfig;
+  }): Promise<{
+    outcome: InstallLocalIpaResult;
+    installedApps: InstalledThirdPartyAppRecord[];
+  }> => {
+    const outcome = await installNativeLocalIpa({
+      stagedPath: params.stagedPath,
+      removeExtensions: params.removeExtensions,
+      cacheForRenewal: params.cacheForRenewal,
+      anisetteUrl: params.config.anisetteUrl || undefined,
+      loopbackIp: params.config.loopbackIp || undefined,
+    });
+    if (outcome.mode === 'third_party_installed') {
+      const installedApps = await upsertInstalledThirdPartyApp({
+        appName: outcome.appName,
+        originalBundleId: outcome.originalBundleId,
+        signedBundleId: outcome.signedBundleId,
+        version: outcome.version,
+        buildNumber: outcome.buildNumber,
+        installedAt: outcome.installedAt,
+        expiresAt: outcome.expiresAt,
+        removeExtensions: outcome.removedExtensions,
+        cachedIpaPath: outcome.cachedIpaPath ?? undefined,
+        cachedSizeBytes: outcome.cachedSizeBytes ?? 0,
+      });
+      return { outcome, installedApps };
+    }
+    const installedApps = await getInstalledThirdPartyApps();
+    return { outcome, installedApps };
+  },
+  renewThirdPartyApp: async (
+    record: InstalledThirdPartyAppRecord,
+    config: SelfSigningConfig,
+  ): Promise<{
+    outcome: ThirdPartyInstalledOutcome;
+    installedApps: InstalledThirdPartyAppRecord[];
+  }> => {
+    if (!record.cachedIpaPath) {
+      throw new Error('该应用未缓存原 IPA 文件，请重新从「文件」选择原 IPA 安装。');
+    }
+    const outcome = await renewNativeCachedThirdPartyApp({
+      cachedIpaPath: record.cachedIpaPath,
+      removeExtensions: record.removeExtensions,
+      anisetteUrl: config.anisetteUrl || undefined,
+      loopbackIp: config.loopbackIp || undefined,
+    });
+    const installedApps = await upsertInstalledThirdPartyApp({
+      id: record.id,
+      appName: outcome.appName || record.appName,
+      originalBundleId: outcome.originalBundleId || record.originalBundleId,
+      signedBundleId: outcome.signedBundleId || record.signedBundleId,
+      version: outcome.version || record.version,
+      buildNumber: outcome.buildNumber || record.buildNumber,
+      installedAt: outcome.installedAt,
+      expiresAt: outcome.expiresAt,
+      removeExtensions: outcome.removedExtensions,
+      cachedIpaPath: outcome.cachedIpaPath ?? record.cachedIpaPath,
+      cachedSizeBytes: outcome.cachedSizeBytes || record.cachedSizeBytes,
+    });
+    return { outcome, installedApps };
+  },
+  clearThirdPartyAppCache: async (
+    record: InstalledThirdPartyAppRecord,
+  ): Promise<InstalledThirdPartyAppRecord[]> => {
+    if (record.cachedIpaPath) {
+      await deleteNativeCachedThirdPartyIpa({ cachedIpaPath: record.cachedIpaPath });
+    }
+    return clearInstalledThirdPartyAppCacheRecord(record.id);
+  },
+  removeThirdPartyAppRecord: async (
+    record: InstalledThirdPartyAppRecord,
+  ): Promise<InstalledThirdPartyAppRecord[]> => {
+    if (record.cachedIpaPath) {
+      await deleteNativeCachedThirdPartyIpa({ cachedIpaPath: record.cachedIpaPath }).catch(
+        () => undefined,
+      );
+    }
+    return removeInstalledThirdPartyAppRecord(record.id);
+  },
   maybeRunAutoPrepareOnForeground,
   ensureForegroundAutoPrepareListener,
 };
