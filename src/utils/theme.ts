@@ -6,6 +6,7 @@ import {
   type NativeGlassStyle,
   type SystemGlassPreferences,
 } from 'native-ios-kit';
+import { harmonySetSystemBarStyle, isNativeHarmonyPlatform } from './harmonyBridge';
 
 export type ThemeMode = 'system' | 'light' | 'dark';
 export type ResolvedTheme = 'light' | 'dark';
@@ -65,8 +66,11 @@ function applyThemeMode(mode: ThemeMode): ResolvedTheme {
       meta.setAttribute('content', resolved === 'dark' ? '#000000' : '#F2F2F7');
     }
   }
-  // Android 端同步系统状态栏与手势条图标明暗，仅在实际变更时调用原生桥接
-  if (
+  // HarmonyOS / Android 端同步系统状态栏与手势条图标明暗，仅在实际变更时调用原生桥接
+  if (isNativeHarmonyPlatform() && lastAppliedNativeTheme !== resolved) {
+    lastAppliedNativeTheme = resolved;
+    harmonySetSystemBarStyle(resolved === 'dark');
+  } else if (
     Capacitor.isNativePlatform() &&
     Capacitor.getPlatform() === 'android' &&
     lastAppliedNativeTheme !== resolved

@@ -1,0 +1,9 @@
+{
+  "name": "entry",
+  "version": "0.3.0",
+  "description": "错题本鸿蒙入口模块",
+  "main": "",
+  "author": "HuangRichy",
+  "license": "MIT",
+  "dependencies": {}
+}

@@ -1,6 +1,13 @@
 import { Capacitor } from '@capacitor/core';
 import { Directory, Encoding, Filesystem } from '@capacitor/filesystem';
 import { Share } from '@capacitor/share';
+import {
+  getRuntimePlatform,
+  harmonyCleanupCacheFiles,
+  harmonyShareCacheFile,
+  harmonyWriteCacheTextFile,
+  isNativeHarmonyPlatform,
+} from './harmonyBridge';
 import type {
   AdvancedCaptureConfig,
   AnalysisModelConfig,
@@ -348,6 +355,10 @@ export async function cleanupExpiredCacheFiles(
   prefix: string,
   maxAgeMs = CACHE_EXPIRE_MS,
 ): Promise<void> {
+  if (isNativeHarmonyPlatform()) {
+    await harmonyCleanupCacheFiles(prefix, maxAgeMs);
+    return;
+  }
   if (!Capacitor.isNativePlatform()) return;
   try {
     const dirResult = await Filesystem.readdir({
@@ -387,7 +398,7 @@ export function cleanupExpiredLogCacheFiles(): Promise<void> {
  * 无论日志是否为空，统一经过末尾全量脱敏兜底
  */
 export function exportDiagnosticLogText(env?: DiagnosticEnvSummary): string {
-  const platform = Capacitor.isNativePlatform() ? Capacitor.getPlatform() : 'web';
+  const platform = getRuntimePlatform();
   const ua = typeof navigator !== 'undefined' ? navigator.userAgent : 'N/A';
 
   const headerLines = [
@@ -458,7 +469,11 @@ export async function shareOrDownloadDiagnosticLogs(
   const fileName = buildLogFileName();
   const content = exportDiagnosticLogText(env);
 
-  if (Capacitor.isNativePlatform()) {
+  if (isNativeHarmonyPlatform()) {
+    await cleanupExpiredLogCacheFiles();
+    await harmonyWriteCacheTextFile(fileName, content);
+    await harmonyShareCacheFile(fileName, 'text/plain', fileName);
+  } else if (Capacitor.isNativePlatform()) {
     await cleanupExpiredLogCacheFiles();
     try {
       const written = await Filesystem.writeFile({

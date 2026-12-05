@@ -1,0 +1,128 @@
+name: Build HarmonyOS NEXT HAP
+
+on:
+  workflow_dispatch:
+    inputs:
+      build_mode:
+        description: 'Hvigor 构建模式'
+        required: false
+        default: 'release'
+        type: choice
+        options:
+          - release
+          - debug
+  push:
+    branches:
+      - main
+    paths:
+      - 'src/**'
+      - 'harmony/**'
+      - 'scripts/sync-harmony-web.mjs'
+      - 'package.json'
+      - 'package-lock.json'
+      - '.github/workflows/build-harmony-hap.yml'
+  pull_request:
+    paths:
+      - 'src/**'
+      - 'harmony/**'
+      - 'scripts/sync-harmony-web.mjs'
+      - '.github/workflows/build-harmony-hap.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  build-hap:
+    name: Build HarmonyOS NEXT (API 14+) HAP
+    runs-on: ubuntu-24.04
+    env:
+      BUILD_MODE: ${{ github.event.inputs.build_mode || 'release' }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install web dependencies & sync versioned offline bundle
+        run: |
+          npm ci
+          npm run harmony:build
+
+      - name: Setup HarmonyOS NEXT Command Line Tools
+        uses: ErBWs/setup-ohos@v2
+        with:
+          cache: true
+
+      - name: Install HarmonyOS dependencies (ohpm)
+        working-directory: harmony
+        run: |
+          ohpm install --all
+
+      - name: Build unsigned HAP via Hvigor
+        working-directory: harmony
+        run: |
+          hvigorw assembleHap --mode module -p product=default -p buildMode=${{ env.BUILD_MODE }} --no-daemon
+
+      - name: Sign HAP (optional, requires HarmonyOS signing Secrets)
+        id: sign_hap
+        if: >-
+          secrets.OHOS_KEYSTORE_BASE64 != '' &&
+          secrets.OHOS_CERT_BASE64 != '' &&
+          secrets.OHOS_PROFILE_BASE64 != '' &&
+          secrets.OHOS_KEYSTORE_PASSWORD != '' &&
+          secrets.OHOS_KEY_ALIAS != '' &&
+          secrets.OHOS_KEY_PASSWORD != ''
+        env:
+          OHOS_KEYSTORE_BASE64: ${{ secrets.OHOS_KEYSTORE_BASE64 }}
+          OHOS_CERT_BASE64: ${{ secrets.OHOS_CERT_BASE64 }}
+          OHOS_PROFILE_BASE64: ${{ secrets.OHOS_PROFILE_BASE64 }}
+          OHOS_KEYSTORE_PASSWORD: ${{ secrets.OHOS_KEYSTORE_PASSWORD }}
+          OHOS_KEY_ALIAS: ${{ secrets.OHOS_KEY_ALIAS }}
+          OHOS_KEY_PASSWORD: ${{ secrets.OHOS_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          SIGN_DIR="${RUNNER_TEMP}/ohos-sign"
+          mkdir -p "${SIGN_DIR}"
+          echo "${OHOS_KEYSTORE_BASE64}" | base64 -d > "${SIGN_DIR}/app.p12"
+          echo "${OHOS_CERT_BASE64}" | base64 -d > "${SIGN_DIR}/app.cer"
+          echo "${OHOS_PROFILE_BASE64}" | base64 -d > "${SIGN_DIR}/app.p7b"
+
+          UNSIGNED_HAP=$(find harmony/entry/build/default/outputs/default -maxdepth 1 -name '*-unsigned.hap' | head -n 1)
+          if [ -z "${UNSIGNED_HAP}" ]; then
+            echo "未找到未签名 HAP 产物"
+            exit 1
+          fi
+
+          SIGNED_HAP="harmony/entry/build/default/outputs/default/MistakeBook-harmony-signed.hap"
+          SIGN_TOOL=$(find "${HOS_SDK_HOME:-/home/runner}" /home/runner/ohos-sdk -name 'hap-sign-tool.jar' 2>/dev/null | head -n 1)
+          if [ -z "${SIGN_TOOL}" ]; then
+            echo "未找到 hap-sign-tool.jar，跳过自动签名"
+            exit 0
+          fi
+
+          java -jar "${SIGN_TOOL}" sign-app \
+            -keyAlias "${OHOS_KEY_ALIAS}" \
+            -signAlg SHA256withECDSA \
+            -mode localSign \
+            -appCertFile "${SIGN_DIR}/app.cer" \
+            -profileFile "${SIGN_DIR}/app.p7b" \
+            -inFile "${UNSIGNED_HAP}" \
+            -keystoreFile "${SIGN_DIR}/app.p12" \
+            -outFile "${SIGNED_HAP}" \
+            -keyPwd "${OHOS_KEY_PASSWORD}" \
+            -keystorePwd "${OHOS_KEYSTORE_PASSWORD}" \
+            -signCode 1
+
+          rm -rf "${SIGN_DIR}"
+
+      - name: Upload HAP artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: mistake-book-harmony-${{ env.BUILD_MODE }}-hap
+          path: harmony/entry/build/default/outputs/default/*.hap
+          if-no-files-found: error

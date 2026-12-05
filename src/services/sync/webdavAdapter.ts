@@ -1,5 +1,9 @@
 import { Capacitor, CapacitorHttp, type HttpOptions } from '@capacitor/core';
 import type { SyncConfig, SyncManifest, SyncProvider } from '../../types/schema';
+import {
+  harmonyHttpRequest,
+  isNativeHarmonyPlatform,
+} from '../../utils/harmonyBridge';
 import { isValidBlobKey } from '../../utils/id';
 
 export type WebDavConfig = NonNullable<SyncConfig['webdav']>;
@@ -157,11 +161,13 @@ function parseDirSegments(remoteDir: string): string[] {
  * 判断错误是否为 Android 原生 HttpURLConnection 不支持 WebDAV 扩展方法（PROPFIND / MKCOL）所致
  */
 function isAndroidUnsupportedMethodError(err: unknown): boolean {
-  if (!Capacitor.isNativePlatform() || Capacitor.getPlatform() !== 'android') {
+  const isAndroid = Capacitor.isNativePlatform() && Capacitor.getPlatform() === 'android';
+  const isHarmony = isNativeHarmonyPlatform();
+  if (!isAndroid && !isHarmony) {
     return false;
   }
   const msg = err instanceof Error ? err.message : String(err);
-  return /ProtocolException|Invalid method|MKCOL|PROPFIND/i.test(msg);
+  return /ProtocolException|Invalid method|Unsupported|not support|MKCOL|PROPFIND|405|501/i.test(msg);
 }
 
 /**
@@ -203,6 +209,53 @@ export class WebDavSyncProvider implements ExtendedSyncProvider {
       Authorization: this.authHeader,
       ...(req.headers ?? {}),
     };
+
+    if (isNativeHarmonyPlatform()) {
+      const isBinaryTransfer = Boolean(req.bodyBlob) || req.responseType === 'blob';
+      let body: string | undefined;
+      let isBase64Body = false;
+
+      if (req.bodyBlob) {
+        body = await blobToBase64(req.bodyBlob);
+        isBase64Body = true;
+        if (!getHeaderIgnoreCase(headers, 'Content-Type')) {
+          headers['Content-Type'] = req.bodyBlob.type || 'application/octet-stream';
+        }
+      } else if (req.bodyText !== undefined) {
+        body = req.bodyText;
+        if (!getHeaderIgnoreCase(headers, 'Content-Type')) {
+          headers['Content-Type'] = 'text/plain; charset=utf-8';
+        }
+      }
+
+      const res = await harmonyHttpRequest({
+        url: req.url,
+        method: req.method,
+        headers,
+        body,
+        isBase64Body,
+        responseType: req.responseType,
+        connectTimeout: isBinaryTransfer ? 60000 : 20000,
+        readTimeout: 60000,
+      });
+      const resHeaders = res.headers ?? {};
+
+      if (req.responseType === 'blob') {
+        const rawMime = getHeaderIgnoreCase(resHeaders, 'content-type') || '';
+        const mimeType = rawMime.split(';')[0].trim() || 'application/octet-stream';
+        return {
+          status: res.status,
+          headers: resHeaders,
+          blob: dataToBlob(res.data, mimeType),
+        };
+      }
+
+      return {
+        status: res.status,
+        headers: resHeaders,
+        text: res.data ?? '',
+      };
+    }
 
     if (Capacitor.isNativePlatform()) {
       /*

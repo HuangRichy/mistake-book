@@ -10,6 +10,11 @@ import { PrintPage } from './features/print/PrintPage';
 import { SettingsPage } from './features/settings/SettingsPage';
 import { maybeRunAutoPrepareOnForeground } from './services/update/selfSigningService';
 import { dispatchBackPress } from './utils/androidBack';
+import {
+  harmonyExitApp,
+  isNativeHarmonyPlatform,
+  registerHarmonyBackHandler,
+} from './utils/harmonyBridge';
 import { haptics } from './utils/haptics';
 import { setNativeOverlaysSuppressed } from './utils/nativeIOSKit';
 import { useIsNativeTabBarSuppressed } from './utils/nativeTabBar';
@@ -132,16 +137,15 @@ export function App() {
   const lastBackPressAtRef = useRef<number>(0);
   const exitToastTimerRef = useRef<number | null>(null);
 
-  // Android 原生端：硬件/手势返回键逐层拦截（弹窗/抽屉 -> print 回 library -> 非首页回 capture -> 首页 2 秒双击退出）
+  // Android / HarmonyOS 原生端：硬件/手势返回键逐层拦截（弹窗/抽屉 -> print 回 library -> 非首页回 capture -> 首页 2 秒双击退出）
   useEffect(() => {
-    if (!Capacitor.isNativePlatform() || Capacitor.getPlatform() !== 'android') {
+    const isHarmony = isNativeHarmonyPlatform();
+    const isAndroid = Capacitor.isNativePlatform() && Capacitor.getPlatform() === 'android';
+    if (!isHarmony && !isAndroid) {
       return;
     }
 
-    let disposed = false;
-    let removeListener: (() => Promise<void>) | null = null;
-
-    void CapacitorApp.addListener('backButton', () => {
+    const handleNativeBack = () => {
       if (dispatchBackPress()) {
         return;
       }
@@ -163,7 +167,11 @@ export function App() {
       if (now - lastBackPressAtRef.current <= 2000) {
         lastBackPressAtRef.current = 0;
         setExitToastVisible(false);
-        void CapacitorApp.exitApp();
+        if (isHarmony) {
+          harmonyExitApp();
+        } else {
+          void CapacitorApp.exitApp();
+        }
         return;
       }
 
@@ -177,7 +185,16 @@ export function App() {
         setExitToastVisible(false);
         exitToastTimerRef.current = null;
       }, 2000);
-    })
+    };
+
+    if (isHarmony) {
+      return registerHarmonyBackHandler(handleNativeBack);
+    }
+
+    let disposed = false;
+    let removeListener: (() => Promise<void>) | null = null;
+
+    void CapacitorApp.addListener('backButton', handleNativeBack)
       .then((handle) => {
         if (disposed) {
           void handle.remove();
