@@ -70,13 +70,6 @@ jobs:
 
       - name: Sign HAP (optional, requires HarmonyOS signing Secrets)
         id: sign_hap
-        if: >-
-          secrets.OHOS_KEYSTORE_BASE64 != '' &&
-          secrets.OHOS_CERT_BASE64 != '' &&
-          secrets.OHOS_PROFILE_BASE64 != '' &&
-          secrets.OHOS_KEYSTORE_PASSWORD != '' &&
-          secrets.OHOS_KEY_ALIAS != '' &&
-          secrets.OHOS_KEY_PASSWORD != ''
         env:
           OHOS_KEYSTORE_BASE64: ${{ secrets.OHOS_KEYSTORE_BASE64 }}
           OHOS_CERT_BASE64: ${{ secrets.OHOS_CERT_BASE64 }}
@@ -86,6 +79,10 @@ jobs:
           OHOS_KEY_PASSWORD: ${{ secrets.OHOS_KEY_PASSWORD }}
         run: |
           set -euo pipefail
+          if [ -z "${OHOS_KEYSTORE_BASE64}" ] || [ -z "${OHOS_CERT_BASE64}" ] || [ -z "${OHOS_PROFILE_BASE64}" ] || [ -z "${OHOS_KEYSTORE_PASSWORD}" ] || [ -z "${OHOS_KEY_ALIAS}" ] || [ -z "${OHOS_KEY_PASSWORD}" ]; then
+            echo "未配置完整鸿蒙签名 Secrets，跳过自动签名，仅上传未签名 HAP"
+            exit 0
+          fi
           SIGN_DIR="${RUNNER_TEMP}/ohos-sign"
           mkdir -p "${SIGN_DIR}"
           echo "${OHOS_KEYSTORE_BASE64}" | base64 -d > "${SIGN_DIR}/app.p12"
