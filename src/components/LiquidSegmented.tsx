@@ -37,10 +37,10 @@ export function LiquidSegmented<T extends string>({
 
   const paddingClass =
     size === 'xs'
-      ? 'min-h-[28px] px-2 py-1 text-[11px]'
+      ? 'min-h-[28px] px-1.5 py-1 text-[11px]'
       : size === 'sm'
-        ? 'min-h-[34px] px-2 py-1 text-[12px]'
-        : 'min-h-[38px] px-2.5 py-1.5 text-[13px]';
+        ? 'min-h-[34px] px-2 py-1 text-[13px]'
+        : 'min-h-[38px] px-2.5 py-1.5 text-[14px]';
 
   return (
     <div
@@ -49,12 +49,12 @@ export function LiquidSegmented<T extends string>({
       className={`lg-segmented ${className}`}
       style={{ gridTemplateColumns: `repeat(${count}, minmax(0, 1fr))` }}
     >
-      {/* 真实平移的液态玻璃滑块 */}
+      {/* 真实平移的实体滑块（2.5px × 2 = 5px 与轨道内边距像素对齐） */}
       <span
         aria-hidden="true"
         className="lg-segmented-thumb"
         style={{
-          width: `calc((100% - 6px) / ${count})`,
+          width: `calc((100% - 5px) / ${count})`,
           transform: `translateX(${activeIndex * 100}%)`,
         }}
       />
@@ -74,20 +74,22 @@ export function LiquidSegmented<T extends string>({
               void haptics.selection();
               onChange(opt.value);
             }}
-            className={`relative z-[1] flex flex-col items-center justify-center rounded-full font-medium leading-tight transition-colors duration-200 disabled:cursor-not-allowed disabled:opacity-40 ${paddingClass} ${
+            className={`relative z-[1] flex min-w-0 flex-col items-center justify-center rounded-full font-medium leading-tight transition-colors duration-200 disabled:cursor-not-allowed disabled:opacity-40 ${paddingClass} ${
               isActive
-                ? 'text-[var(--lg-lens-text)] font-semibold'
-                : 'text-[var(--lg-text-secondary)] active:opacity-75'
+                ? 'font-semibold text-[var(--lg-lens-text)]'
+                : 'text-[var(--lg-text-secondary)] active:opacity-70'
             }`}
           >
-            <span className="inline-flex items-center justify-center gap-1 truncate">
+            <span className="inline-flex max-w-full items-center justify-center gap-1 truncate">
               {opt.icon}
               <span className="truncate">{opt.label}</span>
             </span>
             {opt.subLabel && (
               <span
-                className={`mt-0.5 text-[10px] leading-none ${
-                  isActive ? 'text-[var(--lg-lens-text)] opacity-85' : 'text-[var(--lg-text-tertiary)]'
+                className={`mt-0.5 max-w-full truncate text-[11px] leading-none ${
+                  isActive
+                    ? 'text-[var(--lg-lens-text)] opacity-85'
+                    : 'text-[var(--lg-text-secondary)]'
                 }`}
               >
                 {opt.subLabel}
