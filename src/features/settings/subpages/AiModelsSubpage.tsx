@@ -756,39 +756,33 @@ export function AiModelsSubpage({
     <>
       <SubpageShell title="AI 模型" onBack={onBack}>
         {/* 分组 1：使用中（1-Tap 极速切换） */}
-        <section className="space-y-2">
-          <div className="flex items-center justify-between px-2">
-            <h3 className="lg-section-label">使用中</h3>
-            <span className="text-[11px] text-[var(--lg-text-tertiary)]">
-              密钥仅存本机
-            </span>
+        <section>
+          <div className="lg-group-header flex items-center justify-between gap-2">
+            <h3>使用中</h3>
+            <span className="lg-meta shrink-0">密钥仅存本机</span>
           </div>
 
-          <div className="lg-inset-group divide-y lg-inset-divider">
+          <div className="lg-inset-group">
             {/* 拍题识图模型选择器 */}
-            <div className="flex items-center justify-between gap-3 px-4 py-3">
+            <div className="lg-list-row justify-between gap-3 py-3">
               <div className="min-w-0 shrink-0">
-                <div className="text-[15px] font-medium text-[var(--lg-text)]">
-                  拍题识图
-                </div>
+                <div className="text-[16px] text-[var(--lg-text)]">拍题识图</div>
                 {activeCaptureProvider && !activeCaptureProvider.apiKey.trim() && (
-                  <p className="mt-0.5 text-[11px] text-[var(--lg-orange)]">
-                    该供应商尚未填写 API Key
+                  <p className="mt-0.5 text-[12px] text-[var(--lg-orange)]">
+                    未填写 API Key
                   </p>
                 )}
               </div>
 
               {visionProviders.length === 0 ? (
-                <span className="text-[13px] text-[var(--lg-text-tertiary)]">
-                  请先添加视觉模型
-                </span>
+                <span className="lg-row-value">请先添加视觉模型</span>
               ) : (
                 <select
                   aria-label="选择拍题识图模型"
                   disabled={!configLoaded || saving}
                   value={captureSelectValue}
                   onChange={(e) => handleSelectCaptureModel(e.target.value)}
-                  className="max-w-[205px] truncate rounded-lg bg-transparent py-1 pr-1 text-right text-[14px] font-medium text-[var(--lg-accent)] focus:outline-none disabled:opacity-50"
+                  className="max-w-[205px] truncate rounded-lg bg-transparent py-1 pr-1 text-right text-[15px] font-medium text-[var(--lg-accent)] focus:outline-none disabled:opacity-45"
                 >
                   <option value="" disabled>
                     请选择拍题识图模型
@@ -810,8 +804,8 @@ export function AiModelsSubpage({
             </div>
 
             {/* 错题详解模型选择器 */}
-            <div className="flex items-center justify-between gap-3 px-4 py-3">
-              <span className="shrink-0 text-[15px] font-medium text-[var(--lg-text)]">
+            <div className="lg-list-row justify-between gap-3 py-3">
+              <span className="shrink-0 text-[16px] text-[var(--lg-text)]">
                 错题详解
               </span>
 
@@ -820,7 +814,7 @@ export function AiModelsSubpage({
                 disabled={!configLoaded || saving}
                 value={analysisSelectValue}
                 onChange={(e) => handleSelectAnalysisModel(e.target.value)}
-                className="max-w-[205px] truncate rounded-lg bg-transparent py-1 pr-1 text-right text-[14px] font-medium text-[var(--lg-accent)] focus:outline-none disabled:opacity-50"
+                className="max-w-[205px] truncate rounded-lg bg-transparent py-1 pr-1 text-right text-[15px] font-medium text-[var(--lg-accent)] focus:outline-none disabled:opacity-45"
               >
                 <option value={FOLLOW_CAPTURE_VALUE}>跟随拍题识图</option>
                 {allProvidersWithModels.map((provider) => (
@@ -840,17 +834,8 @@ export function AiModelsSubpage({
             </div>
 
             {/* 附带题目图片开关 */}
-            <div className="flex items-center justify-between gap-3 px-4 py-3">
-              <div className="min-w-0">
-                <div className="text-[14px] font-medium text-[var(--lg-text)]">
-                  详解附带题目图片
-                </div>
-                <p className="mt-0.5 text-[12px] text-[var(--lg-text-tertiary)]">
-                  {activeAnalysisModel && !activeAnalysisModel.model.supportsVision
-                    ? '当前详解模型为纯文本推理模型，建议保持关闭'
-                    : '生成详解时附带插图或裁剪图，便于解析几何与图表题'}
-                </p>
-              </div>
+            <div className="lg-list-row justify-between gap-3 py-3">
+              <span className="lg-row-title">详解附带题目图片</span>
               <button
                 type="button"
                 role="switch"
@@ -860,43 +845,53 @@ export function AiModelsSubpage({
                 onClick={() =>
                   handleToggleIncludeImages(!bindings.analysisIncludeImages)
                 }
-                className={`relative inline-flex h-7 w-12 shrink-0 items-center rounded-full transition-colors duration-200 disabled:opacity-45 ${
+                className={`relative inline-flex h-[28px] w-[48px] shrink-0 items-center rounded-full transition-colors duration-200 disabled:opacity-45 ${
                   bindings.analysisIncludeImages
-                    ? 'bg-[var(--lg-accent)]'
+                    ? 'bg-[var(--lg-accent-fill)]'
                     : 'bg-[var(--lg-surface-tertiary)]'
                 }`}
               >
                 <span
-                  className={`inline-block h-5 w-5 transform rounded-full bg-white shadow transition-transform duration-200 ${
+                  className={`inline-block h-[22px] w-[22px] transform rounded-full bg-white shadow transition-transform duration-200 ${
                     bindings.analysisIncludeImages
-                      ? 'translate-x-6'
-                      : 'translate-x-1'
+                      ? 'translate-x-[23px]'
+                      : 'translate-x-[3px]'
                   }`}
                 />
               </button>
             </div>
           </div>
 
-          <NoticeBanner notice={notice} />
+          <p className="lg-group-footer">
+            {activeAnalysisModel && !activeAnalysisModel.model.supportsVision
+              ? '当前详解模型为纯文本推理模型，建议保持关闭附带图片。'
+              : '附带插图或裁剪图便于解析几何与图表题。'}
+          </p>
+
+          {notice && (
+            <div className="mt-3">
+              <NoticeBanner notice={notice} />
+            </div>
+          )}
         </section>
 
         {/* 分组 2：供应商列表 + 快速新增 */}
-        <section className="space-y-2">
-          <div className="flex items-center justify-between px-2">
-            <h3 className="lg-section-label">供应商</h3>
-            <span className="text-[11px] text-[var(--lg-text-tertiary)]">
+        <section>
+          <div className="lg-group-header flex items-center justify-between gap-2">
+            <h3>供应商</h3>
+            <span className="lg-meta shrink-0 tabular-nums">
               {providers.length} 个已保存
             </span>
           </div>
 
-          <div className="lg-inset-group divide-y lg-inset-divider">
+          <div className="lg-inset-group">
             {providers.length === 0 ? (
-              <div className="px-4 py-5 text-center">
-                <p className="text-[14px] font-medium text-[var(--lg-text)]">
+              <div className="px-4 py-6 text-center">
+                <p className="text-[15px] font-medium text-[var(--lg-text)]">
                   尚未添加模型供应商
                 </p>
-                <p className="mt-1 text-[12px] text-[var(--lg-text-tertiary)]">
-                  可同时保存百炼、DeepSeek、Gemini 等多个供应商，随时一键切换
+                <p className="mt-1 text-[13px] text-[var(--lg-text-secondary)]">
+                  可同时保存多个供应商，随时一键切换
                 </p>
               </div>
             ) : (
@@ -913,25 +908,25 @@ export function AiModelsSubpage({
                     key={provider.id}
                     type="button"
                     onClick={() => openEditProvider(provider)}
-                    className="flex min-h-[56px] w-full items-center justify-between gap-3 px-4 py-3 text-left transition-colors active:bg-[var(--lg-surface-secondary)]"
+                    className="lg-list-row min-h-[58px] py-3"
                   >
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center gap-1.5">
-                        <span className="truncate text-[15px] font-medium text-[var(--lg-text)]">
+                        <span className="truncate text-[16px] text-[var(--lg-text)]">
                           {provider.name}
                         </span>
                         {usedForCapture && (
-                          <span className="shrink-0 rounded-full bg-[var(--lg-accent-soft)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--lg-accent)]">
+                          <span className="lg-tag" data-tone="accent">
                             识图
                           </span>
                         )}
                         {usedForAnalysis && (
-                          <span className="shrink-0 rounded-full bg-[var(--lg-green-soft)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--lg-green)]">
+                          <span className="lg-tag" data-tone="green">
                             详解
                           </span>
                         )}
                       </div>
-                      <div className="mt-0.5 truncate text-[12px] text-[var(--lg-text-tertiary)]">
+                      <div className="lg-meta mt-0.5 truncate">
                         {provider.models.length} 个模型 ·{' '}
                         {provider.protocol === 'gemini' ? 'Gemini' : 'OpenAI'} ·{' '}
                         <span
@@ -947,8 +942,9 @@ export function AiModelsSubpage({
                     </div>
 
                     <ChevronRight
-                      className="h-4 w-4 shrink-0 text-[var(--lg-text-tertiary)]"
-                      strokeWidth={2}
+                      aria-hidden="true"
+                      className="lg-row-chevron -mr-1 h-[18px] w-[18px]"
+                      strokeWidth={2.2}
                     />
                   </button>
                 );
@@ -962,7 +958,7 @@ export function AiModelsSubpage({
                 void haptics.selection();
                 setPresetPickerOpen((v) => !v);
               }}
-              className="flex min-h-[48px] w-full items-center justify-center gap-1.5 px-4 py-3 text-[15px] font-medium text-[var(--lg-accent)] transition-colors active:bg-[var(--lg-surface-secondary)] disabled:opacity-45"
+              className="lg-list-row justify-center text-[16px] font-medium text-[var(--lg-accent)]"
             >
               <Plus className="h-4 w-4" strokeWidth={2.4} />
               <span>{presetPickerOpen ? '收起供应商模板' : '新增供应商'}</span>
@@ -971,18 +967,18 @@ export function AiModelsSubpage({
 
           {/* 1-Tap 供应商模板快捷面板 */}
           {presetPickerOpen && (
-            <div className="lg-inset-group space-y-2.5 p-3.5">
+            <div className="lg-inset-group mt-3 space-y-3 p-4">
               <div className="flex items-center justify-between">
-                <span className="text-[12px] font-semibold text-[var(--lg-text-secondary)]">
-                  选择预置模板快速填入
+                <span className="text-[13px] font-medium text-[var(--lg-text-secondary)]">
+                  选择预置模板
                 </span>
                 <button
                   type="button"
                   onClick={() => setPresetPickerOpen(false)}
                   aria-label="关闭模板选择"
-                  className="rounded-full p-1 text-[var(--lg-text-tertiary)] active:bg-[var(--lg-surface-tertiary)]"
+                  className="lg-icon-btn h-7 w-7"
                 >
-                  <X className="h-4 w-4" />
+                  <X className="h-3.5 w-3.5" />
                 </button>
               </div>
               <div className="grid grid-cols-2 gap-2">
@@ -991,12 +987,12 @@ export function AiModelsSubpage({
                     key={preset.id}
                     type="button"
                     onClick={() => openNewProviderFromPreset(preset)}
-                    className="flex flex-col items-start rounded-xl border border-[var(--lg-separator)] bg-[var(--lg-surface-secondary)] px-3 py-2.5 text-left transition-colors active:scale-[0.98]"
+                    className="flex min-h-[56px] flex-col justify-center rounded-[12px] bg-[var(--lg-surface-secondary)] px-3 py-2.5 text-left transition-transform active:scale-[0.98]"
                   >
-                    <span className="text-[13px] font-semibold text-[var(--lg-text)]">
+                    <span className="truncate text-[14px] font-semibold text-[var(--lg-text)]">
                       {preset.name}
                     </span>
-                    <span className="mt-0.5 truncate text-[11px] text-[var(--lg-text-tertiary)]">
+                    <span className="mt-0.5 truncate text-[12px] text-[var(--lg-text-secondary)]">
                       {preset.subtitle}
                     </span>
                   </button>
@@ -1027,20 +1023,20 @@ export function AiModelsSubpage({
               type="button"
               disabled={saving}
               onClick={handleSaveDraftProvider}
-              className="rounded-full px-2.5 py-1 text-[15px] font-semibold text-[var(--lg-accent)] active:opacity-65 disabled:opacity-40"
+              className="inline-flex min-h-[44px] items-center rounded-full px-2 text-[16px] font-semibold text-[var(--lg-accent)] active:opacity-60 disabled:opacity-40"
             >
               保存
             </button>
           }
         >
           {/* 供应商基本信息 */}
-          <section className="space-y-2">
-            <h3 className="lg-section-label px-2">连接信息</h3>
-            <div className="lg-inset-group space-y-3.5 p-4">
-              <div>
+          <section>
+            <h3 className="lg-group-header">连接信息</h3>
+            <div className="lg-inset-group">
+              <div className="lg-list-row flex-col items-stretch gap-1.5 py-3">
                 <label
                   htmlFor="provider-name"
-                  className="mb-1 block text-[12px] font-medium text-[var(--lg-text-secondary)]"
+                  className="text-[13px] font-medium text-[var(--lg-text-secondary)]"
                 >
                   供应商名称
                 </label>
@@ -1056,25 +1052,30 @@ export function AiModelsSubpage({
                     }))
                   }
                   placeholder="例如：阿里云百炼、DeepSeek"
-                  className="lg-input px-3 py-2.5 text-[14px]"
+                  className="lg-input h-10 px-3 text-[15px]"
                 />
               </div>
 
-              <LiquidSegmented<'openai' | 'gemini'>
-                ariaLabel="接口协议"
-                size="sm"
-                value={editingDraft.profile.protocol}
-                onChange={handleDraftProtocolChange}
-                options={[
-                  { value: 'openai', label: 'OpenAI Compatible' },
-                  { value: 'gemini', label: 'Gemini Native' },
-                ]}
-              />
+              <div className="lg-list-row flex-col items-stretch gap-2 py-3">
+                <span className="text-[13px] font-medium text-[var(--lg-text-secondary)]">
+                  接口协议
+                </span>
+                <LiquidSegmented<'openai' | 'gemini'>
+                  ariaLabel="接口协议"
+                  size="sm"
+                  value={editingDraft.profile.protocol}
+                  onChange={handleDraftProtocolChange}
+                  options={[
+                    { value: 'openai', label: 'OpenAI Compatible' },
+                    { value: 'gemini', label: 'Gemini Native' },
+                  ]}
+                />
+              </div>
 
-              <div>
+              <div className="lg-list-row flex-col items-stretch gap-1.5 py-3">
                 <label
                   htmlFor="provider-base-url"
-                  className="mb-1 block text-[12px] font-medium text-[var(--lg-text-secondary)]"
+                  className="text-[13px] font-medium text-[var(--lg-text-secondary)]"
                 >
                   Base URL
                 </label>
@@ -1096,14 +1097,14 @@ export function AiModelsSubpage({
                       ? DEFAULT_GEMINI_BASE_URL
                       : DEFAULT_OPENAI_BASE_URL
                   }
-                  className="lg-input px-3 py-2.5 text-[14px]"
+                  className="lg-input h-10 px-3 text-[15px]"
                 />
               </div>
 
-              <div>
+              <div className="lg-list-row flex-col items-stretch gap-1.5 py-3">
                 <label
                   htmlFor="provider-api-key"
-                  className="mb-1 block text-[12px] font-medium text-[var(--lg-text-secondary)]"
+                  className="text-[13px] font-medium text-[var(--lg-text-secondary)]"
                 >
                   API Key
                 </label>
@@ -1125,7 +1126,7 @@ export function AiModelsSubpage({
                         ? 'AIzaSy...'
                         : 'sk-...'
                     }
-                    className="lg-input py-2.5 pl-3 pr-10 text-[14px]"
+                    className="lg-input h-10 pl-3 pr-10 text-[15px]"
                   />
                   <button
                     type="button"
@@ -1134,7 +1135,7 @@ export function AiModelsSubpage({
                       void haptics.selection();
                       setShowDraftKey((v) => !v);
                     }}
-                    className="absolute right-2 top-1/2 -translate-y-1/2 rounded-full p-1.5 text-[var(--lg-text-tertiary)] active:bg-[var(--lg-surface-tertiary)]"
+                    className="absolute right-2 top-1/2 -translate-y-1/2 rounded-full p-1.5 text-[var(--lg-text-secondary)] active:bg-[var(--lg-surface-tertiary)]"
                   >
                     {showDraftKey ? (
                       <EyeOff className="h-4 w-4" />
@@ -1148,30 +1149,30 @@ export function AiModelsSubpage({
           </section>
 
           {/* 模型列表与单模型连通测试 */}
-          <section className="space-y-2">
-            <div className="flex items-center justify-between px-2">
-              <h3 className="lg-section-label">
-                模型列表 ({editingDraft.profile.models.length})
+          <section>
+            <div className="lg-group-header flex items-center justify-between gap-2">
+              <h3 className="tabular-nums">
+                模型列表（{editingDraft.profile.models.length}）
               </h3>
               <button
                 type="button"
                 disabled={fetchingModels}
                 onClick={() => void handleFetchModels()}
-                className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[12px] font-medium text-[var(--lg-accent)] active:opacity-65 disabled:opacity-45"
+                className="inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-[13px] font-medium text-[var(--lg-accent)] active:opacity-65 disabled:opacity-45"
               >
                 {fetchingModels ? (
                   <Loader2 className="h-3.5 w-3.5 animate-spin" />
                 ) : (
                   <Download className="h-3.5 w-3.5" />
                 )}
-                <span>从接口拉取模型</span>
+                <span>拉取模型</span>
               </button>
             </div>
 
-            <div className="lg-inset-group divide-y lg-inset-divider">
+            <div className="lg-inset-group">
               {editingDraft.profile.models.length === 0 ? (
-                <div className="px-4 py-4 text-center text-[13px] text-[var(--lg-text-tertiary)]">
-                  暂未添加模型，请在下方填写 Model ID 或从接口拉取
+                <div className="px-4 py-5 text-center text-[13px] text-[var(--lg-text-secondary)]">
+                  暂未添加模型，请在下方填写 Model ID 或拉取模型
                 </div>
               ) : (
                 editingDraft.profile.models.map((model) => {
@@ -1179,16 +1180,14 @@ export function AiModelsSubpage({
                   return (
                     <div
                       key={model.id}
-                      className="flex items-center justify-between gap-2 px-4 py-3"
+                      className="lg-list-row justify-between gap-2 py-3"
                     >
                       <div className="min-w-0 flex-1">
                         <div className="truncate font-mono text-[13px] font-medium text-[var(--lg-text)]">
                           {model.modelId}
                         </div>
                         {model.label && (
-                          <div className="truncate text-[11px] text-[var(--lg-text-tertiary)]">
-                            {model.label}
-                          </div>
+                          <div className="lg-meta truncate">{model.label}</div>
                         )}
                       </div>
 
@@ -1207,11 +1206,8 @@ export function AiModelsSubpage({
                               ),
                             }));
                           }}
-                          className={`rounded-full px-2 py-1 text-[11px] font-semibold transition-colors ${
-                            model.supportsVision
-                              ? 'bg-[var(--lg-accent-soft)] text-[var(--lg-accent)]'
-                              : 'bg-[var(--lg-surface-secondary)] text-[var(--lg-text-tertiary)]'
-                          }`}
+                          data-tone={model.supportsVision ? 'accent' : undefined}
+                          className="lg-tag h-7 rounded-full px-2.5 text-[11px] active:scale-95"
                         >
                           {model.supportsVision ? '识图' : '纯文本'}
                         </button>
@@ -1220,7 +1216,7 @@ export function AiModelsSubpage({
                           type="button"
                           disabled={testingModelId !== null}
                           onClick={() => void handleTestDraftModel(model)}
-                          className="inline-flex h-7 items-center gap-1 rounded-full bg-[var(--lg-surface-secondary)] px-2.5 text-[11px] font-medium text-[var(--lg-text)] active:opacity-70 disabled:opacity-45"
+                          className="lg-pill-btn h-7 px-2.5 text-[12px] font-medium"
                         >
                           {isTestingThis ? (
                             <Loader2 className="h-3 w-3 animate-spin text-[var(--lg-accent)]" />
@@ -1260,7 +1256,7 @@ export function AiModelsSubpage({
                               models: prev.models.filter((m) => m.id !== model.id),
                             }));
                           }}
-                          className="inline-flex h-7 w-7 items-center justify-center rounded-full text-[var(--lg-text-tertiary)] active:bg-[var(--lg-red-soft)] active:text-[var(--lg-red)] disabled:opacity-35"
+                          className="lg-icon-btn h-7 w-7 bg-transparent text-[var(--lg-text-tertiary)] active:bg-[var(--lg-red-soft)] active:text-[var(--lg-red)]"
                         >
                           <Trash2 className="h-3.5 w-3.5" />
                         </button>
@@ -1271,89 +1267,86 @@ export function AiModelsSubpage({
               )}
 
               {/* 手动新增单个模型 */}
-              <div className="space-y-2.5 p-3.5">
-                <div className="grid grid-cols-1 gap-2">
+              <div className="lg-list-row flex-col items-stretch gap-2 py-3.5">
+                <input
+                  type="text"
+                  autoComplete="off"
+                  spellCheck={false}
+                  value={newModelId}
+                  onChange={(e) => setNewModelId(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      handleAddManualModel();
+                    }
+                  }}
+                  placeholder="Model ID，如 qwen3.8-flash"
+                  className="lg-input h-9 px-3 text-[14px]"
+                />
+                <div className="flex items-center gap-2">
                   <input
                     type="text"
                     autoComplete="off"
-                    spellCheck={false}
-                    value={newModelId}
-                    onChange={(e) => setNewModelId(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter') {
-                        e.preventDefault();
-                        handleAddManualModel();
-                      }
-                    }}
-                    placeholder="输入 Model ID，如 qwen3.8-flash、deepseek-reasoner"
-                    className="lg-input px-3 py-2 text-[13px]"
+                    value={newModelLabel}
+                    onChange={(e) => setNewModelLabel(e.target.value)}
+                    placeholder="备注别名（可选）"
+                    className="lg-input h-9 min-w-0 flex-1 px-3 text-[14px]"
                   />
-                  <div className="flex items-center gap-2">
-                    <input
-                      type="text"
-                      autoComplete="off"
-                      value={newModelLabel}
-                      onChange={(e) => setNewModelLabel(e.target.value)}
-                      placeholder="可选备注别名"
-                      className="lg-input min-w-0 flex-1 px-3 py-2 text-[13px]"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => {
-                        void haptics.selection();
-                        setNewModelVision((v) => !v);
-                      }}
-                      className={`h-9 shrink-0 rounded-xl border px-2.5 text-[12px] font-semibold transition-colors ${
-                        newModelVision
-                          ? 'border-[var(--lg-accent-border)] bg-[var(--lg-accent-soft)] text-[var(--lg-accent)]'
-                          : 'border-[var(--lg-separator)] bg-[var(--lg-surface-secondary)] text-[var(--lg-text-secondary)]'
-                      }`}
-                    >
-                      {newModelVision ? '支持识图' : '纯文本'}
-                    </button>
-                    <button
-                      type="button"
-                      disabled={!newModelId.trim()}
-                      onClick={handleAddManualModel}
-                      className="lg-pill-btn h-9 shrink-0 px-3 text-[12px] font-semibold text-[var(--lg-accent)] disabled:opacity-40"
-                    >
-                      <Plus className="h-3.5 w-3.5" />
-                      <span>添加</span>
-                    </button>
-                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void haptics.selection();
+                      setNewModelVision((v) => !v);
+                    }}
+                    className={`h-9 shrink-0 rounded-[10px] px-2.5 text-[12px] font-semibold transition-colors ${
+                      newModelVision
+                        ? 'bg-[var(--lg-accent-soft)] text-[var(--lg-accent)]'
+                        : 'bg-[var(--lg-surface-secondary)] text-[var(--lg-text-secondary)]'
+                    }`}
+                  >
+                    {newModelVision ? '支持识图' : '纯文本'}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={!newModelId.trim()}
+                    onClick={handleAddManualModel}
+                    className="lg-pill-btn h-9 shrink-0 px-3 text-[13px] font-medium text-[var(--lg-accent)]"
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                    <span>添加</span>
+                  </button>
                 </div>
               </div>
             </div>
 
             {/* 接口拉取结果勾选面板 */}
             {fetchedModelIds && (
-              <div className="lg-inset-group space-y-2.5 p-3.5">
+              <div className="lg-inset-group mt-3 space-y-3 p-4">
                 <div className="flex items-center justify-between gap-2">
-                  <span className="text-[12px] font-semibold text-[var(--lg-text)]">
-                    勾选要添加的模型（共 {fetchedModelIds.length} 个）
+                  <span className="text-[13px] font-semibold tabular-nums text-[var(--lg-text)]">
+                    勾选模型（共 {fetchedModelIds.length} 个）
                   </span>
                   <button
                     type="button"
                     onClick={() => setFetchedModelIds(null)}
-                    className="rounded-full p-1 text-[var(--lg-text-tertiary)]"
+                    className="lg-icon-btn h-7 w-7"
                     aria-label="关闭模型勾选列表"
                   >
-                    <X className="h-4 w-4" />
+                    <X className="h-3.5 w-3.5" />
                   </button>
                 </div>
 
-                <div className="relative">
-                  <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--lg-text-tertiary)]" />
+                <div className="lg-search">
+                  <Search className="h-4 w-4 shrink-0 text-[var(--lg-text-secondary)]" />
                   <input
                     type="text"
                     value={fetchedFilter}
                     onChange={(e) => setFetchedFilter(e.target.value)}
-                    placeholder="筛选模型名称，如 qwen / gemini / deepseek"
-                    className="lg-input py-2 pl-8 pr-3 text-[13px]"
+                    placeholder="筛选模型名称…"
                   />
                 </div>
 
-                <div className="max-h-48 space-y-1 overflow-y-auto pr-0.5">
+                <div className="max-h-52 space-y-0.5 overflow-y-auto pr-0.5">
                   {filteredFetchedModels.map((id) => {
                     const checked = selectedFetchedIds.includes(id);
                     const alreadyAdded = editingDraft.profile.models.some(
@@ -1371,24 +1364,19 @@ export function AiModelsSubpage({
                               : [...prev, id],
                           );
                         }}
-                        className="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left text-[12px] transition-colors active:bg-[var(--lg-surface-secondary)] disabled:opacity-45"
+                        className="flex min-h-[40px] w-full items-center justify-between gap-2 rounded-[10px] px-2.5 py-2 text-left text-[13px] transition-colors active:bg-[var(--lg-surface-secondary)] disabled:opacity-45"
                       >
                         <span className="truncate font-mono text-[var(--lg-text)]">
                           {id}
                         </span>
                         {alreadyAdded ? (
-                          <span className="shrink-0 text-[11px] text-[var(--lg-text-tertiary)]">
-                            已添加
-                          </span>
+                          <span className="lg-meta shrink-0">已添加</span>
                         ) : (
                           <span
-                            className={`inline-flex h-4 w-4 shrink-0 items-center justify-center rounded border ${
-                              checked
-                                ? 'border-[var(--lg-accent)] bg-[var(--lg-accent)] text-white'
-                                : 'border-[var(--lg-separator)]'
-                            }`}
+                            data-checked={checked}
+                            className="lg-check h-5 w-5"
                           >
-                            {checked && <Check className="h-3 w-3" strokeWidth={3} />}
+                            <Check className="h-3 w-3" strokeWidth={2.75} />
                           </span>
                         )}
                       </button>
@@ -1400,23 +1388,27 @@ export function AiModelsSubpage({
                   type="button"
                   disabled={selectedFetchedIds.length === 0}
                   onClick={handleAddSelectedFetchedModels}
-                  className="lg-primary-pill min-h-[38px] w-full text-[13px] font-semibold disabled:opacity-45"
+                  className="lg-primary-pill min-h-[44px] w-full text-[14px] font-semibold tabular-nums"
                 >
-                  添加所选模型 ({selectedFetchedIds.length})
+                  添加所选模型（{selectedFetchedIds.length}）
                 </button>
               </div>
             )}
 
-            <NoticeBanner notice={editorNotice} />
+            {editorNotice && (
+              <div className="mt-3">
+                <NoticeBanner notice={editorNotice} />
+              </div>
+            )}
           </section>
 
           {/* 底部保存与删除 */}
-          <section className="space-y-2.5 pt-1">
+          <section className="space-y-3 pt-1">
             <button
               type="button"
               disabled={saving}
               onClick={handleSaveDraftProvider}
-              className="lg-primary-pill min-h-[44px] w-full px-4 text-[15px] font-semibold"
+              className="lg-primary-pill min-h-[48px] w-full px-4 text-[16px] font-semibold"
             >
               {saving ? (
                 <Loader2 className="h-4 w-4 animate-spin" />
@@ -1429,17 +1421,18 @@ export function AiModelsSubpage({
             {!editingDraft.isNew && (
               <div className="lg-inset-group overflow-hidden">
                 {confirmDeleteOpen ? (
-                  <div className="space-y-2.5 p-3.5">
-                    <p className="text-[13px] leading-relaxed text-[var(--lg-red)]">
-                      确定删除供应商「{editingDraft.profile.name}
-                      」及其全部模型吗？若当前正在使用，将自动回退到其余可用模型。
-                    </p>
-                    <div className="grid grid-cols-2 gap-2">
+                  <div className="space-y-3 p-4">
+                    <div className="lg-banner" data-tone="error" role="alert">
+                      <span className="min-w-0 flex-1 leading-relaxed">
+                        确定删除供应商「{editingDraft.profile.name}」及其全部模型吗？使用中的绑定将自动回退。
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-2 gap-2.5">
                       <button
                         type="button"
                         disabled={saving}
                         onClick={() => setConfirmDeleteOpen(false)}
-                        className="lg-pill-btn min-h-[38px] text-[13px] font-medium disabled:opacity-45"
+                        className="lg-pill-btn min-h-[42px] text-[14px] font-medium"
                       >
                         取消
                       </button>
@@ -1447,7 +1440,7 @@ export function AiModelsSubpage({
                         type="button"
                         disabled={saving}
                         onClick={handleDeleteDraftProvider}
-                        className="inline-flex min-h-[38px] items-center justify-center rounded-full bg-[var(--lg-red)] text-[13px] font-semibold text-white active:opacity-85 disabled:opacity-45"
+                        className="inline-flex min-h-[42px] items-center justify-center rounded-full bg-[var(--lg-red-fill)] text-[14px] font-semibold text-white active:opacity-85 disabled:opacity-45"
                       >
                         确认删除
                       </button>
@@ -1476,7 +1469,7 @@ export function AiModelsSubpage({
                       }
                       setConfirmDeleteOpen(true);
                     }}
-                    className="flex min-h-[46px] w-full items-center justify-center gap-1.5 text-[14px] font-medium text-[var(--lg-red)] active:bg-[var(--lg-red-soft)] disabled:opacity-45"
+                    className="lg-list-row justify-center text-[16px] font-medium text-[var(--lg-red)] active:bg-[var(--lg-red-soft)]"
                   >
                     <Trash2 className="h-4 w-4" />
                     <span>删除此供应商</span>
@@ -1496,17 +1489,17 @@ export function AiModelsSubpage({
             role="dialog"
             aria-modal="true"
             aria-labelledby="provider-discard-dialog-title"
-            className="fixed inset-0 z-[95] flex items-center justify-center bg-black/45 px-6 backdrop-blur-[2px]"
+            className="lg-animate-backdrop fixed inset-0 z-[95] flex items-center justify-center bg-black/45 px-6 backdrop-blur-[3px]"
             onClick={() => setConfirmDiscardOpen(false)}
           >
             <div
-              className="w-full max-w-xs overflow-hidden rounded-[22px] border border-[var(--lg-card-border)] bg-[var(--lg-surface)] shadow-2xl"
+              className="lg-popover w-full max-w-[300px] overflow-hidden"
               onClick={(e) => e.stopPropagation()}
             >
               <div className="space-y-2 px-5 pb-4 pt-5 text-center">
                 <h3
                   id="provider-discard-dialog-title"
-                  className="text-[16px] font-semibold text-[var(--lg-text)]"
+                  className="text-[17px] font-semibold text-[var(--lg-text)]"
                 >
                   放弃未保存的更改？
                 </h3>
@@ -1521,7 +1514,7 @@ export function AiModelsSubpage({
                     void haptics.impactLight();
                     setConfirmDiscardOpen(false);
                   }}
-                  className="min-h-[46px] border-r border-[var(--lg-separator)] text-[15px] font-medium text-[var(--lg-accent)] active:bg-[var(--lg-surface-secondary)]"
+                  className="min-h-[48px] border-r border-[var(--lg-separator)] text-[16px] font-medium text-[var(--lg-accent)] active:bg-[var(--lg-surface-secondary)]"
                 >
                   继续编辑
                 </button>
@@ -1531,9 +1524,9 @@ export function AiModelsSubpage({
                     void haptics.notifyWarning();
                     forceCloseEditor();
                   }}
-                  className="min-h-[46px] text-[15px] font-semibold text-[var(--lg-red)] active:bg-[var(--lg-red-soft)]"
+                  className="min-h-[48px] text-[16px] font-semibold text-[var(--lg-red)] active:bg-[var(--lg-red-soft)]"
                 >
-                  放弃修改
+                  放弃
                 </button>
               </div>
             </div>

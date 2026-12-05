@@ -632,22 +632,22 @@ export function CapturePage({ onSaved, onOpenSettings }: CapturePageProps) {
       {saveError && (
         <div
           role="alert"
-          className={`fixed left-1/2 z-50 w-[calc(100%-1.75rem)] max-w-md -translate-x-1/2 ${
+          className={`fixed left-1/2 z-50 w-[calc(100%-2rem)] max-w-md -translate-x-1/2 ${
             isNativeIOS && Boolean(activePage)
               ? 'top-[calc(env(safe-area-inset-top)+58px)]'
               : 'top-[calc(env(safe-area-inset-top)+0.75rem)]'
           }`}
         >
-          <div className="flex items-start gap-2.5 rounded-[20px] border border-[var(--lg-red)]/35 bg-[var(--lg-surface)]/95 px-3.5 py-3 text-[12px] font-medium text-[var(--lg-red)] shadow-[0_14px_34px_rgba(0,0,0,0.22)] backdrop-blur-xl">
-            <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
-            <span className="min-w-0 flex-1 whitespace-pre-line break-words leading-snug">
+          <div className="lg-popover flex items-start gap-2.5 px-4 py-3 text-[13px] leading-snug text-[var(--lg-text)]">
+            <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-[var(--lg-red)]" />
+            <span className="min-w-0 flex-1 whitespace-pre-line break-words">
               {saveError}
             </span>
             <button
               type="button"
               onClick={clearCaptureSaveError}
               aria-label="关闭保存错误提示"
-              className="shrink-0 rounded-full p-1 text-[var(--lg-text-tertiary)] active:bg-[var(--lg-surface-tertiary)]"
+              className="shrink-0 rounded-full p-1 text-[var(--lg-text-secondary)] active:opacity-65"
             >
               <X className="h-3.5 w-3.5" />
             </button>
@@ -680,26 +680,26 @@ export function CapturePage({ onSaved, onOpenSettings }: CapturePageProps) {
         {...({ closedby: 'any' } as Record<string, string>)}
         onPointerDown={handleDialogPointerDown}
         onPointerUp={handleDialogPointerUp}
-        className="lg-popover m-auto w-[calc(100%-2rem)] max-w-sm p-0 text-[var(--lg-text)] overscroll-contain backdrop:overflow-hidden backdrop:bg-black/50 backdrop:backdrop-blur-md backdrop:overscroll-contain"
+        className="lg-popover m-auto w-[calc(100%-2rem)] max-w-sm p-0 text-[var(--lg-text)] overscroll-contain backdrop:overflow-hidden backdrop:bg-black/45 backdrop:backdrop-blur-md backdrop:overscroll-contain"
       >
         <div className="p-5">
-          <div className="mb-3 flex h-11 w-11 items-center justify-center rounded-2xl bg-[var(--lg-orange-soft)] text-[var(--lg-orange)]">
+          <div className="mb-3.5 flex h-11 w-11 items-center justify-center rounded-[14px] bg-[var(--lg-orange-soft)] text-[var(--lg-orange)]">
             <KeyRound className="h-5 w-5" />
           </div>
           <h2 id={dialogTitleId} className="lg-nav-title">
             未配置模型 API Key
           </h2>
-          <p className="mt-1.5 text-[13px] leading-relaxed text-[var(--lg-text-secondary)]">
+          <p className="mt-1.5 text-[14px] leading-relaxed text-[var(--lg-text-secondary)]">
             {apiKeyDialog.reason === 'entry'
-              ? '前往设置填写 API Key 后可自动识别错题；你也可以先手动框选原图保存。'
+              ? '前往设置填写 API Key 后可自动识别错题；也可先手动框选原图保存。'
               : '自动识别需要配置 OpenAI 或 Gemini API Key。'}
           </p>
-          <form method="dialog" className="mt-5 flex flex-col gap-2">
+          <form method="dialog" className="mt-5 flex flex-col gap-2.5">
             <button
               type="submit"
               value="settings"
               autoFocus
-              className="lg-primary-pill h-11 w-full text-[14px] font-semibold"
+              className="lg-primary-pill h-12 w-full text-[15px] font-semibold"
             >
               <Settings className="h-4 w-4" />
               前往设置
@@ -707,7 +707,7 @@ export function CapturePage({ onSaved, onOpenSettings }: CapturePageProps) {
             <button
               type="submit"
               value="manual"
-              className="lg-pill-btn h-10 w-full text-[13px] font-medium"
+              className="lg-pill-btn h-11 w-full text-[14px] font-medium"
             >
               {pages.length > 0 ? '先手动框选' : '取消'}
             </button>
@@ -734,13 +734,13 @@ export function CapturePage({ onSaved, onOpenSettings }: CapturePageProps) {
               : undefined
           }
         >
-          {/* 顶部紧凑操作栏：iOS 原生端已交由真·原生液态玻璃顶栏接管，仅 Web/Android 渲染网页顶栏 */}
+          {/* 顶部紧凑操作栏：iOS 原生端由真·原生液态玻璃顶栏接管，仅 Web/Android 渲染 */}
           {!isNativeIOS && (
             <div
-              className="px-3.5 pb-2"
+              className="px-4 pb-2"
               style={{ paddingTop: 'calc(env(safe-area-inset-top) + 10px)' }}
             >
-              <div className="lg-bar flex items-center justify-between gap-2 rounded-full px-2.5 py-2">
+              <div className="lg-bar flex items-center justify-between gap-2 rounded-full px-2 py-1.5">
                 <div className="flex items-center gap-1.5">
                   <button
                     type="button"
@@ -749,7 +749,7 @@ export function CapturePage({ onSaved, onOpenSettings }: CapturePageProps) {
                       void haptics.impactLight();
                       cameraInputRef.current?.click();
                     }}
-                    className="inline-flex h-8 items-center gap-1 rounded-full bg-[var(--lg-accent-soft)] px-3 text-[12px] font-semibold text-[var(--lg-accent)] active:scale-95 disabled:opacity-50"
+                    className="inline-flex h-8 items-center gap-1 rounded-full bg-[var(--lg-accent-soft)] px-3 text-[13px] font-semibold text-[var(--lg-accent)] transition-transform active:scale-95 disabled:opacity-45"
                   >
                     <Camera className="h-3.5 w-3.5" />
                     拍照
@@ -762,7 +762,7 @@ export function CapturePage({ onSaved, onOpenSettings }: CapturePageProps) {
                       void haptics.impactLight();
                       albumInputRef.current?.click();
                     }}
-                    className="lg-pill-btn h-8 px-2.5 text-[12px] font-medium"
+                    className="lg-pill-btn h-8 px-2.5 text-[13px] font-medium"
                   >
                     <ImagePlus className="h-3.5 w-3.5" />
                     加图
@@ -773,7 +773,7 @@ export function CapturePage({ onSaved, onOpenSettings }: CapturePageProps) {
                     disabled={saving}
                     onClick={handleRequestResetCapturePages}
                     title="清空全部图片"
-                    className="inline-flex h-8 items-center gap-1 rounded-full px-2 text-[12px] font-medium text-[var(--lg-text-secondary)] active:bg-[var(--lg-surface-tertiary)] disabled:opacity-50"
+                    className="inline-flex h-8 items-center gap-1 rounded-full px-2.5 text-[13px] font-medium text-[var(--lg-text-secondary)] active:bg-[var(--lg-surface-tertiary)] disabled:opacity-45"
                   >
                     <RotateCcw className="h-3.5 w-3.5" />
                     <span className="hidden xs:inline sm:inline">
@@ -785,11 +785,11 @@ export function CapturePage({ onSaved, onOpenSettings }: CapturePageProps) {
                 <div className="flex min-w-0 items-center gap-1.5 pr-0.5">
                   {activeTopStatusLabel ? (
                     <>
-                      <span className="inline-flex min-w-0 items-center gap-1.5 rounded-full bg-[var(--lg-accent-soft)] px-2.5 py-1 text-[11px] font-semibold text-[var(--lg-accent)]">
+                      <span className="inline-flex min-w-0 items-center gap-1.5 rounded-full bg-[var(--lg-accent-soft)] px-2.5 py-1 text-[12px] font-medium text-[var(--lg-accent)]">
                         {activePage.status === 'queued' ? (
-                          <Clock className="h-3 w-3 shrink-0" />
+                          <Clock className="h-3.5 w-3.5 shrink-0" />
                         ) : (
-                          <Loader2 className="h-3 w-3 shrink-0 animate-spin" />
+                          <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" />
                         )}
                         <span className="truncate">{activeTopStatusLabel}</span>
                       </span>
@@ -800,7 +800,7 @@ export function CapturePage({ onSaved, onOpenSettings }: CapturePageProps) {
                           type="button"
                           disabled={saving}
                           onClick={() => cancelCapturePageRecognition(activePage.id)}
-                          className="inline-flex h-7 shrink-0 items-center rounded-full bg-[var(--lg-surface-secondary)] px-2.5 text-[11px] font-medium text-[var(--lg-text-secondary)] active:scale-95 disabled:opacity-40"
+                          className="inline-flex h-8 shrink-0 items-center rounded-full bg-[var(--lg-surface-secondary)] px-3 text-[12px] font-medium text-[var(--lg-text-secondary)] active:scale-95 disabled:opacity-40"
                         >
                           取消
                         </button>
@@ -811,7 +811,7 @@ export function CapturePage({ onSaved, onOpenSettings }: CapturePageProps) {
                       type="button"
                       disabled={saving}
                       onClick={() => void retryCapturePage(activePage.id, true)}
-                      className="inline-flex h-8 shrink-0 items-center gap-1 rounded-full bg-[var(--lg-surface-secondary)] px-3 text-[12px] font-medium text-[var(--lg-text)] active:scale-95 disabled:opacity-50"
+                      className="lg-pill-btn h-8 shrink-0 px-3 text-[12px] font-medium"
                     >
                       <RefreshCw className="h-3.5 w-3.5 text-[var(--lg-accent)]" />
                       {activePage.status === 'error' ? '重试' : '重识别'}
@@ -822,10 +822,10 @@ export function CapturePage({ onSaved, onOpenSettings }: CapturePageProps) {
             </div>
           )}
 
-          {/* 多图队列横向缩略图托盘 */}
+          {/* 多图队列横向缩略图托盘（实体卡片承载，严禁内容流内玻璃叠玻璃） */}
           {pages.length > 1 && (
-            <div className="px-3.5 pb-2">
-              <div className="lg-bar rounded-[22px] px-2.5 py-2">
+            <div className="px-4 pb-2.5">
+              <div className="lg-card px-2.5 py-2">
                 <div className="no-scrollbar flex items-center gap-2 overflow-x-auto py-0.5">
                   {pages.map((page, idx) => {
                     const isActive = page.id === activePage.id;
@@ -844,9 +844,9 @@ export function CapturePage({ onSaved, onOpenSettings }: CapturePageProps) {
                             }
                             setActiveCapturePage(page.id);
                           }}
-                          className={`relative flex h-[4.85rem] w-16 flex-col overflow-hidden rounded-[16px] border-2 bg-[var(--lg-surface)] transition-all duration-200 ${
+                          className={`relative flex h-[5rem] w-16 flex-col overflow-hidden rounded-[12px] border-[1.5px] bg-[var(--lg-surface)] transition-all duration-200 ${
                             isActive
-                              ? 'border-[var(--lg-accent)] shadow-md ring-2 ring-[var(--lg-accent-soft)]'
+                              ? 'border-[var(--lg-accent)] ring-2 ring-[var(--lg-accent-soft)]'
                               : 'border-[var(--lg-card-border)] opacity-85 hover:opacity-100'
                           }`}
                         >
@@ -864,7 +864,7 @@ export function CapturePage({ onSaved, onOpenSettings }: CapturePageProps) {
                               <ImageIcon className="h-5 w-5 text-[var(--lg-text-tertiary)]" />
                             )}
 
-                            <span className="absolute left-1 top-1 rounded-md bg-black/70 px-1 py-0.5 text-[9px] font-semibold leading-none text-white">
+                            <span className="absolute left-1 top-1 rounded bg-black/75 px-1 py-px text-[11px] font-semibold leading-tight text-white tabular-nums">
                               P{idx + 1}
                             </span>
 
@@ -876,18 +876,18 @@ export function CapturePage({ onSaved, onOpenSettings }: CapturePageProps) {
                           </div>
 
                           <div
-                            className={`flex h-4 w-full items-center justify-center gap-0.5 px-1 text-[10px] font-semibold leading-none ${
+                            className={`flex h-[18px] w-full items-center justify-center gap-0.5 px-1 text-[11px] font-semibold leading-none tabular-nums ${
                               page.status === 'error'
-                                ? 'bg-[var(--lg-red)] text-white'
+                                ? 'bg-[var(--lg-red-fill)] text-white'
                                 : isBusy
-                                  ? 'bg-[var(--lg-accent)] text-white'
+                                  ? 'bg-[var(--lg-accent-fill)] text-white'
                                   : page.status === 'queued'
                                     ? 'bg-[var(--lg-surface-tertiary)] text-[var(--lg-text-secondary)]'
                                     : page.saved
-                                      ? 'bg-[var(--lg-green)] text-white'
+                                      ? 'bg-[var(--lg-green-soft)] text-[var(--lg-green)]'
                                       : page.questions.length > 0
-                                        ? 'bg-[var(--lg-green-soft)] text-[var(--lg-green)]'
-                                        : 'bg-[var(--lg-surface-secondary)] text-[var(--lg-text-tertiary)]'
+                                        ? 'bg-[var(--lg-accent-soft)] text-[var(--lg-accent)]'
+                                        : 'bg-[var(--lg-surface-secondary)] text-[var(--lg-text-secondary)]'
                             }`}
                           >
                             {page.status === 'queued' && <span>排队</span>}
@@ -895,7 +895,7 @@ export function CapturePage({ onSaved, onOpenSettings }: CapturePageProps) {
                             {(page.status === 'recognizing' || page.streamingLayout) && (
                               <span>
                                 {page.streamingLayout && page.questions.length > 0
-                                  ? `${page.questions.length}题…`
+                                  ? `${page.questions.length}题`
                                   : '识别中'}
                               </span>
                             )}
@@ -928,7 +928,7 @@ export function CapturePage({ onSaved, onOpenSettings }: CapturePageProps) {
                               e.stopPropagation();
                               removeCapturePage(page.id);
                             }}
-                            className="absolute -right-1 -top-1 z-10 flex h-5 w-5 items-center justify-center rounded-full bg-slate-900/85 text-white shadow active:bg-[var(--lg-red)]"
+                            className="absolute -right-1 -top-1 z-10 flex h-5 w-5 items-center justify-center rounded-full bg-black/80 text-white shadow active:bg-[var(--lg-red-fill)]"
                           >
                             <X className="h-3 w-3" />
                           </button>
@@ -944,7 +944,7 @@ export function CapturePage({ onSaved, onOpenSettings }: CapturePageProps) {
                       void haptics.impactLight();
                       albumInputRef.current?.click();
                     }}
-                    className="flex h-[4.85rem] w-14 shrink-0 flex-col items-center justify-center gap-1 rounded-[16px] border-2 border-dashed border-[var(--lg-text-tertiary)]/40 bg-[var(--lg-surface)]/70 text-[10px] font-semibold text-[var(--lg-text-secondary)] active:border-[var(--lg-accent)] active:text-[var(--lg-accent)] disabled:opacity-40"
+                    className="flex h-[5rem] w-14 shrink-0 flex-col items-center justify-center gap-1 rounded-[12px] border border-dashed border-[var(--lg-separator-opaque)] bg-[var(--lg-surface-secondary)] text-[11px] font-medium text-[var(--lg-text-secondary)] active:opacity-70 disabled:opacity-40"
                   >
                     <ImagePlus className="h-4 w-4" />
                     <span>加图</span>
@@ -956,15 +956,15 @@ export function CapturePage({ onSaved, onOpenSettings }: CapturePageProps) {
 
           {/* 当前页已入库提示条 */}
           {activePage.saved && (
-            <div className="px-3.5 pb-2">
-              <div className="flex items-center justify-between gap-2 rounded-2xl border border-[var(--lg-green)]/30 bg-[var(--lg-green-soft)] px-3.5 py-2 text-[12px] font-medium text-[var(--lg-green)]">
-                <span className="inline-flex items-center gap-1.5">
-                  <CheckCircle2 className="h-4 w-4 shrink-0" />
+            <div className="px-4 pb-2.5">
+              <div className="lg-banner items-center" data-tone="success" role="status">
+                <CheckCircle2 className="lg-banner-icon h-4 w-4" />
+                <span className="min-w-0 flex-1 font-medium tabular-nums">
                   本页已保存 {activePage.savedIds.length} 题
                 </span>
                 {pages.length > 1 && queueStats.unsavedReadyPageCount > 0 && (
-                  <span className="text-[11px] opacity-90">
-                    还有 {queueStats.unsavedReadyPageCount} 页待保存
+                  <span className="shrink-0 text-[12px] text-[var(--lg-text-secondary)]">
+                    另有 {queueStats.unsavedReadyPageCount} 页待保存
                   </span>
                 )}
               </div>
@@ -973,14 +973,15 @@ export function CapturePage({ onSaved, onOpenSettings }: CapturePageProps) {
 
           {/* 单页保存成功后的轻提示 */}
           {saveNotice && (
-            <div className="px-3.5 pb-2">
-              <div className="flex items-center justify-between gap-2 rounded-2xl border border-[var(--lg-green)]/30 bg-[var(--lg-green-soft)] px-3.5 py-2 text-[12px] font-medium text-[var(--lg-green)]">
-                <span>{saveNotice}</span>
+            <div className="px-4 pb-2.5">
+              <div className="lg-banner items-center" data-tone="success" role="status">
+                <CheckCircle2 className="lg-banner-icon h-4 w-4" />
+                <span className="min-w-0 flex-1">{saveNotice}</span>
                 <button
                   type="button"
                   onClick={clearCaptureSaveNotice}
                   aria-label="关闭提示"
-                  className="rounded-full p-0.5"
+                  className="shrink-0 rounded-full p-1 text-[var(--lg-text-secondary)] active:opacity-65"
                 >
                   <X className="h-3.5 w-3.5" />
                 </button>
@@ -990,21 +991,21 @@ export function CapturePage({ onSaved, onOpenSettings }: CapturePageProps) {
 
           {/* 情况 A：尚未完成图片归一化 */}
           {!activePage.normalizedImage ? (
-            <div className="flex flex-1 flex-col items-center justify-center gap-4 px-5 py-12 text-center">
+            <div className="flex flex-1 flex-col items-center justify-center gap-4 px-4 py-12 text-center">
               {activePage.status === 'error' ? (
-                <div className="w-full max-w-md space-y-3 rounded-[24px] border border-[var(--lg-red)]/30 bg-[var(--lg-red-soft)] p-4 text-left">
-                  <div className="flex items-start gap-2 text-[var(--lg-red)]">
-                    <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
-                    <p className="min-w-0 flex-1 whitespace-pre-line break-words text-[12px] font-medium leading-relaxed">
+                <div className="lg-banner w-full max-w-md flex-col gap-3 p-4 text-left" data-tone="error" role="alert">
+                  <div className="flex items-start gap-2.5">
+                    <AlertCircle className="lg-banner-icon h-4 w-4" />
+                    <p className="min-w-0 flex-1 whitespace-pre-line break-words text-[13px] font-medium leading-relaxed">
                       {activePage.errorMessage || '图片处理失败'}
                     </p>
                   </div>
-                  <div className="flex flex-wrap gap-2">
+                  <div className="flex flex-wrap gap-2 pl-6">
                     <button
                       type="button"
                       disabled={saving}
                       onClick={() => void retryCapturePage(activePage.id, false)}
-                      className="inline-flex h-8 items-center gap-1 rounded-full bg-[var(--lg-red)] px-3.5 text-[12px] font-semibold text-white active:opacity-85 disabled:opacity-50"
+                      className="inline-flex h-9 items-center gap-1.5 rounded-full bg-[var(--lg-red-fill)] px-4 text-[13px] font-semibold text-white active:opacity-85 disabled:opacity-45"
                     >
                       <RefreshCw className="h-3.5 w-3.5" />
                       重试
@@ -1013,7 +1014,7 @@ export function CapturePage({ onSaved, onOpenSettings }: CapturePageProps) {
                       type="button"
                       disabled={saving}
                       onClick={() => removeCapturePage(activePage.id)}
-                      className="lg-pill-btn h-8 px-3.5 text-[12px] font-medium text-[var(--lg-red)]"
+                      className="lg-pill-btn h-9 px-4 text-[13px] font-medium text-[var(--lg-red)]"
                     >
                       <Trash2 className="h-3.5 w-3.5" />
                       移除
@@ -1023,11 +1024,11 @@ export function CapturePage({ onSaved, onOpenSettings }: CapturePageProps) {
               ) : (
                 <div className="flex flex-col items-center gap-3 px-6 py-8">
                   {activePage.status === 'queued' ? (
-                    <Clock className="h-6 w-6 text-[var(--lg-text-tertiary)]" />
+                    <Clock className="h-6 w-6 text-[var(--lg-text-secondary)]" />
                   ) : (
                     <Loader2 className="h-6 w-6 animate-spin text-[var(--lg-accent)]" />
                   )}
-                  <p className="text-[13px] font-medium text-[var(--lg-text-secondary)]">
+                  <p className="text-[14px] font-medium text-[var(--lg-text-secondary)]">
                     {activePage.status === 'queued' ? '排队中…' : '正在处理图片…'}
                   </p>
                 </div>
@@ -1037,12 +1038,12 @@ export function CapturePage({ onSaved, onOpenSettings }: CapturePageProps) {
             /* 情况 B：聚焦主画布与单层题目卡片 */
             <>
               {activePage.status === 'error' && activePage.errorMessage && (
-                <div className="px-3.5 pb-2">
-                  <div className="rounded-[20px] border border-[var(--lg-red)]/30 bg-[var(--lg-red-soft)] px-3.5 py-3">
-                    <div className="flex items-start gap-2">
-                      <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-[var(--lg-red)]" />
-                      <div className="min-w-0 flex-1 space-y-2">
-                        <p className="whitespace-pre-line break-words text-[12px] font-semibold leading-relaxed text-[var(--lg-red)]">
+                <div className="px-4 pb-2.5">
+                  <div className="lg-banner flex-col gap-2.5 p-3.5" data-tone="error" role="alert">
+                    <div className="flex w-full items-start gap-2.5">
+                      <AlertCircle className="lg-banner-icon h-4 w-4" />
+                      <div className="min-w-0 flex-1 space-y-2.5">
+                        <p className="whitespace-pre-line break-words text-[13px] font-medium leading-relaxed">
                           {activePage.errorMessage}
                         </p>
                         <div className="flex flex-wrap gap-2">
@@ -1050,7 +1051,7 @@ export function CapturePage({ onSaved, onOpenSettings }: CapturePageProps) {
                             type="button"
                             disabled={saving}
                             onClick={() => void retryCapturePage(activePage.id, true)}
-                            className="inline-flex h-8 items-center gap-1 rounded-full bg-[var(--lg-red)] px-3 text-[12px] font-semibold text-white active:opacity-85 disabled:opacity-50"
+                            className="inline-flex h-8 items-center gap-1 rounded-full bg-[var(--lg-red-fill)] px-3.5 text-[12px] font-semibold text-white active:opacity-85 disabled:opacity-45"
                           >
                             <Sparkles className="h-3.5 w-3.5" />
                             重试识别
@@ -1059,7 +1060,7 @@ export function CapturePage({ onSaved, onOpenSettings }: CapturePageProps) {
                             <button
                               type="button"
                               onClick={onOpenSettings}
-                              className="lg-pill-btn h-8 px-3 text-[12px] font-medium text-[var(--lg-red)]"
+                              className="lg-pill-btn h-8 px-3.5 text-[12px] font-medium text-[var(--lg-accent)]"
                             >
                               <Settings className="h-3.5 w-3.5" />
                               去设置
@@ -1068,8 +1069,8 @@ export function CapturePage({ onSaved, onOpenSettings }: CapturePageProps) {
                         </div>
 
                         {activePage.rawVlmOutput && (
-                          <details className="rounded-xl border border-[var(--lg-red)]/25 bg-[var(--lg-surface)] text-[12px]">
-                            <summary className="flex cursor-pointer list-none items-center justify-between px-3 py-2 font-medium text-[var(--lg-red)]">
+                          <details className="overflow-hidden rounded-[10px] bg-[var(--lg-surface)] text-[12px]">
+                            <summary className="flex cursor-pointer list-none items-center justify-between px-3 py-2 font-medium text-[var(--lg-text-secondary)]">
                               <span>查看模型原始返回</span>
                               <ChevronDown className="h-3.5 w-3.5" />
                             </summary>
@@ -1093,7 +1094,7 @@ export function CapturePage({ onSaved, onOpenSettings }: CapturePageProps) {
                                   )}
                                 </button>
                               </div>
-                              <pre className="no-scrollbar max-h-48 overflow-auto whitespace-pre-wrap break-all rounded-xl bg-[#0D111A] p-2.5 font-mono text-[11px] leading-relaxed text-slate-100">
+                              <pre className="no-scrollbar max-h-48 overflow-auto whitespace-pre-wrap break-all rounded-[8px] bg-[var(--lg-surface-secondary)] p-2.5 font-mono text-[11px] leading-relaxed text-[var(--lg-text)]">
                                 {activePage.rawVlmOutput}
                               </pre>
                             </div>
@@ -1108,18 +1109,18 @@ export function CapturePage({ onSaved, onOpenSettings }: CapturePageProps) {
               {activePage.recognizedEmptyHint &&
                 activePage.status === 'ready' &&
                 !activePage.errorMessage && (
-                  <div className="px-3.5 pb-2">
-                    <div className="rounded-[20px] border border-[var(--lg-orange)]/30 bg-[var(--lg-orange-soft)] px-3.5 py-2.5 text-[12px] text-[var(--lg-text)]">
-                      <p className="font-semibold text-[var(--lg-orange)]">未检测到题目</p>
-                      <p className="mt-0.5 text-[var(--lg-text-secondary)]">
+                  <div className="px-4 pb-2.5">
+                    <div className="lg-banner flex-col gap-1.5 p-3.5" data-tone="warning" role="status">
+                      <p className="font-semibold text-[var(--lg-text)]">未检测到题目</p>
+                      <p className="text-[12px] text-[var(--lg-text-secondary)]">
                         可点击「+ 题框」手动框选题目。
                       </p>
                       {activePage.rawVlmOutput && (
-                        <details className="mt-2 rounded-xl border border-[var(--lg-orange)]/25 bg-[var(--lg-surface)]">
-                          <summary className="cursor-pointer px-2.5 py-1.5 text-[11px] font-medium text-[var(--lg-orange)]">
+                        <details className="mt-1 w-full overflow-hidden rounded-[10px] bg-[var(--lg-surface)]">
+                          <summary className="cursor-pointer px-3 py-2 text-[12px] font-medium text-[var(--lg-text-secondary)]">
                             查看模型原始返回
                           </summary>
-                          <pre className="no-scrollbar max-h-40 overflow-auto whitespace-pre-wrap break-all border-t border-[var(--lg-separator)] bg-[#0D111A] p-2 font-mono text-[11px] text-slate-100">
+                          <pre className="no-scrollbar max-h-40 overflow-auto whitespace-pre-wrap break-all border-t border-[var(--lg-separator)] bg-[var(--lg-surface-secondary)] p-2.5 font-mono text-[11px] text-[var(--lg-text)]">
                             {activePage.rawVlmOutput}
                           </pre>
                         </details>
@@ -1128,86 +1129,84 @@ export function CapturePage({ onSaved, onOpenSettings }: CapturePageProps) {
                   </div>
                 )}
 
-              {/* 快捷勾选与来源文件夹条：置于原图选框上方，默认首屏即可直达且彻底避免与底部悬浮保存栏重合 */}
-              <div className="px-3.5 pb-1">
-                <div className="lg-bar space-y-2 rounded-[20px] px-3 py-2.5">
-                  <div className="flex items-center justify-between gap-2">
-                    <h3 className="text-[13px] font-semibold text-[var(--lg-text)]">
-                      {activePageStreaming
-                        ? `已发现 ${activePage.questions.length} 题，定位中…`
-                        : `已选 ${activePageSelectedCount} / ${activePage.questions.length} 题`}
-                    </h3>
+              {/* 轻量选框计数 + 来源文件夹 + 快捷勾选行（置于原图上方，绝不抢戏） */}
+              <div className="space-y-2 px-4 pb-1 pt-0.5">
+                <div className="flex items-center justify-between gap-2">
+                  <h3 className="text-[14px] font-semibold tabular-nums text-[var(--lg-text)]">
+                    {activePageStreaming
+                      ? `已发现 ${activePage.questions.length} 题，定位中…`
+                      : `已选 ${activePageSelectedCount} / ${activePage.questions.length} 题`}
+                  </h3>
+
+                  <button
+                    type="button"
+                    disabled={saving}
+                    onClick={openFolderPicker}
+                    className="lg-pill-btn inline-flex h-8 max-w-[180px] items-center gap-1.5 px-3 text-[12px] font-medium text-[var(--lg-text-secondary)] disabled:opacity-45"
+                  >
+                    <Folder
+                      className="h-3.5 w-3.5 shrink-0"
+                      style={
+                        selectedFolder?.color ? { color: selectedFolder.color } : undefined
+                      }
+                    />
+                    <span className="truncate">{targetFolderName}</span>
+                    <ChevronDown className="h-3.5 w-3.5 shrink-0 opacity-60" />
+                  </button>
+                </div>
+
+                {activePage.questions.length > 0 && !activePageStreaming && (
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <button
+                      type="button"
+                      disabled={saving || activePage.saved}
+                      onClick={() => {
+                        const res = selectOnlyMarkedQuestionsInPage(activePage.id);
+                        if (res.markedCount === 0) {
+                          showTempFilterHint('未检测到圈画标记，已保留当前勾选');
+                        } else {
+                          showTempFilterHint(`已勾选 ${res.markedCount} 道圈画题`);
+                        }
+                      }}
+                      className={`inline-flex h-8 items-center gap-1 rounded-full px-3 text-[12px] font-medium transition-all active:scale-95 disabled:opacity-40 ${
+                        activePageMarkedCount > 0
+                          ? 'bg-[var(--lg-orange-soft)] text-[var(--lg-orange)]'
+                          : 'bg-[var(--lg-surface-secondary)] text-[var(--lg-text-secondary)]'
+                      }`}
+                    >
+                      <Star className="h-3 w-3 fill-current" />
+                      <span className="tabular-nums">仅选圈画题 ({activePageMarkedCount})</span>
+                    </button>
 
                     <button
                       type="button"
-                      disabled={saving}
-                      onClick={openFolderPicker}
-                      className="lg-pill-btn inline-flex h-7 max-w-[170px] items-center gap-1.5 px-2.5 text-[11px] font-medium text-[var(--lg-text-secondary)] disabled:opacity-50"
+                      disabled={
+                        saving ||
+                        activePage.saved ||
+                        activePageSelectedCount === activePage.questions.length
+                      }
+                      onClick={() => setAllQuestionsSelectedInPage(activePage.id, true)}
+                      className="inline-flex h-8 items-center rounded-full bg-[var(--lg-surface-secondary)] px-3 text-[12px] font-medium text-[var(--lg-text-secondary)] transition-all active:scale-95 disabled:opacity-40"
                     >
-                      <Folder
-                        className="h-3 w-3 shrink-0"
-                        style={
-                          selectedFolder?.color ? { color: selectedFolder.color } : undefined
-                        }
-                      />
-                      <span className="truncate">{targetFolderName}</span>
-                      <ChevronDown className="h-3 w-3 shrink-0 opacity-60" />
+                      全选
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={saving || activePage.saved || activePageSelectedCount === 0}
+                      onClick={() => setAllQuestionsSelectedInPage(activePage.id, false)}
+                      className="inline-flex h-8 items-center rounded-full bg-[var(--lg-surface-secondary)] px-3 text-[12px] font-medium text-[var(--lg-text-secondary)] transition-all active:scale-95 disabled:opacity-40"
+                    >
+                      清空
                     </button>
                   </div>
+                )}
 
-                  {activePage.questions.length > 0 && !activePageStreaming && (
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <button
-                        type="button"
-                        disabled={saving || activePage.saved}
-                        onClick={() => {
-                          const res = selectOnlyMarkedQuestionsInPage(activePage.id);
-                          if (res.markedCount === 0) {
-                            showTempFilterHint('未检测到圈画标记，已保留当前勾选');
-                          } else {
-                            showTempFilterHint(`已勾选 ${res.markedCount} 道圈画题`);
-                          }
-                        }}
-                        className={`inline-flex h-7 items-center gap-1 rounded-full px-2.5 text-[11px] font-medium transition-all active:scale-95 disabled:opacity-45 ${
-                          activePageMarkedCount > 0
-                            ? 'bg-[var(--lg-orange-soft)] text-[var(--lg-orange)]'
-                            : 'bg-[var(--lg-surface-secondary)] text-[var(--lg-text-secondary)]'
-                        }`}
-                      >
-                        <Star className="h-3 w-3 fill-current" />
-                        <span>自动选圈画题 ({activePageMarkedCount})</span>
-                      </button>
-
-                      <button
-                        type="button"
-                        disabled={
-                          saving ||
-                          activePage.saved ||
-                          activePageSelectedCount === activePage.questions.length
-                        }
-                        onClick={() => setAllQuestionsSelectedInPage(activePage.id, true)}
-                        className="inline-flex h-7 items-center rounded-full bg-[var(--lg-surface-secondary)] px-2.5 text-[11px] font-medium text-[var(--lg-text-secondary)] transition-all active:scale-95 disabled:opacity-40"
-                      >
-                        全选
-                      </button>
-
-                      <button
-                        type="button"
-                        disabled={saving || activePage.saved || activePageSelectedCount === 0}
-                        onClick={() => setAllQuestionsSelectedInPage(activePage.id, false)}
-                        className="inline-flex h-7 items-center rounded-full bg-[var(--lg-surface-secondary)] px-2.5 text-[11px] font-medium text-[var(--lg-text-secondary)] transition-all active:scale-95 disabled:opacity-40"
-                      >
-                        清空
-                      </button>
-                    </div>
-                  )}
-
-                  {filterHint && (
-                    <div className="rounded-xl bg-[var(--lg-surface-secondary)] px-3 py-1.5 text-[11px] font-medium text-[var(--lg-text-secondary)]">
-                      {filterHint}
-                    </div>
-                  )}
-                </div>
+                {filterHint && (
+                  <p className="text-[12px] text-[var(--lg-text-secondary)]" role="status">
+                    {filterHint}
+                  </p>
+                )}
               </div>
 
               <BBoxEditor
@@ -1237,11 +1236,10 @@ export function CapturePage({ onSaved, onOpenSettings }: CapturePageProps) {
                 }
               />
 
-              <section aria-label="错题列表" className="space-y-3 px-3.5 pt-3.5">
-
+              <section aria-label="错题列表" className="space-y-3 px-4 pt-4">
                 {activePage.questions.length === 0 ? (
-                  <div className="lg-card border-dashed px-4 py-8 text-center">
-                    <p className="text-[14px] font-medium text-[var(--lg-text)]">
+                  <div className="lg-card px-4 py-8 text-center">
+                    <p className="text-[15px] font-medium text-[var(--lg-text)]">
                       {activePage.status === 'recognizing' ||
                       activePage.status === 'queued' ||
                       activePageStreaming
@@ -1251,7 +1249,7 @@ export function CapturePage({ onSaved, onOpenSettings }: CapturePageProps) {
                     {activePage.status !== 'recognizing' &&
                       activePage.status !== 'queued' &&
                       !activePageStreaming && (
-                        <p className="mt-1 text-[12px] text-[var(--lg-text-secondary)]">
+                        <p className="mt-1 text-[13px] text-[var(--lg-text-secondary)]">
                           可点击「+ 题框」手动框选
                         </p>
                       )}
@@ -1308,7 +1306,7 @@ export function CapturePage({ onSaved, onOpenSettings }: CapturePageProps) {
         </div>
       )}
 
-      {/* 来源文件夹选择抽屉（轻点来源胶囊或底栏「存入：…」弹出） */}
+      {/* 来源文件夹选择抽屉（Inset Grouped 风格） */}
       {folderPickerOpen && (
         <div
           className="no-print lg-animate-backdrop fixed inset-0 z-50 flex items-end justify-center bg-black/45 p-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] backdrop-blur-[3px]"
@@ -1325,7 +1323,7 @@ export function CapturePage({ onSaved, onOpenSettings }: CapturePageProps) {
         >
           <div className="lg-sheet lg-animate-sheet flex max-h-[75dvh] w-full max-w-md flex-col overflow-hidden">
             <div className="shrink-0 border-b border-[var(--lg-separator)] px-4 pb-3 pt-2.5">
-              <div className="mx-auto mb-2.5 h-1.5 w-10 rounded-full bg-[var(--lg-text-tertiary)]/40" />
+              <span className="lg-sheet-grabber mb-2.5" aria-hidden="true" />
               <div className="flex items-center justify-between">
                 <h3 className="lg-nav-title">存入文件夹</h3>
                 <button
@@ -1336,58 +1334,60 @@ export function CapturePage({ onSaved, onOpenSettings }: CapturePageProps) {
                     setCreatingFolder(false);
                   }}
                   aria-label="关闭"
-                  className="lg-pill-btn h-8 w-8 p-0"
+                  className="lg-icon-btn"
                 >
                   <X className="h-4 w-4" />
                 </button>
               </div>
             </div>
 
-            <div className="no-scrollbar flex-1 space-y-2 overflow-y-auto px-4 py-3.5">
-              <button
-                type="button"
-                disabled={saving}
-                onClick={() => {
-                  void haptics.selection();
-                  setCaptureTargetFolderId(undefined);
-                  setFolderPickerOpen(false);
-                }}
-                className="lg-card flex w-full items-center justify-between px-3.5 py-2.5 text-left active:scale-[0.99]"
-              >
-                <span className="inline-flex items-center gap-2.5 text-[13px] font-medium text-[var(--lg-text)]">
-                  <Folder className="h-4 w-4 text-[var(--lg-text-tertiary)]" />
-                  未分类
-                </span>
-                {!selectedFolder && <Check className="h-4 w-4 text-[var(--lg-accent)]" />}
-              </button>
+            <div className="no-scrollbar flex-1 space-y-4 overflow-y-auto px-4 py-4">
+              <div className="lg-inset-group">
+                <button
+                  type="button"
+                  disabled={saving}
+                  onClick={() => {
+                    void haptics.selection();
+                    setCaptureTargetFolderId(undefined);
+                    setFolderPickerOpen(false);
+                  }}
+                  className="lg-list-row"
+                >
+                  <Folder className="h-4 w-4 shrink-0 text-[var(--lg-text-secondary)]" />
+                  <span className="lg-row-title truncate">未分类</span>
+                  {!selectedFolder && (
+                    <Check className="h-4 w-4 shrink-0 text-[var(--lg-accent)]" strokeWidth={2.5} />
+                  )}
+                </button>
 
-              {activeFolders.map((folder) => {
-                const active = selectedFolder?.id === folder.id;
-                return (
-                  <button
-                    key={folder.id}
-                    type="button"
-                    disabled={saving}
-                    onClick={() => {
-                      void haptics.selection();
-                      setCaptureTargetFolderId(folder.id);
-                      setFolderPickerOpen(false);
-                    }}
-                    className="lg-card flex w-full items-center justify-between px-3.5 py-2.5 text-left active:scale-[0.99]"
-                  >
-                    <span className="inline-flex min-w-0 items-center gap-2.5 text-[13px] font-medium text-[var(--lg-text)]">
+                {activeFolders.map((folder) => {
+                  const active = selectedFolder?.id === folder.id;
+                  return (
+                    <button
+                      key={folder.id}
+                      type="button"
+                      disabled={saving}
+                      onClick={() => {
+                        void haptics.selection();
+                        setCaptureTargetFolderId(folder.id);
+                        setFolderPickerOpen(false);
+                      }}
+                      className="lg-list-row"
+                    >
                       <span
-                        className="h-2.5 w-2.5 shrink-0 rounded-full"
+                        className="h-3 w-3 shrink-0 rounded-full"
                         style={{ backgroundColor: folder.color || FOLDER_COLOR_PRESETS[0] }}
                       />
-                      <span className="truncate">{folder.name}</span>
-                    </span>
-                    {active && <Check className="h-4 w-4 shrink-0 text-[var(--lg-accent)]" />}
-                  </button>
-                );
-              })}
+                      <span className="lg-row-title truncate">{folder.name}</span>
+                      {active && (
+                        <Check className="h-4 w-4 shrink-0 text-[var(--lg-accent)]" strokeWidth={2.5} />
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
 
-              <div className="border-t border-[var(--lg-separator)] pt-2.5">
+              <div>
                 {!creatingFolder ? (
                   <button
                     type="button"
@@ -1397,14 +1397,14 @@ export function CapturePage({ onSaved, onOpenSettings }: CapturePageProps) {
                       setFolderError(null);
                       setCreatingFolder(true);
                     }}
-                    className="flex w-full items-center justify-center gap-1.5 rounded-2xl border border-dashed border-[var(--lg-separator)] py-2.5 text-[12px] font-semibold text-[var(--lg-accent)] active:bg-[var(--lg-surface-secondary)]"
+                    className="lg-pill-btn h-11 w-full text-[14px] font-medium text-[var(--lg-accent)]"
                   >
-                    <FolderPlus className="h-3.5 w-3.5" />
+                    <FolderPlus className="h-4 w-4" />
                     新建文件夹
                   </button>
                 ) : (
-                  <div className="space-y-2.5 rounded-2xl bg-[var(--lg-surface-secondary)] p-3">
-                    <div className="flex items-center gap-1.5">
+                  <div className="lg-card space-y-3 p-3.5">
+                    <div className="flex items-center gap-2">
                       <input
                         type="text"
                         disabled={saving}
@@ -1421,18 +1421,18 @@ export function CapturePage({ onSaved, onOpenSettings }: CapturePageProps) {
                         }}
                         placeholder="文件夹名称"
                         maxLength={32}
-                        className="lg-input h-8 min-w-0 flex-1 px-2.5 text-[12px] disabled:opacity-60"
+                        className="lg-input h-9 min-w-0 flex-1 px-3 text-[14px] disabled:opacity-55"
                       />
                       <button
                         type="button"
                         disabled={saving}
                         onClick={() => void handleQuickCreateFolder()}
-                        className="lg-primary-pill h-8 shrink-0 px-3 text-[12px] font-semibold"
+                        className="lg-primary-pill h-9 shrink-0 px-4 text-[13px] font-semibold"
                       >
                         创建
                       </button>
                     </div>
-                    <div className="flex items-center gap-2">
+                    <div className="flex items-center gap-2.5 pt-0.5">
                       {FOLDER_COLOR_PRESETS.map((color) => (
                         <button
                           key={color}
@@ -1443,17 +1443,17 @@ export function CapturePage({ onSaved, onOpenSettings }: CapturePageProps) {
                             void haptics.selection();
                             setNewFolderColor(color);
                           }}
-                          className={`h-4 w-4 rounded-full transition-transform ${
+                          className={`h-5 w-5 rounded-full transition-transform ${
                             newFolderColor === color
-                              ? 'scale-125 ring-2 ring-[var(--lg-text)]/40 ring-offset-1'
-                              : 'opacity-75'
+                              ? 'scale-115 ring-2 ring-[var(--lg-text)]/45 ring-offset-2 ring-offset-[var(--lg-surface)]'
+                              : 'opacity-80'
                           }`}
                           style={{ backgroundColor: color }}
                         />
                       ))}
                     </div>
                     {folderError && (
-                      <p className="text-[11px] font-medium text-[var(--lg-red)]">
+                      <p className="text-[12px] font-medium text-[var(--lg-red)]">
                         {folderError}
                       </p>
                     )}

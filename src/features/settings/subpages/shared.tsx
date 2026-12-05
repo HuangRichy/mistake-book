@@ -64,12 +64,8 @@ export function formatLogTime(ts: number): string {
 export function NoticeBanner({ notice }: { notice: StatusNotice | null }) {
   if (!notice) return null;
 
-  const styles =
-    notice.type === 'success'
-      ? 'border-[var(--lg-green)]/30 bg-[var(--lg-green-soft)] text-[var(--lg-green)]'
-      : notice.type === 'error'
-        ? 'border-[var(--lg-red)]/30 bg-[var(--lg-red-soft)] text-[var(--lg-red)]'
-        : 'border-[var(--lg-accent-border)] bg-[var(--lg-accent-soft)] text-[var(--lg-accent)]';
+  const tone =
+    notice.type === 'success' ? 'success' : notice.type === 'error' ? 'error' : 'info';
 
   const Icon =
     notice.type === 'success'
@@ -80,11 +76,12 @@ export function NoticeBanner({ notice }: { notice: StatusNotice | null }) {
 
   return (
     <div
-      role="status"
-      className={`flex items-start gap-2 rounded-xl border px-3 py-2.5 text-[12px] leading-relaxed ${styles}`}
+      role={notice.type === 'error' ? 'alert' : 'status'}
+      data-tone={tone}
+      className="lg-banner"
     >
-      <Icon className="mt-0.5 h-4 w-4 shrink-0" />
-      <span className="break-all font-medium">{notice.text}</span>
+      <Icon className="lg-banner-icon h-4 w-4" />
+      <span className="min-w-0 flex-1 break-words">{notice.text}</span>
     </div>
   );
 }
@@ -159,31 +156,33 @@ export function SubpageShell({
         <div aria-hidden="true" className="ios-scroll-edge-top no-print" />
       ) : (
         <header
-          className="lg-subpage-header sticky top-0 z-40 flex items-center justify-between px-2 pb-2.5"
-          style={{ paddingTop: 'calc(env(safe-area-inset-top) + 10px)' }}
+          className="lg-subpage-header sticky top-0 z-40 grid grid-cols-[minmax(76px,1fr)_auto_minmax(76px,1fr)] items-center px-1.5 pb-2"
+          style={{ paddingTop: 'calc(env(safe-area-inset-top) + 8px)' }}
         >
           <button
             type="button"
             onClick={onBack}
-            className="inline-flex min-h-[36px] min-w-[68px] items-center gap-0.5 rounded-full px-2 text-[15px] font-medium text-[var(--lg-accent)] active:opacity-65"
+            className="inline-flex min-h-[44px] items-center justify-self-start gap-0.5 rounded-full pl-1 pr-2.5 text-[16px] text-[var(--lg-accent)] active:opacity-60"
           >
-            <ChevronLeft className="h-5 w-5 -ml-1" strokeWidth={2.2} />
-            <span>{backLabel}</span>
+            <ChevronLeft className="h-[22px] w-[22px]" strokeWidth={2.4} />
+            <span className="truncate">{backLabel}</span>
           </button>
 
-          <h2 className="lg-nav-title truncate px-2 text-center">{title}</h2>
+          <h2 className="lg-nav-title max-w-[56vw] truncate text-center sm:max-w-[240px]">
+            {title}
+          </h2>
 
-          <div className="flex min-w-[68px] items-center justify-end pr-2">
+          <div className="flex min-h-[44px] items-center justify-end justify-self-end pr-2.5">
             {rightAction}
           </div>
         </header>
       )}
 
       <div
-        className="relative z-0 space-y-5 px-4 pt-4"
+        className="relative z-0 space-y-6 px-4 pt-5"
         style={
           isNativeIOS
-            ? { paddingTop: 'calc(env(safe-area-inset-top) + 56px)' }
+            ? { paddingTop: 'calc(env(safe-area-inset-top) + 60px)' }
             : undefined
         }
       >

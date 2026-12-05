@@ -540,21 +540,21 @@ export function MaskEraserModal({
     <dialog
       ref={dialogRef}
       aria-labelledby={titleId}
-      className="lg-sheet m-auto h-[92dvh] max-h-[92dvh] w-[calc(100%-1rem)] max-w-2xl overflow-hidden p-0 text-[var(--lg-text)] overscroll-contain backdrop:overflow-hidden backdrop:bg-black/65 backdrop:backdrop-blur-md backdrop:overscroll-contain"
+      className="lg-sheet m-auto h-[92dvh] max-h-[92dvh] w-[calc(100%-1rem)] max-w-2xl overflow-hidden p-0 text-[var(--lg-text)] overscroll-contain backdrop:overflow-hidden backdrop:bg-black/60 backdrop:backdrop-blur-md backdrop:overscroll-contain"
     >
       <div className="relative flex h-full flex-col">
-        {/* 顶部悬浮液态玻璃标注顶栏 */}
-        <header className="lg-bar z-10 flex shrink-0 items-center justify-between gap-2 border-x-0 border-t-0 px-4 py-3">
+        {/* 顶部克制标注栏 */}
+        <header className="lg-bar z-10 flex shrink-0 items-center justify-between gap-3 border-x-0 border-t-0 px-4 py-3">
           <div className="flex min-w-0 items-center gap-2.5">
             <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[var(--lg-accent-soft)] text-[var(--lg-accent)]">
               <Eraser className="h-4 w-4" />
             </span>
             <div className="min-w-0">
-              <h2 id={titleId} className="truncate text-[14px] font-semibold text-[var(--lg-text)]">
+              <h2 id={titleId} className="truncate text-[16px] font-semibold leading-tight text-[var(--lg-text)]">
                 {title}
               </h2>
-              <p className="text-[11px] text-[var(--lg-text-secondary)]">
-                单指涂抹用纯白遮盖残留字迹 · 支持无限步撤销
+              <p className="mt-0.5 truncate text-[12px] text-[var(--lg-text-secondary)]">
+                单指涂抹白笔遮盖残留字迹
               </p>
             </div>
           </div>
@@ -566,32 +566,32 @@ export function MaskEraserModal({
               void haptics.impactLight();
               onClose();
             }}
-            className="lg-pill-btn h-8 w-8 shrink-0 p-0"
+            className="lg-icon-btn"
           >
             <X className="h-4 w-4" />
           </button>
         </header>
 
-        {/* 中间画布工作区（柔和点阵底色，清晰辨别纯白纸面边界） */}
+        {/* 中间画布工作区（使用统一舞台背景令牌 + 极淡点阵辨别纯白纸边） */}
         <div
           ref={workspaceRef}
-          className="relative flex min-h-0 flex-1 items-center justify-center overflow-hidden bg-[#DDE3EE] p-4 pb-24 dark:bg-[#0B0E15]"
+          className="relative flex min-h-0 flex-1 items-center justify-center overflow-hidden bg-[var(--lg-print-stage-bg)] p-4 pb-24"
           style={{
             backgroundImage:
-              'radial-gradient(circle, rgba(100,116,139,0.28) 1px, transparent 1px)',
-            backgroundSize: '14px 14px',
+              'radial-gradient(circle, var(--lg-text-quaternary) 1px, transparent 1px)',
+            backgroundSize: '16px 16px',
           }}
         >
           {loading && (
-            <div className="flex flex-col items-center gap-2 text-[12px] text-[var(--lg-text-secondary)]">
+            <div className="flex flex-col items-center gap-2 text-[13px] text-[var(--lg-text-secondary)]">
               <Loader2 className="h-5 w-5 animate-spin text-[var(--lg-accent)]" />
-              <span>正在加载高清裁剪图...</span>
+              <span>正在加载原图…</span>
             </div>
           )}
 
           {loadError && !loading && (
-            <div className="rounded-2xl border border-[var(--lg-red)]/30 bg-[var(--lg-red-soft)] px-4 py-3 text-[12px] font-medium text-[var(--lg-red)]">
-              {loadError}
+            <div className="lg-banner max-w-sm" data-tone="error" role="alert">
+              <span className="min-w-0 flex-1 break-words">{loadError}</span>
             </div>
           )}
 
@@ -625,7 +625,7 @@ export function MaskEraserModal({
                     }
                   : undefined
               }
-              className="block cursor-crosshair touch-none select-none rounded-2xl border border-slate-300/80 bg-white shadow-xl"
+              className="block cursor-crosshair touch-none select-none rounded-[14px] border border-[var(--lg-card-border)] bg-white shadow-[0_8px_28px_rgba(0,0,0,0.14)]"
             />
 
             {/* 实时画笔范围预览圈 */}
@@ -643,25 +643,26 @@ export function MaskEraserModal({
             )}
           </div>
 
-          {/* 独立保存错误提示条（浮于底栏上方，不隐藏用户正在编辑的画布） */}
+          {/* 独立保存错误提示条（浮于底栏上方，不隐藏画布） */}
           {saveError && (
-            <div className="absolute inset-x-4 bottom-[4.75rem] z-30 mx-auto flex max-w-lg items-center justify-between gap-2 rounded-2xl border border-[var(--lg-red)]/35 bg-[var(--lg-surface)] px-3.5 py-2 text-[12px] font-medium text-[var(--lg-red)] shadow-lg">
-              <span className="min-w-0 flex-1 break-words">{saveError}</span>
-              <button
-                type="button"
-                onClick={() => setSaveError(null)}
-                aria-label="关闭保存错误提示"
-                className="shrink-0 rounded-full p-0.5 active:bg-[var(--lg-red-soft)]"
-              >
-                <X className="h-3.5 w-3.5" />
-              </button>
+            <div className="absolute inset-x-4 bottom-[5rem] z-30 mx-auto max-w-lg">
+              <div className="lg-banner items-center shadow-md" data-tone="error" role="alert">
+                <span className="min-w-0 flex-1 break-words">{saveError}</span>
+                <button
+                  type="button"
+                  onClick={() => setSaveError(null)}
+                  aria-label="关闭保存错误提示"
+                  className="shrink-0 rounded-full p-1 text-[var(--lg-text-secondary)] active:opacity-65"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
             </div>
           )}
 
-          {/* 底部 iOS 标注风格悬浮液态玻璃画笔胶囊 */}
+          {/* 底部 iOS 标注风格悬浮胶囊 */}
           <footer className="pointer-events-none absolute inset-x-3 bottom-3 z-20 flex justify-center">
             <div className="lg-capsule pointer-events-auto flex w-full max-w-lg flex-wrap items-center justify-between gap-2 px-2.5 py-2">
-              {/* 纯白画笔粗细滑动分段器 */}
               <div className="w-[152px] shrink-0">
                 <LiquidSegmented<BrushPreset>
                   ariaLabel="选择白笔粗细"
@@ -680,7 +681,6 @@ export function MaskEraserModal({
                 />
               </div>
 
-              {/* 撤销 + 重置原图 + 完成应用 */}
               <div className="flex items-center gap-1.5">
                 <button
                   type="button"
@@ -688,7 +688,7 @@ export function MaskEraserModal({
                   onClick={handleUndo}
                   title="撤销上一步"
                   aria-label="撤销"
-                  className="lg-pill-btn h-8 px-2.5 text-[11px] font-medium"
+                  className="lg-pill-btn h-9 px-3 text-[12px] font-medium tabular-nums"
                 >
                   <Undo2 className="h-3.5 w-3.5" />
                   <span>{undoCount > 0 ? undoCount : '撤销'}</span>
@@ -700,7 +700,7 @@ export function MaskEraserModal({
                   onClick={handleResetToBase}
                   title="重置为基准原图"
                   aria-label="重置原图"
-                  className="lg-pill-btn h-8 px-2.5 text-[11px] font-medium"
+                  className="lg-pill-btn h-9 px-3 text-[12px] font-medium"
                 >
                   <RotateCcw className="h-3.5 w-3.5" />
                   <span>重置</span>
@@ -710,7 +710,7 @@ export function MaskEraserModal({
                   type="button"
                   disabled={loading || applying || Boolean(loadError)}
                   onClick={() => void handleApply()}
-                  className="lg-primary-pill h-8 px-3.5 text-[12px] font-semibold"
+                  className="lg-primary-pill h-9 px-4 text-[13px] font-semibold"
                 >
                   {applying ? (
                     <Loader2 className="h-3.5 w-3.5 animate-spin" />

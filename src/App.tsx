@@ -356,7 +356,7 @@ export function App() {
               }}
               aria-hidden={!showFloatingTitle}
               tabIndex={showFloatingTitle ? 0 : -1}
-              className={`lg-capsule px-4 py-1.5 transition-all duration-300 ${
+              className={`lg-capsule min-h-[34px] px-4 py-1.5 transition-all duration-300 ${
                 showFloatingTitle
                   ? 'pointer-events-auto translate-y-0 scale-100 opacity-100'
                   : 'pointer-events-none -translate-y-2 scale-90 opacity-0'
@@ -386,9 +386,9 @@ export function App() {
           activeTab !== 'library' &&
           !(activeTab === 'capture' && hasCapturePages) && (
             <div
-              className="no-print px-5 pb-2 transition-all duration-200"
+              className="no-print px-5 pb-3 transition-all duration-200"
               style={{
-                paddingTop: 'calc(env(safe-area-inset-top) + 18px)',
+                paddingTop: 'calc(env(safe-area-inset-top) + 20px)',
                 opacity: isScrolled ? 0.18 : 1,
                 transform: isScrolled ? 'translateY(-4px) scale(0.985)' : 'translateY(0) scale(1)',
                 transformOrigin: 'left center',
@@ -457,10 +457,10 @@ export function App() {
                     style={{ transitionTimingFunction: 'var(--lg-spring)' }}
                   >
                     <Icon
-                      className="h-[21px] w-[21px] transition-transform duration-200"
-                      strokeWidth={isActive ? 2.25 : 1.75}
+                      className="h-[22px] w-[22px] transition-transform duration-200"
+                      strokeWidth={isActive ? 2.2 : 1.8}
                     />
-                    <span className="text-[10px] font-semibold leading-none tracking-[0.01em]">
+                    <span className="text-[11px] font-medium leading-none tracking-[0.01em]">
                       {label}
                     </span>
                   </button>
@@ -479,7 +479,7 @@ export function App() {
           className="no-print pointer-events-none fixed left-1/2 z-50 -translate-x-1/2"
           style={{ bottom: 'calc(84px + env(safe-area-inset-bottom))' }}
         >
-          <div className="lg-capsule px-4 py-2 text-[13px] font-medium text-[var(--lg-text)]">
+          <div className="lg-capsule px-4 py-2.5 text-[14px] font-medium text-[var(--lg-text)]">
             再按一次退出应用
           </div>
         </div>

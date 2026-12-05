@@ -43,26 +43,24 @@ export function CaptureSaveBar({
       style={{ bottom: 'calc(84px + env(safe-area-inset-bottom))' }}
     >
       {pageCount === 1 ? (
-        <div
-          className="lg-capsule flex items-center justify-between gap-2.5 p-1.5 pl-3.5"
-        >
+        <div className="lg-capsule flex items-center justify-between gap-3 py-1.5 pl-4 pr-1.5">
           <div className="min-w-0 flex-1">
-            <p className="truncate text-[12px] font-semibold text-[var(--lg-text)]">
+            <p className="truncate text-[13px] font-semibold tabular-nums leading-tight text-[var(--lg-text)]">
               {saving
-                ? saveProgress || '正在保存...'
+                ? saveProgress || '正在保存…'
                 : isStreamingLayout
                   ? discoveredCount > 0
-                    ? `正在框选：已发现 ${discoveredCount} 题…`
+                    ? `正在框选 · 已发现 ${discoveredCount} 题`
                     : '正在定位题目…'
                   : activePage.saved
-                    ? `本页已保存 ${activePage.savedIds.length} 道错题`
-                    : `已选 ${activePageSelectedCount} / 共 ${activePage.questions.length} 题`}
+                    ? `本页已保存 ${activePage.savedIds.length} 题`
+                    : `已选 ${activePageSelectedCount} / ${activePage.questions.length} 题`}
             </p>
             <button
               type="button"
               disabled={saving}
               onClick={onOpenFolderPicker}
-              className="mt-0.5 inline-flex max-w-full items-center gap-1 text-[10px] font-medium text-[var(--lg-text-secondary)] active:opacity-70 disabled:opacity-50"
+              className="mt-0.5 inline-flex max-w-full items-center gap-1 text-[12px] text-[var(--lg-text-secondary)] active:opacity-65 disabled:opacity-45"
             >
               <Folder
                 className="h-3 w-3 shrink-0"
@@ -76,17 +74,17 @@ export function CaptureSaveBar({
             type="button"
             disabled={!activePageCanSave || saving || isStreamingLayout}
             onClick={onSaveCurrent}
-            className="lg-primary-pill h-10 shrink-0 whitespace-nowrap px-4 text-[13px] font-semibold"
+            className="lg-primary-pill h-10 shrink-0 whitespace-nowrap px-4 text-[14px] font-semibold"
           >
             {saving ? (
               <>
                 <Loader2 className="h-4 w-4 shrink-0 animate-spin" />
-                <span>保存中...</span>
+                <span>保存中</span>
               </>
             ) : isStreamingLayout ? (
               <>
                 <Loader2 className="h-4 w-4 shrink-0 animate-spin" />
-                <span>正在定位…</span>
+                <span>定位中</span>
               </>
             ) : activePage.saved ? (
               <>
@@ -102,12 +100,10 @@ export function CaptureSaveBar({
           </button>
         </div>
       ) : (
-        <div
-          className="lg-bar rounded-[26px] p-2"
-        >
-          <div className="mb-1.5 flex items-center justify-between gap-2 px-1.5">
+        <div className="lg-bar rounded-[22px] p-2.5">
+          <div className="mb-2 flex items-center justify-between gap-2 px-1">
             {saving && saveProgress ? (
-              <p className="min-w-0 flex-1 truncate text-[11px] font-semibold text-[var(--lg-accent)]">
+              <p className="min-w-0 flex-1 truncate text-[12px] font-medium text-[var(--lg-accent)]">
                 {saveProgress}
               </p>
             ) : (
@@ -115,10 +111,10 @@ export function CaptureSaveBar({
                 type="button"
                 disabled={saving}
                 onClick={onOpenFolderPicker}
-                className="inline-flex min-w-0 items-center gap-1 rounded-full bg-[var(--lg-surface-secondary)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--lg-text-secondary)] active:opacity-75 disabled:opacity-50"
+                className="inline-flex min-w-0 items-center gap-1.5 rounded-full bg-[var(--lg-surface-secondary)] px-2.5 py-1 text-[12px] font-medium text-[var(--lg-text-secondary)] active:opacity-70 disabled:opacity-45"
               >
                 <Folder
-                  className="h-3 w-3 shrink-0"
+                  className="h-3.5 w-3.5 shrink-0"
                   style={targetFolderColor ? { color: targetFolderColor } : undefined}
                 />
                 <span className="truncate">存入：{targetFolderName}</span>
@@ -131,12 +127,12 @@ export function CaptureSaveBar({
               type="button"
               disabled={!activePageCanSave || saving || isStreamingLayout}
               onClick={onSaveCurrent}
-              className="lg-pill-btn h-10 min-w-0 flex-1 whitespace-nowrap px-2.5 text-[12px] font-semibold"
+              className="lg-pill-btn h-10 min-w-0 flex-1 whitespace-nowrap px-3 text-[13px] font-semibold tabular-nums"
             >
               {isStreamingLayout ? (
                 <>
                   <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-[var(--lg-accent)]" />
-                  <span className="truncate">正在定位…</span>
+                  <span className="truncate">定位中…</span>
                 </>
               ) : activePage.saved ? (
                 <>
@@ -157,17 +153,17 @@ export function CaptureSaveBar({
               type="button"
               disabled={unsavedQuestionCount === 0 || saving}
               onClick={onSaveAll}
-              className="lg-primary-pill h-10 shrink-0 whitespace-nowrap px-3.5 text-[12px] font-semibold"
+              className="lg-primary-pill h-10 shrink-0 whitespace-nowrap px-4 text-[13px] font-semibold tabular-nums"
             >
               {saving ? (
                 <>
                   <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" />
-                  <span>批量入库中...</span>
+                  <span>保存中…</span>
                 </>
               ) : (
                 <>
                   <Layers className="h-3.5 w-3.5 shrink-0" />
-                  <span>保存全部 ({unsavedQuestionCount} 题)</span>
+                  <span>保存全部 ({unsavedQuestionCount})</span>
                 </>
               )}
             </button>

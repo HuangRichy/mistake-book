@@ -88,35 +88,33 @@ export function SyncSubpage({
 
   return (
     <SubpageShell title="云端同步" onBack={onBack}>
-      <section className="space-y-2">
-        <h3 className="lg-section-label px-2">同步方式</h3>
+      {/* 分组 1：同步方式与连接参数 */}
+      <section>
+        <h3 className="lg-group-header">同步方式</h3>
 
-        <div className="lg-inset-group space-y-3.5 p-4">
-          <LiquidSegmented<SyncConfig['activeProvider']>
-            ariaLabel="云端同步引擎"
-            size="sm"
-            value={activeProvider}
-            onChange={onChangeProvider}
-            options={[
-              { value: 'none', label: '仅本地', disabled: providerDisabled },
-              { value: 'webdav', label: '坚果云', disabled: providerDisabled },
-              { value: 'supabase', label: 'Supabase', disabled: providerDisabled },
-            ]}
-          />
-
-          {activeProvider === 'none' && (
-            <p className="text-[12px] leading-relaxed text-[var(--lg-text-secondary)]">
-              错题与图片仅保存在本机数据库。可随时启用云端同步，或通过「数据与备份」导出 ZIP 归档。
-            </p>
-          )}
+        <div className="lg-inset-group">
+          <div className="lg-list-row py-3.5">
+            <LiquidSegmented<SyncConfig['activeProvider']>
+              ariaLabel="云端同步引擎"
+              size="sm"
+              className="w-full"
+              value={activeProvider}
+              onChange={onChangeProvider}
+              options={[
+                { value: 'none', label: '仅本地', disabled: providerDisabled },
+                { value: 'webdav', label: '坚果云', disabled: providerDisabled },
+                { value: 'supabase', label: 'Supabase', disabled: providerDisabled },
+              ]}
+            />
+          </div>
 
           {activeProvider === 'webdav' && (
-            <div className="space-y-3">
-              <div>
-                <div className="mb-1 flex items-center justify-between">
+            <>
+              <div className="lg-list-row flex-col items-stretch gap-1.5 py-3">
+                <div className="flex items-center justify-between gap-2">
                   <label
                     htmlFor="webdav-url"
-                    className="text-[12px] font-medium text-[var(--lg-text-secondary)]"
+                    className="text-[13px] font-medium text-[var(--lg-text-secondary)]"
                   >
                     WebDAV 地址
                   </label>
@@ -130,7 +128,7 @@ export function SyncSubpage({
                         url: DEFAULT_WEBDAV_FORM.url,
                       }));
                     }}
-                    className="text-[11px] font-medium text-[var(--lg-accent)] active:opacity-70 disabled:opacity-45"
+                    className="text-[12px] font-medium text-[var(--lg-accent)] active:opacity-65 disabled:opacity-45"
                   >
                     填入坚果云地址
                   </button>
@@ -147,14 +145,14 @@ export function SyncSubpage({
                     onChangeWebdavForm((prev) => ({ ...prev, url: e.target.value }))
                   }
                   placeholder="https://dav.jianguoyun.com/dav/"
-                  className="lg-input px-3 py-2.5 text-[14px]"
+                  className="lg-input h-10 px-3 text-[15px]"
                 />
               </div>
 
-              <div>
+              <div className="lg-list-row flex-col items-stretch gap-1.5 py-3">
                 <label
                   htmlFor="webdav-username"
-                  className="mb-1 block text-[12px] font-medium text-[var(--lg-text-secondary)]"
+                  className="text-[13px] font-medium text-[var(--lg-text-secondary)]"
                 >
                   账号（邮箱）
                 </label>
@@ -172,14 +170,14 @@ export function SyncSubpage({
                     }))
                   }
                   placeholder="example@email.com"
-                  className="lg-input px-3 py-2.5 text-[14px]"
+                  className="lg-input h-10 px-3 text-[15px]"
                 />
               </div>
 
-              <div>
+              <div className="lg-list-row flex-col items-stretch gap-1.5 py-3">
                 <label
                   htmlFor="webdav-password"
-                  className="mb-1 block text-[12px] font-medium text-[var(--lg-text-secondary)]"
+                  className="text-[13px] font-medium text-[var(--lg-text-secondary)]"
                 >
                   应用密码
                 </label>
@@ -198,7 +196,7 @@ export function SyncSubpage({
                       }))
                     }
                     placeholder="第三方应用专用密码"
-                    className="lg-input py-2.5 pl-3 pr-10 text-[14px]"
+                    className="lg-input h-10 pl-3 pr-10 text-[15px]"
                   />
                   <button
                     type="button"
@@ -207,7 +205,7 @@ export function SyncSubpage({
                       void haptics.selection();
                       setShowWebdavPass((v) => !v);
                     }}
-                    className="absolute right-2 top-1/2 -translate-y-1/2 rounded-full p-1.5 text-[var(--lg-text-tertiary)] active:bg-[var(--lg-surface-tertiary)]"
+                    className="absolute right-2 top-1/2 -translate-y-1/2 rounded-full p-1.5 text-[var(--lg-text-secondary)] active:bg-[var(--lg-surface-tertiary)]"
                   >
                     {showWebdavPass ? (
                       <EyeOff className="h-4 w-4" />
@@ -216,15 +214,12 @@ export function SyncSubpage({
                     )}
                   </button>
                 </div>
-                <p className="mt-1 text-[11px] leading-relaxed text-[var(--lg-text-tertiary)]">
-                  坚果云请在「账户信息 → 安全选项 → 第三方应用管理」中生成专用密码。
-                </p>
               </div>
 
-              <div>
+              <div className="lg-list-row flex-col items-stretch gap-1.5 py-3">
                 <label
                   htmlFor="webdav-dir"
-                  className="mb-1 block text-[12px] font-medium text-[var(--lg-text-secondary)]"
+                  className="text-[13px] font-medium text-[var(--lg-text-secondary)]"
                 >
                   远端目录
                 </label>
@@ -242,22 +237,18 @@ export function SyncSubpage({
                     }))
                   }
                   placeholder="/MistakeBook"
-                  className="lg-input px-3 py-2.5 text-[14px]"
+                  className="lg-input h-10 px-3 text-[15px]"
                 />
               </div>
-            </div>
+            </>
           )}
 
           {activeProvider === 'supabase' && (
-            <div className="space-y-3">
-              <p className="text-[12px] leading-relaxed text-[var(--lg-text-secondary)]">
-                兼容 Supabase 与 MemFire Cloud，创建 Storage Bucket 并开启读写权限即可。
-              </p>
-
-              <div>
+            <>
+              <div className="lg-list-row flex-col items-stretch gap-1.5 py-3">
                 <label
                   htmlFor="supabase-url"
-                  className="mb-1 block text-[12px] font-medium text-[var(--lg-text-secondary)]"
+                  className="text-[13px] font-medium text-[var(--lg-text-secondary)]"
                 >
                   Project URL
                 </label>
@@ -273,14 +264,14 @@ export function SyncSubpage({
                     onChangeSupabaseForm((prev) => ({ ...prev, url: e.target.value }))
                   }
                   placeholder="https://your-project.supabase.co"
-                  className="lg-input px-3 py-2.5 text-[14px]"
+                  className="lg-input h-10 px-3 text-[15px]"
                 />
               </div>
 
-              <div>
+              <div className="lg-list-row flex-col items-stretch gap-1.5 py-3">
                 <label
                   htmlFor="supabase-anon-key"
-                  className="mb-1 block text-[12px] font-medium text-[var(--lg-text-secondary)]"
+                  className="text-[13px] font-medium text-[var(--lg-text-secondary)]"
                 >
                   Anon Key
                 </label>
@@ -299,7 +290,7 @@ export function SyncSubpage({
                       }))
                     }
                     placeholder="eyJhbGciOi..."
-                    className="lg-input py-2.5 pl-3 pr-10 text-[14px]"
+                    className="lg-input h-10 pl-3 pr-10 text-[15px]"
                   />
                   <button
                     type="button"
@@ -308,7 +299,7 @@ export function SyncSubpage({
                       void haptics.selection();
                       setShowSupabaseKey((v) => !v);
                     }}
-                    className="absolute right-2 top-1/2 -translate-y-1/2 rounded-full p-1.5 text-[var(--lg-text-tertiary)] active:bg-[var(--lg-surface-tertiary)]"
+                    className="absolute right-2 top-1/2 -translate-y-1/2 rounded-full p-1.5 text-[var(--lg-text-secondary)] active:bg-[var(--lg-surface-tertiary)]"
                   >
                     {showSupabaseKey ? (
                       <EyeOff className="h-4 w-4" />
@@ -319,10 +310,10 @@ export function SyncSubpage({
                 </div>
               </div>
 
-              <div>
+              <div className="lg-list-row flex-col items-stretch gap-1.5 py-3">
                 <label
                   htmlFor="supabase-bucket"
-                  className="mb-1 block text-[12px] font-medium text-[var(--lg-text-secondary)]"
+                  className="text-[13px] font-medium text-[var(--lg-text-secondary)]"
                 >
                   Storage Bucket 名称
                 </label>
@@ -340,96 +331,118 @@ export function SyncSubpage({
                     }))
                   }
                   placeholder="mistake-book"
-                  className="lg-input px-3 py-2.5 text-[14px]"
+                  className="lg-input h-10 px-3 text-[15px]"
                 />
               </div>
-            </div>
+            </>
           )}
+        </div>
 
-          {activeProvider === 'none' ? (
-            <button
-              type="button"
-              disabled={!configLoaded || syncSaving || syncing}
-              onClick={onSaveSync}
-              className="lg-pill-btn min-h-[42px] w-full px-4 text-[14px] font-semibold"
-            >
-              {syncSaving ? (
-                <Loader2 className="h-4 w-4 animate-spin" />
-              ) : (
-                <Save className="h-4 w-4 text-[var(--lg-accent)]" />
-              )}
-              <span>保存为仅本地模式</span>
-            </button>
-          ) : (
-            <div className="space-y-2.5 pt-1">
-              <div className="grid grid-cols-2 gap-2.5">
-                <button
-                  type="button"
-                  disabled={!configLoaded || syncSaving || syncTesting || syncing}
-                  onClick={onTestSync}
-                  className="lg-pill-btn min-h-[42px] px-3 text-[14px] font-medium"
-                >
-                  {syncTesting ? (
-                    <Loader2 className="h-4 w-4 animate-spin" />
-                  ) : (
-                    <PlugZap className="h-4 w-4 text-[var(--lg-accent)]" />
-                  )}
-                  <span>测试连接</span>
-                </button>
-                <button
-                  type="button"
-                  disabled={!configLoaded || syncSaving || syncTesting || syncing}
-                  onClick={onSyncNow}
-                  className="lg-primary-pill min-h-[42px] px-3 text-[14px] font-semibold"
-                >
-                  {syncing ? (
-                    <Loader2 className="h-4 w-4 animate-spin" />
-                  ) : (
-                    <RefreshCw className="h-4 w-4" />
-                  )}
-                  <span>{syncing ? '同步中…' : '立即同步'}</span>
-                </button>
-              </div>
-              <button
-                type="button"
-                disabled={!configLoaded || syncSaving || syncTesting || syncing}
-                onClick={onSaveSync}
-                className="flex min-h-[36px] w-full items-center justify-center gap-1.5 rounded-full bg-[var(--lg-surface-secondary)] px-3 text-[12px] font-medium text-[var(--lg-text-secondary)] transition active:opacity-75 disabled:opacity-45"
-              >
-                {syncSaving ? (
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                ) : (
-                  <Save className="h-3.5 w-3.5" />
-                )}
-                <span>仅保存配置</span>
-              </button>
-            </div>
-          )}
+        <p className="lg-group-footer">
+          {activeProvider === 'none'
+            ? '错题与图片仅保存于本机，也可通过「数据与备份」导出 ZIP 归档。'
+            : activeProvider === 'webdav'
+              ? '坚果云请在「账户信息 → 安全选项 → 第三方应用管理」生成应用密码。'
+              : '兼容 Supabase 与 MemFire Cloud，需创建 Storage Bucket 并开启读写权限。'}
+        </p>
+      </section>
 
-          <div className="flex items-center justify-between border-t border-[var(--lg-separator)] pt-3 text-[12px] text-[var(--lg-text-secondary)]">
-            <span>上次同步</span>
-            <span className="font-mono text-[11px] font-medium text-[var(--lg-text)]">
+      {/* 分组 2：同步操作与状态 */}
+      <section>
+        <div className="lg-inset-group">
+          <div className="lg-list-row justify-between">
+            <span className="lg-row-title">上次同步</span>
+            <span className="lg-row-value font-mono text-[13px] tabular-nums">
               {formatDateTime(lastSyncAt)}
             </span>
           </div>
 
-          <NoticeBanner notice={syncNotice} />
+          {activeProvider === 'none' ? (
+            <div className="lg-list-row py-3.5">
+              <button
+                type="button"
+                disabled={!configLoaded || syncSaving || syncing}
+                onClick={onSaveSync}
+                className="lg-pill-btn min-h-[44px] w-full px-4 text-[15px] font-medium text-[var(--lg-accent)]"
+              >
+                {syncSaving ? (
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                ) : (
+                  <Save className="h-4 w-4" />
+                )}
+                <span>保存为仅本地模式</span>
+              </button>
+            </div>
+          ) : (
+            <>
+              <div className="lg-list-row py-3.5">
+                <div className="grid w-full grid-cols-2 gap-2.5">
+                  <button
+                    type="button"
+                    disabled={!configLoaded || syncSaving || syncTesting || syncing}
+                    onClick={onTestSync}
+                    className="lg-pill-btn min-h-[44px] px-3 text-[14px] font-medium"
+                  >
+                    {syncTesting ? (
+                      <Loader2 className="h-4 w-4 animate-spin" />
+                    ) : (
+                      <PlugZap className="h-4 w-4 text-[var(--lg-accent)]" />
+                    )}
+                    <span>测试连接</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={!configLoaded || syncSaving || syncTesting || syncing}
+                    onClick={onSyncNow}
+                    className="lg-primary-pill min-h-[44px] px-3 text-[14px] font-semibold"
+                  >
+                    {syncing ? (
+                      <Loader2 className="h-4 w-4 animate-spin" />
+                    ) : (
+                      <RefreshCw className="h-4 w-4" />
+                    )}
+                    <span>{syncing ? '同步中…' : '立即同步'}</span>
+                  </button>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                disabled={!configLoaded || syncSaving || syncTesting || syncing}
+                onClick={onSaveSync}
+                className="lg-list-row justify-center text-[15px] font-medium text-[var(--lg-accent)]"
+              >
+                {syncSaving ? (
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                ) : (
+                  <Save className="h-4 w-4" />
+                )}
+                <span>仅保存配置</span>
+              </button>
+            </>
+          )}
         </div>
+
+        {syncNotice && (
+          <div className="mt-3">
+            <NoticeBanner notice={syncNotice} />
+          </div>
+        )}
       </section>
 
       {syncLogs.length > 0 && (
-        <section className="space-y-2">
+        <section>
           <div className="lg-inset-group overflow-hidden">
-            <div className="flex items-center justify-between px-3.5 py-2.5">
+            <div className="flex items-center justify-between px-4 py-2.5">
               <button
                 type="button"
                 aria-expanded={showLogsBody}
                 onClick={() => {
                   if (!syncing) setLogsExpanded((v) => !v);
                 }}
-                className="flex min-w-0 flex-1 items-center gap-1.5 text-left text-[13px] font-medium text-[var(--lg-text)]"
+                className="flex min-h-[32px] min-w-0 flex-1 items-center gap-1.5 text-left text-[14px] font-medium text-[var(--lg-text)]"
               >
-                <span>同步日志（{syncLogs.length}）</span>
+                <span className="tabular-nums">同步日志（{syncLogs.length}）</span>
                 {!syncing &&
                   (showLogsBody ? (
                     <ChevronUp className="h-4 w-4 text-[var(--lg-text-tertiary)]" />
@@ -441,16 +454,16 @@ export function SyncSubpage({
                 <button
                   type="button"
                   onClick={onClearSyncLogs}
-                  className="inline-flex items-center gap-1 rounded-full px-2 py-1 text-[11px] font-medium text-[var(--lg-red)] active:bg-[var(--lg-red-soft)]"
+                  className="inline-flex h-8 items-center gap-1 rounded-full px-2.5 text-[12px] font-medium text-[var(--lg-red)] active:bg-[var(--lg-red-soft)]"
                 >
-                  <Trash2 className="h-3 w-3" />
+                  <Trash2 className="h-3.5 w-3.5" />
                   <span>清空</span>
                 </button>
               )}
             </div>
 
             {showLogsBody && (
-              <div className="no-scrollbar max-h-48 space-y-1 overflow-y-auto border-t border-[var(--lg-separator)] bg-[var(--lg-surface-secondary)] p-3 font-mono text-[11px] leading-relaxed">
+              <div className="no-scrollbar max-h-52 space-y-1.5 overflow-y-auto border-t border-[var(--lg-separator)] bg-[var(--lg-surface-secondary)] px-4 py-3 font-mono text-[11px] leading-relaxed">
                 {syncLogs.map((entry, idx) => {
                   const colorClass =
                     entry.level === 'success'
@@ -465,7 +478,7 @@ export function SyncSubpage({
                       key={`${entry.time}-${idx}`}
                       className={`break-all ${colorClass}`}
                     >
-                      <span className="mr-1.5 text-[var(--lg-text-tertiary)]">
+                      <span className="mr-1.5 tabular-nums text-[var(--lg-text-secondary)]">
                         [{formatLogTime(entry.time)}]
                       </span>
                       <span>{entry.message}</span>

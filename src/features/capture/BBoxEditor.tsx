@@ -941,7 +941,7 @@ export function BBoxEditor({
       : undefined;
 
   return (
-    <section aria-label="原图选框编辑器" className="w-full space-y-2.5 px-3.5 pt-2">
+    <section aria-label="原图选框编辑器" className="w-full space-y-2.5 px-4 pt-2">
       {/* 跟随手指自动避让的 2 倍局部放大镜（DOM 直绘、零全屏暗化闪烁） */}
       <div
         ref={lensWrapRef}
@@ -956,7 +956,7 @@ export function BBoxEditor({
               style={{ width: LENS_SIZE, height: LENS_SIZE }}
               className="block rounded-full"
             />
-            <span className="absolute bottom-1.5 left-1/2 -translate-x-1/2 rounded-full bg-black/65 px-2 py-0.5 text-[10px] font-semibold text-white">
+            <span className="absolute bottom-1.5 left-1/2 -translate-x-1/2 rounded-full bg-black/70 px-2 py-0.5 text-[11px] font-semibold text-white">
               2×
             </span>
           </div>
@@ -967,24 +967,24 @@ export function BBoxEditor({
           <span ref={lensLabelRef} />
           <span
             ref={lensCoordRef}
-            className="font-mono text-[10px] text-[var(--lg-text-secondary)]"
+            className="font-mono text-[11px] text-[var(--lg-text-secondary)]"
           />
         </div>
       </div>
 
-      {/* 顶部图例 + 补画题框 / 补画插图框液态玻璃条 */}
-      <div className="lg-bar flex flex-wrap items-center justify-between gap-2 rounded-full px-3.5 py-2">
-        <div className="flex flex-wrap items-center gap-2.5 text-[11px] font-medium text-[var(--lg-text-secondary)]">
-          <span className="inline-flex items-center gap-1">
-            <span className="inline-block h-2.5 w-3.5 rounded-[4px] border-2 border-[#007AFF] bg-[#007AFF]/15" />
+      {/* 克制内联图例 + 手动补画入口（零多余玻璃框，让照片成为唯一主角） */}
+      <div className="flex flex-wrap items-center justify-between gap-2 px-0.5">
+        <div className="flex flex-wrap items-center gap-3 text-[12px] text-[var(--lg-text-secondary)]">
+          <span className="inline-flex items-center gap-1.5">
+            <span className="inline-block h-2.5 w-3.5 rounded-[3px] border-[1.5px] border-[#007AFF] bg-[#007AFF]/15" />
             已选
           </span>
-          <span className="inline-flex items-center gap-1">
-            <span className="inline-block h-2.5 w-3.5 rounded-[4px] border-2 border-dashed border-slate-400 bg-slate-400/10" />
+          <span className="inline-flex items-center gap-1.5">
+            <span className="inline-block h-2.5 w-3.5 rounded-[3px] border-[1.5px] border-dashed border-slate-400 bg-slate-400/10" />
             未选
           </span>
-          <span className="inline-flex items-center gap-1">
-            <span className="inline-block h-2.5 w-3.5 rounded-[4px] border-2 border-dashed border-[#FF9500] bg-[#FF9500]/15" />
+          <span className="inline-flex items-center gap-1.5">
+            <span className="inline-block h-2.5 w-3.5 rounded-[3px] border-[1.5px] border-dashed border-[#FF9500] bg-[#FF9500]/15" />
             插图
           </span>
         </div>
@@ -997,9 +997,9 @@ export function BBoxEditor({
               void haptics.selection();
               setDrawMode((prev) => (prev === 'question' ? 'none' : 'question'));
             }}
-            className={`inline-flex h-7 items-center gap-1 rounded-full px-2.5 text-[11px] font-semibold transition-all active:scale-95 disabled:opacity-40 ${
+            className={`inline-flex h-8 items-center gap-1 rounded-full px-3 text-[12px] font-semibold transition-all active:scale-95 disabled:opacity-40 ${
               drawMode === 'question'
-                ? 'bg-[var(--lg-accent)] text-white shadow-sm'
+                ? 'bg-[var(--lg-accent-fill)] text-white'
                 : 'bg-[var(--lg-accent-soft)] text-[var(--lg-accent)]'
             }`}
           >
@@ -1014,9 +1014,9 @@ export function BBoxEditor({
               void haptics.selection();
               setDrawMode((prev) => (prev === 'figure' ? 'none' : 'figure'));
             }}
-            className={`inline-flex h-7 items-center gap-1 rounded-full px-2.5 text-[11px] font-semibold transition-all active:scale-95 disabled:opacity-40 ${
+            className={`inline-flex h-8 items-center gap-1 rounded-full px-3 text-[12px] font-semibold transition-all active:scale-95 disabled:opacity-40 ${
               drawMode === 'figure'
-                ? 'bg-[var(--lg-orange)] text-white shadow-sm'
+                ? 'bg-[var(--lg-icon-orange)] text-white'
                 : 'bg-[var(--lg-orange-soft)] text-[var(--lg-orange)]'
             }`}
           >
@@ -1026,23 +1026,23 @@ export function BBoxEditor({
         </div>
       </div>
 
-      {/* 手动补画提示胶囊 */}
+      {/* 手动补画提示条（中性高对比正文 + 语义底色） */}
       {drawMode !== 'none' && (
         <div
-          className={`flex items-center justify-between rounded-2xl px-3.5 py-2 text-[12px] font-medium text-white shadow-sm ${
-            drawMode === 'question' ? 'bg-[var(--lg-accent)]' : 'bg-[var(--lg-orange)]'
-          }`}
+          className="lg-banner items-center"
+          data-tone={drawMode === 'question' ? 'info' : 'warning'}
+          role="status"
         >
-          <span>
+          <span className="min-w-0 flex-1 font-medium">
             {drawMode === 'question'
-              ? '请在下方原图上按住拖动，拉出新的错题蓝色框'
-              : `请在下方原图上按住拖动，为「题 ${selectedQuestionIndex + 1}」补画橙色插图框`}
+              ? '在下方试卷上拖动，框出新的错题'
+              : `在下方试卷上拖动，为「题 ${selectedQuestionIndex + 1}」补画插图框`}
           </span>
           <button
             type="button"
             onClick={() => setDrawMode('none')}
             aria-label="退出补画模式"
-            className="rounded-full p-1 hover:bg-white/20"
+            className="shrink-0 rounded-full p-1 text-[var(--lg-text-secondary)] active:opacity-65"
           >
             <X className="h-4 w-4" />
           </button>
@@ -1050,7 +1050,7 @@ export function BBoxEditor({
       )}
 
       {/* 原图工作区：全局禁止文本选中/iOS 长按拷贝弹窗，未拖拽态保留顺滑纵向滚图 */}
-      <div className="bbox-no-callout relative w-full overflow-hidden rounded-[24px] border border-[var(--lg-card-border)] bg-slate-950 shadow-md">
+      <div className="bbox-no-callout relative w-full overflow-hidden rounded-[18px] border border-[var(--lg-card-border)] bg-black">
         <div
           ref={overlayRef}
           style={aspectRatioStyle}
@@ -1146,18 +1146,18 @@ export function BBoxEditor({
                   }}
                   className={`bbox-no-callout absolute z-30 flex items-center gap-1 whitespace-nowrap px-1.5 py-0.5 text-[11px] font-semibold leading-none text-white shadow-sm active:scale-95 ${
                     nearTop ? 'left-1 top-1 rounded-md' : '-top-5 left-0 rounded-t-md'
-                  } ${isChecked ? 'bg-[#007AFF]' : 'bg-slate-600/90'}`}
+                  } ${isChecked ? 'bg-[var(--lg-accent-fill)]' : 'bg-slate-700/95'}`}
                 >
                   <span
                     className={`inline-flex h-3 w-3 items-center justify-center rounded-[3px] border ${
                       isChecked
-                        ? 'border-white/90 bg-white text-[#007AFF]'
+                        ? 'border-white/90 bg-white text-[var(--lg-accent-fill)]'
                         : 'border-white/70 bg-transparent text-transparent'
                     }`}
                   >
                     <Check className="h-2.5 w-2.5" strokeWidth={3} />
                   </span>
-                  <span>题 {qIdx + 1}</span>
+                  <span className="tabular-nums">题 {qIdx + 1}</span>
                   {q.recognizing && (
                     <Loader2
                       aria-label="正在识字"
@@ -1171,7 +1171,7 @@ export function BBoxEditor({
                     />
                   )}
                   {q.renderMode === 'crop_only' && (
-                    <span className="rounded bg-white/20 px-1 py-0.5 text-[9px] font-normal">
+                    <span className="rounded bg-white/20 px-1 py-0.5 text-[10px] font-medium">
                       裁剪
                     </span>
                   )}
@@ -1188,7 +1188,7 @@ export function BBoxEditor({
                       void haptics.impactLight();
                       onDeleteQuestion(q.tempId);
                     }}
-                    className={`bbox-no-callout absolute z-30 flex h-6 w-6 items-center justify-center rounded-full bg-[#FF3B30] text-white shadow-md active:scale-90 ${
+                    className={`bbox-no-callout absolute z-30 flex h-6 w-6 items-center justify-center rounded-full bg-[var(--lg-red-fill)] text-white shadow-md active:scale-90 ${
                       nearTop ? 'top-1' : '-top-6'
                     } ${nearRight ? 'right-1' : '-right-2.5'}`}
                   >
@@ -1304,7 +1304,7 @@ export function BBoxEditor({
                   } ${zIndexClass} ${drawMode !== 'none' ? 'pointer-events-none' : ''}`}
                 >
                   <div
-                    className={`bbox-no-callout absolute z-30 flex items-center gap-1 whitespace-nowrap bg-[#FF9500] px-1.5 py-0.5 text-[10px] font-semibold leading-none text-white shadow-sm ${
+                    className={`bbox-no-callout absolute z-30 flex items-center gap-1 whitespace-nowrap bg-[var(--lg-icon-orange)] px-1.5 py-0.5 text-[11px] font-semibold leading-none text-white shadow-sm ${
                       figNearTop ? 'left-1 top-1 rounded-md' : '-top-5 left-0 rounded-t-md'
                     }`}
                   >

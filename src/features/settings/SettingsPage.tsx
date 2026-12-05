@@ -7,7 +7,16 @@ import {
   type ChangeEvent,
 } from 'react';
 import { Capacitor } from '@capacitor/core';
-import { ChevronRight, RefreshCw } from 'lucide-react';
+import {
+  Archive,
+  ChevronRight,
+  Cloud,
+  Palette,
+  RefreshCw,
+  Sparkles,
+  Wrench,
+  type LucideIcon,
+} from 'lucide-react';
 import {
   DEFAULT_ACTIVE_MODEL_BINDINGS,
   DEFAULT_ADVANCED_CAPTURE_CONFIG,
@@ -122,28 +131,44 @@ function getExportSavedHint(): string {
 interface SettingsIndexRowProps {
   title: string;
   value: string;
+  icon: LucideIcon;
+  /** 左侧图标方块底色（取自 --lg-icon-* 令牌，保证白色图形 >= 4.5:1） */
+  iconColor: string;
   onClick: () => void;
 }
 
-function SettingsIndexRow({ title, value, onClick }: SettingsIndexRowProps) {
+/**
+ * 原生 iOS 设置一级索引行：29pt 彩色圆角图标 + 标题 + 右侧短摘要 + 「›」。
+ * 并行分支（安装签名与更新）合流时可直接复用本组件挂载新行。
+ */
+function SettingsIndexRow({
+  title,
+  value,
+  icon: Icon,
+  iconColor,
+  onClick,
+}: SettingsIndexRowProps) {
   return (
     <button
       type="button"
       onClick={onClick}
-      className="flex min-h-[48px] w-full items-center justify-between gap-3 px-4 py-3 text-left transition-colors active:bg-[var(--lg-surface-secondary)]"
+      data-has-icon="true"
+      className="lg-list-row min-h-[50px] py-2.5"
     >
-      <span className="text-[15px] font-medium text-[var(--lg-text)]">
-        {title}
+      <span
+        aria-hidden="true"
+        className="lg-row-icon"
+        style={{ background: iconColor }}
+      >
+        <Icon className="h-[17px] w-[17px]" strokeWidth={2.1} />
       </span>
-      <span className="flex min-w-0 items-center gap-1.5">
-        <span className="max-w-[168px] truncate text-[14px] text-[var(--lg-text-secondary)]">
-          {value}
-        </span>
-        <ChevronRight
-          className="h-4 w-4 shrink-0 text-[var(--lg-text-tertiary)]"
-          strokeWidth={2}
-        />
-      </span>
+      <span className="lg-row-title truncate">{title}</span>
+      <span className="lg-row-value">{value}</span>
+      <ChevronRight
+        aria-hidden="true"
+        className="lg-row-chevron -mr-1 h-[18px] w-[18px]"
+        strokeWidth={2.2}
+      />
     </button>
   );
 }
@@ -870,61 +895,90 @@ export function SettingsPage() {
     advancedConfig.capturePipelineMode === 'two_stage' ? '两段极速' : '单次整页';
 
   return (
-    <div className="space-y-5 px-4 pb-6 pt-2">
+    <div className="space-y-6 px-4 pb-8 pt-1.5">
       {configLoadError && (
-        <div className="space-y-2">
+        <div className="space-y-2.5">
           <NoticeBanner notice={{ type: 'error', text: configLoadError }} />
           <button
             type="button"
             onClick={() => setReloadNonce((n) => n + 1)}
-            className="lg-pill-btn min-h-[38px] w-full px-3 text-[13px] font-medium"
+            className="lg-pill-btn min-h-[40px] w-full px-3 text-[14px] font-medium text-[var(--lg-accent)]"
           >
-            <RefreshCw className="h-3.5 w-3.5 text-[var(--lg-accent)]" />
+            <RefreshCw className="h-4 w-4" />
             <span>重新加载配置</span>
           </button>
         </div>
       )}
 
       {/* 分组 1：外观 */}
-      <section>
-        <div className="lg-inset-group divide-y lg-inset-divider">
+      <section aria-label="外观">
+        <div className="lg-inset-group">
           <SettingsIndexRow
             title="外观"
             value={appearanceSummary}
+            icon={Palette}
+            iconColor="var(--lg-icon-blue)"
             onClick={() => handleOpenSubpage('appearance')}
           />
         </div>
       </section>
 
       {/* 分组 2：AI 模型 & 云端同步 */}
-      <section>
-        <div className="lg-inset-group divide-y lg-inset-divider">
+      <section aria-label="模型与同步">
+        <div className="lg-inset-group">
           <SettingsIndexRow
             title="AI 模型"
             value={aiSummary}
+            icon={Sparkles}
+            iconColor="var(--lg-icon-purple)"
             onClick={() => handleOpenSubpage('ai_models')}
           />
           <SettingsIndexRow
             title="云端同步"
             value={syncSummary}
+            icon={Cloud}
+            iconColor="var(--lg-icon-teal)"
             onClick={() => handleOpenSubpage('sync')}
           />
         </div>
       </section>
 
-      {/* 分组 3：数据与备份 & 高级与诊断 */}
-      <section>
-        <div className="lg-inset-group divide-y lg-inset-divider">
+      {/* 分组 3：数据与备份 & 高级与诊断（末尾为并行分支预留挂载位） */}
+      <section aria-label="数据与系统">
+        <div className="lg-inset-group">
           <SettingsIndexRow
             title="数据与备份"
             value={backupSummary}
+            icon={Archive}
+            iconColor="var(--lg-icon-green)"
             onClick={() => handleOpenSubpage('data_backup')}
           />
           <SettingsIndexRow
             title="高级与诊断"
             value={advancedSummary}
+            icon={Wrench}
+            iconColor="var(--lg-icon-gray)"
             onClick={() => handleOpenSubpage('advanced')}
           />
+          {/*
+           * ===================== [挂载位] 安装签名与更新 =====================
+           * 并行分支（端侧自签 / SigningUpdateSubpage）合流时，在此处追加一行即可：
+           *
+           *   <SettingsIndexRow
+           *     title="安装签名与更新"
+           *     value={signingSummary}            // 例：'已签名 · 剩 6 天' / '未签名'
+           *     icon={ShieldCheck}                // 从 lucide-react 引入
+           *     iconColor="var(--lg-icon-indigo)" // 已在 liquid-glass.css 预置令牌
+           *     onClick={() => handleOpenSubpage('signing_update')}
+           *   />
+           *
+           * 并同步：
+           *   1) subpages/shared.tsx 的 SettingsSubpageId 联合类型追加 'signing_update'；
+           *   2) 在下方「二级子页」区块末尾的 [挂载位] 渲染 <SigningUpdateSubpage onBack={handleCloseSubpage} />，
+           *      子页沿用 SubpageShell（原生顶栏 / Web 吸顶栏 / Android 返回键 / bodyScrollLock 全部自动生效）。
+           * 发丝分隔线由 .lg-list-row 相邻兄弟选择器自动绘制，无需额外 divide-y。
+           * ==================================================================
+           */}
         </div>
       </section>
 
@@ -1013,6 +1067,13 @@ export function SettingsPage() {
           onBack={handleCloseSubpage}
         />
       )}
+
+      {/*
+       * [挂载位] 安装签名与更新二级子页（并行分支合流后启用）：
+       *   {activeSubpage === 'signing_update' && (
+       *     <SigningUpdateSubpage onBack={handleCloseSubpage} />
+       *   )}
+       */}
     </div>
   );
 }
