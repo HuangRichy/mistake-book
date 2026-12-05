@@ -257,7 +257,7 @@ private enum PairingFileStore {
         return nil
     }
 
-    static func validatePairingData(_ rawData: Data) throws -> (udid: String?) {
+    static func validatePairingData(_ rawData: Data) throws -> String? {
         guard !rawData.isEmpty else {
             throw SelfSignerError.invalidInput("配对文件内容为空，请重新选择或导入。")
         }
@@ -275,11 +275,11 @@ private enum PairingFileStore {
         }
 
         let udid = dict["UDID"] as? String
-        return (udid)
+        return udid
     }
 
     static func validateAndSavePairingData(_ rawData: Data) throws -> (path: String, udid: String?) {
-        let validated = try validatePairingData(rawData)
+        let udid = try validatePairingData(rawData)
         let targetURL = canonicalPairingURL
         try FileManager.default.createDirectory(
             at: targetURL.deletingLastPathComponent(),
@@ -287,7 +287,7 @@ private enum PairingFileStore {
         )
         try rawData.write(to: targetURL, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
 
-        return (defaultRelativeDisplayPath, validated.udid)
+        return (defaultRelativeDisplayPath, udid)
     }
 
     static func cleanupStaleTempFiles() {
@@ -1791,7 +1791,7 @@ extension NativeIOSKitPlugin {
         }
         do {
             let data = try PairingFileStore.decodePairingSchemeURL(url.absoluteString)
-            let validated = try PairingFileStore.validatePairingData(data)
+            let validatedUdid = try PairingFileStore.validatePairingData(data)
 
             // 若本机已存在有效配对文件，绝不静默覆盖，改为暂存待确认载荷并交由前端弹窗二次确认
             if PairingFileStore.resolveExistingPairingURL() != nil {
@@ -1801,7 +1801,7 @@ extension NativeIOSKitPlugin {
                         "imported": false,
                         "requiresConfirmation": true,
                         "source": "url_scheme",
-                        "udid": validated.udid ?? NSNull(),
+                        "udid": validatedUdid ?? NSNull(),
                         "pendingContentBase64": data.base64EncodedString()
                     ],
                     retainUntilConsumed: true
