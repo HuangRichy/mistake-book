@@ -13,7 +13,22 @@ const LOG_TAG = 'MistakeBookWeb';
 const VIRTUAL_ORIGIN = 'https://mistakebook.local';
 const ENTRY_URL = `${VIRTUAL_ORIGIN}/index.html`;
 
-const JS_BRIDGE_PERMISSION = JSON.stringify({
+interface UrlPermissionItem {
+  scheme: string;
+  host: string;
+  port: string;
+  path: string;
+}
+
+interface JavascriptProxyPermissionConfig {
+  urlPermissionList: UrlPermissionItem[];
+}
+
+interface JsBridgePermissionPayload {
+  javascriptProxyPermission: JavascriptProxyPermissionConfig;
+}
+
+const JS_BRIDGE_PERMISSION_CONFIG: JsBridgePermissionPayload = {
   javascriptProxyPermission: {
     urlPermissionList: [
       {
@@ -24,7 +39,9 @@ const JS_BRIDGE_PERMISSION = JSON.stringify({
       },
     ],
   },
-});
+};
+
+const JS_BRIDGE_PERMISSION = JSON.stringify(JS_BRIDGE_PERMISSION_CONFIG);
 
 const MIME_MAP: Record<string, string> = {
   '.html': 'text/html',

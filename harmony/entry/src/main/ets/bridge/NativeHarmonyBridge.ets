@@ -260,7 +260,7 @@ export class NativeHarmonyBridge {
 
     try {
       const pdfData: webview.PdfData = await this.controller.createPdf(pdfConfig);
-      const buffer: ArrayBuffer = pdfData.pdfArrayBuffer().buffer;
+      const pdfBytes: Uint8Array = pdfData.pdfArrayBuffer();
       const filePath = `${ctx.cacheDir}/${fileName}`;
 
       const file = fileIo.openSync(
@@ -268,7 +268,7 @@ export class NativeHarmonyBridge {
         fileIo.OpenMode.READ_WRITE | fileIo.OpenMode.CREATE | fileIo.OpenMode.TRUNC,
       );
       try {
-        fileIo.writeSync(file.fd, buffer);
+        fileIo.writeSync(file.fd, pdfBytes.buffer);
       } finally {
         fileIo.closeSync(file);
       }
@@ -437,9 +437,10 @@ export class NativeHarmonyBridge {
         }
       }
 
+      const requestHeaders: Record<string, string> = req.headers ?? {};
       const options: http.HttpRequestOptions = {
         method: resolveHttpMethod(req.method),
-        header: req.headers ?? {},
+        header: requestHeaders,
         extraData,
         expectDataType: wantBinary ? http.HttpDataType.ARRAY_BUFFER : http.HttpDataType.STRING,
         connectTimeout: req.connectTimeout ?? 20000,
