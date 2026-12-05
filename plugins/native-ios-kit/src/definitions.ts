@@ -254,6 +254,8 @@ export interface SelfSigningProgressEvent {
 
 export interface SelfSigningPairingImportedEvent {
   imported: boolean;
+  requiresConfirmation?: boolean;
+  pendingContentBase64?: string;
   source: string;
   path?: string | null;
   udid?: string | null;

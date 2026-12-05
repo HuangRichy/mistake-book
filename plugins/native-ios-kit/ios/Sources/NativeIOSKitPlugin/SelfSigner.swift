@@ -17,28 +17,36 @@ import MistakeBookSigner
 // MARK: - Keychain Persistence (Zero Plaintext Disk / Zero Logging)
 
 private enum SelfSignerKeychain {
+    private static let lock = NSLock()
     private static let signerService = "com.local.mistakebook.selfsigner.store"
     private static let credentialService = "com.local.mistakebook.selfsigner.account"
     private static let appleIdAccountKey = "apple_id"
     private static let passwordAccountKey = "apple_password"
 
-    static func setValue(_ value: String, forKey key: String, service: String = signerService) -> Bool {
+    private static func setValueUnlocked(_ value: String, forKey key: String, service: String) -> Bool {
         guard let data = value.data(using: .utf8) else { return false }
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
             kSecAttrAccount as String: key
         ]
-        SecItemDelete(query as CFDictionary)
-
-        var addQuery = query
-        addQuery[kSecValueData as String] = data
-        addQuery[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-        let status = SecItemAdd(addQuery as CFDictionary, nil)
-        return status == errSecSuccess
+        let attributesToUpdate: [String: Any] = [
+            kSecValueData as String: data
+        ]
+        let updateStatus = SecItemUpdate(query as CFDictionary, attributesToUpdate as CFDictionary)
+        if updateStatus == errSecSuccess {
+            return true
+        }
+        if updateStatus == errSecItemNotFound {
+            var addQuery = query
+            addQuery[kSecValueData as String] = data
+            addQuery[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+            return SecItemAdd(addQuery as CFDictionary, nil) == errSecSuccess
+        }
+        return false
     }
 
-    static func getValue(forKey key: String, service: String = signerService) -> String? {
+    private static func getValueUnlocked(forKey key: String, service: String) -> String? {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
@@ -55,7 +63,7 @@ private enum SelfSignerKeychain {
     }
 
     @discardableResult
-    static func deleteValue(forKey key: String, service: String = signerService) -> Bool {
+    private static func deleteValueUnlocked(forKey key: String, service: String) -> Bool {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
@@ -65,10 +73,34 @@ private enum SelfSignerKeychain {
         return status == errSecSuccess || status == errSecItemNotFound
     }
 
+    static func setValue(_ value: String, forKey key: String, service: String = signerService) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return setValueUnlocked(value, forKey: key, service: service)
+    }
+
+    static func getValue(forKey key: String, service: String = signerService) -> String? {
+        lock.lock()
+        defer { lock.unlock() }
+        return getValueUnlocked(forKey: key, service: service)
+    }
+
+    @discardableResult
+    static func deleteValue(forKey key: String, service: String = signerService) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return deleteValueUnlocked(forKey: key, service: service)
+    }
+
     static func saveAccountCredentials(appleId: String, password: String?) {
-        _ = setValue(appleId, forKey: appleIdAccountKey, service: credentialService)
+        lock.lock()
+        defer { lock.unlock() }
+        _ = setValueUnlocked(appleId, forKey: appleIdAccountKey, service: credentialService)
         if let password, !password.isEmpty {
-            _ = setValue(password, forKey: passwordAccountKey, service: credentialService)
+            _ = setValueUnlocked(password, forKey: passwordAccountKey, service: credentialService)
+        } else {
+            // 未勾选保存密码时显式清除旧密码，防止账号与旧密码错配
+            _ = deleteValueUnlocked(forKey: passwordAccountKey, service: credentialService)
         }
     }
 
@@ -77,9 +109,11 @@ private enum SelfSignerKeychain {
     }
 
     static func loadSavedCredentials() -> (appleId: String, password: String)? {
-        guard let appleId = getValue(forKey: appleIdAccountKey, service: credentialService),
+        lock.lock()
+        defer { lock.unlock() }
+        guard let appleId = getValueUnlocked(forKey: appleIdAccountKey, service: credentialService),
               !appleId.isEmpty,
-              let password = getValue(forKey: passwordAccountKey, service: credentialService),
+              let password = getValueUnlocked(forKey: passwordAccountKey, service: credentialService),
               !password.isEmpty else {
             return nil
         }
@@ -87,8 +121,10 @@ private enum SelfSignerKeychain {
     }
 
     static func clearAllAccountCredentials() {
-        _ = deleteValue(forKey: appleIdAccountKey, service: credentialService)
-        _ = deleteValue(forKey: passwordAccountKey, service: credentialService)
+        lock.lock()
+        defer { lock.unlock() }
+        _ = deleteValueUnlocked(forKey: appleIdAccountKey, service: credentialService)
+        _ = deleteValueUnlocked(forKey: passwordAccountKey, service: credentialService)
         let purgeSignerQuery: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: signerService
@@ -221,7 +257,7 @@ private enum PairingFileStore {
         return nil
     }
 
-    static func validateAndSavePairingData(_ rawData: Data) throws -> (path: String, udid: String?) {
+    static func validatePairingData(_ rawData: Data) throws -> (udid: String?) {
         guard !rawData.isEmpty else {
             throw SelfSignerError.invalidInput("配对文件内容为空，请重新选择或导入。")
         }
@@ -238,6 +274,12 @@ private enum PairingFileStore {
             throw SelfSignerError.invalidInput("配对文件缺少必要字段（\(key)），请使用桌面安装助手重新导出。")
         }
 
+        let udid = dict["UDID"] as? String
+        return (udid)
+    }
+
+    static func validateAndSavePairingData(_ rawData: Data) throws -> (path: String, udid: String?) {
+        let validated = try validatePairingData(rawData)
         let targetURL = canonicalPairingURL
         try FileManager.default.createDirectory(
             at: targetURL.deletingLastPathComponent(),
@@ -245,8 +287,26 @@ private enum PairingFileStore {
         )
         try rawData.write(to: targetURL, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
 
-        let udid = dict["UDID"] as? String
-        return (defaultRelativeDisplayPath, udid)
+        return (defaultRelativeDisplayPath, validated.udid)
+    }
+
+    static func cleanupStaleTempFiles() {
+        let fm = FileManager.default
+        let stagingDir = LocalIpaStore.stagingDirectory
+        if let items = try? fm.contentsOfDirectory(at: stagingDir, includingPropertiesForKeys: nil) {
+            for item in items {
+                try? fm.removeItem(at: item)
+            }
+        }
+        let cacheDir = cacheDirectory
+        if let items = try? fm.contentsOfDirectory(at: cacheDir, includingPropertiesForKeys: nil) {
+            for item in items {
+                let name = item.lastPathComponent
+                if name.hasPrefix("download-") || name.hasPrefix("renew-copy-") {
+                    try? fm.removeItem(at: item)
+                }
+            }
+        }
     }
 
     static func decodePairingSchemeURL(_ rawURL: String) throws -> Data {
@@ -459,13 +519,99 @@ private enum SelfSignerError: LocalizedError, Sendable {
     case invalidInput(String)
     case runtimeUnavailable(String)
     case bridgeFailure(String)
+    case codedBridgeFailure(code: String, message: String)
+
+    var errorCode: String {
+        switch self {
+        case .invalidInput:
+            return "invalid_input"
+        case .runtimeUnavailable:
+            return "runtime_unavailable"
+        case .bridgeFailure:
+            return "bridge_error"
+        case .codedBridgeFailure(let code, _):
+            return code
+        }
+    }
 
     var errorDescription: String? {
         switch self {
         case .invalidInput(let msg),
              .runtimeUnavailable(let msg),
-             .bridgeFailure(let msg):
+             .bridgeFailure(let msg),
+             .codedBridgeFailure(_, let msg):
             return msg
+        }
+    }
+}
+
+// MARK: - iOS Background Task Keep-Alive & Progress Throttler (Swift 6 Sendable)
+
+private final class BackgroundTaskHandle: @unchecked Sendable {
+    private let lock = NSLock()
+    private var taskId: UIBackgroundTaskIdentifier = .invalid
+
+    func set(_ id: UIBackgroundTaskIdentifier) {
+        lock.lock()
+        taskId = id
+        lock.unlock()
+    }
+
+    func endIfNeeded() {
+        lock.lock()
+        let id = taskId
+        taskId = .invalid
+        lock.unlock()
+        guard id != .invalid else { return }
+        Task { @MainActor in
+            UIApplication.shared.endBackgroundTask(id)
+        }
+    }
+}
+
+private enum BackgroundTaskManager {
+    static func withBackgroundTask<T: Sendable>(
+        name: String,
+        operation: () async throws -> T
+    ) async throws -> T {
+        let handle = BackgroundTaskHandle()
+        await MainActor.run {
+            let id = UIApplication.shared.beginBackgroundTask(withName: name) {
+                handle.endIfNeeded()
+            }
+            handle.set(id)
+        }
+        defer { handle.endIfNeeded() }
+        return try await operation()
+    }
+}
+
+private final class ProgressThrottler: @unchecked Sendable {
+    private let lock = NSLock()
+    private let minIntervalSec: Double
+    private let handler: @Sendable (String, String, UInt32) -> Void
+    private var lastStage: String = ""
+    private var lastEmitTime: Double = 0
+
+    init(minIntervalSec: Double = 0.10, handler: @escaping @Sendable (String, String, UInt32) -> Void) {
+        self.minIntervalSec = minIntervalSec
+        self.handler = handler
+    }
+
+    func emit(stage: String, message: String, percent: UInt32) {
+        let now = CFAbsoluteTimeGetCurrent()
+        lock.lock()
+        let shouldSend = (stage != lastStage)
+            || percent >= 100
+            || percent == 0
+            || (now - lastEmitTime) >= minIntervalSec
+        if shouldSend {
+            lastStage = stage
+            lastEmitTime = now
+        }
+        lock.unlock()
+        if shouldSend {
+            handler(stage, message, percent)
         }
     }
 }
@@ -790,19 +936,22 @@ final class SelfSignerRuntime: @unchecked Sendable {
         )
         mb_signer_init(callbacks)
         #endif
+        workerQueue.async {
+            PairingFileStore.cleanupStaleTempFiles()
+        }
     }
 
     /// Decodes a Rust FFI JSON envelope and returns the serialized JSON `Data` of `envelope.data`.
     private func decodeEnvelopeData(_ ptr: UnsafeMutablePointer<CChar>?) throws -> Data {
         #if canImport(MistakeBookSigner)
         guard let ptr else {
-            throw SelfSignerError.bridgeFailure("签名核心返回了空响应。")
+            throw SelfSignerError.codedBridgeFailure(code: "empty_response", message: "签名核心返回了空响应。")
         }
         defer { mb_signer_free_string(ptr) }
         let jsonStr = String(cString: ptr)
         guard let rawData = jsonStr.data(using: .utf8),
               let dict = try? JSONSerialization.jsonObject(with: rawData) as? [String: Any] else {
-            throw SelfSignerError.bridgeFailure("解析签名核心 JSON 响应失败。")
+            throw SelfSignerError.codedBridgeFailure(code: "invalid_json", message: "解析签名核心 JSON 响应失败。")
         }
         let ok = (dict["ok"] as? Bool) ?? false
         if ok {
@@ -816,15 +965,16 @@ final class SelfSignerRuntime: @unchecked Sendable {
         }
         if let errDict = dict["error"] as? [String: Any],
            let message = errDict["message"] as? String {
-            throw SelfSignerError.bridgeFailure(message)
+            let code = (errDict["code"] as? String)?.nilIfEmpty ?? "bridge_error"
+            throw SelfSignerError.codedBridgeFailure(code: code, message: message)
         }
-        throw SelfSignerError.bridgeFailure("签名核心操作失败。")
+        throw SelfSignerError.codedBridgeFailure(code: "bridge_error", message: "签名核心操作失败。")
         #else
         throw SelfSignerError.runtimeUnavailable("当前构建未链接 MistakeBookSigner 静态库，请使用 CI 编译的完整 iOS IPA。")
         #endif
     }
 
-    private func runOnWorker<T: Sendable>(_ work: @escaping @Sendable () throws -> T) async throws -> T {
+    func runOnWorker<T: Sendable>(_ work: @escaping @Sendable () throws -> T) async throws -> T {
         try await withCheckedThrowingContinuation { continuation in
             workerQueue.async {
                 do {
@@ -1533,7 +1683,7 @@ private enum ExpiryReminderScheduler {
 // MARK: - Native Document Pickers (@MainActor)
 
 @MainActor
-private final class PairingDocumentPickerCoordinator: NSObject, UIDocumentPickerDelegate {
+private final class PairingDocumentPickerCoordinator: NSObject, UIDocumentPickerDelegate, UIAdaptivePresentationControllerDelegate {
     private var continuation: CheckedContinuation<URL?, Never>?
     private var retainedSelf: PairingDocumentPickerCoordinator?
 
@@ -1549,6 +1699,7 @@ private final class PairingDocumentPickerCoordinator: NSObject, UIDocumentPicker
             let picker = UIDocumentPickerViewController(forOpeningContentTypes: types, asCopy: true)
             picker.allowsMultipleSelection = false
             picker.delegate = self
+            picker.presentationController?.delegate = self
             viewController.present(picker, animated: true)
         }
     }
@@ -1567,10 +1718,14 @@ private final class PairingDocumentPickerCoordinator: NSObject, UIDocumentPicker
     func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
         finish(nil)
     }
+
+    func presentationControllerDidDismiss(_ presentationController: UIPresentationController) {
+        finish(nil)
+    }
 }
 
 @MainActor
-private final class IpaDocumentPickerCoordinator: NSObject, UIDocumentPickerDelegate {
+private final class IpaDocumentPickerCoordinator: NSObject, UIDocumentPickerDelegate, UIAdaptivePresentationControllerDelegate {
     private var continuation: CheckedContinuation<URL?, Never>?
     private var retainedSelf: IpaDocumentPickerCoordinator?
 
@@ -1588,6 +1743,7 @@ private final class IpaDocumentPickerCoordinator: NSObject, UIDocumentPickerDele
             let picker = UIDocumentPickerViewController(forOpeningContentTypes: types, asCopy: false)
             picker.allowsMultipleSelection = false
             picker.delegate = self
+            picker.presentationController?.delegate = self
             viewController.present(picker, animated: true)
         }
     }
@@ -1606,6 +1762,10 @@ private final class IpaDocumentPickerCoordinator: NSObject, UIDocumentPickerDele
     func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
         finish(nil)
     }
+
+    func presentationControllerDidDismiss(_ presentationController: UIPresentationController) {
+        finish(nil)
+    }
 }
 
 // MARK: - Capacitor Plugin Methods Extension
@@ -1613,6 +1773,14 @@ private final class IpaDocumentPickerCoordinator: NSObject, UIDocumentPickerDele
 extension NativeIOSKitPlugin {
     private static func decodeDict(_ data: Data) -> [String: Any] {
         (try? JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? [:]
+    }
+
+    private static func rejectCall(_ call: CAPPluginCall, error: Error) {
+        if let signerError = error as? SelfSignerError {
+            call.reject(signerError.localizedDescription, signerError.errorCode, signerError)
+        } else {
+            call.reject(error.localizedDescription, "unknown_error", error)
+        }
     }
 
     @MainActor
@@ -1623,19 +1791,47 @@ extension NativeIOSKitPlugin {
         }
         do {
             let data = try PairingFileStore.decodePairingSchemeURL(url.absoluteString)
+            let validated = try PairingFileStore.validatePairingData(data)
+
+            // 若本机已存在有效配对文件，绝不静默覆盖，改为暂存待确认载荷并交由前端弹窗二次确认
+            if PairingFileStore.resolveExistingPairingURL() != nil {
+                notifyListeners(
+                    "selfSigningPairingImported",
+                    data: [
+                        "imported": false,
+                        "requiresConfirmation": true,
+                        "source": "url_scheme",
+                        "udid": validated.udid ?? NSNull(),
+                        "pendingContentBase64": data.base64EncodedString()
+                    ],
+                    retainUntilConsumed: true
+                )
+                return
+            }
+
             let saved = try PairingFileStore.validateAndSavePairingData(data)
-            notifyListeners("selfSigningPairingImported", data: [
-                "imported": true,
-                "source": "url_scheme",
-                "path": saved.path,
-                "udid": saved.udid ?? NSNull()
-            ])
+            notifyListeners(
+                "selfSigningPairingImported",
+                data: [
+                    "imported": true,
+                    "requiresConfirmation": false,
+                    "source": "url_scheme",
+                    "path": saved.path,
+                    "udid": saved.udid ?? NSNull()
+                ],
+                retainUntilConsumed: true
+            )
         } catch {
-            notifyListeners("selfSigningPairingImported", data: [
-                "imported": false,
-                "source": "url_scheme",
-                "error": error.localizedDescription
-            ])
+            notifyListeners(
+                "selfSigningPairingImported",
+                data: [
+                    "imported": false,
+                    "requiresConfirmation": false,
+                    "source": "url_scheme",
+                    "error": error.localizedDescription
+                ],
+                retainUntilConsumed: true
+            )
         }
     }
 
@@ -1653,7 +1849,7 @@ extension NativeIOSKitPlugin {
                 let data = try await SelfSignerRuntime.shared.checkLoopbackAndPairingJsonData(loopbackIp: loopbackIp)
                 call.resolve(Self.decodeDict(data))
             } catch {
-                call.reject(error.localizedDescription)
+                Self.rejectCall(call, error: error)
             }
         }
     }
@@ -1666,28 +1862,30 @@ extension NativeIOSKitPlugin {
 
         Task { [weak self] in
             do {
-                let data = try await SelfSignerRuntime.shared.appleSignInJsonData(
-                    appleId: appleId,
-                    password: password,
-                    anisetteUrl: anisetteUrl,
-                    saveCredentials: saveCredentials
-                ) { [weak self] twoFaJson in
-                    Task { @MainActor [weak self] in
-                        if let raw = twoFaJson.data(using: .utf8) {
-                            self?.notifyListeners("selfSigningTwoFactorRequired", data: Self.decodeDict(raw))
+                let data = try await BackgroundTaskManager.withBackgroundTask(name: "MistakeBookAppleSignIn") {
+                    try await SelfSignerRuntime.shared.appleSignInJsonData(
+                        appleId: appleId,
+                        password: password,
+                        anisetteUrl: anisetteUrl,
+                        saveCredentials: saveCredentials
+                    ) { [weak self] twoFaJson in
+                        Task { @MainActor [weak self] in
+                            if let raw = twoFaJson.data(using: .utf8) {
+                                self?.notifyListeners("selfSigningTwoFactorRequired", data: Self.decodeDict(raw))
+                            }
                         }
                     }
                 }
                 call.resolve(Self.decodeDict(data))
             } catch {
-                call.reject(error.localizedDescription)
+                Self.rejectCall(call, error: error)
             }
         }
     }
 
     @objc public func submit2FA(_ call: CAPPluginCall) {
         guard let nonceInt = call.getInt("nonce"), nonceInt > 0 else {
-            call.reject("缺少有效的双重认证 nonce。")
+            call.reject("缺少有效的双重认证 nonce。", "invalid_input")
             return
         }
         let action = call.getString("action") ?? "submit"
@@ -1704,7 +1902,7 @@ extension NativeIOSKitPlugin {
                 )
                 call.resolve(["submitted": true])
             } catch {
-                call.reject(error.localizedDescription)
+                Self.rejectCall(call, error: error)
             }
         }
     }
@@ -1715,7 +1913,7 @@ extension NativeIOSKitPlugin {
                 try await SelfSignerRuntime.shared.appleSignOut()
                 call.resolve(["signedOut": true])
             } catch {
-                call.reject(error.localizedDescription)
+                Self.rejectCall(call, error: error)
             }
         }
     }
@@ -1729,61 +1927,74 @@ extension NativeIOSKitPlugin {
         let loopbackIp = call.getString("loopbackIp")
         let silent = call.getBool("silent") ?? false
 
+        let throttler = ProgressThrottler { [weak self] stage, message, percent in
+            guard !silent else { return }
+            Task { @MainActor [weak self] in
+                self?.notifyListeners("selfSigningProgress", data: [
+                    "phase": "prepare",
+                    "stage": stage,
+                    "message": message,
+                    "percent": Int(percent),
+                    "targetVersion": targetVersion ?? NSNull()
+                ])
+            }
+        }
+
         Task { [weak self] in
             do {
-                let data = try await SelfSignerRuntime.shared.prepareRenewalOrUpdateJsonData(
-                    ipaUrl: ipaUrl,
-                    expectedSha256: expectedSha256,
-                    targetVersion: targetVersion,
-                    mirrorUrl: mirrorUrl,
-                    anisetteUrl: anisetteUrl,
-                    loopbackIp: loopbackIp,
-                    silent: silent,
-                    onTwoFactorJson: { [weak self] twoFaJson in
-                        Task { @MainActor [weak self] in
-                            if let raw = twoFaJson.data(using: .utf8) {
-                                self?.notifyListeners("selfSigningTwoFactorRequired", data: Self.decodeDict(raw))
+                let data = try await BackgroundTaskManager.withBackgroundTask(name: "MistakeBookPrepareSignedIpa") {
+                    try await SelfSignerRuntime.shared.prepareRenewalOrUpdateJsonData(
+                        ipaUrl: ipaUrl,
+                        expectedSha256: expectedSha256,
+                        targetVersion: targetVersion,
+                        mirrorUrl: mirrorUrl,
+                        anisetteUrl: anisetteUrl,
+                        loopbackIp: loopbackIp,
+                        silent: silent,
+                        onTwoFactorJson: { [weak self] twoFaJson in
+                            Task { @MainActor [weak self] in
+                                if let raw = twoFaJson.data(using: .utf8) {
+                                    self?.notifyListeners("selfSigningTwoFactorRequired", data: Self.decodeDict(raw))
+                                }
                             }
+                        },
+                        onProgress: { stage, message, percent in
+                            throttler.emit(stage: stage, message: message, percent: percent)
                         }
-                    },
-                    onProgress: { [weak self] stage, message, percent in
-                        Task { @MainActor [weak self] in
-                            self?.notifyListeners("selfSigningProgress", data: [
-                                "phase": "prepare",
-                                "stage": stage,
-                                "message": message,
-                                "percent": Int(percent),
-                                "targetVersion": targetVersion ?? NSNull()
-                            ])
-                        }
-                    }
-                )
+                    )
+                }
                 call.resolve(Self.decodeDict(data))
             } catch {
-                call.reject(error.localizedDescription)
+                Self.rejectCall(call, error: error)
             }
         }
     }
 
     @objc public func installPreparedPackage(_ call: CAPPluginCall) {
         let loopbackIp = call.getString("loopbackIp")
-        Task { [weak self] in
+        let throttler = ProgressThrottler { [weak self] stage, message, percent in
+            Task { @MainActor [weak self] in
+                self?.notifyListeners("selfSigningProgress", data: [
+                    "phase": "install",
+                    "stage": stage,
+                    "message": message,
+                    "percent": Int(percent)
+                ])
+            }
+        }
+
+        Task {
             do {
-                let data = try await SelfSignerRuntime.shared.installPreparedPackageJsonData(
-                    loopbackIp: loopbackIp
-                ) { [weak self] stage, message, percent in
-                    Task { @MainActor [weak self] in
-                        self?.notifyListeners("selfSigningProgress", data: [
-                            "phase": "install",
-                            "stage": stage,
-                            "message": message,
-                            "percent": Int(percent)
-                        ])
+                let data = try await BackgroundTaskManager.withBackgroundTask(name: "MistakeBookInstallPrepared") {
+                    try await SelfSignerRuntime.shared.installPreparedPackageJsonData(
+                        loopbackIp: loopbackIp
+                    ) { stage, message, percent in
+                        throttler.emit(stage: stage, message: message, percent: percent)
                     }
                 }
                 call.resolve(Self.decodeDict(data))
             } catch {
-                call.reject(error.localizedDescription)
+                Self.rejectCall(call, error: error)
             }
         }
     }
@@ -1794,7 +2005,7 @@ extension NativeIOSKitPlugin {
                 try await SelfSignerRuntime.shared.clearPreparedPackage()
                 call.resolve(["cleared": true])
             } catch {
-                call.reject(error.localizedDescription)
+                Self.rejectCall(call, error: error)
             }
         }
     }
@@ -1820,12 +2031,23 @@ extension NativeIOSKitPlugin {
                     guard let presenter = self?.bridge?.viewController else {
                         throw SelfSignerError.bridgeFailure("无法打开系统文件选择器。")
                     }
+                    guard presenter.presentedViewController == nil else {
+                        throw SelfSignerError.invalidInput("当前已有弹窗正在展示，请先关闭后再选择配对文件。")
+                    }
                     let coordinator = PairingDocumentPickerCoordinator()
                     guard let pickedURL = await coordinator.present(from: presenter) else {
                         call.resolve(["imported": false, "cancelled": true])
                         return
                     }
-                    rawData = try Data(contentsOf: pickedURL)
+                    // 在后台工作线程校验体积（<= 2 MB）并读盘，读完立即清理 asCopy 临时副本
+                    rawData = try await SelfSignerRuntime.shared.runOnWorker { () -> Data in
+                        defer { try? FileManager.default.removeItem(at: pickedURL) }
+                        let values = try? pickedURL.resourceValues(forKeys: [.fileSizeKey])
+                        if let fileSize = values?.fileSize, fileSize > 2 * 1024 * 1024 {
+                            throw SelfSignerError.invalidInput("配对文件体积异常（超过 2 MB），已拒绝导入。")
+                        }
+                        return try Data(contentsOf: pickedURL)
+                    }
                 }
 
                 let saved = try PairingFileStore.validateAndSavePairingData(rawData)
@@ -1836,7 +2058,7 @@ extension NativeIOSKitPlugin {
                     "udid": saved.udid ?? NSNull()
                 ])
             } catch {
-                call.reject(error.localizedDescription)
+                Self.rejectCall(call, error: error)
             }
         }
     }
@@ -1862,7 +2084,11 @@ extension NativeIOSKitPlugin {
     @objc public func pickLocalIpa(_ call: CAPPluginCall) {
         Task { @MainActor [weak self] in
             guard let presenter = self?.bridge?.viewController else {
-                call.reject("无法打开系统文件选择器。")
+                call.reject("无法打开系统文件选择器。", "bridge_error")
+                return
+            }
+            guard presenter.presentedViewController == nil else {
+                call.reject("当前已有弹窗正在展示，请先关闭后再选择本地 IPA。", "invalid_input")
                 return
             }
             let coordinator = IpaDocumentPickerCoordinator()
@@ -1872,10 +2098,12 @@ extension NativeIOSKitPlugin {
             }
 
             do {
-                let data = try await SelfSignerRuntime.shared.stageAndInspectPickedIpaJsonData(pickedURL: pickedURL)
+                let data = try await BackgroundTaskManager.withBackgroundTask(name: "MistakeBookStageLocalIpa") {
+                    try await SelfSignerRuntime.shared.stageAndInspectPickedIpaJsonData(pickedURL: pickedURL)
+                }
                 call.resolve(Self.decodeDict(data))
             } catch {
-                call.reject(error.localizedDescription)
+                Self.rejectCall(call, error: error)
             }
         }
     }
@@ -1895,35 +2123,41 @@ extension NativeIOSKitPlugin {
         let anisetteUrl = call.getString("anisetteUrl")
         let loopbackIp = call.getString("loopbackIp")
 
+        let throttler = ProgressThrottler { [weak self] stage, message, percent in
+            Task { @MainActor [weak self] in
+                self?.notifyListeners("selfSigningProgress", data: [
+                    "phase": "local_install",
+                    "stage": stage,
+                    "message": message,
+                    "percent": Int(percent)
+                ])
+            }
+        }
+
         Task { [weak self] in
             do {
-                let data = try await SelfSignerRuntime.shared.installLocalIpaJsonData(
-                    stagedPath: stagedPath,
-                    removeExtensions: removeExtensions,
-                    cacheForRenewal: cacheForRenewal,
-                    anisetteUrl: anisetteUrl,
-                    loopbackIp: loopbackIp,
-                    onTwoFactorJson: { [weak self] twoFaJson in
-                        Task { @MainActor [weak self] in
-                            if let raw = twoFaJson.data(using: .utf8) {
-                                self?.notifyListeners("selfSigningTwoFactorRequired", data: Self.decodeDict(raw))
+                let data = try await BackgroundTaskManager.withBackgroundTask(name: "MistakeBookInstallLocalIpa") {
+                    try await SelfSignerRuntime.shared.installLocalIpaJsonData(
+                        stagedPath: stagedPath,
+                        removeExtensions: removeExtensions,
+                        cacheForRenewal: cacheForRenewal,
+                        anisetteUrl: anisetteUrl,
+                        loopbackIp: loopbackIp,
+                        onTwoFactorJson: { [weak self] twoFaJson in
+                            Task { @MainActor [weak self] in
+                                if let raw = twoFaJson.data(using: .utf8) {
+                                    self?.notifyListeners("selfSigningTwoFactorRequired", data: Self.decodeDict(raw))
+                                }
                             }
+                        },
+                        onProgress: { stage, message, percent in
+                            throttler.emit(stage: stage, message: message, percent: percent)
                         }
-                    },
-                    onProgress: { [weak self] stage, message, percent in
-                        Task { @MainActor [weak self] in
-                            self?.notifyListeners("selfSigningProgress", data: [
-                                "phase": "local_install",
-                                "stage": stage,
-                                "message": message,
-                                "percent": Int(percent)
-                            ])
-                        }
-                    }
-                )
+                    )
+                }
                 call.resolve(Self.decodeDict(data))
             } catch {
-                call.reject(error.localizedDescription)
+                Self.rejectCall(call, error: error)
             }
         }
     }
@@ -1934,34 +2168,40 @@ extension NativeIOSKitPlugin {
         let anisetteUrl = call.getString("anisetteUrl")
         let loopbackIp = call.getString("loopbackIp")
 
+        let throttler = ProgressThrottler { [weak self] stage, message, percent in
+            Task { @MainActor [weak self] in
+                self?.notifyListeners("selfSigningProgress", data: [
+                    "phase": "local_renew",
+                    "stage": stage,
+                    "message": message,
+                    "percent": Int(percent)
+                ])
+            }
+        }
+
         Task { [weak self] in
             do {
-                let data = try await SelfSignerRuntime.shared.renewCachedThirdPartyAppJsonData(
-                    cachedIpaPath: cachedIpaPath,
-                    removeExtensions: removeExtensions,
-                    anisetteUrl: anisetteUrl,
-                    loopbackIp: loopbackIp,
-                    onTwoFactorJson: { [weak self] twoFaJson in
-                        Task { @MainActor [weak self] in
-                            if let raw = twoFaJson.data(using: .utf8) {
-                                self?.notifyListeners("selfSigningTwoFactorRequired", data: Self.decodeDict(raw))
+                let data = try await BackgroundTaskManager.withBackgroundTask(name: "MistakeBookRenewThirdPartyIpa") {
+                    try await SelfSignerRuntime.shared.renewCachedThirdPartyAppJsonData(
+                        cachedIpaPath: cachedIpaPath,
+                        removeExtensions: removeExtensions,
+                        anisetteUrl: anisetteUrl,
+                        loopbackIp: loopbackIp,
+                        onTwoFactorJson: { [weak self] twoFaJson in
+                            Task { @MainActor [weak self] in
+                                if let raw = twoFaJson.data(using: .utf8) {
+                                    self?.notifyListeners("selfSigningTwoFactorRequired", data: Self.decodeDict(raw))
+                                }
                             }
+                        },
+                        onProgress: { stage, message, percent in
+                            throttler.emit(stage: stage, message: message, percent: percent)
                         }
-                    },
-                    onProgress: { [weak self] stage, message, percent in
-                        Task { @MainActor [weak self] in
-                            self?.notifyListeners("selfSigningProgress", data: [
-                                "phase": "local_renew",
-                                "stage": stage,
-                                "message": message,
-                                "percent": Int(percent)
-                            ])
-                        }
-                    }
-                )
+                    )
+                }
                 call.resolve(Self.decodeDict(data))
             } catch {
-                call.reject(error.localizedDescription)
+                Self.rejectCall(call, error: error)
             }
         }
     }
@@ -1973,7 +2213,7 @@ extension NativeIOSKitPlugin {
                 try LocalIpaStore.deleteCachedIpa(at: cachedIpaPath)
                 call.resolve(["deleted": true])
             } catch {
-                call.reject(error.localizedDescription)
+                Self.rejectCall(call, error: error)
             }
         }
     }
