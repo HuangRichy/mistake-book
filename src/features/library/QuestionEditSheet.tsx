@@ -822,8 +822,8 @@ export function QuestionEditSheet({
           onPointerCancel={handleHandlePointerEnd}
           className="shrink-0 cursor-grab touch-none select-none border-b border-[var(--lg-separator)] px-4 pb-3 pt-2.5 active:cursor-grabbing"
         >
-          <div className="mx-auto mb-2.5 h-1.5 w-10 rounded-full bg-[var(--lg-text-tertiary)]/40" />
-          <div className="flex items-center justify-between">
+          <span className="lg-sheet-grabber mb-2.5" aria-hidden="true" />
+          <div className="flex items-center justify-between gap-2">
             <h3 className="lg-nav-title">编辑错题</h3>
             <button
               type="button"
@@ -831,24 +831,24 @@ export function QuestionEditSheet({
               onClick={requestClose}
               disabled={isBusy}
               aria-label="关闭编辑抽屉"
-              className="lg-pill-btn h-8 w-8 p-0"
+              className="lg-icon-btn"
             >
               <X className="h-4 w-4" />
             </button>
           </div>
         </div>
 
-        {/* 中部可滚动表单区域：聚焦题干、文件夹、学科、标签与笔记，排版选项折叠收束 */}
+        {/* 中部可滚动表单区域（Grouped Sheet：外层分组画布 + 抬升实体卡） */}
         <div className="no-scrollbar flex-1 space-y-5 overflow-y-auto px-4 py-4">
           {statusError && (
-            <div className="space-y-2 rounded-2xl border border-[var(--lg-red)]/30 bg-[var(--lg-red-soft)] px-3.5 py-2.5 text-[12px] font-medium text-[var(--lg-red)]">
-              <p>{statusError}</p>
+            <div className="lg-banner flex-col gap-2.5" data-tone="error" role="alert">
+              <p className="w-full break-words font-medium">{statusError}</p>
               {remoteConflictUpdatedAt !== null && (
                 <button
                   type="button"
                   disabled={isBusy}
                   onClick={() => void handleReloadRemoteLatest()}
-                  className="inline-flex h-7 items-center rounded-full bg-[var(--lg-red)] px-3 text-[11px] font-semibold text-white active:opacity-85 disabled:opacity-50"
+                  className="inline-flex h-8 items-center rounded-full bg-[var(--lg-red-fill)] px-3.5 text-[12px] font-semibold text-white active:opacity-85 disabled:opacity-45"
                 >
                   重载远端最新内容
                 </button>
@@ -857,9 +857,9 @@ export function QuestionEditSheet({
           )}
 
           {/* 1. 题干内容 */}
-          <section className="space-y-2">
-            <div className="flex items-center justify-between">
-              <label htmlFor="edit-markdown" className="lg-section-label">
+          <section>
+            <div className="mb-1.5 flex items-center justify-between px-4">
+              <label htmlFor="edit-markdown" className="text-[13px] text-[var(--lg-text-secondary)]">
                 题干内容
               </label>
               <button
@@ -868,174 +868,185 @@ export function QuestionEditSheet({
                   void haptics.selection();
                   setPreviewMarkdown((v) => !v);
                 }}
-                className="inline-flex items-center gap-1 rounded-full bg-[var(--lg-surface-secondary)] px-2.5 py-1 text-[11px] font-medium text-[var(--lg-accent)] active:opacity-75"
+                className="inline-flex items-center gap-1 rounded-full bg-[var(--lg-accent-soft)] px-2.5 py-1 text-[12px] font-semibold text-[var(--lg-accent)] active:opacity-70"
               >
-                <Eye className="h-3 w-3" />
+                <Eye className="h-3.5 w-3.5" />
                 {previewMarkdown ? '编辑' : '预览'}
               </button>
             </div>
-            {previewMarkdown ? (
-              <div
-                className="min-h-[112px] overflow-x-auto rounded-[18px] border border-[var(--lg-card-border)] bg-[var(--lg-surface)] p-3.5 text-[14px] leading-relaxed text-[var(--lg-text)]"
-                dangerouslySetInnerHTML={{
-                  __html:
-                    renderedMarkdownHtml ||
-                    '<p class="opacity-50">暂无题干内容</p>',
-                }}
-              />
-            ) : (
-              <textarea
-                ref={markdownTextareaRef}
-                id="edit-markdown"
-                rows={5}
-                value={markdownContent}
-                onChange={(e) => setMarkdownContent(e.target.value)}
-                placeholder="输入题干文本或公式…"
-                className="lg-input p-3 font-mono text-[12px] leading-relaxed"
-              />
-            )}
+            <div className="lg-card p-3.5">
+              {previewMarkdown ? (
+                <div
+                  data-size="compact"
+                  className="lg-reading no-scrollbar min-h-[112px] overflow-x-auto"
+                  dangerouslySetInnerHTML={{
+                    __html:
+                      renderedMarkdownHtml ||
+                      '<p class="text-[13px] text-[var(--lg-text-tertiary)]">暂无题干内容</p>',
+                  }}
+                />
+              ) : (
+                <textarea
+                  ref={markdownTextareaRef}
+                  id="edit-markdown"
+                  rows={5}
+                  value={markdownContent}
+                  onChange={(e) => setMarkdownContent(e.target.value)}
+                  placeholder="输入题干文本或公式…"
+                  className="lg-input p-3 font-mono text-[13px] leading-relaxed"
+                />
+              )}
+            </div>
           </section>
 
-          {/* 2. 来源文件夹 */}
-          <section className="space-y-2">
-            <div className="flex items-center gap-1.5">
-              <Folder className="h-3.5 w-3.5 text-[var(--lg-text-tertiary)]" />
-              <label className="lg-section-label">文件夹</label>
-            </div>
-            <div className="flex flex-wrap gap-1.5">
-              <button
-                type="button"
-                data-active={!folderId}
-                onClick={() => {
-                  void haptics.selection();
-                  setFolderId('');
-                }}
-                className="lg-chip px-3 py-1.5 text-[12px] font-medium"
-              >
-                未分类
-              </button>
-              {activeFolders.map((folder) => {
-                const active = folderId === folder.id;
-                return (
+          {/* 2. 归属（文件夹 + 学科） */}
+          <section>
+            <div className="lg-group-header">归属与学科</div>
+            <div className="lg-inset-group">
+              <div className="lg-list-row flex-col items-stretch gap-2.5 py-3">
+                <div className="flex items-center gap-1.5 text-[13px] font-medium text-[var(--lg-text-secondary)]">
+                  <Folder className="h-3.5 w-3.5" />
+                  <span>文件夹</span>
+                </div>
+                <div className="flex flex-wrap gap-1.5">
                   <button
-                    key={folder.id}
                     type="button"
-                    data-active={active}
+                    data-active={!folderId}
                     onClick={() => {
                       void haptics.selection();
-                      setFolderId(folder.id);
+                      setFolderId('');
                     }}
-                    className="lg-chip px-3 py-1.5 text-[12px] font-medium"
+                    className="lg-chip h-8 px-3 text-[13px] font-medium"
                   >
-                    <span
-                      className="h-2 w-2 shrink-0 rounded-full"
-                      style={{
-                        backgroundColor: active
-                          ? '#ffffff'
-                          : folder.color || FOLDER_COLOR_PRESETS[0],
-                      }}
-                    />
-                    <span className="max-w-[160px] truncate">{folder.name}</span>
+                    未分类
                   </button>
-                );
-              })}
-            </div>
-          </section>
-
-          {/* 3. 学科选择 */}
-          <section className="space-y-2">
-            <label className="lg-section-label">学科</label>
-            <div className="flex flex-wrap gap-1.5">
-              {SUBJECT_OPTIONS.map((item) => {
-                const active = subject === item;
-                return (
-                  <button
-                    key={item}
-                    type="button"
-                    data-active={active}
-                    onClick={() => {
-                      void haptics.selection();
-                      setSubject(item);
-                    }}
-                    className="lg-chip px-3 py-1.5 text-[12px] font-medium"
-                  >
-                    {item}
-                  </button>
-                );
-              })}
-            </div>
-          </section>
-
-          {/* 4. 错因笔记 */}
-          <section className="space-y-2">
-            <label htmlFor="edit-user-note" className="lg-section-label">
-              错因笔记
-            </label>
-            <textarea
-              id="edit-user-note"
-              rows={3}
-              value={userNote}
-              onChange={(e) => setUserNote(e.target.value)}
-              placeholder="记录错因、关键思路或提醒…"
-              className="lg-input p-3 text-[13px] leading-relaxed"
-            />
-          </section>
-
-          {/* 5. 知识点标签 */}
-          <section className="space-y-2">
-            <label htmlFor="edit-tag-input" className="lg-section-label">
-              标签
-            </label>
-            <div className="flex gap-2">
-              <input
-                id="edit-tag-input"
-                type="text"
-                value={tagInput}
-                onChange={(e) => setTagInput(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') {
-                    e.preventDefault();
-                    handleAddTags();
-                  }
-                }}
-                placeholder="输入标签后回车"
-                className="lg-input flex-1 px-3 py-2 text-[13px]"
-              />
-              <button
-                type="button"
-                onClick={handleAddTags}
-                className="lg-pill-btn shrink-0 px-3.5 py-2 text-[12px] font-medium"
-              >
-                <Plus className="h-3.5 w-3.5" />
-                添加
-              </button>
-            </div>
-            {tags.length > 0 && (
-              <div className="flex flex-wrap gap-1.5 pt-0.5">
-                {tags.map((tag) => (
-                  <span
-                    key={tag}
-                    className="inline-flex items-center gap-1 rounded-full bg-[var(--lg-surface-secondary)] px-2.5 py-1 text-[12px] font-medium text-[var(--lg-text-secondary)]"
-                  >
-                    #{tag}
-                    <button
-                      type="button"
-                      onClick={() => handleRemoveTag(tag)}
-                      aria-label={`移除标签 ${tag}`}
-                      className="rounded-full p-0.5 active:opacity-70"
-                    >
-                      <X className="h-3 w-3" />
-                    </button>
-                  </span>
-                ))}
+                  {activeFolders.map((folder) => {
+                    const active = folderId === folder.id;
+                    return (
+                      <button
+                        key={folder.id}
+                        type="button"
+                        data-active={active}
+                        onClick={() => {
+                          void haptics.selection();
+                          setFolderId(folder.id);
+                        }}
+                        className="lg-chip h-8 px-3 text-[13px] font-medium"
+                      >
+                        <span
+                          className="h-2 w-2 shrink-0 rounded-full"
+                          style={{
+                            backgroundColor: active
+                              ? '#ffffff'
+                              : folder.color || FOLDER_COLOR_PRESETS[0],
+                          }}
+                        />
+                        <span className="max-w-[160px] truncate">{folder.name}</span>
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
-            )}
+
+              <div className="lg-list-row flex-col items-stretch gap-2.5 py-3">
+                <span className="text-[13px] font-medium text-[var(--lg-text-secondary)]">学科</span>
+                <div className="flex flex-wrap gap-1.5">
+                  {SUBJECT_OPTIONS.map((item) => {
+                    const active = subject === item;
+                    return (
+                      <button
+                        key={item}
+                        type="button"
+                        data-active={active}
+                        onClick={() => {
+                          void haptics.selection();
+                          setSubject(item);
+                        }}
+                        className="lg-chip h-8 px-3 text-[13px] font-medium"
+                      >
+                        {item}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
           </section>
 
-          {/* 6. 参考答案与解析 */}
-          <section className="space-y-2">
-            <div className="flex items-center justify-between">
-              <label htmlFor="edit-ai-analysis" className="lg-section-label">
+          {/* 3. 错因笔记与标签 */}
+          <section>
+            <div className="lg-group-header">笔记与标签</div>
+            <div className="lg-inset-group">
+              <div className="lg-list-row flex-col items-stretch gap-2 py-3">
+                <label htmlFor="edit-user-note" className="text-[13px] font-medium text-[var(--lg-text-secondary)]">
+                  错因笔记
+                </label>
+                <textarea
+                  id="edit-user-note"
+                  rows={3}
+                  value={userNote}
+                  onChange={(e) => setUserNote(e.target.value)}
+                  placeholder="记录错因、关键思路或提醒…"
+                  className="lg-input p-3 text-[14px] leading-relaxed"
+                />
+              </div>
+
+              <div className="lg-list-row flex-col items-stretch gap-2.5 py-3">
+                <label htmlFor="edit-tag-input" className="text-[13px] font-medium text-[var(--lg-text-secondary)]">
+                  知识点标签
+                </label>
+                <div className="flex gap-2">
+                  <input
+                    id="edit-tag-input"
+                    type="text"
+                    value={tagInput}
+                    onChange={(e) => setTagInput(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        handleAddTags();
+                      }
+                    }}
+                    placeholder="输入标签后回车"
+                    className="lg-input h-9 min-w-0 flex-1 px-3 text-[14px]"
+                  />
+                  <button
+                    type="button"
+                    onClick={handleAddTags}
+                    className="lg-pill-btn h-9 shrink-0 px-3.5 text-[13px] font-medium"
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                    添加
+                  </button>
+                </div>
+                {tags.length > 0 && (
+                  <div className="flex flex-wrap gap-1.5 pt-0.5">
+                    {tags.map((tag) => (
+                      <span
+                        key={tag}
+                        className="inline-flex items-center gap-1 rounded-full bg-[var(--lg-surface-secondary)] px-2.5 py-1 text-[12px] font-medium text-[var(--lg-text-secondary)]"
+                      >
+                        #{tag}
+                        <button
+                          type="button"
+                          onClick={() => handleRemoveTag(tag)}
+                          aria-label={`移除标签 ${tag}`}
+                          className="rounded-full p-0.5 active:opacity-65"
+                        >
+                          <X className="h-3 w-3" />
+                        </button>
+                      </span>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+          </section>
+
+          {/* 4. 参考解析 */}
+          <section>
+            <div className="mb-1.5 flex items-center justify-between px-4">
+              <label htmlFor="edit-ai-analysis" className="text-[13px] text-[var(--lg-text-secondary)]">
                 参考解析
               </label>
               <button
@@ -1044,35 +1055,38 @@ export function QuestionEditSheet({
                   void haptics.selection();
                   setPreviewAnalysis((v) => !v);
                 }}
-                className="inline-flex items-center gap-1 rounded-full bg-[var(--lg-surface-secondary)] px-2.5 py-1 text-[11px] font-medium text-[var(--lg-accent)] active:opacity-75"
+                className="inline-flex items-center gap-1 rounded-full bg-[var(--lg-accent-soft)] px-2.5 py-1 text-[12px] font-semibold text-[var(--lg-accent)] active:opacity-70"
               >
-                <Eye className="h-3 w-3" />
+                <Eye className="h-3.5 w-3.5" />
                 {previewAnalysis ? '编辑' : '预览'}
               </button>
             </div>
-            {previewAnalysis ? (
-              <div
-                className="min-h-[96px] overflow-x-auto rounded-[18px] border border-[var(--lg-card-border)] bg-[var(--lg-surface)] p-3.5 text-[13px] leading-relaxed text-[var(--lg-text)]"
-                dangerouslySetInnerHTML={{
-                  __html:
-                    renderedAnalysisHtml ||
-                    '<p class="opacity-50">暂无解析内容</p>',
-                }}
-              />
-            ) : (
-              <textarea
-                id="edit-ai-analysis"
-                rows={4}
-                value={aiAnalysis}
-                onChange={(e) => setAiAnalysis(e.target.value)}
-                placeholder="填写解析步骤与答案…"
-                className="lg-input p-3 font-mono text-[12px] leading-relaxed"
-              />
-            )}
+            <div className="lg-card p-3.5">
+              {previewAnalysis ? (
+                <div
+                  data-size="compact"
+                  className="lg-reading no-scrollbar min-h-[96px] overflow-x-auto"
+                  dangerouslySetInnerHTML={{
+                    __html:
+                      renderedAnalysisHtml ||
+                      '<p class="text-[13px] text-[var(--lg-text-tertiary)]">暂无解析内容</p>',
+                  }}
+                />
+              ) : (
+                <textarea
+                  id="edit-ai-analysis"
+                  rows={4}
+                  value={aiAnalysis}
+                  onChange={(e) => setAiAnalysis(e.target.value)}
+                  placeholder="填写解析步骤与答案…"
+                  className="lg-input p-3 font-mono text-[13px] leading-relaxed"
+                />
+              )}
+            </div>
           </section>
 
-          {/* 7. 折叠收束：更多排版选项（渲染模式 / 插图净化 / 打印留白） */}
-          <section className="overflow-hidden rounded-[20px] border border-[var(--lg-card-border)] bg-[var(--lg-surface)]">
+          {/* 5. 折叠收束：更多排版选项（渲染模式 / 插图净化 / 打印留白） */}
+          <section className="lg-inset-group">
             <button
               type="button"
               aria-expanded={layoutOptionsOpen}
@@ -1080,14 +1094,14 @@ export function QuestionEditSheet({
                 void haptics.selection();
                 setLayoutOptionsOpen((v) => !v);
               }}
-              className="flex w-full items-center justify-between gap-2 px-3.5 py-3 text-left"
+              className="lg-list-row py-3"
             >
-              <div className="min-w-0">
-                <span className="block text-[13px] font-semibold text-[var(--lg-text)]">
+              <div className="min-w-0 flex-1">
+                <span className="block text-[15px] font-medium text-[var(--lg-text)]">
                   更多排版选项
                 </span>
                 {!layoutOptionsOpen && (
-                  <span className="mt-0.5 block truncate text-[11px] text-[var(--lg-text-tertiary)]">
+                  <span className="mt-0.5 block truncate text-[12px] tabular-nums text-[var(--lg-text-secondary)]">
                     {renderMode === 'crop_only' ? '整题裁剪图' : '图文混排'}
                     {figures.length > 0 ? ` · ${figures.length} 张插图` : ''}
                     {` · 留白 ${answerSpaceMm}mm`}
@@ -1102,13 +1116,13 @@ export function QuestionEditSheet({
             </button>
 
             {layoutOptionsOpen && (
-              <div className="space-y-4 border-t border-[var(--lg-separator)] p-3.5">
+              <div className="space-y-4 border-t border-[var(--lg-separator)] p-4">
                 {/* 呈现模式 */}
                 <div className="space-y-2">
                   <div className="flex items-center justify-between">
                     <label className="lg-section-label">呈现模式</label>
                     {isGeneratingCrop && (
-                      <span className="inline-flex items-center gap-1 text-[11px] font-medium text-[var(--lg-accent)]">
+                      <span className="inline-flex items-center gap-1 text-[12px] font-medium text-[var(--lg-accent)]">
                         <Loader2 className="h-3.5 w-3.5 animate-spin" />
                         正在裁剪…
                       </span>
@@ -1138,7 +1152,7 @@ export function QuestionEditSheet({
                   {renderMode === 'crop_only' && (
                     <div className="space-y-2.5 pt-1">
                       <div className="flex items-center justify-between gap-2">
-                        <span className="text-[12px] text-[var(--lg-text-secondary)]">
+                        <span className="text-[13px] text-[var(--lg-text-secondary)]">
                           原图净化
                         </span>
                         <div className="w-52">
@@ -1155,7 +1169,7 @@ export function QuestionEditSheet({
                         </div>
                       </div>
                       {cropPreviewUrl ? (
-                        <div className="overflow-hidden rounded-xl border border-[var(--lg-card-border)] bg-white p-2">
+                        <div className="overflow-hidden rounded-[12px] border border-[var(--lg-card-border)] bg-white p-2">
                           <img
                             src={cropPreviewUrl}
                             alt="整题裁剪图预览"
@@ -1163,7 +1177,7 @@ export function QuestionEditSheet({
                           />
                         </div>
                       ) : (
-                        <div className="flex h-20 items-center justify-center rounded-xl border border-dashed border-[var(--lg-separator)] bg-[var(--lg-surface-secondary)] text-[12px] text-[var(--lg-text-tertiary)]">
+                        <div className="flex h-20 items-center justify-center rounded-[12px] border border-dashed border-[var(--lg-separator)] bg-[var(--lg-surface-secondary)] text-[13px] text-[var(--lg-text-secondary)]">
                           {isGeneratingCrop ? '正在生成裁剪图…' : '暂无裁剪图'}
                         </div>
                       )}
@@ -1173,31 +1187,29 @@ export function QuestionEditSheet({
 
                 {/* 插图净化与管理 */}
                 {figures.length > 0 && (
-                  <div className="space-y-2.5 border-t border-[var(--lg-separator)] pt-3.5">
+                  <div className="space-y-3 border-t border-[var(--lg-separator)] pt-4">
                     <div className="flex items-center gap-1.5">
-                      <Sparkles className="h-3.5 w-3.5 text-[var(--lg-text-tertiary)]" />
+                      <Sparkles className="h-3.5 w-3.5 text-[var(--lg-text-secondary)]" />
                       <label className="lg-section-label">
                         插图净化（{figures.length} 张）
                       </label>
                     </div>
-                    <div className="space-y-2.5">
+                    <div className="space-y-3">
                       {figures.map((fig) => {
                         const figUrl = resolvedBlobUrlMap[fig.blobKey];
-                        const isBusy = processingFigId === fig.id;
+                        const isBusyFig = processingFigId === fig.id;
                         const placeholder = `{{${fig.id}}}`;
                         const isReferencedInText = markdownContent.includes(placeholder);
                         return (
                           <div
                             key={fig.id}
-                            className="space-y-2 border-t border-[var(--lg-separator)] pt-2.5 first:border-t-0 first:pt-0"
+                            className="space-y-2.5 border-t border-[var(--lg-separator)] pt-3 first:border-t-0 first:pt-0"
                           >
                             <div className="flex items-center justify-between gap-2">
                               <div className="flex items-center gap-1.5">
-                                <span className="rounded-md bg-[var(--lg-surface-secondary)] px-2 py-0.5 font-mono text-[11px] font-medium text-[var(--lg-text-secondary)]">
-                                  {placeholder}
-                                </span>
+                                <span className="lg-tag font-mono">{placeholder}</span>
                                 {!isReferencedInText && (
-                                  <span className="text-[10px] text-[var(--lg-orange)]">
+                                  <span className="lg-tag" data-tone="orange">
                                     未引用
                                   </span>
                                 )}
@@ -1207,7 +1219,7 @@ export function QuestionEditSheet({
                                   type="button"
                                   disabled={Boolean(processingFigId)}
                                   onClick={() => handleInsertFigurePlaceholder(fig.id)}
-                                  className="inline-flex items-center gap-1 rounded-full bg-[var(--lg-accent-soft)] px-2.5 py-1 text-[11px] font-medium text-[var(--lg-accent)] active:opacity-75 disabled:opacity-50"
+                                  className="inline-flex h-7 items-center gap-1 rounded-full bg-[var(--lg-accent-soft)] px-2.5 text-[12px] font-medium text-[var(--lg-accent)] active:opacity-70 disabled:opacity-45"
                                 >
                                   <Code2 className="h-3 w-3" />
                                   <span>{isReferencedInText ? '再次插入' : '插入占位'}</span>
@@ -1217,7 +1229,7 @@ export function QuestionEditSheet({
                                   disabled={Boolean(processingFigId)}
                                   onClick={() => handleRemoveFigure(fig.id)}
                                   aria-label={`移除插图 ${fig.id}`}
-                                  className="inline-flex items-center gap-1 rounded-full bg-[var(--lg-red-soft)] px-2.5 py-1 text-[11px] font-medium text-[var(--lg-red)] active:opacity-75 disabled:opacity-50"
+                                  className="inline-flex h-7 items-center gap-1 rounded-full bg-[var(--lg-red-soft)] px-2.5 text-[12px] font-medium text-[var(--lg-red)] active:opacity-70 disabled:opacity-45"
                                 >
                                   <Trash2 className="h-3 w-3" />
                                   <span>移除</span>
@@ -1226,7 +1238,7 @@ export function QuestionEditSheet({
                             </div>
 
                             <div className="flex items-center gap-2.5">
-                              <div className="relative flex h-16 w-24 shrink-0 items-center justify-center overflow-hidden rounded-xl border border-[var(--lg-card-border)] bg-white p-1">
+                              <div className="relative flex h-16 w-24 shrink-0 items-center justify-center overflow-hidden rounded-[10px] border border-[var(--lg-card-border)] bg-white p-1">
                                 {figUrl ? (
                                   <img
                                     src={figUrl}
@@ -1234,9 +1246,9 @@ export function QuestionEditSheet({
                                     className="max-h-full max-w-full object-contain"
                                   />
                                 ) : (
-                                  <span className="text-[10px] text-slate-400">暂无</span>
+                                  <span className="text-[11px] text-slate-500">暂无</span>
                                 )}
-                                {isBusy && (
+                                {isBusyFig && (
                                   <div className="absolute inset-0 flex items-center justify-center bg-white/80">
                                     <Loader2 className="h-4 w-4 animate-spin text-[var(--lg-accent)]" />
                                   </div>
@@ -1264,12 +1276,12 @@ export function QuestionEditSheet({
                 )}
 
                 {/* 打印留白高度 */}
-                <div className="space-y-2.5 border-t border-[var(--lg-separator)] pt-3.5">
+                <div className="space-y-2.5 border-t border-[var(--lg-separator)] pt-4">
                   <div className="flex items-center justify-between">
                     <label htmlFor="edit-answer-space" className="lg-section-label">
                       打印留白高度
                     </label>
-                    <span className="font-mono text-[12px] font-semibold text-[var(--lg-accent)]">
+                    <span className="font-mono text-[13px] font-semibold tabular-nums text-[var(--lg-accent)]">
                       {answerSpaceMm} mm
                     </span>
                   </div>
@@ -1292,10 +1304,10 @@ export function QuestionEditSheet({
                           void haptics.selection();
                           setAnswerSpaceMm(mm);
                         }}
-                        className={`flex-1 rounded-full py-1.5 text-[11px] font-medium transition-all ${
+                        className={`h-8 flex-1 rounded-full text-[12px] font-medium tabular-nums transition-all ${
                           answerSpaceMm === mm
-                            ? 'bg-[var(--lg-accent)] text-white shadow-sm'
-                            : 'bg-[var(--lg-surface-secondary)] text-[var(--lg-text-secondary)] active:opacity-75'
+                            ? 'bg-[var(--lg-accent-fill)] text-white'
+                            : 'bg-[var(--lg-surface-secondary)] text-[var(--lg-text-secondary)] active:opacity-70'
                         }`}
                       >
                         {mm === 0 ? '无留白' : `${mm}mm`}
@@ -1306,15 +1318,31 @@ export function QuestionEditSheet({
               </div>
             )}
           </section>
+
+          {/* 6. 底部警示红文字删除行（对标 iOS 设置 / 备忘录破坏性操作规范） */}
+          <section className="lg-inset-group">
+            <button
+              type="button"
+              disabled={isBusy}
+              onClick={() => {
+                void haptics.impactLight();
+                setConfirmDiscard(false);
+                setConfirmDelete((v) => !v);
+              }}
+              className="lg-list-row justify-center text-[16px] font-medium text-[var(--lg-red)] active:bg-[var(--lg-red-soft)]"
+            >
+              <Trash2 className="h-4 w-4" />
+              <span>删除此错题</span>
+            </button>
+          </section>
         </div>
 
-        {/* 底部固定操作栏与确认条 */}
+        {/* 底部固定操作栏与二次确认条 */}
         <div className="shrink-0 space-y-2.5 border-t border-[var(--lg-separator)] px-4 py-3">
-          {/* 软删除确认条 */}
           {confirmDelete && (
-            <div className="flex items-center justify-between gap-2 rounded-[18px] border border-[var(--lg-red)]/30 bg-[var(--lg-red-soft)] p-3">
-              <span className="text-[12px] font-semibold text-[var(--lg-red)]">
-                确认移出该错题？（软删除，可同步传播）
+            <div className="lg-banner items-center" data-tone="error" role="alert">
+              <span className="min-w-0 flex-1 text-[13px] font-medium leading-snug">
+                确认移出该错题？同步后将一并移除。
               </span>
               <div className="flex shrink-0 gap-1.5">
                 <button
@@ -1328,7 +1356,7 @@ export function QuestionEditSheet({
                   type="button"
                   disabled={isBusy}
                   onClick={handleSoftDelete}
-                  className="h-8 rounded-full bg-[var(--lg-red)] px-3 text-[12px] font-semibold text-white active:opacity-85 disabled:opacity-50"
+                  className="h-8 rounded-full bg-[var(--lg-red-fill)] px-3.5 text-[12px] font-semibold text-white active:opacity-85 disabled:opacity-45"
                 >
                   确认删除
                 </button>
@@ -1336,11 +1364,10 @@ export function QuestionEditSheet({
             </div>
           )}
 
-          {/* 未保存草稿放弃确认条 */}
           {confirmDiscard && (
-            <div className="flex items-center justify-between gap-2 rounded-[18px] border border-[var(--lg-orange)]/35 bg-[var(--lg-orange-soft)] p-3">
-              <span className="text-[12px] font-semibold text-[var(--lg-orange)]">
-                有未保存的修改，确定放弃并关闭吗？
+            <div className="lg-banner items-center" data-tone="warning" role="status">
+              <span className="min-w-0 flex-1 text-[13px] font-medium leading-snug">
+                有未保存修改，确定放弃并关闭吗？
               </span>
               <div className="flex shrink-0 gap-1.5">
                 <button
@@ -1358,33 +1385,20 @@ export function QuestionEditSheet({
                     void haptics.impactLight();
                     onClose();
                   }}
-                  className="h-8 rounded-full bg-[var(--lg-orange)] px-3 text-[12px] font-semibold text-white active:opacity-85 disabled:opacity-50"
+                  className="h-8 rounded-full bg-[var(--lg-icon-orange)] px-3.5 text-[12px] font-semibold text-white active:opacity-85 disabled:opacity-45"
                 >
-                  放弃修改
+                  放弃
                 </button>
               </div>
             </div>
           )}
 
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              disabled={isBusy}
-              onClick={() => {
-                void haptics.impactLight();
-                setConfirmDiscard(false);
-                setConfirmDelete((v) => !v);
-              }}
-              className="inline-flex h-10 items-center justify-center gap-1 rounded-full bg-[var(--lg-red-soft)] px-3.5 text-[12px] font-semibold text-[var(--lg-red)] transition active:scale-95 disabled:opacity-50"
-            >
-              <Trash2 className="h-4 w-4" />
-              删除
-            </button>
+          <div className="flex items-center gap-2.5">
             <button
               type="button"
               disabled={isBusy}
               onClick={requestClose}
-              className="lg-pill-btn h-10 flex-1 text-[13px] font-semibold"
+              className="lg-pill-btn h-11 flex-1 text-[15px] font-medium"
             >
               取消
             </button>
@@ -1392,7 +1406,7 @@ export function QuestionEditSheet({
               type="button"
               disabled={isBusy}
               onClick={handleSave}
-              className="lg-primary-pill h-10 flex-[1.5] text-[13px] font-semibold"
+              className="lg-primary-pill h-11 flex-[1.6] text-[15px] font-semibold"
             >
               {isSaving ? (
                 <Loader2 className="h-4 w-4 animate-spin" />

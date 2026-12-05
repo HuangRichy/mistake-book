@@ -152,14 +152,9 @@ export function FolderManageSheet({
     >
       <div className="lg-sheet lg-animate-sheet flex max-h-[84dvh] w-full max-w-md flex-col overflow-hidden">
         <div className="shrink-0 border-b border-[var(--lg-separator)] px-4 pb-3 pt-2.5">
-          <div className="mx-auto mb-2.5 h-1.5 w-10 rounded-full bg-[var(--lg-text-tertiary)]/40" />
-          <div className="flex items-center justify-between">
-            <div>
-              <h3 className="lg-nav-title">来源文件夹管理</h3>
-              <p className="text-[11px] text-[var(--lg-text-secondary)]">
-                按试卷、讲义或阶段归类错题 · 删除文件夹不删题目
-              </p>
-            </div>
+          <span className="lg-sheet-grabber mb-2.5" aria-hidden="true" />
+          <div className="flex items-center justify-between gap-2">
+            <h3 className="lg-nav-title">管理文件夹</h3>
             <button
               type="button"
               disabled={busy}
@@ -168,88 +163,90 @@ export function FolderManageSheet({
                 onClose();
               }}
               aria-label="关闭"
-              className="lg-pill-btn h-8 w-8 p-0"
+              className="lg-icon-btn"
             >
               <X className="h-4 w-4" />
             </button>
           </div>
         </div>
 
-        <div className="no-scrollbar flex-1 space-y-4 overflow-y-auto px-4 py-4">
+        <div className="no-scrollbar flex-1 space-y-5 overflow-y-auto px-4 py-4">
           {error && (
-            <div className="rounded-2xl border border-[var(--lg-red)]/30 bg-[var(--lg-red-soft)] px-3 py-2 text-[12px] font-medium text-[var(--lg-red)]">
-              {error}
+            <div className="lg-banner" data-tone="error" role="alert">
+              <span className="min-w-0 flex-1 break-words">{error}</span>
             </div>
           )}
 
           {/* 新建来源文件夹 */}
-          <div className="lg-card space-y-2.5 p-3.5">
-            <span className="inline-flex items-center gap-1.5 text-[12px] font-semibold text-[var(--lg-text)]">
+          <section>
+            <div className="lg-group-header flex items-center gap-1.5">
               <FolderPlus className="h-3.5 w-3.5 text-[var(--lg-accent)]" />
-              新建来源文件夹
-            </span>
-            <div className="flex items-center gap-2">
-              <input
-                type="text"
-                disabled={busy}
-                value={newName}
-                onChange={(e) => {
-                  setNewName(e.target.value);
-                  if (error) setError(null);
-                }}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') {
-                    e.preventDefault();
-                    void handleCreate();
-                  }
-                }}
-                placeholder="如：高三一模、解三角形讲义"
-                maxLength={32}
-                className="lg-input h-9 min-w-0 flex-1 px-3 text-[13px] disabled:opacity-60"
-              />
-              <button
-                type="button"
-                disabled={busy}
-                onClick={() => void handleCreate()}
-                className="lg-primary-pill h-9 shrink-0 whitespace-nowrap px-4 text-[12px] font-semibold"
-              >
-                创建
-              </button>
+              <span>新建文件夹</span>
             </div>
-            <div className="flex items-center gap-2">
-              <span className="text-[11px] text-[var(--lg-text-secondary)]">颜色标签：</span>
+            <div className="lg-card space-y-3 p-4">
               <div className="flex items-center gap-2">
-                {FOLDER_COLOR_PRESETS.map((color) => (
-                  <button
-                    key={color}
-                    type="button"
-                    disabled={busy}
-                    aria-label={`颜色 ${color}`}
-                    onClick={() => {
-                      void haptics.selection();
-                      setNewColor(color);
-                    }}
-                    className={`h-5 w-5 rounded-full transition-transform disabled:opacity-40 ${
-                      newColor === color
-                        ? 'scale-125 ring-2 ring-[var(--lg-text)]/40 ring-offset-1'
-                        : 'opacity-75'
-                    }`}
-                    style={{ backgroundColor: color }}
-                  />
-                ))}
+                <input
+                  type="text"
+                  disabled={busy}
+                  value={newName}
+                  onChange={(e) => {
+                    setNewName(e.target.value);
+                    if (error) setError(null);
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      void handleCreate();
+                    }
+                  }}
+                  placeholder="如：高三一模、解三角形讲义"
+                  maxLength={32}
+                  className="lg-input h-10 min-w-0 flex-1 px-3 text-[15px] disabled:opacity-55"
+                />
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void handleCreate()}
+                  className="lg-primary-pill h-10 shrink-0 whitespace-nowrap px-4 text-[14px] font-semibold"
+                >
+                  创建
+                </button>
+              </div>
+              <div className="flex items-center gap-2.5 pt-0.5">
+                <span className="text-[12px] text-[var(--lg-text-secondary)]">颜色</span>
+                <div className="flex items-center gap-2.5">
+                  {FOLDER_COLOR_PRESETS.map((color) => (
+                    <button
+                      key={color}
+                      type="button"
+                      disabled={busy}
+                      aria-label={`颜色 ${color}`}
+                      onClick={() => {
+                        void haptics.selection();
+                        setNewColor(color);
+                      }}
+                      className={`h-5 w-5 rounded-full transition-transform disabled:opacity-40 ${
+                        newColor === color
+                          ? 'scale-115 ring-2 ring-[var(--lg-text)]/45 ring-offset-2 ring-offset-[var(--lg-surface)]'
+                          : 'opacity-80'
+                      }`}
+                      style={{ backgroundColor: color }}
+                    />
+                  ))}
+                </div>
               </div>
             </div>
-          </div>
+          </section>
 
           {/* 已有文件夹列表 */}
-          <div className="space-y-2">
-            <span className="lg-section-label px-1">已有文件夹（{folders.length}）</span>
+          <section>
+            <div className="lg-group-header tabular-nums">已有文件夹（{folders.length}）</div>
             {folders.length === 0 ? (
-              <div className="lg-card border-dashed px-4 py-8 text-center text-[12px] text-[var(--lg-text-secondary)]">
-                还没有自定义来源文件夹，在上方创建一个吧。
+              <div className="lg-card px-4 py-8 text-center text-[14px] text-[var(--lg-text-secondary)]">
+                还没有文件夹
               </div>
             ) : (
-              <div className="space-y-2">
+              <div className="lg-inset-group">
                 {folders.map((folder) => {
                   const count = folderCounts[folder.id] ?? 0;
                   const isEditing = editingId === folder.id;
@@ -258,11 +255,11 @@ export function FolderManageSheet({
                   return (
                     <div
                       key={folder.id}
-                      className="lg-card space-y-2.5 p-3"
+                      className="lg-list-row flex-col items-stretch gap-2.5 py-3"
                     >
                       {isEditing ? (
-                        <div className="space-y-2.5">
-                          <div className="flex items-center gap-1.5">
+                        <div className="space-y-3">
+                          <div className="flex items-center gap-2">
                             <input
                               type="text"
                               disabled={busy}
@@ -278,13 +275,13 @@ export function FolderManageSheet({
                                 }
                               }}
                               maxLength={32}
-                              className="lg-input h-8 min-w-0 flex-1 px-2.5 text-[13px] disabled:opacity-60"
+                              className="lg-input h-9 min-w-0 flex-1 px-3 text-[14px] disabled:opacity-55"
                             />
                             <button
                               type="button"
                               disabled={busy}
                               onClick={() => void handleSaveEdit(folder.id)}
-                              className="lg-primary-pill h-8 shrink-0 px-3 text-[12px] font-semibold"
+                              className="lg-primary-pill h-9 shrink-0 px-3.5 text-[13px] font-semibold"
                             >
                               <Check className="h-3.5 w-3.5" />
                               保存
@@ -293,12 +290,12 @@ export function FolderManageSheet({
                               type="button"
                               disabled={busy}
                               onClick={() => setEditingId(null)}
-                              className="lg-pill-btn h-8 shrink-0 px-2.5 text-[12px]"
+                              className="lg-pill-btn h-9 shrink-0 px-3 text-[13px]"
                             >
                               取消
                             </button>
                           </div>
-                          <div className="flex items-center gap-2">
+                          <div className="flex items-center gap-2.5">
                             {FOLDER_COLOR_PRESETS.map((color) => (
                               <button
                                 key={color}
@@ -309,10 +306,10 @@ export function FolderManageSheet({
                                   void haptics.selection();
                                   setEditColor(color);
                                 }}
-                                className={`h-4 w-4 rounded-full transition-transform disabled:opacity-40 ${
+                                className={`h-5 w-5 rounded-full transition-transform disabled:opacity-40 ${
                                   editColor === color
-                                    ? 'scale-125 ring-2 ring-[var(--lg-text)]/40 ring-offset-1'
-                                    : 'opacity-75'
+                                    ? 'scale-115 ring-2 ring-[var(--lg-text)]/45 ring-offset-2 ring-offset-[var(--lg-surface)]'
+                                    : 'opacity-80'
                                 }`}
                                 style={{ backgroundColor: color }}
                               />
@@ -320,36 +317,33 @@ export function FolderManageSheet({
                           </div>
                         </div>
                       ) : (
-                        <div className="flex items-center justify-between gap-2">
-                          <div className="flex min-w-0 items-center gap-2.5">
+                        <div className="flex items-center justify-between gap-3">
+                          <div className="flex min-w-0 items-center gap-3">
                             <span
-                              className="flex h-7 w-7 shrink-0 items-center justify-center rounded-xl text-white"
+                              className="lg-row-icon"
                               style={{
                                 backgroundColor: folder.color || FOLDER_COLOR_PRESETS[0],
                               }}
                             >
-                              <Folder className="h-3.5 w-3.5" />
+                              <Folder className="h-4 w-4" />
                             </span>
                             <div className="min-w-0">
-                              <p className="truncate text-[13px] font-semibold text-[var(--lg-text)]">
+                              <p className="truncate text-[15px] font-medium text-[var(--lg-text)]">
                                 {folder.name}
                               </p>
-                              <p className="text-[11px] text-[var(--lg-text-secondary)]">
-                                {count} 道错题
-                              </p>
+                              <p className="lg-meta">{count} 道错题</p>
                             </div>
                           </div>
 
-                          <div className="flex shrink-0 items-center gap-1">
+                          <div className="flex shrink-0 items-center gap-1.5">
                             <button
                               type="button"
                               disabled={busy}
                               onClick={() => handleStartEdit(folder)}
                               aria-label={`重命名 ${folder.name}`}
-                              className="lg-pill-btn h-8 px-2.5 text-[11px] font-medium"
+                              className="lg-icon-btn h-8 w-8"
                             >
-                              <Pencil className="h-3 w-3" />
-                              编辑
+                              <Pencil className="h-3.5 w-3.5" />
                             </button>
                             <button
                               type="button"
@@ -362,24 +356,24 @@ export function FolderManageSheet({
                                 );
                               }}
                               aria-label={`删除 ${folder.name}`}
-                              className="inline-flex h-8 items-center justify-center rounded-full bg-[var(--lg-red-soft)] px-2.5 text-[11px] font-semibold text-[var(--lg-red)] active:scale-95 disabled:opacity-40"
+                              className="inline-flex h-8 w-8 items-center justify-center rounded-full bg-[var(--lg-red-soft)] text-[var(--lg-red)] transition active:scale-90 disabled:opacity-40"
                             >
-                              <Trash2 className="h-3 w-3" />
+                              <Trash2 className="h-3.5 w-3.5" />
                             </button>
                           </div>
                         </div>
                       )}
 
                       {isConfirmingDelete && (
-                        <div className="flex items-center justify-between gap-2 rounded-2xl border border-[var(--lg-red)]/30 bg-[var(--lg-red-soft)] px-3 py-2">
-                          <span className="text-[11px] font-medium leading-snug text-[var(--lg-red)]">
-                            仅删除文件夹，原有 {count} 题将归入「未分类」，不会删除题目。
+                        <div className="lg-banner items-center" data-tone="error" role="alert">
+                          <span className="min-w-0 flex-1 text-[12px] leading-snug">
+                            仅删除文件夹，{count} 道错题将归入「未分类」。
                           </span>
                           <button
                             type="button"
                             disabled={busy}
                             onClick={() => void handleConfirmDelete(folder.id)}
-                            className="h-7 shrink-0 whitespace-nowrap rounded-full bg-[var(--lg-red)] px-3 text-[11px] font-semibold text-white active:opacity-85 disabled:opacity-50"
+                            className="h-8 shrink-0 whitespace-nowrap rounded-full bg-[var(--lg-red-fill)] px-3 text-[12px] font-semibold text-white active:opacity-85 disabled:opacity-45"
                           >
                             确认删除
                           </button>
@@ -390,7 +384,10 @@ export function FolderManageSheet({
                 })}
               </div>
             )}
-          </div>
+            <p className="lg-group-footer">
+              删除文件夹不会删除错题，原题目将归入「未分类」。
+            </p>
+          </section>
         </div>
       </div>
     </div>
@@ -492,11 +489,13 @@ export function BatchMoveFolderSheet({
     >
       <div className="lg-sheet lg-animate-sheet flex max-h-[78dvh] w-full max-w-md flex-col overflow-hidden">
         <div className="shrink-0 border-b border-[var(--lg-separator)] px-4 pb-3 pt-2.5">
-          <div className="mx-auto mb-2.5 h-1.5 w-10 rounded-full bg-[var(--lg-text-tertiary)]/40" />
-          <div className="flex items-center justify-between">
-            <div className="flex items-center gap-2">
-              <FolderInput className="h-4 w-4 text-[var(--lg-accent)]" />
-              <h3 className="lg-nav-title">移至文件夹（已选 {selectedIds.length} 题）</h3>
+          <span className="lg-sheet-grabber mb-2.5" aria-hidden="true" />
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex min-w-0 items-center gap-2">
+              <FolderInput className="h-4 w-4 shrink-0 text-[var(--lg-accent)]" />
+              <h3 className="lg-nav-title truncate tabular-nums">
+                移至文件夹（{selectedIds.length} 题）
+              </h3>
             </div>
             <button
               type="button"
@@ -506,17 +505,17 @@ export function BatchMoveFolderSheet({
                 onClose();
               }}
               aria-label="关闭"
-              className="lg-pill-btn h-8 w-8 p-0"
+              className="lg-icon-btn"
             >
               <X className="h-4 w-4" />
             </button>
           </div>
         </div>
 
-        <div className="no-scrollbar flex-1 space-y-3 overflow-y-auto px-4 py-4">
+        <div className="no-scrollbar flex-1 space-y-4 overflow-y-auto px-4 py-4">
           {error && (
-            <div className="rounded-2xl border border-[var(--lg-red)]/30 bg-[var(--lg-red-soft)] px-3 py-2 text-[12px] font-medium text-[var(--lg-red)]">
-              {error}
+            <div className="lg-banner" data-tone="error" role="alert">
+              <span className="min-w-0 flex-1 break-words">{error}</span>
             </div>
           )}
 
@@ -536,34 +535,33 @@ export function BatchMoveFolderSheet({
                   void handleCreateAndMove();
                 }
               }}
-              placeholder="新建文件夹并移入，如：高三一模"
+              placeholder="新建文件夹并移入…"
               maxLength={32}
-              className="lg-input h-9 min-w-0 flex-1 px-3 text-[13px] disabled:opacity-60"
+              className="lg-input h-10 min-w-0 flex-1 px-3 text-[15px] disabled:opacity-55"
             />
             <button
               type="button"
               disabled={busy}
               onClick={() => void handleCreateAndMove()}
-              className="lg-primary-pill h-9 shrink-0 whitespace-nowrap px-3.5 text-[12px] font-semibold"
+              className="lg-primary-pill h-10 shrink-0 whitespace-nowrap px-4 text-[13px] font-semibold"
             >
               新建并移入
             </button>
           </div>
 
-          <div className="space-y-1.5">
+          <div className="lg-inset-group">
             <button
               type="button"
               disabled={busy}
               onClick={() => void handleMove(undefined, '未分类')}
-              className="lg-card flex w-full items-center justify-between px-3.5 py-3 text-left transition active:scale-[0.99] disabled:opacity-50"
+              data-has-icon="true"
+              className="lg-list-row"
             >
-              <span className="inline-flex items-center gap-2.5 text-[13px] font-semibold text-[var(--lg-text)]">
-                <span className="flex h-7 w-7 items-center justify-center rounded-xl bg-[var(--lg-surface-tertiary)] text-[var(--lg-text-secondary)]">
-                  <Folder className="h-3.5 w-3.5" />
-                </span>
-                未分类
+              <span className="lg-row-icon" style={{ background: 'var(--lg-icon-gray)' }}>
+                <Folder className="h-4 w-4" />
               </span>
-              <span className="text-[11px] text-[var(--lg-text-tertiary)]">移出文件夹</span>
+              <span className="lg-row-title truncate">未分类</span>
+              <span className="lg-row-value text-[13px]">移出</span>
             </button>
 
             {folders.map((folder) => (
@@ -572,18 +570,17 @@ export function BatchMoveFolderSheet({
                 type="button"
                 disabled={busy}
                 onClick={() => void handleMove(folder.id, folder.name)}
-                className="lg-card flex w-full items-center justify-between px-3.5 py-3 text-left transition active:scale-[0.99] disabled:opacity-50"
+                data-has-icon="true"
+                className="lg-list-row"
               >
-                <span className="inline-flex min-w-0 items-center gap-2.5 text-[13px] font-semibold text-[var(--lg-text)]">
-                  <span
-                    className="flex h-7 w-7 shrink-0 items-center justify-center rounded-xl text-white"
-                    style={{ backgroundColor: folder.color || FOLDER_COLOR_PRESETS[0] }}
-                  >
-                    <Folder className="h-3.5 w-3.5" />
-                  </span>
-                  <span className="truncate">{folder.name}</span>
+                <span
+                  className="lg-row-icon"
+                  style={{ backgroundColor: folder.color || FOLDER_COLOR_PRESETS[0] }}
+                >
+                  <Folder className="h-4 w-4" />
                 </span>
-                <span className="shrink-0 text-[11px] font-medium text-[var(--lg-accent)]">
+                <span className="lg-row-title truncate">{folder.name}</span>
+                <span className="shrink-0 text-[14px] font-medium text-[var(--lg-accent)]">
                   移入
                 </span>
               </button>

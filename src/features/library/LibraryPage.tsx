@@ -646,187 +646,187 @@ export function LibraryPage({
     <div className={`flex min-h-full flex-col ${hasFloatingBar ? 'pb-28' : 'pb-4'}`}>
       {/* Web / Android：Apple Notes 风格大标题文件夹下拉栏 + 打印按钮（iOS 原生端由原生液态玻璃顶栏接管） */}
       {!isNativeIOS && (
-      <div
-        className="no-print px-5 pb-2.5 transition-all duration-200"
-        style={{
-          paddingTop: 'calc(env(safe-area-inset-top) + 18px)',
-          opacity: isScrolled ? 0.18 : 1,
-          transform: isScrolled ? 'translateY(-4px) scale(0.985)' : 'translateY(0) scale(1)',
-          transformOrigin: 'left center',
-        }}
-      >
-        <div className="flex items-center justify-between gap-3">
-          <div className="relative min-w-0">
-            <button
-              ref={folderTriggerRef}
-              type="button"
-              aria-haspopup="menu"
-              aria-expanded={folderMenuOpen}
-              onClick={() => {
-                void haptics.selection();
-                if (folderMenuOpen) {
-                  closeFolderMenu(false);
-                } else {
-                  openFolderMenu();
-                }
-              }}
-              className="group inline-flex max-w-full items-center gap-1.5 text-left active:opacity-75"
-            >
-              {activeFolderDotColor && (
-                <span
-                  className="h-2.5 w-2.5 shrink-0 rounded-full"
-                  style={{ backgroundColor: activeFolderDotColor }}
-                />
-              )}
-              <h1 className="lg-large-title truncate">{activeFolderTitle}</h1>
-              <ChevronDown
-                className={`h-5 w-5 shrink-0 text-[var(--lg-text-tertiary)] transition-transform duration-200 ${
-                  folderMenuOpen ? 'rotate-180' : ''
-                }`}
-              />
-            </button>
-
-            {/* 原生风格来源文件夹下拉菜单：通过 Portal 挂载至 document.body，彻底脱离透明下滑标题容器 */}
-            {folderMenuOpen &&
-              folderMenuPos &&
-              typeof document !== 'undefined' &&
-              createPortal(
-                <>
-                  <div
-                    aria-hidden="true"
-                    onClick={() => closeFolderMenu(false)}
-                    className="no-print fixed inset-0 z-40 bg-transparent"
+        <div
+          className="no-print px-5 pb-3 transition-all duration-200"
+          style={{
+            paddingTop: 'calc(env(safe-area-inset-top) + 20px)',
+            opacity: isScrolled ? 0.18 : 1,
+            transform: isScrolled ? 'translateY(-4px) scale(0.985)' : 'translateY(0) scale(1)',
+            transformOrigin: 'left center',
+          }}
+        >
+          <div className="flex items-center justify-between gap-3">
+            <div className="relative min-w-0">
+              <button
+                ref={folderTriggerRef}
+                type="button"
+                aria-haspopup="menu"
+                aria-expanded={folderMenuOpen}
+                onClick={() => {
+                  void haptics.selection();
+                  if (folderMenuOpen) {
+                    closeFolderMenu(false);
+                  } else {
+                    openFolderMenu();
+                  }
+                }}
+                className="group inline-flex max-w-full items-center gap-1.5 text-left active:opacity-70"
+              >
+                {activeFolderDotColor && (
+                  <span
+                    className="h-2.5 w-2.5 shrink-0 rounded-full"
+                    style={{ backgroundColor: activeFolderDotColor }}
                   />
-                  <div
-                    ref={folderPopoverRef}
-                    role="menu"
-                    aria-label="切换来源文件夹"
-                    onKeyDown={handleFolderMenuKeyDown}
-                    style={{
-                      position: 'fixed',
-                      top: `${folderMenuPos.top}px`,
-                      left: `${folderMenuPos.left}px`,
-                    }}
-                    className="no-print lg-popover z-50 w-60 overflow-hidden p-1.5"
-                  >
-                    <div className="no-scrollbar max-h-64 space-y-0.5 overflow-y-auto">
-                      <button
-                        type="button"
-                        role="menuitemradio"
-                        aria-checked={activeFolder === FOLDER_FILTER_ALL}
-                        onClick={() => {
-                          void haptics.selection();
-                          setActiveFolder(FOLDER_FILTER_ALL);
-                          closeFolderMenu(true);
-                        }}
-                        className="flex w-full items-center justify-between gap-2 rounded-xl px-3 py-2 text-left text-[13px] font-medium text-[var(--lg-text)] hover:bg-[var(--lg-surface-secondary)] focus-visible:bg-[var(--lg-surface-secondary)] focus-visible:outline-none active:bg-[var(--lg-surface-secondary)]"
-                      >
-                        <span className="truncate">全部错题</span>
-                        <span className="flex shrink-0 items-center gap-1.5 text-[12px] text-[var(--lg-text-tertiary)]">
-                          <span>{allQuestions.length}</span>
-                          {activeFolder === FOLDER_FILTER_ALL && (
-                            <Check className="h-3.5 w-3.5 text-[var(--lg-accent)]" />
-                          )}
-                        </span>
-                      </button>
+                )}
+                <h1 className="lg-large-title truncate">{activeFolderTitle}</h1>
+                <ChevronDown
+                  className={`h-5 w-5 shrink-0 text-[var(--lg-text-secondary)] transition-transform duration-200 ${
+                    folderMenuOpen ? 'rotate-180' : ''
+                  }`}
+                />
+              </button>
 
-                      <button
-                        type="button"
-                        role="menuitemradio"
-                        aria-checked={activeFolder === FOLDER_FILTER_UNCATEGORIZED}
-                        onClick={() => {
-                          void haptics.selection();
-                          setActiveFolder(FOLDER_FILTER_UNCATEGORIZED);
-                          closeFolderMenu(true);
-                        }}
-                        className="flex w-full items-center justify-between gap-2 rounded-xl px-3 py-2 text-left text-[13px] font-medium text-[var(--lg-text)] hover:bg-[var(--lg-surface-secondary)] focus-visible:bg-[var(--lg-surface-secondary)] focus-visible:outline-none active:bg-[var(--lg-surface-secondary)]"
-                      >
-                        <span className="inline-flex min-w-0 items-center gap-2">
-                          <Folder className="h-3.5 w-3.5 shrink-0 text-[var(--lg-text-tertiary)]" />
-                          <span className="truncate">未分类</span>
-                        </span>
-                        <span className="flex shrink-0 items-center gap-1.5 text-[12px] text-[var(--lg-text-tertiary)]">
-                          <span>{uncategorizedCount}</span>
-                          {activeFolder === FOLDER_FILTER_UNCATEGORIZED && (
-                            <Check className="h-3.5 w-3.5 text-[var(--lg-accent)]" />
-                          )}
-                        </span>
-                      </button>
+              {/* 原生风格来源文件夹下拉菜单：通过 Portal 挂载至 document.body，彻底脱离透明下滑标题容器 */}
+              {folderMenuOpen &&
+                folderMenuPos &&
+                typeof document !== 'undefined' &&
+                createPortal(
+                  <>
+                    <div
+                      aria-hidden="true"
+                      onClick={() => closeFolderMenu(false)}
+                      className="no-print fixed inset-0 z-40 bg-transparent"
+                    />
+                    <div
+                      ref={folderPopoverRef}
+                      role="menu"
+                      aria-label="切换来源文件夹"
+                      onKeyDown={handleFolderMenuKeyDown}
+                      style={{
+                        position: 'fixed',
+                        top: `${folderMenuPos.top}px`,
+                        left: `${folderMenuPos.left}px`,
+                      }}
+                      className="no-print lg-popover z-50 w-60 overflow-hidden p-1.5"
+                    >
+                      <div className="no-scrollbar max-h-64 space-y-0.5 overflow-y-auto">
+                        <button
+                          type="button"
+                          role="menuitemradio"
+                          aria-checked={activeFolder === FOLDER_FILTER_ALL}
+                          onClick={() => {
+                            void haptics.selection();
+                            setActiveFolder(FOLDER_FILTER_ALL);
+                            closeFolderMenu(true);
+                          }}
+                          className="flex min-h-[40px] w-full items-center justify-between gap-2 rounded-[12px] px-3 py-2 text-left text-[14px] font-medium text-[var(--lg-text)] hover:bg-[var(--lg-surface-secondary)] focus-visible:bg-[var(--lg-surface-secondary)] focus-visible:outline-none active:bg-[var(--lg-surface-secondary)]"
+                        >
+                          <span className="truncate">全部错题</span>
+                          <span className="flex shrink-0 items-center gap-1.5 text-[13px] tabular-nums text-[var(--lg-text-secondary)]">
+                            <span>{allQuestions.length}</span>
+                            {activeFolder === FOLDER_FILTER_ALL && (
+                              <Check className="h-4 w-4 text-[var(--lg-accent)]" strokeWidth={2.5} />
+                            )}
+                          </span>
+                        </button>
 
-                      {activeFolders.map((folder) => {
-                        const isActive = activeFolder === folder.id;
-                        const count = folderCounts[folder.id] ?? 0;
-                        return (
-                          <button
-                            key={folder.id}
-                            type="button"
-                            role="menuitemradio"
-                            aria-checked={isActive}
-                            onClick={() => {
-                              void haptics.selection();
-                              setActiveFolder(folder.id);
-                              closeFolderMenu(true);
-                            }}
-                            className="flex w-full items-center justify-between gap-2 rounded-xl px-3 py-2 text-left text-[13px] font-medium text-[var(--lg-text)] hover:bg-[var(--lg-surface-secondary)] focus-visible:bg-[var(--lg-surface-secondary)] focus-visible:outline-none active:bg-[var(--lg-surface-secondary)]"
-                          >
-                            <span className="inline-flex min-w-0 items-center gap-2">
-                              <span
-                                className="h-2.5 w-2.5 shrink-0 rounded-full"
-                                style={{
-                                  backgroundColor: folder.color || FOLDER_COLOR_PRESETS[0],
-                                }}
-                              />
-                              <span className="truncate">{folder.name}</span>
-                            </span>
-                            <span className="flex shrink-0 items-center gap-1.5 text-[12px] text-[var(--lg-text-tertiary)]">
-                              <span>{count}</span>
-                              {isActive && (
-                                <Check className="h-3.5 w-3.5 text-[var(--lg-accent)]" />
-                              )}
-                            </span>
-                          </button>
-                        );
-                      })}
+                        <button
+                          type="button"
+                          role="menuitemradio"
+                          aria-checked={activeFolder === FOLDER_FILTER_UNCATEGORIZED}
+                          onClick={() => {
+                            void haptics.selection();
+                            setActiveFolder(FOLDER_FILTER_UNCATEGORIZED);
+                            closeFolderMenu(true);
+                          }}
+                          className="flex min-h-[40px] w-full items-center justify-between gap-2 rounded-[12px] px-3 py-2 text-left text-[14px] font-medium text-[var(--lg-text)] hover:bg-[var(--lg-surface-secondary)] focus-visible:bg-[var(--lg-surface-secondary)] focus-visible:outline-none active:bg-[var(--lg-surface-secondary)]"
+                        >
+                          <span className="inline-flex min-w-0 items-center gap-2">
+                            <Folder className="h-4 w-4 shrink-0 text-[var(--lg-text-secondary)]" />
+                            <span className="truncate">未分类</span>
+                          </span>
+                          <span className="flex shrink-0 items-center gap-1.5 text-[13px] tabular-nums text-[var(--lg-text-secondary)]">
+                            <span>{uncategorizedCount}</span>
+                            {activeFolder === FOLDER_FILTER_UNCATEGORIZED && (
+                              <Check className="h-4 w-4 text-[var(--lg-accent)]" strokeWidth={2.5} />
+                            )}
+                          </span>
+                        </button>
+
+                        {activeFolders.map((folder) => {
+                          const isActive = activeFolder === folder.id;
+                          const count = folderCounts[folder.id] ?? 0;
+                          return (
+                            <button
+                              key={folder.id}
+                              type="button"
+                              role="menuitemradio"
+                              aria-checked={isActive}
+                              onClick={() => {
+                                void haptics.selection();
+                                setActiveFolder(folder.id);
+                                closeFolderMenu(true);
+                              }}
+                              className="flex min-h-[40px] w-full items-center justify-between gap-2 rounded-[12px] px-3 py-2 text-left text-[14px] font-medium text-[var(--lg-text)] hover:bg-[var(--lg-surface-secondary)] focus-visible:bg-[var(--lg-surface-secondary)] focus-visible:outline-none active:bg-[var(--lg-surface-secondary)]"
+                            >
+                              <span className="inline-flex min-w-0 items-center gap-2">
+                                <span
+                                  className="h-2.5 w-2.5 shrink-0 rounded-full"
+                                  style={{
+                                    backgroundColor: folder.color || FOLDER_COLOR_PRESETS[0],
+                                  }}
+                                />
+                                <span className="truncate">{folder.name}</span>
+                              </span>
+                              <span className="flex shrink-0 items-center gap-1.5 text-[13px] tabular-nums text-[var(--lg-text-secondary)]">
+                                <span>{count}</span>
+                                {isActive && (
+                                  <Check className="h-4 w-4 text-[var(--lg-accent)]" strokeWidth={2.5} />
+                                )}
+                              </span>
+                            </button>
+                          );
+                        })}
+                      </div>
+
+                      <div className="mt-1 border-t border-[var(--lg-separator)] pt-1">
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            void haptics.impactLight();
+                            closeFolderMenu(false);
+                            setFolderManageOpen(true);
+                          }}
+                          className="flex min-h-[40px] w-full items-center gap-2 rounded-[12px] px-3 py-2 text-left text-[14px] font-medium text-[var(--lg-accent)] hover:bg-[var(--lg-surface-secondary)] focus-visible:bg-[var(--lg-surface-secondary)] focus-visible:outline-none active:bg-[var(--lg-surface-secondary)]"
+                        >
+                          <FolderCog className="h-4 w-4 shrink-0" />
+                          <span>管理文件夹</span>
+                        </button>
+                      </div>
                     </div>
+                  </>,
+                  document.body,
+                )}
+            </div>
 
-                    <div className="mt-1 border-t border-[var(--lg-separator)] pt-1">
-                      <button
-                        type="button"
-                        role="menuitem"
-                        onClick={() => {
-                          void haptics.impactLight();
-                          closeFolderMenu(false);
-                          setFolderManageOpen(true);
-                        }}
-                        className="flex w-full items-center gap-2 rounded-xl px-3 py-2 text-left text-[13px] font-medium text-[var(--lg-accent)] hover:bg-[var(--lg-surface-secondary)] focus-visible:bg-[var(--lg-surface-secondary)] focus-visible:outline-none active:bg-[var(--lg-surface-secondary)]"
-                      >
-                        <FolderCog className="h-3.5 w-3.5 shrink-0" />
-                        <span>管理文件夹</span>
-                      </button>
-                    </div>
-                  </div>
-                </>,
-                document.body,
-              )}
+            {/* 唯一打印入口（未勾选题目时在顶栏显示轻量图标；勾选后交由底部悬浮条承接，杜绝重复按钮） */}
+            {!hasFloatingBar && (
+              <button
+                type="button"
+                onClick={() => onGoPrint([])}
+                title="排版打印"
+                aria-label="排版打印"
+                className="lg-pill-btn flex h-9 w-9 shrink-0 items-center justify-center text-[var(--lg-accent)]"
+              >
+                <Printer className="h-[18px] w-[18px]" />
+              </button>
+            )}
           </div>
-
-          {/* 唯一打印入口（未勾选题目时在顶栏显示轻量图标；勾选后交由底部悬浮条承接，杜绝重复按钮） */}
-          {!hasFloatingBar && (
-            <button
-              type="button"
-              onClick={() => onGoPrint([])}
-              title="排版打印"
-              aria-label="排版打印"
-              className="lg-pill-btn flex h-9 w-9 shrink-0 items-center justify-center text-[var(--lg-text-secondary)] active:scale-95"
-            >
-              <Printer className="h-[17px] w-[17px]" />
-            </button>
-          )}
         </div>
-      </div>
       )}
 
-      {/* 搜索栏 + 单排中性灰学科切换 */}
+      {/* 克制搜索栏 + 单排柔和学科筛选 */}
       <div
         className="space-y-2.5 px-4"
         style={
@@ -835,15 +835,14 @@ export function LibraryPage({
             : undefined
         }
       >
-        <div className="relative flex h-10 items-center rounded-full bg-[var(--lg-surface-secondary)] px-3.5">
-          <Search className="h-4 w-4 shrink-0 text-[var(--lg-text-tertiary)]" />
+        <div className="lg-search">
+          <Search className="h-4 w-4 shrink-0 text-[var(--lg-text-secondary)]" aria-hidden="true" />
           <input
             type="search"
             value={searchKeyword}
             onChange={(e) => setSearchKeyword(e.target.value)}
-            placeholder="搜索错题、公式、标签…"
+            placeholder="搜索错题、公式、标签"
             aria-label="搜索错题"
-            className="h-full w-full bg-transparent pl-2.5 pr-7 text-[14px] text-[var(--lg-text)] placeholder:text-[var(--lg-text-tertiary)] focus:outline-none"
           />
           {searchKeyword && (
             <button
@@ -853,18 +852,18 @@ export function LibraryPage({
                 setSearchKeyword('');
               }}
               aria-label="清空搜索词"
-              className="absolute right-2 flex h-6 w-6 items-center justify-center rounded-full bg-[var(--lg-surface-tertiary)] text-[var(--lg-text-secondary)] active:scale-90"
+              className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-[var(--lg-surface-tertiary)] text-[var(--lg-text-secondary)] active:scale-90"
             >
               <X className="h-3.5 w-3.5" />
             </button>
           )}
         </div>
 
-        {/* 单排中性灰学科切换 */}
+        {/* 单排横向滚动柔和学科筛选 */}
         <div
           role="tablist"
           aria-label="按学科筛选"
-          className="no-scrollbar -mx-4 flex gap-1.5 overflow-x-auto px-4 py-0.5"
+          className="no-scrollbar -mx-4 flex flex-nowrap gap-2 overflow-x-auto px-4 py-0.5"
         >
           {FILTER_SUBJECTS.map((subj) => {
             const isActive = activeSubject === subj;
@@ -875,23 +874,20 @@ export function LibraryPage({
                 type="button"
                 role="tab"
                 aria-selected={isActive}
+                data-active={isActive}
                 onClick={() => {
                   if (activeSubject !== subj) {
                     void haptics.selection();
                     setActiveSubject(subj);
                   }
                 }}
-                className={`inline-flex shrink-0 items-center gap-1 rounded-full px-3 py-1 text-[12px] font-medium transition-colors active:scale-95 ${
-                  isActive
-                    ? 'bg-[var(--lg-text)] text-[var(--lg-surface)]'
-                    : 'bg-[var(--lg-surface-secondary)] text-[var(--lg-text-secondary)]'
-                }`}
+                className="lg-chip h-8 shrink-0 px-3 text-[13px] font-medium"
               >
                 <span>{subj}</span>
                 {count > 0 && (
                   <span
-                    className={`text-[10px] ${
-                      isActive ? 'opacity-75' : 'text-[var(--lg-text-tertiary)]'
+                    className={`text-[11px] tabular-nums ${
+                      isActive ? 'text-white/85' : 'text-[var(--lg-text-secondary)]'
                     }`}
                   >
                     {count}
@@ -903,13 +899,13 @@ export function LibraryPage({
         </div>
 
         {archiveNotice && (
-          <div className="flex items-center justify-between rounded-2xl border border-[var(--lg-green)]/30 bg-[var(--lg-green-soft)] px-3 py-2 text-[12px] font-medium text-[var(--lg-green)]">
-            <span>{archiveNotice}</span>
+          <div className="lg-banner items-center" data-tone="success" role="status">
+            <span className="min-w-0 flex-1">{archiveNotice}</span>
             <button
               type="button"
               onClick={() => setArchiveNotice(null)}
               aria-label="关闭提示"
-              className="rounded-full p-0.5"
+              className="shrink-0 rounded-full p-1 text-[var(--lg-text-secondary)] active:opacity-65"
             >
               <X className="h-3.5 w-3.5" />
             </button>
@@ -918,15 +914,15 @@ export function LibraryPage({
 
         {/* 统计与批量勾选栏 */}
         {!isLoading && allQuestions.length > 0 && (
-          <div className="flex items-center justify-between px-1 text-[12px] text-[var(--lg-text-tertiary)]">
-            <span className="min-w-0 truncate">
+          <div className="flex items-center justify-between px-1 pt-0.5">
+            <span className="lg-meta min-w-0 truncate">
               {filteredQuestions.length} 道错题
             </span>
             {filteredQuestions.length > 0 && (
               <button
                 type="button"
                 onClick={handleToggleSelectFiltered}
-                className="inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-[12px] font-medium text-[var(--lg-accent)] active:bg-[var(--lg-accent-soft)]"
+                className="inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-1 text-[13px] font-medium text-[var(--lg-accent)] active:opacity-65"
               >
                 {allFilteredSelected ? (
                   <>
@@ -963,21 +959,26 @@ export function LibraryPage({
             ))}
           </div>
         ) : allQuestions.length === 0 ? (
-          <div className="lg-card mt-8 flex flex-col items-center justify-center border-dashed px-6 py-12 text-center">
-            <div className="mb-3 flex h-12 w-12 items-center justify-center rounded-2xl bg-[var(--lg-surface-secondary)] text-[var(--lg-text-tertiary)]">
-              <BookOpen className="h-6 w-6" />
-            </div>
-            <h3 className="text-[15px] font-semibold text-[var(--lg-text)]">
+          <div className="flex flex-col items-center justify-center px-6 py-20 text-center">
+            <BookOpen
+              className="mb-4 h-11 w-11 text-[var(--lg-text-tertiary)]"
+              strokeWidth={1.3}
+              aria-hidden="true"
+            />
+            <h3 className="text-[18px] font-semibold tracking-[-0.015em] text-[var(--lg-text)]">
               还没有错题
             </h3>
-            <p className="mt-1 text-[12px] text-[var(--lg-text-secondary)]">
+            <p className="mt-1.5 text-[14px] text-[var(--lg-text-secondary)]">
               前往「拍题」拍下试卷即可自动收录
             </p>
           </div>
         ) : filteredQuestions.length === 0 ? (
-          <div className="lg-card mt-8 flex flex-col items-center justify-center border-dashed px-6 py-10 text-center">
-            <p className="text-[15px] font-semibold text-[var(--lg-text)]">
+          <div className="flex flex-col items-center justify-center px-6 py-16 text-center">
+            <p className="text-[17px] font-semibold text-[var(--lg-text)]">
               没有匹配的错题
+            </p>
+            <p className="mt-1 text-[13px] text-[var(--lg-text-secondary)]">
+              试试调整搜索词或筛选条件
             </p>
             <button
               type="button"
@@ -987,9 +988,9 @@ export function LibraryPage({
                 setActiveSubject('全部');
                 setSearchKeyword('');
               }}
-              className="lg-pill-btn mt-4 h-9 px-4 text-[12px] font-medium"
+              className="lg-pill-btn mt-4 h-10 px-4 text-[14px] font-medium text-[var(--lg-accent)]"
             >
-              <RotateCcw className="h-3.5 w-3.5" />
+              <RotateCcw className="h-4 w-4" />
               重置筛选
             </button>
           </div>
@@ -1017,7 +1018,7 @@ export function LibraryPage({
                     void haptics.impactLight();
                     setVisibleCount((prev) => prev + PAGE_SIZE);
                   }}
-                  className="lg-pill-btn h-10 px-5 text-[13px] font-semibold text-[var(--lg-accent)]"
+                  className="lg-pill-btn h-10 px-5 text-[14px] font-medium tabular-nums text-[var(--lg-accent)]"
                 >
                   <ChevronDown className="h-4 w-4" />
                   <span>加载更多（剩余 {remainingCount} 题）</span>
@@ -1040,7 +1041,7 @@ export function LibraryPage({
               onClick={handleClearSelection}
               aria-label="清空已选"
               title="清空已选"
-              className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[var(--lg-surface-tertiary)]/80 text-[var(--lg-text-secondary)] transition active:scale-95"
+              className="lg-icon-btn h-10 w-10"
             >
               <X className="h-4 w-4" />
             </button>
@@ -1051,27 +1052,27 @@ export function LibraryPage({
                 void haptics.impactLight();
                 setBatchMoveOpen(true);
               }}
-              className="lg-pill-btn h-9 shrink-0 whitespace-nowrap px-2.5 text-[12px] font-semibold text-[var(--lg-text)]"
+              className="lg-pill-btn h-10 shrink-0 whitespace-nowrap px-3 text-[13px] font-medium text-[var(--lg-text)]"
             >
-              <FolderInput className="h-3.5 w-3.5 text-[var(--lg-accent)]" />
+              <FolderInput className="h-4 w-4 text-[var(--lg-accent)]" />
               <span>移动</span>
             </button>
 
             <button
               type="button"
               onClick={handleRequestBatchDelete}
-              className="inline-flex h-9 shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-[var(--lg-red)]/25 bg-[var(--lg-red-soft)] px-2.5 text-[12px] font-semibold text-[var(--lg-red)] transition active:scale-95"
+              className="inline-flex h-10 shrink-0 items-center gap-1 whitespace-nowrap rounded-full bg-[var(--lg-red-soft)] px-3 text-[13px] font-semibold tabular-nums text-[var(--lg-red)] transition active:scale-95"
             >
-              <Trash2 className="h-3.5 w-3.5 shrink-0" />
+              <Trash2 className="h-4 w-4 shrink-0" />
               <span>删除 ({validSelectedIds.length})</span>
             </button>
 
             <button
               type="button"
               onClick={() => onGoPrint(validSelectedIds)}
-              className="lg-primary-pill h-9 min-w-0 flex-1 whitespace-nowrap px-3 text-[12px] font-semibold"
+              className="lg-primary-pill h-10 min-w-0 flex-1 whitespace-nowrap px-3.5 text-[13px] font-semibold tabular-nums"
             >
-              <Printer className="h-3.5 w-3.5 shrink-0" />
+              <Printer className="h-4 w-4 shrink-0" />
               <span className="truncate">打印 ({validSelectedIds.length})</span>
             </button>
           </div>
@@ -1079,13 +1080,14 @@ export function LibraryPage({
       )}
 
       {/* Web / Android 批量删除二次确认弹窗（iOS 端使用原生 UIAlertController） */}
-      {!isNativeIOS && batchDeleteOpen &&
+      {!isNativeIOS &&
+        batchDeleteOpen &&
         createPortal(
           <div
             role="dialog"
             aria-modal="true"
             aria-labelledby="batch-delete-dialog-title"
-            className="fixed inset-0 z-[90] flex items-center justify-center bg-black/45 px-6 backdrop-blur-[2px]"
+            className="lg-animate-backdrop fixed inset-0 z-[90] flex items-center justify-center bg-black/45 px-6 backdrop-blur-[3px]"
             onClick={() => {
               if (!batchDeleting) {
                 setBatchDeleteOpen(false);
@@ -1094,13 +1096,13 @@ export function LibraryPage({
             }}
           >
             <div
-              className="w-full max-w-xs overflow-hidden rounded-[22px] border border-[var(--lg-card-border)] bg-[var(--lg-surface)] shadow-2xl"
+              className="lg-popover w-full max-w-[300px] overflow-hidden"
               onClick={(e) => e.stopPropagation()}
             >
               <div className="space-y-2 px-5 pb-4 pt-5 text-center">
                 <h3
                   id="batch-delete-dialog-title"
-                  className="text-[16px] font-semibold text-[var(--lg-text)]"
+                  className="text-[17px] font-semibold text-[var(--lg-text)]"
                 >
                   删除已选错题
                 </h3>
@@ -1108,12 +1110,9 @@ export function LibraryPage({
                   确定删除已选的 {validSelectedIds.length} 道错题吗？此操作将同步移除云端记录，无法撤销。
                 </p>
                 {batchDeleteError && (
-                  <p
-                    role="alert"
-                    className="rounded-xl border border-[var(--lg-red)]/30 bg-[var(--lg-red-soft)] px-3 py-2 text-left text-[12px] font-medium leading-relaxed text-[var(--lg-red)]"
-                  >
-                    {batchDeleteError}
-                  </p>
+                  <div className="lg-banner text-left" data-tone="error" role="alert">
+                    <span className="min-w-0 flex-1 break-words">{batchDeleteError}</span>
+                  </div>
                 )}
               </div>
               <div className="grid grid-cols-2 border-t border-[var(--lg-separator)]">
@@ -1125,7 +1124,7 @@ export function LibraryPage({
                     setBatchDeleteOpen(false);
                     setBatchDeleteError(null);
                   }}
-                  className="min-h-[46px] border-r border-[var(--lg-separator)] text-[15px] font-medium text-[var(--lg-accent)] active:bg-[var(--lg-surface-secondary)] disabled:opacity-45"
+                  className="min-h-[48px] border-r border-[var(--lg-separator)] text-[16px] font-medium text-[var(--lg-accent)] active:bg-[var(--lg-surface-secondary)] disabled:opacity-45"
                 >
                   取消
                 </button>
@@ -1133,10 +1132,10 @@ export function LibraryPage({
                   type="button"
                   disabled={batchDeleting}
                   onClick={() => void handleConfirmBatchDelete()}
-                  className="inline-flex min-h-[46px] items-center justify-center gap-1.5 text-[15px] font-semibold text-[var(--lg-red)] active:bg-[var(--lg-red-soft)] disabled:opacity-45"
+                  className="inline-flex min-h-[48px] items-center justify-center gap-1.5 text-[16px] font-semibold text-[var(--lg-red)] active:bg-[var(--lg-red-soft)] disabled:opacity-45"
                 >
                   {batchDeleting && <Loader2 className="h-4 w-4 animate-spin" />}
-                  <span>确认删除</span>
+                  <span>删除</span>
                 </button>
               </div>
             </div>
