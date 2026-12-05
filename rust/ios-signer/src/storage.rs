@@ -29,8 +29,11 @@ pub fn register_keychain_callbacks(callbacks: MbKeychainCallbacks) {
     let mut guard = REGISTERED_KEYCHAIN
         .write()
         .unwrap_or_else(|e| e.into_inner());
-    let has_any = callbacks.set.is_some() && callbacks.get.is_some() && callbacks.remove.is_some();
-    if has_any {
+    let has_all = callbacks.set.is_some()
+        && callbacks.get.is_some()
+        && callbacks.remove.is_some()
+        && callbacks.free_host_string.is_some();
+    if has_all {
         *guard = Some(callbacks);
     } else {
         *guard = None;

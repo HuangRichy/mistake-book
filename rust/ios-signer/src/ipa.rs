@@ -7,7 +7,10 @@ use zip::ZipArchive;
 
 /// 本地手动选择的 IPA 体积上限：1.5 GB
 pub const MAX_LOCAL_IPA_BYTES: u64 = 1536 * 1024 * 1024;
-const MAX_INFO_PLIST_BYTES: u64 = 4 * 1024 * 1024;
+pub const MAX_INFO_PLIST_BYTES: u64 = 4 * 1024 * 1024;
+const MAX_SYMLINK_TARGET_BYTES: u64 = 4 * 1024;
+const MAX_EXTRACTED_BYTES: u64 = 3 * 1024 * 1024 * 1024;
+const MAX_ZIP_ENTRIES: usize = 50_000;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -20,6 +23,24 @@ pub struct IpaInspectionInfo {
     pub extensions: Vec<String>,
     pub file_size_bytes: u64,
     pub is_self_update: bool,
+}
+
+/// 校验单个路径段是否为合法普通文件名（不含路径分隔符、`..`、盘符或 NUL）。
+pub fn validate_single_normal_component(raw: &str, label: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.contains('\0')
+        || trimmed.contains('/')
+        || trimmed.contains('\\')
+        || trimmed.contains(':')
+    {
+        return Err(format!("检测到非法的 {label} 路径段：{raw}"));
+    }
+    let mut comps = Path::new(trimmed).components();
+    match (comps.next(), comps.next()) {
+        (Some(Component::Normal(_)), None) => Ok(trimmed.to_string()),
+        _ => Err(format!("检测到非法的 {label} 路径段：{raw}")),
+    }
 }
 
 /// 校验 ZIP 条目相对路径，严格拦截绝对路径、盘符前缀、反斜杠与 `..` 路径穿越。
@@ -77,16 +98,39 @@ pub fn is_same_base_bundle_id(ipa_bundle_id: &str, current_bundle_id: Option<&st
     !ipa_base.is_empty() && ipa_base.eq_ignore_ascii_case(cur_base)
 }
 
-fn read_bounded_zip_entry(entry: &mut impl Read, max_bytes: u64) -> Result<Vec<u8>, String> {
+pub fn read_bounded_zip_entry(entry: &mut impl Read, max_bytes: u64) -> Result<Vec<u8>, String> {
     let mut buf = Vec::new();
     let mut limited = entry.take(max_bytes + 1);
     limited
         .read_to_end(&mut buf)
         .map_err(|e| format!("读取 IPA 内部元数据失败：{e}"))?;
     if (buf.len() as u64) > max_bytes {
-        return Err("IPA 内部 Info.plist 体积异常过大，已拒绝解析。".into());
+        return Err("IPA 内部条目体积超过安全上限，已拒绝解析。".into());
     }
     Ok(buf)
+}
+
+/// 逐级检查目标路径（含其所有相对父目录）在工作目录下均不是符号链接，防止通过符号链接覆盖任意路径。
+fn ensure_no_symlink_components(dest_dir: &Path, rel_path: &Path) -> Result<(), String> {
+    let mut cursor = dest_dir.to_path_buf();
+    for comp in rel_path.components() {
+        if let Component::Normal(seg) = comp {
+            cursor.push(seg);
+            match std::fs::symlink_metadata(&cursor) {
+                Ok(meta) => {
+                    if meta.file_type().is_symlink() {
+                        return Err(format!(
+                            "检测到解压路径中包含符号链接（{}），已中止以防目录逃逸。",
+                            rel_path.display()
+                        ));
+                    }
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => break,
+                Err(e) => return Err(format!("检查解压路径元数据失败：{e}")),
+            }
+        }
+    }
+    Ok(())
 }
 
 /// 流式检视磁盘上的 `.ipa` 文件（绝不将整包读入内存）：
@@ -122,6 +166,13 @@ pub fn inspect_ipa(
 
     let mut archive =
         ZipArchive::new(file).map_err(|e| format!("解析 IPA ZIP 目录结构失败：{e}"))?;
+    if archive.len() > MAX_ZIP_ENTRIES {
+        return Err(format!(
+            "IPA 压缩包条目数量（{}）超过安全上限（{}），已拒绝解析。",
+            archive.len(),
+            MAX_ZIP_ENTRIES
+        ));
+    }
 
     let mut main_app_dir_name: Option<String> = None;
     let mut main_info_index: Option<usize> = None;
@@ -299,6 +350,16 @@ pub fn extract_ipa_streaming(
 
     let file = File::open(ipa_path).map_err(|e| format!("打开 IPA 压缩包失败：{e}"))?;
     let mut archive = ZipArchive::new(file).map_err(|e| format!("解析 IPA ZIP 失败：{e}"))?;
+    if archive.len() > MAX_ZIP_ENTRIES {
+        return Err(format!(
+            "IPA 压缩包条目数量（{}）超过安全上限（{}），已中止解压。",
+            archive.len(),
+            MAX_ZIP_ENTRIES
+        ));
+    }
+
+    let mut total_extracted: u64 = 0;
+    let mut copy_buf = [0u8; 64 * 1024];
 
     for i in 0..archive.len() {
         let mut entry = archive
@@ -335,18 +396,21 @@ pub fn extract_ipa_streaming(
         if !out_path.starts_with(dest_dir) {
             return Err(format!("检测到非法解压路径（{raw_name}），已中止。"));
         }
+        ensure_no_symlink_components(dest_dir, &rel_path)?;
 
         if entry.is_dir() {
             std::fs::create_dir_all(&out_path)
                 .map_err(|e| format!("创建目录 {} 失败：{e}", out_path.display()))?;
         } else if entry.is_symlink() {
-            // 仅允许相对目标且不逃逸出工作目录的符号链接
-            let mut target_buf = Vec::new();
-            entry
-                .read_to_end(&mut target_buf)
-                .map_err(|e| format!("读取符号链接目标失败：{e}"))?;
+            // 仅允许 <= 4 KB 且相对目标不逃逸出工作目录的符号链接
+            let target_buf = read_bounded_zip_entry(&mut entry, MAX_SYMLINK_TARGET_BYTES)?;
             let target_str = String::from_utf8_lossy(&target_buf).to_string();
-            if target_str.starts_with('/') || target_str.contains("..") {
+            if target_str.is_empty()
+                || target_str.starts_with('/')
+                || target_str.contains("..")
+                || target_str.contains('\\')
+                || target_str.contains('\0')
+            {
                 continue;
             }
             if let Some(parent) = out_path.parent() {
@@ -355,7 +419,9 @@ pub fn extract_ipa_streaming(
             }
             #[cfg(unix)]
             {
-                let _ = std::fs::remove_file(&out_path);
+                if std::fs::symlink_metadata(&out_path).is_ok() {
+                    let _ = std::fs::remove_file(&out_path);
+                }
                 std::os::unix::fs::symlink(&target_str, &out_path)
                     .map_err(|e| format!("创建符号链接失败：{e}"))?;
             }
@@ -366,8 +432,20 @@ pub fn extract_ipa_streaming(
             }
             let mut out_file = File::create(&out_path)
                 .map_err(|e| format!("创建文件 {} 失败：{e}", out_path.display()))?;
-            std::io::copy(&mut entry, &mut out_file)
-                .map_err(|e| format!("流式解压文件 {} 失败：{e}", out_path.display()))?;
+            loop {
+                let n = entry
+                    .read(&mut copy_buf)
+                    .map_err(|e| format!("流式解压文件 {} 失败：{e}", out_path.display()))?;
+                if n == 0 {
+                    break;
+                }
+                total_extracted = total_extracted.saturating_add(n as u64);
+                if total_extracted > MAX_EXTRACTED_BYTES {
+                    return Err("IPA 解压后总体积超过 3 GB 安全上限（疑似压缩炸弹），已中止解压。".into());
+                }
+                std::io::Write::write_all(&mut out_file, &copy_buf[..n])
+                    .map_err(|e| format!("写入解压文件 {} 失败：{e}", out_path.display()))?;
+            }
             #[cfg(unix)]
             if let Some(mode) = entry.unix_mode() {
                 use std::os::unix::fs::PermissionsExt;

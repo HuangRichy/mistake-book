@@ -135,13 +135,49 @@ fn is_official_github_url(raw: &str) -> bool {
     if parsed.scheme() != "https" {
         return false;
     }
-    matches!(
-        parsed.host_str(),
-        Some("github.com")
-            | Some("api.github.com")
-            | Some("objects.githubusercontent.com")
-            | Some("release-assets.githubusercontent.com")
-    )
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return false;
+    }
+    if parsed.host_str() != Some("github.com") {
+        return false;
+    }
+    let path = parsed.path();
+    let expected_prefix = format!("/{GITHUB_REPO}/releases/download/");
+    if !path.starts_with(&expected_prefix) {
+        return false;
+    }
+    let lower_raw = raw.to_ascii_lowercase();
+    if path.contains("..")
+        || path.contains('\\')
+        || lower_raw.contains("%2e")
+        || lower_raw.contains("%2f")
+        || lower_raw.contains("%5c")
+    {
+        return false;
+    }
+    true
+}
+
+fn is_safe_url_path_segment(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > 128 || trimmed == "." || trimmed == ".." {
+        return false;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if trimmed.contains('/')
+        || trimmed.contains('\\')
+        || trimmed.contains("..")
+        || trimmed.contains('?')
+        || trimmed.contains('#')
+        || lower.contains("%2e")
+        || lower.contains("%2f")
+        || lower.contains("%5c")
+    {
+        return false;
+    }
+    trimmed
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '+'))
 }
 
 fn sanitize_filename_segment(raw: &str) -> Result<String, String> {
@@ -512,7 +548,7 @@ pub async fn latest() -> Result<ReleaseInfo, String> {
         if rel.draft.unwrap_or(false) {
             continue;
         }
-        let sums_url = rel
+        let raw_sums_url = rel
             .assets
             .iter()
             .find(|a| a.name.eq_ignore_ascii_case("SHA256SUMS.txt"))
@@ -523,6 +559,42 @@ pub async fn latest() -> Result<ReleaseInfo, String> {
             .into_iter()
             .find(|a| a.name.to_lowercase().ends_with(".ipa"))
         {
+            if !is_safe_url_path_segment(&rel.tag_name) || !is_safe_url_path_segment(&asset.name) {
+                continue;
+            }
+
+            // 非官方 API 响应时，绝不信任响应内的 browser_download_url / sums_url，仅提取校验过的 tag 与 asset_name 按官方模板重构
+            let (download_url, sums_url) = if from_official_api {
+                let dl = if is_official_github_url(&asset.browser_download_url) {
+                    asset.browser_download_url
+                } else {
+                    format!(
+                        "https://github.com/{GITHUB_REPO}/releases/download/{}/{}",
+                        rel.tag_name, asset.name
+                    )
+                };
+                let sums = raw_sums_url
+                    .filter(|u| is_official_github_url(u))
+                    .or_else(|| {
+                        Some(format!(
+                            "https://github.com/{GITHUB_REPO}/releases/download/{}/SHA256SUMS.txt",
+                            rel.tag_name
+                        ))
+                    });
+                (dl, sums)
+            } else {
+                (
+                    format!(
+                        "https://github.com/{GITHUB_REPO}/releases/download/{}/{}",
+                        rel.tag_name, asset.name
+                    ),
+                    Some(format!(
+                        "https://github.com/{GITHUB_REPO}/releases/download/{}/SHA256SUMS.txt",
+                        rel.tag_name
+                    )),
+                )
+            };
+
             // 官方 API 的 asset.digest 可信；非官方源绝不信任其 digest，改由直连 GitHub 官方 SHA256SUMS.txt 获取
             let mut sha256 = if from_official_api {
                 asset.digest.as_deref().and_then(parse_sha256_hex)
@@ -538,7 +610,7 @@ pub async fn latest() -> Result<ReleaseInfo, String> {
                 tag: rel.tag_name.clone(),
                 name: rel.name.unwrap_or(rel.tag_name),
                 asset_name: asset.name,
-                download_url: asset.browser_download_url,
+                download_url,
                 size: asset.size,
                 published_at: rel.published_at.unwrap_or_default(),
                 sha256_official: sha256.is_some(),

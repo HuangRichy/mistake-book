@@ -11,13 +11,13 @@ use tokio::runtime::{Builder, Runtime};
 
 static INIT_ONCE: Once = Once::new();
 
-static GLOBAL_RUNTIME: LazyLock<Runtime> = LazyLock::new(|| {
+static GLOBAL_RUNTIME: LazyLock<Result<Runtime, String>> = LazyLock::new(|| {
     Builder::new_multi_thread()
         .worker_threads(2)
         .thread_name("mb-ios-signer")
         .enable_all()
         .build()
-        .expect("Failed to initialize MistakeBookSigner Tokio runtime")
+        .map_err(|e| format!("初始化签名核心异步运行时失败：{e}"))
 });
 
 pub fn ensure_runtime_initialized() {
@@ -29,17 +29,21 @@ pub fn ensure_runtime_initialized() {
 }
 
 /// Runs an async future on the shared multi-threaded Tokio runtime and blocks the calling FFI thread.
-pub fn run_async<F, R>(fut: F) -> R
+pub fn run_async<F, R>(fut: F) -> Result<R, String>
 where
     F: Future<Output = R> + Send + 'static,
     R: Send + 'static,
 {
+    let rt = GLOBAL_RUNTIME
+        .as_ref()
+        .map_err(|e| e.clone())?;
     let (tx, rx) = std::sync::mpsc::sync_channel(1);
-    GLOBAL_RUNTIME.handle().spawn(async move {
+    rt.handle().spawn(async move {
         let res = fut.await;
         let _ = tx.send(res);
     });
-    rx.recv().expect("MistakeBookSigner runtime task panicked")
+    rx.recv()
+        .map_err(|_| "签名核心异步任务异常中断，请重试。".to_string())
 }
 
 #[cfg(test)]

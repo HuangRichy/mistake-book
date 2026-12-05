@@ -4,6 +4,7 @@ use crate::state::{
     ActiveOperation, AppSettings, AppState, AuthSession, BUNDLE_ID, DEFAULT_ANISETTE_NODES,
     DEFAULT_ANISETTE_V3_URL, DeviceRecord, GITHUB_REPO, KEYRING_SERVICE, apply_file_permissions,
     data_dir, load_records, load_settings, now_unix, put_record, remove_record, save_settings,
+    update_record_pairing,
 };
 use idevice::amfi::AmfiClient;
 use idevice::lockdown::LockdownClient;
@@ -496,10 +497,13 @@ pub async fn sign_in(
         }
     };
 
-    let mut account = AppleAccount::builder(&email)
+    let login_res = AppleAccount::builder(&email)
         .anisette_provider(anisette)
         .login(password.as_str(), get_2fa)
-        .await
+        .await;
+    drop(password);
+
+    let mut account = login_res
         .map_err(|e| ApiError::msg(humanize_sideload_error(&format!("Apple 账户登录失败：{e}"))))?;
 
     let mut dev_session = DeveloperSession::from_account(&mut account)
@@ -591,10 +595,11 @@ pub async fn sign_in(
 
     *state.auth.lock().await = Some(AuthSession {
         apple_id: email.clone(),
-        team_id,
+        team_id: team_id.clone(),
         paid_team,
         sideloader,
     });
+    *state.team_id.write().await = team_id;
     *state.signed_in_apple_id.write().await = Some(email.clone());
     Ok(AccountView { signed_in: true, apple_id: Some(email) })
 }
@@ -667,6 +672,7 @@ pub async fn sign_out(state: State<'_, Arc<AppState>>) -> CmdResult<()> {
     })?;
 
     let removed_email = state.signed_in_apple_id.write().await.take();
+    *state.team_id.write().await = None;
     *state.auth.lock().await = None;
     if let Some((_, tx)) = state.twofa_tx.lock().await.take() {
         let _ = tx.send(TwoFactorCallbackResponse::Abort);
@@ -1021,10 +1027,8 @@ pub async fn inject_pairing_file(
     state: State<'_, Arc<AppState>>,
     udid: String,
 ) -> CmdResult<PairingInjectResult> {
-    let preferred_team_id = {
-        let guard = state.auth.lock().await;
-        guard.as_ref().and_then(|s| s.team_id.clone())
-    };
+    // 读取独立 RwLock 缓存的 team_id，避免 install 持有 state.auth 锁时阻塞本命令
+    let preferred_team_id = state.team_id.read().await.clone();
     let (mut mux, provider) = connect_device_for_pairing(&udid).await?;
     let pairing_bytes = pairing::build_device_pairing_bytes(&mut mux, &provider, &udid)
         .await
@@ -1037,13 +1041,8 @@ pub async fn inject_pairing_file(
         .await
         .map_err(ApiError::msg)?;
 
-    // 同步更新本地已安装设备记录的凭证状态
-    if let Some(mut rec) = load_records().into_iter().find(|r| r.udid == udid) {
-        rec.pairing_injected = true;
-        rec.installed_bundle_id = Some(bundle_id.clone());
-        rec.pairing_error = None;
-        let _ = put_record(rec);
-    }
+    // 在单一持久化互斥锁下原子更新 devices.json，消除跨锁读改写丢更新 TOCTOU
+    let _ = update_record_pairing(&udid, &bundle_id);
 
     Ok(PairingInjectResult {
         udid,

@@ -5,7 +5,10 @@ use crate::signer;
 use crate::storage::{MbKeychainCallbacks, register_keychain_callbacks};
 use serde::Serialize;
 use std::ffi::{CStr, CString, c_char, c_void};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use zeroize::Zeroizing;
 
 pub type MbProgressCallback =
@@ -43,12 +46,27 @@ fn into_c_json<T: Serialize>(result: Result<T, (&'static str, String)>) -> *mut 
     let serialized = serde_json::to_string(&payload).unwrap_or_else(|_| {
         r#"{"ok":false,"error":{"code":"serialize_error","message":"内部序列化失败"}}"#.to_string()
     });
-    CString::new(serialized)
-        .unwrap_or_else(|_| {
-            CString::new(r#"{"ok":false,"error":{"code":"nul_error","message":"结果包含非法字符"}}"#)
-                .expect("static JSON has no NUL")
-        })
-        .into_raw()
+    match CString::new(serialized) {
+        Ok(cs) => cs.into_raw(),
+        Err(_) => CString::new(
+            r#"{"ok":false,"error":{"code":"nul_error","message":"结果包含非法字符"}}"#,
+        )
+        .map(CString::into_raw)
+        .unwrap_or(std::ptr::null_mut()),
+    }
+}
+
+fn ffi_guard<F>(f: F) -> *mut c_char
+where
+    F: FnOnce() -> *mut c_char,
+{
+    match catch_unwind(AssertUnwindSafe(f)) {
+        Ok(ptr) => ptr,
+        Err(_) => into_c_json::<serde_json::Value>(Err((
+            "internal_panic",
+            "签名核心内部发生异常，请重试。".to_string(),
+        ))),
+    }
 }
 
 unsafe fn opt_c_str(ptr: *const c_char) -> Result<Option<String>, (&'static str, String)> {
@@ -72,7 +90,8 @@ unsafe fn req_c_str(
 }
 
 struct SendPtr(*mut c_void);
-// SAFETY: Host context pointers passed to C callbacks are thread-safe or managed by the host runtime.
+// SAFETY: Host context pointers passed to C callbacks are thread-safe or managed by the host runtime,
+// and invocations are gated by `CallbackLifetimeGuard` so callbacks never fire after FFI return.
 unsafe impl Send for SendPtr {}
 unsafe impl Sync for SendPtr {}
 
@@ -82,16 +101,44 @@ impl SendPtr {
     }
 }
 
+/// Ensures host callback context pointers are never dereferenced after the synchronous FFI call returns.
+struct CallbackLifetimeGuard(Arc<AtomicBool>);
+
+impl CallbackLifetimeGuard {
+    fn new() -> (Self, Arc<AtomicBool>) {
+        let alive = Arc::new(AtomicBool::new(true));
+        (Self(alive.clone()), alive)
+    }
+}
+
+impl Drop for CallbackLifetimeGuard {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
 fn make_progress_closure(
     cb: MbProgressCallback,
     ctx: *mut c_void,
+    alive: Arc<AtomicBool>,
 ) -> impl Fn(&str, &str, u32) + Send + Sync + 'static {
     let ctx_wrap = SendPtr(ctx);
     move |stage: &str, message: &str, percent: u32| {
+        if !alive.load(Ordering::Acquire) {
+            return;
+        }
         if let Some(f) = cb {
-            let c_stage = CString::new(stage).unwrap_or_else(|_| CString::new("progress").unwrap());
-            let c_msg = CString::new(message).unwrap_or_else(|_| CString::new("").unwrap());
-            // SAFETY: `c_stage` and `c_msg` remain alive for the duration of the synchronous callback.
+            let Ok(c_stage) = CString::new(stage).or_else(|_| CString::new("progress")) else {
+                return;
+            };
+            let Ok(c_msg) = CString::new(message).or_else(|_| CString::new("")) else {
+                return;
+            };
+            if !alive.load(Ordering::Acquire) {
+                return;
+            }
+            // SAFETY: `c_stage` and `c_msg` remain alive for the duration of the synchronous callback,
+            // and `alive` guarantees the FFI caller frame (and `ctx_wrap`) is still live.
             unsafe {
                 f(ctx_wrap.as_ptr(), c_stage.as_ptr(), c_msg.as_ptr(), percent);
             }
@@ -101,16 +148,20 @@ fn make_progress_closure(
 
 #[unsafe(no_mangle)]
 pub extern "C" fn mb_signer_init(callbacks: MbKeychainCallbacks) {
-    crate::ensure_runtime_initialized();
-    register_keychain_callbacks(callbacks);
+    let _ = catch_unwind(AssertUnwindSafe(move || {
+        crate::ensure_runtime_initialized();
+        register_keychain_callbacks(callbacks);
+    }));
 }
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn mb_signer_free_string(ptr: *mut c_char) {
-    if !ptr.is_null() {
-        // SAFETY: `ptr` was created via `CString::into_raw` by this library.
-        let _ = unsafe { CString::from_raw(ptr) };
-    }
+    let _ = catch_unwind(AssertUnwindSafe(move || {
+        if !ptr.is_null() {
+            // SAFETY: `ptr` was created via `CString::into_raw` by this library.
+            let _ = unsafe { CString::from_raw(ptr) };
+        }
+    }));
 }
 
 #[unsafe(no_mangle)]
@@ -118,20 +169,24 @@ pub unsafe extern "C" fn mb_signer_check_loopback_and_pairing(
     pairing_path: *const c_char,
     loopback_ip: *const c_char,
 ) -> *mut c_char {
-    crate::ensure_runtime_initialized();
-    let pairing = match unsafe { req_c_str(pairing_path, "pairing_path") } {
-        Ok(p) => PathBuf::from(p),
-        Err(e) => return into_c_json::<serde_json::Value>(Err(e)),
-    };
-    let ip_opt = match unsafe { opt_c_str(loopback_ip) } {
-        Ok(v) => v,
-        Err(e) => return into_c_json::<serde_json::Value>(Err(e)),
-    };
+    ffi_guard(move || {
+        crate::ensure_runtime_initialized();
+        let pairing = match unsafe { req_c_str(pairing_path, "pairing_path") } {
+            Ok(p) => PathBuf::from(p),
+            Err(e) => return into_c_json::<serde_json::Value>(Err(e)),
+        };
+        let ip_opt = match unsafe { opt_c_str(loopback_ip) } {
+            Ok(v) => v,
+            Err(e) => return into_c_json::<serde_json::Value>(Err(e)),
+        };
 
-    let result = crate::run_async(async move {
-        loopback::check_loopback_and_pairing(&pairing, ip_opt.as_deref()).await
-    });
-    into_c_json(Ok(result))
+        match crate::run_async(async move {
+            loopback::check_loopback_and_pairing(&pairing, ip_opt.as_deref()).await
+        }) {
+            Ok(result) => into_c_json(Ok(result)),
+            Err(m) => into_c_json::<serde_json::Value>(Err(("runtime_error", m))),
+        }
+    })
 }
 
 #[unsafe(no_mangle)]
@@ -142,38 +197,49 @@ pub unsafe extern "C" fn mb_signer_apple_sign_in(
     twofa_cb: MbTwoFactorCallback,
     twofa_ctx: *mut c_void,
 ) -> *mut c_char {
-    crate::ensure_runtime_initialized();
-    let email = match unsafe { req_c_str(apple_id, "apple_id") } {
-        Ok(v) => v,
-        Err(e) => return into_c_json::<serde_json::Value>(Err(e)),
-    };
-    let pass_raw = match unsafe { req_c_str(password, "password") } {
-        Ok(v) => Zeroizing::new(v),
-        Err(e) => return into_c_json::<serde_json::Value>(Err(e)),
-    };
-    let ani_opt = match unsafe { opt_c_str(anisette_url) } {
-        Ok(v) => v,
-        Err(e) => return into_c_json::<serde_json::Value>(Err(e)),
-    };
+    ffi_guard(move || {
+        crate::ensure_runtime_initialized();
+        let email = match unsafe { req_c_str(apple_id, "apple_id") } {
+            Ok(v) => v,
+            Err(e) => return into_c_json::<serde_json::Value>(Err(e)),
+        };
+        let pass_raw = match unsafe { req_c_str(password, "password") } {
+            Ok(v) => Zeroizing::new(v),
+            Err(e) => return into_c_json::<serde_json::Value>(Err(e)),
+        };
+        let ani_opt = match unsafe { opt_c_str(anisette_url) } {
+            Ok(v) => v,
+            Err(e) => return into_c_json::<serde_json::Value>(Err(e)),
+        };
 
-    let ctx_wrap = SendPtr(twofa_ctx);
-    let on_twofa = move |event: TwoFactorPromptEvent| {
-        if let Some(f) = twofa_cb {
-            if let Ok(json) = serde_json::to_string(&event) {
-                if let Ok(c_json) = CString::new(json) {
-                    // SAFETY: `c_json` is valid for the duration of the callback.
-                    unsafe {
-                        f(ctx_wrap.as_ptr(), c_json.as_ptr());
+        let (_cb_guard, alive) = CallbackLifetimeGuard::new();
+        let ctx_wrap = SendPtr(twofa_ctx);
+        let on_twofa = move |event: TwoFactorPromptEvent| {
+            if !alive.load(Ordering::Acquire) {
+                return;
+            }
+            if let Some(f) = twofa_cb {
+                if let Ok(json) = serde_json::to_string(&event) {
+                    if let Ok(c_json) = CString::new(json) {
+                        if !alive.load(Ordering::Acquire) {
+                            return;
+                        }
+                        // SAFETY: `c_json` is valid for the duration of the callback and `alive` guards `ctx_wrap`.
+                        unsafe {
+                            f(ctx_wrap.as_ptr(), c_json.as_ptr());
+                        }
                     }
                 }
             }
-        }
-    };
+        };
 
-    let res = crate::run_async(async move {
-        auth::apple_sign_in(email, pass_raw, ani_opt, on_twofa).await
-    });
-    into_c_json(res.map_err(|m| ("auth_failed", m)))
+        match crate::run_async(async move {
+            auth::apple_sign_in(email, pass_raw, ani_opt, on_twofa).await
+        }) {
+            Ok(res) => into_c_json(res.map_err(|m| ("auth_failed", m))),
+            Err(m) => into_c_json::<serde_json::Value>(Err(("runtime_error", m))),
+        }
+    })
 }
 
 #[unsafe(no_mangle)]
@@ -183,39 +249,57 @@ pub unsafe extern "C" fn mb_signer_submit_2fa(
     code: *const c_char,
     number_id: u32,
 ) -> *mut c_char {
-    crate::ensure_runtime_initialized();
-    let action_str = match unsafe { req_c_str(action, "action") } {
-        Ok(v) => v,
-        Err(e) => return into_c_json::<serde_json::Value>(Err(e)),
-    };
-    let code_opt = match unsafe { opt_c_str(code) } {
-        Ok(v) => v,
-        Err(e) => return into_c_json::<serde_json::Value>(Err(e)),
-    };
-    let num_opt = if number_id == 0 {
-        None
-    } else {
-        Some(number_id)
-    };
+    ffi_guard(move || {
+        crate::ensure_runtime_initialized();
+        let action_str = match unsafe { req_c_str(action, "action") } {
+            Ok(v) => v,
+            Err(e) => return into_c_json::<serde_json::Value>(Err(e)),
+        };
+        let code_opt = match unsafe { opt_c_str(code) } {
+            Ok(v) => v,
+            Err(e) => return into_c_json::<serde_json::Value>(Err(e)),
+        };
+        let num_opt = if number_id == 0 {
+            None
+        } else {
+            Some(number_id)
+        };
 
-    let res = crate::run_async(async move {
-        auth::submit_2fa(nonce, &action_str, code_opt, num_opt).await
-    });
-    into_c_json(res.map(|()| serde_json::json!({ "submitted": true })).map_err(|m| ("twofa_failed", m)))
+        match crate::run_async(async move {
+            auth::submit_2fa(nonce, &action_str, code_opt, num_opt).await
+        }) {
+            Ok(res) => into_c_json(
+                res.map(|()| serde_json::json!({ "submitted": true }))
+                    .map_err(|m| ("twofa_failed", m)),
+            ),
+            Err(m) => into_c_json::<serde_json::Value>(Err(("runtime_error", m))),
+        }
+    })
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn mb_signer_sign_out() -> *mut c_char {
-    crate::ensure_runtime_initialized();
-    let res = crate::run_async(async move { auth::sign_out().await });
-    into_c_json(res.map(|()| serde_json::json!({ "signedOut": true })).map_err(|m| ("signout_failed", m)))
+    ffi_guard(|| {
+        crate::ensure_runtime_initialized();
+        match crate::run_async(async move { auth::sign_out().await }) {
+            Ok(res) => into_c_json(
+                res.map(|()| serde_json::json!({ "signedOut": true }))
+                    .map_err(|m| ("signout_failed", m)),
+            ),
+            Err(m) => into_c_json::<serde_json::Value>(Err(("runtime_error", m))),
+        }
+    })
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn mb_signer_get_account_status() -> *mut c_char {
-    crate::ensure_runtime_initialized();
-    let status = crate::run_async(async move { auth::get_account_status().await });
-    into_c_json(Ok(status))
+    ffi_guard(|| {
+        crate::ensure_runtime_initialized();
+        match crate::run_async(async move { auth::get_account_status().await }) {
+            Ok(status) => into_c_json(Ok(status)),
+            Err(m) => into_c_json::<serde_json::Value>(Err(("runtime_error", m))),
+        }
+    })
 }
 
 #[unsafe(no_mangle)]
@@ -229,73 +313,82 @@ pub unsafe extern "C" fn mb_signer_prepare_signed_ipa(
     progress_cb: MbProgressCallback,
     progress_ctx: *mut c_void,
 ) -> *mut c_char {
-    crate::ensure_runtime_initialized();
-    let ipa = match unsafe { req_c_str(ipa_path, "ipa_path") } {
-        Ok(v) => PathBuf::from(v),
-        Err(e) => return into_c_json::<serde_json::Value>(Err(e)),
-    };
-    let sha_opt = match unsafe { opt_c_str(expected_sha256) } {
-        Ok(v) => v,
-        Err(e) => return into_c_json::<serde_json::Value>(Err(e)),
-    };
-    let version = match unsafe { opt_c_str(target_version) } {
-        Ok(Some(v)) if !v.trim().is_empty() => v,
-        Ok(_) => "unknown".to_string(),
-        Err(e) => return into_c_json::<serde_json::Value>(Err(e)),
-    };
-    let cache = match unsafe { req_c_str(cache_dir, "cache_dir") } {
-        Ok(v) => PathBuf::from(v),
-        Err(e) => return into_c_json::<serde_json::Value>(Err(e)),
-    };
-    let pairing = match unsafe { req_c_str(pairing_path, "pairing_path") } {
-        Ok(v) => PathBuf::from(v),
-        Err(e) => return into_c_json::<serde_json::Value>(Err(e)),
-    };
-    let ip_opt = match unsafe { opt_c_str(loopback_ip) } {
-        Ok(v) => v,
-        Err(e) => return into_c_json::<serde_json::Value>(Err(e)),
-    };
+    ffi_guard(move || {
+        crate::ensure_runtime_initialized();
+        let ipa = match unsafe { req_c_str(ipa_path, "ipa_path") } {
+            Ok(v) => PathBuf::from(v),
+            Err(e) => return into_c_json::<serde_json::Value>(Err(e)),
+        };
+        let sha_opt = match unsafe { opt_c_str(expected_sha256) } {
+            Ok(v) => v,
+            Err(e) => return into_c_json::<serde_json::Value>(Err(e)),
+        };
+        let version = match unsafe { opt_c_str(target_version) } {
+            Ok(Some(v)) if !v.trim().is_empty() => v,
+            Ok(_) => "unknown".to_string(),
+            Err(e) => return into_c_json::<serde_json::Value>(Err(e)),
+        };
+        let cache = match unsafe { req_c_str(cache_dir, "cache_dir") } {
+            Ok(v) => PathBuf::from(v),
+            Err(e) => return into_c_json::<serde_json::Value>(Err(e)),
+        };
+        let pairing = match unsafe { req_c_str(pairing_path, "pairing_path") } {
+            Ok(v) => PathBuf::from(v),
+            Err(e) => return into_c_json::<serde_json::Value>(Err(e)),
+        };
+        let ip_opt = match unsafe { opt_c_str(loopback_ip) } {
+            Ok(v) => v,
+            Err(e) => return into_c_json::<serde_json::Value>(Err(e)),
+        };
 
-    let progress = make_progress_closure(progress_cb, progress_ctx);
-    let res = crate::run_async(async move {
-        signer::prepare_signed_ipa(
-            &ipa,
-            sha_opt.as_deref(),
-            &version,
-            &cache,
-            &pairing,
-            ip_opt.as_deref(),
-            progress,
-        )
-        .await
-    });
-    into_c_json(res.map_err(|m| ("prepare_failed", m)))
+        let (_cb_guard, alive) = CallbackLifetimeGuard::new();
+        let progress = make_progress_closure(progress_cb, progress_ctx, alive);
+        match crate::run_async(async move {
+            signer::prepare_signed_ipa(
+                &ipa,
+                sha_opt.as_deref(),
+                &version,
+                &cache,
+                &pairing,
+                ip_opt.as_deref(),
+                progress,
+            )
+            .await
+        }) {
+            Ok(res) => into_c_json(res.map_err(|m| ("prepare_failed", m))),
+            Err(m) => into_c_json::<serde_json::Value>(Err(("runtime_error", m))),
+        }
+    })
 }
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn mb_signer_get_prepared_info(cache_dir: *const c_char) -> *mut c_char {
-    crate::ensure_runtime_initialized();
-    let cache = match unsafe { req_c_str(cache_dir, "cache_dir") } {
-        Ok(v) => PathBuf::from(v),
-        Err(e) => return into_c_json::<serde_json::Value>(Err(e)),
-    };
-    match signer::get_prepared_info(&cache) {
-        Ok(info) => into_c_json(Ok(info)),
-        Err(m) => into_c_json::<serde_json::Value>(Err(("prepared_info_failed", m))),
-    }
+    ffi_guard(move || {
+        crate::ensure_runtime_initialized();
+        let cache = match unsafe { req_c_str(cache_dir, "cache_dir") } {
+            Ok(v) => PathBuf::from(v),
+            Err(e) => return into_c_json::<serde_json::Value>(Err(e)),
+        };
+        match signer::get_prepared_info(&cache) {
+            Ok(info) => into_c_json(Ok(info)),
+            Err(m) => into_c_json::<serde_json::Value>(Err(("prepared_info_failed", m))),
+        }
+    })
 }
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn mb_signer_clear_prepared(cache_dir: *const c_char) -> *mut c_char {
-    crate::ensure_runtime_initialized();
-    let cache = match unsafe { req_c_str(cache_dir, "cache_dir") } {
-        Ok(v) => PathBuf::from(v),
-        Err(e) => return into_c_json::<serde_json::Value>(Err(e)),
-    };
-    match signer::clear_prepared(&cache) {
-        Ok(()) => into_c_json(Ok(serde_json::json!({ "cleared": true }))),
-        Err(m) => into_c_json::<serde_json::Value>(Err(("clear_failed", m))),
-    }
+    ffi_guard(move || {
+        crate::ensure_runtime_initialized();
+        let cache = match unsafe { req_c_str(cache_dir, "cache_dir") } {
+            Ok(v) => PathBuf::from(v),
+            Err(e) => return into_c_json::<serde_json::Value>(Err(e)),
+        };
+        match signer::clear_prepared(&cache) {
+            Ok(()) => into_c_json(Ok(serde_json::json!({ "cleared": true }))),
+            Err(m) => into_c_json::<serde_json::Value>(Err(("clear_failed", m))),
+        }
+    })
 }
 
 #[unsafe(no_mangle)]
@@ -306,25 +399,30 @@ pub unsafe extern "C" fn mb_signer_install_prepared_ipa(
     progress_cb: MbProgressCallback,
     progress_ctx: *mut c_void,
 ) -> *mut c_char {
-    crate::ensure_runtime_initialized();
-    let cache = match unsafe { req_c_str(cache_dir, "cache_dir") } {
-        Ok(v) => PathBuf::from(v),
-        Err(e) => return into_c_json::<serde_json::Value>(Err(e)),
-    };
-    let pairing = match unsafe { req_c_str(pairing_path, "pairing_path") } {
-        Ok(v) => PathBuf::from(v),
-        Err(e) => return into_c_json::<serde_json::Value>(Err(e)),
-    };
-    let ip_opt = match unsafe { opt_c_str(loopback_ip) } {
-        Ok(v) => v,
-        Err(e) => return into_c_json::<serde_json::Value>(Err(e)),
-    };
+    ffi_guard(move || {
+        crate::ensure_runtime_initialized();
+        let cache = match unsafe { req_c_str(cache_dir, "cache_dir") } {
+            Ok(v) => PathBuf::from(v),
+            Err(e) => return into_c_json::<serde_json::Value>(Err(e)),
+        };
+        let pairing = match unsafe { req_c_str(pairing_path, "pairing_path") } {
+            Ok(v) => PathBuf::from(v),
+            Err(e) => return into_c_json::<serde_json::Value>(Err(e)),
+        };
+        let ip_opt = match unsafe { opt_c_str(loopback_ip) } {
+            Ok(v) => v,
+            Err(e) => return into_c_json::<serde_json::Value>(Err(e)),
+        };
 
-    let progress = make_progress_closure(progress_cb, progress_ctx);
-    let res = crate::run_async(async move {
-        signer::install_prepared_ipa(&cache, &pairing, ip_opt.as_deref(), progress).await
-    });
-    into_c_json(res.map_err(|m| ("install_failed", m)))
+        let (_cb_guard, alive) = CallbackLifetimeGuard::new();
+        let progress = make_progress_closure(progress_cb, progress_ctx, alive);
+        match crate::run_async(async move {
+            signer::install_prepared_ipa(&cache, &pairing, ip_opt.as_deref(), progress).await
+        }) {
+            Ok(res) => into_c_json(res.map_err(|m| ("install_failed", m))),
+            Err(m) => into_c_json::<serde_json::Value>(Err(("runtime_error", m))),
+        }
+    })
 }
 
 #[unsafe(no_mangle)]
@@ -332,20 +430,22 @@ pub unsafe extern "C" fn mb_signer_inspect_ipa(
     ipa_path: *const c_char,
     current_bundle_id: *const c_char,
 ) -> *mut c_char {
-    crate::ensure_runtime_initialized();
-    let ipa_file = match unsafe { req_c_str(ipa_path, "ipa_path") } {
-        Ok(v) => PathBuf::from(v),
-        Err(e) => return into_c_json::<serde_json::Value>(Err(e)),
-    };
-    let current_bid = match unsafe { opt_c_str(current_bundle_id) } {
-        Ok(v) => v,
-        Err(e) => return into_c_json::<serde_json::Value>(Err(e)),
-    };
+    ffi_guard(move || {
+        crate::ensure_runtime_initialized();
+        let ipa_file = match unsafe { req_c_str(ipa_path, "ipa_path") } {
+            Ok(v) => PathBuf::from(v),
+            Err(e) => return into_c_json::<serde_json::Value>(Err(e)),
+        };
+        let current_bid = match unsafe { opt_c_str(current_bundle_id) } {
+            Ok(v) => v,
+            Err(e) => return into_c_json::<serde_json::Value>(Err(e)),
+        };
 
-    match ipa::inspect_ipa(&ipa_file, current_bid.as_deref()) {
-        Ok(info) => into_c_json(Ok(info)),
-        Err(m) => into_c_json::<serde_json::Value>(Err(("inspect_failed", m))),
-    }
+        match ipa::inspect_ipa(&ipa_file, current_bid.as_deref()) {
+            Ok(info) => into_c_json(Ok(info)),
+            Err(m) => into_c_json::<serde_json::Value>(Err(("inspect_failed", m))),
+        }
+    })
 }
 
 #[unsafe(no_mangle)]
@@ -359,40 +459,45 @@ pub unsafe extern "C" fn mb_signer_sign_and_install_local_ipa(
     progress_cb: MbProgressCallback,
     progress_ctx: *mut c_void,
 ) -> *mut c_char {
-    crate::ensure_runtime_initialized();
-    let ipa_file = match unsafe { req_c_str(ipa_path, "ipa_path") } {
-        Ok(v) => PathBuf::from(v),
-        Err(e) => return into_c_json::<serde_json::Value>(Err(e)),
-    };
-    let current_bid = match unsafe { opt_c_str(current_bundle_id) } {
-        Ok(v) => v,
-        Err(e) => return into_c_json::<serde_json::Value>(Err(e)),
-    };
-    let cache = match unsafe { req_c_str(cache_dir, "cache_dir") } {
-        Ok(v) => PathBuf::from(v),
-        Err(e) => return into_c_json::<serde_json::Value>(Err(e)),
-    };
-    let pairing = match unsafe { req_c_str(pairing_path, "pairing_path") } {
-        Ok(v) => PathBuf::from(v),
-        Err(e) => return into_c_json::<serde_json::Value>(Err(e)),
-    };
-    let ip_opt = match unsafe { opt_c_str(loopback_ip) } {
-        Ok(v) => v,
-        Err(e) => return into_c_json::<serde_json::Value>(Err(e)),
-    };
+    ffi_guard(move || {
+        crate::ensure_runtime_initialized();
+        let ipa_file = match unsafe { req_c_str(ipa_path, "ipa_path") } {
+            Ok(v) => PathBuf::from(v),
+            Err(e) => return into_c_json::<serde_json::Value>(Err(e)),
+        };
+        let current_bid = match unsafe { opt_c_str(current_bundle_id) } {
+            Ok(v) => v,
+            Err(e) => return into_c_json::<serde_json::Value>(Err(e)),
+        };
+        let cache = match unsafe { req_c_str(cache_dir, "cache_dir") } {
+            Ok(v) => PathBuf::from(v),
+            Err(e) => return into_c_json::<serde_json::Value>(Err(e)),
+        };
+        let pairing = match unsafe { req_c_str(pairing_path, "pairing_path") } {
+            Ok(v) => PathBuf::from(v),
+            Err(e) => return into_c_json::<serde_json::Value>(Err(e)),
+        };
+        let ip_opt = match unsafe { opt_c_str(loopback_ip) } {
+            Ok(v) => v,
+            Err(e) => return into_c_json::<serde_json::Value>(Err(e)),
+        };
 
-    let progress = make_progress_closure(progress_cb, progress_ctx);
-    let res = crate::run_async(async move {
-        signer::sign_and_install_local_ipa(
-            &ipa_file,
-            current_bid.as_deref(),
-            remove_extensions,
-            &cache,
-            &pairing,
-            ip_opt.as_deref(),
-            progress,
-        )
-        .await
-    });
-    into_c_json(res.map_err(|m| ("local_install_failed", m)))
+        let (_cb_guard, alive) = CallbackLifetimeGuard::new();
+        let progress = make_progress_closure(progress_cb, progress_ctx, alive);
+        match crate::run_async(async move {
+            signer::sign_and_install_local_ipa(
+                &ipa_file,
+                current_bid.as_deref(),
+                remove_extensions,
+                &cache,
+                &pairing,
+                ip_opt.as_deref(),
+                progress,
+            )
+            .await
+        }) {
+            Ok(res) => into_c_json(res.map_err(|m| ("local_install_failed", m))),
+            Err(m) => into_c_json::<serde_json::Value>(Err(("runtime_error", m))),
+        }
+    })
 }

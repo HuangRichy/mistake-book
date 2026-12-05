@@ -12,7 +12,11 @@ use std::time::Duration;
 
 pub const SANDBOX_PAIRING_DIR: &str = "/Documents/Pairing";
 pub const SANDBOX_PAIRING_PATH: &str = "/Documents/Pairing/pairingFile.plist";
+const SANDBOX_PAIRING_TMP_PATH: &str = "/Documents/Pairing/pairingFile.plist.tmp";
 pub const PAIRING_SCHEME_PREFIX: &str = "mistakebook://pairing?data=";
+
+const RPC_TIMEOUT: Duration = Duration::from_secs(15);
+const AFC_IO_TIMEOUT: Duration = Duration::from_secs(20);
 
 /// 读取设备配对记录，补充 UDID 字段并尽可能开启 Wi-Fi 无线调试开关，随后序列化为标准 XML plist 字节流。
 pub async fn build_device_pairing_bytes(
@@ -20,24 +24,37 @@ pub async fn build_device_pairing_bytes(
     provider: &dyn IdeviceProvider,
     udid: &str,
 ) -> Result<Vec<u8>, String> {
-    let mut pairing = mux
-        .get_pair_record(udid)
+    let mut pairing = tokio::time::timeout(RPC_TIMEOUT, mux.get_pair_record(udid))
         .await
+        .map_err(|_| "读取设备配对记录超时，请确认 USB 数据线稳定并重试。".to_string())?
         .map_err(|e| format!("读取设备配对记录失败（请先信任此电脑）：{e}"))?;
     pairing.udid = Some(udid.to_string());
 
     // 尽量开启 iPhone 无线调试标记，便于后续端内通过 10.7.0.1（LocalDevVPN / Karing）建立本机回环会话
-    if let Ok(mut lc) = LockdownClient::connect(provider).await {
-        if lc.start_session(&pairing).await.is_ok() {
-            if let Err(e) = lc
-                .set_value(
+    if let Ok(Ok(mut lc)) =
+        tokio::time::timeout(RPC_TIMEOUT, LockdownClient::connect(provider)).await
+    {
+        if tokio::time::timeout(RPC_TIMEOUT, lc.start_session(&pairing))
+            .await
+            .is_ok_and(|r| r.is_ok())
+        {
+            match tokio::time::timeout(
+                RPC_TIMEOUT,
+                lc.set_value(
                     "EnableWifiDebugging",
                     true.into(),
                     Some("com.apple.mobile.wireless_lockdown"),
-                )
-                .await
+                ),
+            )
+            .await
             {
-                log::warn!("Failed to set EnableWifiDebugging on {udid} (non-fatal): {e}");
+                Ok(Ok(_)) => {}
+                Ok(Err(e)) => {
+                    log::warn!("Failed to set EnableWifiDebugging on {udid} (non-fatal): {e}");
+                }
+                Err(_) => {
+                    log::warn!("Timed out setting EnableWifiDebugging on {udid} (non-fatal)");
+                }
             }
         }
     }
@@ -57,13 +74,15 @@ pub async fn resolve_installed_mistakebook_bundle_id(
         .filter(|s| !s.is_empty())
         .map(|tid| format!("{BUNDLE_ID}.{tid}"));
 
-    let mut instproxy = InstallationProxyClient::connect(provider)
-        .await
-        .map_err(|e| format!("连接 iPhone 应用列表服务失败：{e}"))?;
+    let mut instproxy =
+        tokio::time::timeout(RPC_TIMEOUT, InstallationProxyClient::connect(provider))
+            .await
+            .map_err(|_| "连接 iPhone 应用列表服务超时，请解锁屏幕后重试。".to_string())?
+            .map_err(|e| format!("连接 iPhone 应用列表服务失败：{e}"))?;
 
-    let apps = instproxy
-        .get_apps(Some("User"), None)
+    let apps = tokio::time::timeout(AFC_IO_TIMEOUT, instproxy.get_apps(Some("User"), None))
         .await
+        .map_err(|_| "查询 iPhone 已安装应用超时，请稍后重试。".to_string())?
         .map_err(|e| format!("查询 iPhone 已安装应用失败：{e}"))?;
 
     if let Some(ref target) = preferred {
@@ -87,7 +106,7 @@ pub async fn resolve_installed_mistakebook_bundle_id(
     Err("未在 iPhone 上找到已安装的「错题本」应用，请先完成安装后再写入续签凭证。".into())
 }
 
-/// 通过 House Arrest + AFC 将设备配对文件写入 MistakeBook App 沙盒容器的 `Documents/Pairing/pairingFile.plist`。
+/// 通过 House Arrest + AFC 将设备配对文件原子写入 MistakeBook App 沙盒容器的 `Documents/Pairing/pairingFile.plist`。
 pub async fn inject_pairing_into_sandbox(
     provider: &dyn IdeviceProvider,
     bundle_id: &str,
@@ -119,31 +138,52 @@ async fn try_inject_once(
     bundle_id: &str,
     pairing_bytes: &[u8],
 ) -> Result<(), String> {
-    let house_arrest = HouseArrestClient::connect(provider)
+    let house_arrest = tokio::time::timeout(RPC_TIMEOUT, HouseArrestClient::connect(provider))
         .await
+        .map_err(|_| "连接 House Arrest 沙盒服务超时，请解锁 iPhone 后重试。".to_string())?
         .map_err(|e| format!("连接 House Arrest 沙盒服务失败：{e}"))?;
-    let mut afc = house_arrest
-        .vend_documents(bundle_id.to_string())
-        .await
-        .map_err(|e| format!("打开应用沙盒 Documents 容器失败（{bundle_id}）：{e}"))?;
+    let mut afc =
+        tokio::time::timeout(RPC_TIMEOUT, house_arrest.vend_documents(bundle_id.to_string()))
+            .await
+            .map_err(|_| format!("打开应用沙盒 Documents 容器超时（{bundle_id}）。"))?
+            .map_err(|e| format!("打开应用沙盒 Documents 容器失败（{bundle_id}）：{e}"))?;
 
     // 确保 /Documents/Pairing 目录存在
-    let _ = afc.mk_dir(SANDBOX_PAIRING_DIR).await;
+    let _ = tokio::time::timeout(RPC_TIMEOUT, afc.mk_dir(SANDBOX_PAIRING_DIR)).await;
 
-    let mut remote_file = afc
-        .open(SANDBOX_PAIRING_PATH, AfcFopenMode::Wr)
-        .await
-        .map_err(|e| format!("在沙盒内创建配对文件失败：{e}"))?;
+    // 先写入临时文件，再通过 AFC rename_path 原子替换目标 pairingFile.plist，避免半写损坏
+    let mut remote_file =
+        tokio::time::timeout(RPC_TIMEOUT, afc.open(SANDBOX_PAIRING_TMP_PATH, AfcFopenMode::Wr))
+            .await
+            .map_err(|_| "在沙盒内创建临时配对文件超时。".to_string())?
+            .map_err(|e| format!("在沙盒内创建临时配对文件失败：{e}"))?;
 
-    remote_file
-        .write_entire(pairing_bytes)
+    if let Err(e) = tokio::time::timeout(AFC_IO_TIMEOUT, remote_file.write_entire(pairing_bytes))
         .await
-        .map_err(|e| format!("写入配对文件到 iPhone 沙盒失败：{e}"))?;
+        .map_err(|_| "写入临时配对文件到 iPhone 沙盒超时。".to_string())
+        .and_then(|r| r.map_err(|e| format!("写入配对文件到 iPhone 沙盒失败：{e}")))
+    {
+        let _ = tokio::time::timeout(RPC_TIMEOUT, remote_file.close()).await;
+        let _ = tokio::time::timeout(RPC_TIMEOUT, afc.remove(SANDBOX_PAIRING_TMP_PATH)).await;
+        return Err(e);
+    }
 
-    remote_file
-        .close()
+    tokio::time::timeout(RPC_TIMEOUT, remote_file.close())
         .await
+        .map_err(|_| "关闭沙盒配对文件句柄超时。".to_string())?
         .map_err(|e| format!("关闭沙盒配对文件句柄失败：{e}"))?;
+
+    if let Err(e) = tokio::time::timeout(
+        RPC_TIMEOUT,
+        afc.rename(SANDBOX_PAIRING_TMP_PATH, SANDBOX_PAIRING_PATH),
+    )
+    .await
+    .map_err(|_| "原子替换沙盒配对文件超时。".to_string())
+    .and_then(|r| r.map_err(|e| format!("原子替换沙盒配对文件失败：{e}")))
+    {
+        let _ = tokio::time::timeout(RPC_TIMEOUT, afc.remove(SANDBOX_PAIRING_TMP_PATH)).await;
+        return Err(e);
+    }
 
     Ok(())
 }

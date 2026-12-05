@@ -12,6 +12,7 @@ use std::time::Duration;
 pub const DEFAULT_LOOPBACK_IP: &str = "10.7.0.1";
 const LOOPBACK_PROBE_TIMEOUT: Duration = Duration::from_secs(6);
 const SERVICE_PROBE_TIMEOUT: Duration = Duration::from_secs(5);
+const LOCKDOWN_RPC_TIMEOUT: Duration = Duration::from_secs(15);
 const LOOPBACK_INSTALL_TIMEOUT: Duration = Duration::from_secs(300);
 
 #[derive(Debug, Clone, Serialize)]
@@ -30,12 +31,31 @@ pub struct LoopbackCheckResult {
     pub message: String,
 }
 
+fn is_allowed_loopback_addr(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => {
+            v4 == Ipv4Addr::new(10, 7, 0, 1) || v4.is_loopback() || v4.is_private()
+        }
+        IpAddr::V6(v6) => {
+            let seg0 = v6.segments()[0];
+            let is_unique_local = (seg0 & 0xfe00) == 0xfc00;
+            v6.is_loopback() || is_unique_local
+        }
+    }
+}
+
 pub fn parse_loopback_ip(raw: Option<&str>) -> Result<IpAddr, String> {
     let trimmed = raw.map(str::trim).filter(|s| !s.is_empty());
     let ip_str = trimmed.unwrap_or(DEFAULT_LOOPBACK_IP);
-    ip_str
+    let ip = ip_str
         .parse::<IpAddr>()
-        .map_err(|_| format!("回环 IP 地址无效：{ip_str}（推荐使用 10.7.0.1）"))
+        .map_err(|_| format!("回环 IP 地址无效：{ip_str}（推荐使用 10.7.0.1）"))?;
+    if !is_allowed_loopback_addr(ip) {
+        return Err(format!(
+            "为防止配对凭证泄露至公网，回环 IP 仅允许 10.7.0.1、本机回环或私有内网地址（已拒绝 {ip}）。"
+        ));
+    }
+    Ok(ip)
 }
 
 pub fn load_pairing_file(pairing_path: &Path) -> Result<PairingFile, String> {
@@ -216,22 +236,31 @@ pub async fn check_loopback_and_pairing(
         }
     }
 
-    let device_name = lockdown
-        .get_value(Some("DeviceName"), None)
-        .await
-        .ok()
-        .and_then(|v| v.as_string().map(str::to_string));
-    let ios_version = lockdown
-        .get_value(Some("ProductVersion"), None)
-        .await
-        .ok()
-        .and_then(|v| v.as_string().map(str::to_string));
+    let device_name = tokio::time::timeout(
+        LOCKDOWN_RPC_TIMEOUT,
+        lockdown.get_value(Some("DeviceName"), None),
+    )
+    .await
+    .ok()
+    .and_then(Result::ok)
+    .and_then(|v| v.as_string().map(str::to_string));
+    let ios_version = tokio::time::timeout(
+        LOCKDOWN_RPC_TIMEOUT,
+        lockdown.get_value(Some("ProductVersion"), None),
+    )
+    .await
+    .ok()
+    .and_then(Result::ok)
+    .and_then(|v| v.as_string().map(str::to_string));
     if device_udid.is_none() {
-        device_udid = lockdown
-            .get_value(Some("UniqueDeviceID"), None)
-            .await
-            .ok()
-            .and_then(|v| v.as_string().map(str::to_string));
+        device_udid = tokio::time::timeout(
+            LOCKDOWN_RPC_TIMEOUT,
+            lockdown.get_value(Some("UniqueDeviceID"), None),
+        )
+        .await
+        .ok()
+        .and_then(Result::ok)
+        .and_then(|v| v.as_string().map(str::to_string));
     }
     drop(lockdown);
 
@@ -282,8 +311,7 @@ pub async fn resolve_device_identity(
     loopback_ip_raw: Option<&str>,
 ) -> Result<(String, String), String> {
     let pairing = load_pairing_file(pairing_path)?;
-    let ip = parse_loopback_ip(loopback_ip_raw)
-        .unwrap_or(IpAddr::V4(Ipv4Addr::new(10, 7, 0, 1)));
+    let ip = parse_loopback_ip(loopback_ip_raw)?;
 
     // 如果可连通 10.7.0.1，优先获取真实设备名和 UDID
     let provider = make_loopback_provider(pairing.clone(), ip);
@@ -294,18 +322,24 @@ pub async fn resolve_device_identity(
             .await
             .is_ok_and(|r| r.is_ok())
         {
-            let udid = lc
-                .get_value(Some("UniqueDeviceID"), None)
-                .await
-                .ok()
-                .and_then(|v| v.as_string().map(str::to_string))
-                .or_else(|| pairing.udid.clone());
-            let name = lc
-                .get_value(Some("DeviceName"), None)
-                .await
-                .ok()
-                .and_then(|v| v.as_string().map(str::to_string))
-                .unwrap_or_else(|| "MistakeBook iPhone".to_string());
+            let udid = tokio::time::timeout(
+                LOCKDOWN_RPC_TIMEOUT,
+                lc.get_value(Some("UniqueDeviceID"), None),
+            )
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .and_then(|v| v.as_string().map(str::to_string))
+            .or_else(|| pairing.udid.clone());
+            let name = tokio::time::timeout(
+                LOCKDOWN_RPC_TIMEOUT,
+                lc.get_value(Some("DeviceName"), None),
+            )
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .and_then(|v| v.as_string().map(str::to_string))
+            .unwrap_or_else(|| "MistakeBook iPhone".to_string());
             if let Some(udid) = udid.filter(|s| !s.trim().is_empty()) {
                 return Ok((udid, name));
             }

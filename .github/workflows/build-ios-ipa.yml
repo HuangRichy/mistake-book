@@ -250,6 +250,8 @@ jobs:
           ' "$ICON_SET"
 
       - name: 执行 xcodebuild archive 编译无签名归档
+        env:
+          REQUIRE_RUST_SIGNER: "1"
         run: |
           ARCHIVE_PATH="$PWD/build/MistakeBook.xcarchive"
           if [ -d "ios/App/App.xcworkspace" ]; then
@@ -270,7 +272,6 @@ jobs:
             -configuration Release \
             -destination 'generic/platform=iOS' \
             -archivePath "$ARCHIVE_PATH" \
-            OTHER_SWIFT_FLAGS='$(inherited) -DREQUIRE_RUST_SIGNER' \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY=""
@@ -288,10 +289,15 @@ jobs:
           SYMBOL_NAME="mb_signer_prepare_signed_ipa"
           FOUND_IN=""
 
+          has_symbol() {
+            local TARGET_BIN="$1"
+            nm "$TARGET_BIN" 2>/dev/null | awk -v sym="$SYMBOL_NAME" '$NF == sym || $NF == "_" sym { found = 1 } END { exit(found ? 0 : 1) }'
+          }
+
           # 1) 扫描全部 dSYM（含 App.app.dSYM 及 Frameworks/*.framework.dSYM，兼容前导下划线 _mb_signer_prepare_signed_ipa）
           if [ -d "$PWD/build/MistakeBook.xcarchive/dSYMs" ]; then
             while IFS= read -r DSYM_BIN; do
-              if nm "$DSYM_BIN" 2>/dev/null | grep -Eq "(^|[[:space:]])_?${SYMBOL_NAME}$"; then
+              if has_symbol "$DSYM_BIN"; then
                 FOUND_IN="$DSYM_BIN"
                 break
               fi
@@ -300,13 +306,13 @@ jobs:
 
           # 2) 若 dSYM 中未命中，继续扫描主二进制及 App.app/Frameworks/** 中的全部 Mach-O 二进制
           if [ -z "$FOUND_IN" ] && [ -f "$APP_EXEC" ]; then
-            if nm "$APP_EXEC" 2>/dev/null | grep -Eq "(^|[[:space:]])_?${SYMBOL_NAME}$"; then
+            if has_symbol "$APP_EXEC"; then
               FOUND_IN="$APP_EXEC"
             fi
           fi
           if [ -z "$FOUND_IN" ] && [ -d "$APP_PATH/Frameworks" ]; then
             while IFS= read -r FW_BIN; do
-              if nm "$FW_BIN" 2>/dev/null | grep -Eq "(^|[[:space:]])_?${SYMBOL_NAME}$"; then
+              if has_symbol "$FW_BIN"; then
                 FOUND_IN="$FW_BIN"
                 break
               fi

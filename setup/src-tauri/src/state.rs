@@ -296,6 +296,21 @@ pub fn remove_record(udid: &str) -> Result<(), String> {
     atomic_write_private(&path, &data)
 }
 
+/// 在单一持久化互斥锁下原子更新指定设备的配对凭证写入状态，消除跨锁读改写丢更新 TOCTOU。
+pub fn update_record_pairing(udid: &str, bundle_id: &str) -> Result<(), String> {
+    let _guard = STATE_FILE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut list = read_records_unlocked();
+    let Some(rec) = list.iter_mut().find(|r| r.udid == udid) else {
+        return Ok(());
+    };
+    rec.pairing_injected = true;
+    rec.installed_bundle_id = Some(bundle_id.to_string());
+    rec.pairing_error = None;
+    let path = ensure_dir("state").join("devices.json");
+    let data = serde_json::to_vec_pretty(&list).map_err(|e| e.to_string())?;
+    atomic_write_private(&path, &data)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ActiveOperation {
     SigningIn,
@@ -313,6 +328,7 @@ pub struct AuthSession {
 pub struct AppState {
     pub auth: Arc<Mutex<Option<AuthSession>>>,
     pub signed_in_apple_id: RwLock<Option<String>>,
+    pub team_id: RwLock<Option<String>>,
     pub active_op: StdMutex<Option<ActiveOperation>>,
     pub twofa_tx: Mutex<Option<(u64, oneshot::Sender<TwoFactorCallbackResponse>)>>,
     pub twofa_nonce: AtomicU64,
@@ -325,6 +341,7 @@ impl AppState {
         Self {
             auth: Arc::new(Mutex::new(None)),
             signed_in_apple_id: RwLock::new(None),
+            team_id: RwLock::new(None),
             active_op: StdMutex::new(None),
             twofa_tx: Mutex::new(None),
             twofa_nonce: AtomicU64::new(1),

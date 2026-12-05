@@ -38,6 +38,7 @@ pub enum ActiveAuthOp {
     SigningOut,
     Preparing,
     Installing,
+    Clearing,
 }
 
 pub struct AuthSession {
@@ -91,6 +92,7 @@ impl OpGuard {
                 ActiveAuthOp::SigningOut => "正在退出 Apple 账号中，请稍后再试。",
                 ActiveAuthOp::Preparing => "正在准备离线续签或更新包，请等待当前任务完成。",
                 ActiveAuthOp::Installing => "正在向本机覆盖安装，请等待完成。",
+                ActiveAuthOp::Clearing => "正在清理暂存包缓存，请稍后再试。",
             };
             return Err(msg.into());
         }
@@ -167,12 +169,37 @@ pub fn humanize_apple_error(raw: &str) -> String {
     raw.to_string()
 }
 
+pub fn validate_anisette_url(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(DEFAULT_ANISETTE_V3_URL.to_string());
+    }
+    let parsed = reqwest::Url::parse(trimmed)
+        .map_err(|_| "Anisette 服务器地址格式无效，请填写完整的 https:// 网址。".to_string())?;
+    if parsed.host_str().is_none() {
+        return Err("Anisette 服务器地址缺少有效主机名。".into());
+    }
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err("Anisette 服务器地址不允许包含账号或密码。".into());
+    }
+    let is_local = matches!(
+        parsed.host_str(),
+        Some("localhost") | Some("127.0.0.1") | Some("[::1]") | Some("::1")
+    );
+    match parsed.scheme() {
+        "https" => Ok(trimmed.trim_end_matches('/').to_string()),
+        "http" if is_local => Ok(trimmed.trim_end_matches('/').to_string()),
+        _ => Err("Anisette 服务器地址必须使用 https://（仅本地 localhost / 127.0.0.1 允许 http://）。".into()),
+    }
+}
+
 pub async fn select_healthy_anisette(configured: Option<&str>) -> String {
     let mut candidates = Vec::new();
     if let Some(raw) = configured {
-        let trimmed = raw.trim().trim_end_matches('/');
-        if !trimmed.is_empty() {
-            candidates.push(trimmed.to_string());
+        if let Ok(valid) = validate_anisette_url(raw) {
+            if !valid.is_empty() {
+                candidates.push(valid);
+            }
         }
     }
     for &node in DEFAULT_ANISETTE_NODES {
@@ -225,9 +252,14 @@ where
         return Err("请输入完整的 Apple ID 与密码。".into());
     }
 
+    let validated_anisette = match anisette_url.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(raw) => Some(validate_anisette_url(raw)?),
+        None => None,
+    };
+
     let _guard = OpGuard::try_acquire(ActiveAuthOp::SigningIn)?;
 
-    let active_anisette = select_healthy_anisette(anisette_url.as_deref()).await;
+    let active_anisette = select_healthy_anisette(validated_anisette.as_deref()).await;
     let anisette = RemoteV3AnisetteProvider::new(
         &active_anisette,
         Box::new(KeychainBridgeStorage::new()),
@@ -277,11 +309,15 @@ where
         }
     };
 
-    let mut account = AppleAccount::builder(&email)
+    let login_res = AppleAccount::builder(&email)
         .anisette_provider(anisette)
         .login(password.as_str(), get_2fa)
-        .await
-        .map_err(|e| humanize_apple_error(&format!("Apple 账户登录失败：{e}")))?;
+        .await;
+    // 登录请求结束后立即擦除并释放内存中的明文密码，缩短驻留窗口
+    drop(password);
+
+    let mut account =
+        login_res.map_err(|e| humanize_apple_error(&format!("Apple 账户登录失败：{e}")))?;
 
     let mut dev_session = DeveloperSession::from_account(&mut account)
         .await

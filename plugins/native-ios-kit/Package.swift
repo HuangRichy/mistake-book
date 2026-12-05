@@ -35,11 +35,17 @@ if hasSignerXCFramework {
     ])
 }
 
+var pluginSwiftSettings: [SwiftSetting] = []
+if ProcessInfo.processInfo.environment["REQUIRE_RUST_SIGNER"] == "1" {
+    pluginSwiftSettings.append(.define("REQUIRE_RUST_SIGNER"))
+}
+
 packageTargets.append(
     .target(
         name: "NativeIOSKitPlugin",
         dependencies: pluginDependencies,
         path: "ios/Sources/NativeIOSKitPlugin",
+        swiftSettings: pluginSwiftSettings.isEmpty ? nil : pluginSwiftSettings,
         linkerSettings: pluginLinkerSettings
     )
 )
