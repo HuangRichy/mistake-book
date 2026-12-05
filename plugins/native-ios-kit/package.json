@@ -17,7 +17,8 @@
     "src/",
     "ios/Sources",
     "ios/Frameworks",
-    "Package.swift"
+    "Package.swift",
+    "NativeIosKit.podspec"
   ],
   "keywords": [
     "capacitor",

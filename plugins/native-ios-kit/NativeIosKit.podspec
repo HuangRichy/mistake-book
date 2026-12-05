@@ -1,0 +1,25 @@
+require 'json'
+
+package = JSON.parse(File.read(File.join(__dir__, 'package.json')))
+
+Pod::Spec.new do |s|
+  s.name = 'NativeIosKit'
+  s.version = package['version']
+  s.summary = package['description']
+  s.license = 'MIT'
+  s.homepage = 'https://github.com/HuangRichy/mistake-book'
+  s.author = 'HuangRichy'
+  s.source = { :git => 'https://github.com/HuangRichy/mistake-book.git', :tag => s.version.to_s }
+  s.source_files = 'ios/Sources/NativeIOSKitPlugin/**/*.{swift,h,m,c,cc,mm,cpp}'
+  s.ios.deployment_target = '15.0'
+  s.dependency 'Capacitor'
+  s.swift_version = '5.9'
+
+  s.frameworks = ['Security', 'CoreFoundation', 'UserNotifications', 'UniformTypeIdentifiers']
+  s.libraries = ['resolv']
+
+  xcframework_path = File.join(__dir__, 'ios/Frameworks/MistakeBookSigner.xcframework')
+  if File.exist?(xcframework_path)
+    s.vendored_frameworks = 'ios/Frameworks/MistakeBookSigner.xcframework'
+  end
+end

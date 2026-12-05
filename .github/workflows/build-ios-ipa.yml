@@ -270,29 +270,64 @@ jobs:
             -configuration Release \
             -destination 'generic/platform=iOS' \
             -archivePath "$ARCHIVE_PATH" \
+            OTHER_SWIFT_FLAGS='$(inherited) -DREQUIRE_RUST_SIGNER' \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY=""
 
       - name: 打包 MistakeBook-unsigned.ipa 与 SHA256SUMS.txt
         run: |
+          set -euo pipefail
           APP_PATH=$(find "$PWD/build/MistakeBook.xcarchive/Products/Applications" -maxdepth 1 -name "*.app" | head -n 1)
           if [ -z "$APP_PATH" ]; then
-            echo "未在 xcarchive 中找到 .app 构建产物"
+            echo "::error::未在 xcarchive 中找到 .app 构建产物"
             exit 1
           fi
-          DSYM_BIN=$(find "$PWD/build/MistakeBook.xcarchive/dSYMs" -type f -path "*.dSYM/Contents/Resources/DWARF/*" | head -n 1)
-          if [ -n "$DSYM_BIN" ] && nm "$DSYM_BIN" 2>/dev/null | grep -q "mb_signer_prepare_signed_ipa"; then
-            echo "已确认归档产物成功链接 Rust 静态库符号 mb_signer_prepare_signed_ipa"
-          else
-            APP_EXEC="$APP_PATH/$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$APP_PATH/Info.plist")"
-            if nm "$APP_EXEC" 2>/dev/null | grep -q "mb_signer_prepare_signed_ipa"; then
-              echo "已确认主二进制成功链接 Rust 静态库符号 mb_signer_prepare_signed_ipa"
-            else
-              echo "::error::未在归档二进制或 dSYM 中检测到 mb_signer_prepare_signed_ipa，请检查 MistakeBookSigner.xcframework 链接配置"
-              exit 1
+
+          APP_EXEC="$APP_PATH/$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$APP_PATH/Info.plist")"
+          SYMBOL_NAME="mb_signer_prepare_signed_ipa"
+          FOUND_IN=""
+
+          # 1) 扫描全部 dSYM（含 App.app.dSYM 及 Frameworks/*.framework.dSYM，兼容前导下划线 _mb_signer_prepare_signed_ipa）
+          if [ -d "$PWD/build/MistakeBook.xcarchive/dSYMs" ]; then
+            while IFS= read -r DSYM_BIN; do
+              if nm "$DSYM_BIN" 2>/dev/null | grep -Eq "(^|[[:space:]])_?${SYMBOL_NAME}$"; then
+                FOUND_IN="$DSYM_BIN"
+                break
+              fi
+            done < <(find "$PWD/build/MistakeBook.xcarchive/dSYMs" -type f -path "*.dSYM/Contents/Resources/DWARF/*" | sort)
+          fi
+
+          # 2) 若 dSYM 中未命中，继续扫描主二进制及 App.app/Frameworks/** 中的全部 Mach-O 二进制
+          if [ -z "$FOUND_IN" ] && [ -f "$APP_EXEC" ]; then
+            if nm "$APP_EXEC" 2>/dev/null | grep -Eq "(^|[[:space:]])_?${SYMBOL_NAME}$"; then
+              FOUND_IN="$APP_EXEC"
             fi
           fi
+          if [ -z "$FOUND_IN" ] && [ -d "$APP_PATH/Frameworks" ]; then
+            while IFS= read -r FW_BIN; do
+              if nm "$FW_BIN" 2>/dev/null | grep -Eq "(^|[[:space:]])_?${SYMBOL_NAME}$"; then
+                FOUND_IN="$FW_BIN"
+                break
+              fi
+            done < <(find "$APP_PATH/Frameworks" -type f \( -perm -111 -o -name "*.dylib" \) | sort)
+          fi
+
+          if [ -n "$FOUND_IN" ]; then
+            echo "已确认归档产物成功链接 Rust 静态库符号 ${SYMBOL_NAME}（命中位置：${FOUND_IN}）"
+          else
+            echo "::error::未在归档主二进制、Frameworks 或任何 dSYM 中检测到 ${SYMBOL_NAME}，请检查 MistakeBookSigner.xcframework 链接配置"
+            echo "--- dSYMs 目录列表 ---"
+            find "$PWD/build/MistakeBook.xcarchive/dSYMs" -maxdepth 4 2>/dev/null || true
+            echo "--- App.app/Frameworks 目录列表 ---"
+            find "$APP_PATH/Frameworks" -maxdepth 3 2>/dev/null || true
+            echo "--- CapApp-SPM/Package.swift ---"
+            cat ios/App/CapApp-SPM/Package.swift 2>/dev/null || true
+            echo "--- plugins/native-ios-kit/Package.swift ---"
+            cat plugins/native-ios-kit/Package.swift 2>/dev/null || true
+            exit 1
+          fi
+
           rm -rf "$PWD/build/ipa"
           mkdir -p "$PWD/build/ipa/Payload"
           cp -R "$APP_PATH" "$PWD/build/ipa/Payload/"

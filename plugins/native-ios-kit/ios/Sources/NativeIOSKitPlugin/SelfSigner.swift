@@ -8,6 +8,10 @@ import Capacitor
 
 #if canImport(MistakeBookSigner)
 import MistakeBookSigner
+#else
+#if REQUIRE_RUST_SIGNER
+#error("MistakeBookSigner.xcframework 未被正确导入，请检查 SwiftPM/CocoaPods 链接配置")
+#endif
 #endif
 
 // MARK: - Keychain Persistence (Zero Plaintext Disk / Zero Logging)
