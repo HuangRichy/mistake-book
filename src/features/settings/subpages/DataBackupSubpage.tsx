@@ -102,21 +102,21 @@ export function DataBackupSubpage({
         </button>
       }
     >
-      <section className="space-y-2">
-        <h3 className="lg-section-label px-2">本机存储</h3>
-        <div className="lg-inset-group divide-y lg-inset-divider">
-          <div className="flex items-center justify-between px-4 py-3 text-[14px]">
-            <span className="text-[var(--lg-text)]">本地错题</span>
-            <span className="font-medium text-[var(--lg-text-secondary)]">
+      <section>
+        <h3 className="lg-group-header">本机存储</h3>
+        <div className="lg-inset-group">
+          <div className="lg-list-row justify-between">
+            <span className="lg-row-title">本地错题</span>
+            <span className="lg-row-value tabular-nums">
               {storageStats ? `${storageStats.activeCount} 题` : '—'}
               {storageStats && storageStats.deletedCount > 0
-                ? `（含 ${storageStats.deletedCount} 条已删）`
+                ? ` · 含 ${storageStats.deletedCount} 已删`
                 : ''}
             </span>
           </div>
-          <div className="flex items-center justify-between px-4 py-3 text-[14px]">
-            <span className="text-[var(--lg-text)]">图片缓存</span>
-            <span className="font-medium text-[var(--lg-text-secondary)]">
+          <div className="lg-list-row justify-between">
+            <span className="lg-row-title">图片缓存</span>
+            <span className="lg-row-value tabular-nums">
               {storageStats
                 ? `${formatBytes(storageStats.totalBlobBytes)} · ${storageStats.blobCount} 份`
                 : '—'}
@@ -125,73 +125,81 @@ export function DataBackupSubpage({
         </div>
       </section>
 
-      <section className="space-y-2">
-        <h3 className="lg-section-label px-2">离线备份包</h3>
-        <div className="lg-inset-group space-y-3 p-4">
+      <section>
+        <h3 className="lg-group-header">离线备份</h3>
+        <div className="lg-inset-group">
           {syncing && (
-            <p className="text-[12px] text-[var(--lg-orange)]">
-              云端同步进行中，暂不可导出、导入或清理图片缓存。
-            </p>
+            <div className="lg-list-row py-3">
+              <div className="lg-banner w-full" data-tone="warning" role="status">
+                <span className="min-w-0 flex-1">
+                  云端同步进行中，暂不可导出、导入或清理图片缓存。
+                </span>
+              </div>
+            </div>
           )}
 
-          <div className="grid grid-cols-2 gap-2.5">
-            <button
-              type="button"
-              disabled={actionDisabled}
-              onClick={onExportZip}
-              className="lg-primary-pill min-h-[42px] px-3 text-[13px] font-semibold"
-            >
-              {exporting ? (
-                <Loader2 className="h-4 w-4 animate-spin" />
-              ) : (
-                <Download className="h-4 w-4" />
-              )}
-              <span>{exporting ? '打包中…' : '导出 .zip'}</span>
-            </button>
+          <div className="lg-list-row py-3.5">
+            <div className="grid w-full grid-cols-2 gap-2.5">
+              <button
+                type="button"
+                disabled={actionDisabled}
+                onClick={onExportZip}
+                className="lg-primary-pill min-h-[44px] px-3 text-[14px] font-semibold"
+              >
+                {exporting ? (
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                ) : (
+                  <Download className="h-4 w-4" />
+                )}
+                <span>{exporting ? '打包中…' : '导出 .zip'}</span>
+              </button>
 
-            <button
-              type="button"
-              disabled={actionDisabled}
-              onClick={onSelectImportFile}
-              className="lg-pill-btn min-h-[42px] px-3 text-[13px] font-medium"
-            >
-              {importing ? (
-                <Loader2 className="h-4 w-4 animate-spin" />
-              ) : (
-                <Upload className="h-4 w-4 text-[var(--lg-accent)]" />
-              )}
-              <span>{importing ? '恢复中…' : '导入恢复'}</span>
-            </button>
+              <button
+                type="button"
+                disabled={actionDisabled}
+                onClick={onSelectImportFile}
+                className="lg-pill-btn min-h-[44px] px-3 text-[14px] font-medium"
+              >
+                {importing ? (
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                ) : (
+                  <Upload className="h-4 w-4 text-[var(--lg-accent)]" />
+                )}
+                <span>{importing ? '恢复中…' : '导入恢复'}</span>
+              </button>
+            </div>
           </div>
 
           <button
             type="button"
             disabled={actionDisabled}
             onClick={onCleanOrphanBlobs}
-            className="flex min-h-[38px] w-full items-center justify-center gap-1.5 rounded-full bg-[var(--lg-surface-secondary)] px-3 text-[12px] font-medium text-[var(--lg-text-secondary)] transition active:opacity-75 disabled:opacity-45"
+            className="lg-list-row justify-center text-[15px] font-medium text-[var(--lg-accent)]"
           >
             {cleaningBlobs ? (
-              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              <Loader2 className="h-4 w-4 animate-spin" />
             ) : (
-              <Trash2 className="h-3.5 w-3.5" />
+              <Trash2 className="h-4 w-4" />
             )}
             <span>{cleaningBlobs ? '正在清理…' : '清理冗余图片缓存'}</span>
           </button>
-
-          <p className="text-[12px] leading-relaxed text-[var(--lg-text-tertiary)]">
-            {getPlatformBackupHint()}
-          </p>
-
-          <input
-            ref={fileInputRef}
-            type="file"
-            accept=".zip,application/zip,application/x-zip-compressed"
-            onChange={onImportZipChange}
-            className="hidden"
-          />
-
-          <NoticeBanner notice={backupNotice} />
         </div>
+
+        <p className="lg-group-footer">{getPlatformBackupHint()}</p>
+
+        <input
+          ref={fileInputRef}
+          type="file"
+          accept=".zip,application/zip,application/x-zip-compressed"
+          onChange={onImportZipChange}
+          className="hidden"
+        />
+
+        {backupNotice && (
+          <div className="mt-3">
+            <NoticeBanner notice={backupNotice} />
+          </div>
+        )}
       </section>
     </SubpageShell>
   );
