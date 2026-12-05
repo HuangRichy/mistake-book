@@ -1287,7 +1287,7 @@ export function PrintPage({ questionIds, onBack }: PrintPageProps) {
               className="lg-pill-btn h-9 shrink-0 px-3 text-[13px] font-medium"
             >
               <ArrowLeft className="h-4 w-4" />
-              <span className="hidden xs:inline sm:inline">返回</span>
+              <span className="inline">返回</span>
             </button>
 
             <div className="flex min-w-0 items-center gap-1.5 px-1 text-[13px] text-[var(--lg-text)]">

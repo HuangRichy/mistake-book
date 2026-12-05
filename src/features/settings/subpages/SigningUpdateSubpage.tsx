@@ -27,23 +27,25 @@ import type {
 } from '../../../types/schema';
 import {
   EXPIRY_URGENT_SECONDS,
+  getSigningRuntimeSnapshot,
   isNewerVersion,
   normalizeVersionTag,
   selfSigningService,
+  setSigningRuntime,
+  subscribeSigningRuntime,
   validateAnisetteUrl,
   validateHttpsMirrorUrl,
   validateLoopbackIp,
   type AppReleaseInfo,
+  type SigningRuntimeSnapshot,
 } from '../../../services/update/selfSigningService';
 import { haptics } from '../../../utils/haptics';
 import {
   presentNativeAlert,
   subscribeSelfSigningPairingImported,
-  subscribeSelfSigningProgress,
   subscribeSelfSigningTwoFactor,
   type LoopbackCheckResult,
   type PickLocalIpaResult,
-  type SelfSigningProgressEvent,
   type SelfSigningTwoFactorEvent,
   type SigningStatusResult,
 } from '../../../utils/nativeIOSKit';
@@ -79,6 +81,7 @@ function formatCountdown(remainingSec: number | null): string {
 
 export function SigningUpdateSubpage({ onBack }: SigningUpdateSubpageProps) {
   const isNativeIOS = isNativeIOSPlatform();
+  const mountedRef = useRef(true);
 
   const [config, setConfig] = useState<SelfSigningConfig>({ ...DEFAULT_SELF_SIGNING_CONFIG });
   const [configLoaded, setConfigLoaded] = useState(false);
@@ -92,10 +95,18 @@ export function SigningUpdateSubpage({ onBack }: SigningUpdateSubpageProps) {
   const [releaseError, setReleaseError] = useState<string | null>(null);
 
   const [notice, setNotice] = useState<StatusNotice | null>(null);
-  const [progress, setProgress] = useState<SelfSigningProgressEvent | null>(null);
-  const [activeTask, setActiveTask] = useState<
-    'none' | 'prepare_update' | 'prepare_renew' | 'install' | 'local_ipa' | 'renew_third_party'
-  >('none');
+
+  // 模块级共享任务运行态（退出再进入子页仍可实时同步进度与互斥状态）
+  const [runtimeSnap, setRuntimeSnap] = useState<SigningRuntimeSnapshot>(() =>
+    getSigningRuntimeSnapshot(),
+  );
+  useEffect(() => {
+    const sync = () => setRuntimeSnap(getSigningRuntimeSnapshot());
+    const unsub = subscribeSigningRuntime(sync);
+    sync();
+    return unsub;
+  }, []);
+  const { activeTask, renewingAppId, progress } = runtimeSnap;
 
   // 本地 IPA 选择与第三方已安装应用管理状态
   const [pickingLocalIpa, setPickingLocalIpa] = useState(false);
@@ -105,17 +116,19 @@ export function SigningUpdateSubpage({ onBack }: SigningUpdateSubpageProps) {
   const [installedThirdPartyApps, setInstalledThirdPartyApps] = useState<
     InstalledThirdPartyAppRecord[]
   >([]);
-  const [renewingAppId, setRenewingAppId] = useState<string | null>(null);
   const activeStagedPathRef = useRef<string | null>(null);
   activeStagedPathRef.current = pickedIpa?.stagedPath ?? null;
 
-  // Apple 账号登录与 2FA 弹窗状态
+  // Apple 账号登录与 2FA 顶层浮层状态
   const [appleIdInput, setAppleIdInput] = useState('');
   const [passwordInput, setPasswordInput] = useState('');
   const [authBusy, setAuthBusy] = useState(false);
   const [twofaEvent, setTwofaEvent] = useState<SelfSigningTwoFactorEvent | null>(null);
   const [twofaCode, setTwofaCode] = useState('');
+  const [selectedSmsNumberId, setSelectedSmsNumberId] = useState<number>(1);
   const [twofaSubmitting, setTwofaSubmitting] = useState(false);
+  const twofaNonceRef = useRef<number | null>(null);
+  twofaNonceRef.current = twofaEvent?.nonce ?? null;
 
   // 高级设置状态
   const [advancedOpen, setAdvancedOpen] = useState(false);
@@ -129,35 +142,51 @@ export function SigningUpdateSubpage({ onBack }: SigningUpdateSubpageProps) {
   const [savingAdvanced, setSavingAdvanced] = useState(false);
 
   const refreshStatus = useCallback(async () => {
-    setStatusLoading(true);
+    if (mountedRef.current) {
+      setStatusLoading(true);
+    }
     try {
       const next = await selfSigningService.getStatus();
-      setStatus(next);
+      if (mountedRef.current) {
+        setStatus(next);
+      }
       return next;
     } catch (err) {
-      setNotice({
-        type: 'error',
-        text: err instanceof Error ? err.message : '读取签名状态失败',
-      });
+      if (mountedRef.current) {
+        setNotice({
+          type: 'error',
+          text: err instanceof Error ? err.message : '读取签名状态失败',
+        });
+      }
       return null;
     } finally {
-      setStatusLoading(false);
+      if (mountedRef.current) {
+        setStatusLoading(false);
+      }
     }
   }, []);
 
   const refreshLatestRelease = useCallback(
     async (mirrorUrl: string, force = false) => {
-      setCheckingRelease(true);
-      setReleaseError(null);
+      if (mountedRef.current) {
+        setCheckingRelease(true);
+        setReleaseError(null);
+      }
       try {
         const rel = await selfSigningService.fetchLatestRelease(mirrorUrl, force);
-        setLatestRelease(rel);
+        if (mountedRef.current) {
+          setLatestRelease(rel);
+        }
         return rel;
       } catch (err) {
-        setReleaseError(err instanceof Error ? err.message : '检查最新版本失败');
+        if (mountedRef.current) {
+          setReleaseError(err instanceof Error ? err.message : '检查最新版本失败');
+        }
         return null;
       } finally {
-        setCheckingRelease(false);
+        if (mountedRef.current) {
+          setCheckingRelease(false);
+        }
       }
     },
     [],
@@ -165,6 +194,7 @@ export function SigningUpdateSubpage({ onBack }: SigningUpdateSubpageProps) {
 
   // 初始加载配置、签名状态、第三方已安装应用列表与 GitHub 最新版本，并在满足到期前 3 天条件时静默自动准备（绝不自动安装）
   useEffect(() => {
+    mountedRef.current = true;
     let active = true;
     selfSigningService.ensureForegroundAutoPrepareListener();
 
@@ -204,6 +234,14 @@ export function SigningUpdateSubpage({ onBack }: SigningUpdateSubpageProps) {
 
     return () => {
       active = false;
+      mountedRef.current = false;
+      // 卸载时自动取消未决 2FA 会话，避免后端 OpGuard 锁死 5 分钟
+      const pendingNonce = twofaNonceRef.current;
+      if (pendingNonce !== null) {
+        void selfSigningService
+          .submit2FA({ nonce: pendingNonce, action: 'cancel' })
+          .catch(() => undefined);
+      }
       const leftover = activeStagedPathRef.current;
       if (leftover) {
         void selfSigningService.discardStagedIpa(leftover).catch(() => undefined);
@@ -219,16 +257,50 @@ export function SigningUpdateSubpage({ onBack }: SigningUpdateSubpageProps) {
     return () => clearInterval(timer);
   }, []);
 
-  // 订阅原生进度、2FA 与 URL Scheme 配对文件导入事件
+  // 订阅原生 2FA 与 URL Scheme 配对文件导入事件（含覆盖确认保护）
   useEffect(() => {
-    const unProgress = subscribeSelfSigningProgress((ev) => {
-      setProgress(ev);
-    });
     const unTwofa = subscribeSelfSigningTwoFactor((ev) => {
+      if (!mountedRef.current) return;
       setTwofaEvent(ev);
       setTwofaCode('');
+      if (ev.numbers && ev.numbers.length > 0) {
+        setSelectedSmsNumberId(ev.numbers[0].id);
+      }
     });
     const unPairing = subscribeSelfSigningPairingImported((ev) => {
+      if (!mountedRef.current) return;
+      if (ev.requiresConfirmation && ev.pendingContentBase64) {
+        const pendingBase64 = ev.pendingContentBase64;
+        void (async () => {
+          const choice = await presentNativeAlert({
+            title: '覆盖现有配对文件？',
+            message: `检测到外部配对文件导入链接${ev.udid ? `（UDID: ${ev.udid.slice(0, 8)}…）` : ''}。本机已存在有效配对文件，是否确认覆盖？`,
+            actions: [
+              { id: 'cancel', title: '保留现有', style: 'cancel' },
+              { id: 'overwrite', title: '确认覆盖', style: 'destructive' },
+            ],
+          });
+          if (choice !== 'overwrite' || !mountedRef.current) return;
+          try {
+            const res = await selfSigningService.importPairingFile({
+              contentBase64: pendingBase64,
+            });
+            if (!mountedRef.current) return;
+            if (res.imported) {
+              setNotice({ type: 'success', text: '已确认覆盖并更新本机设备配对文件。' });
+              await refreshStatus();
+            }
+          } catch (err) {
+            if (mountedRef.current) {
+              setNotice({
+                type: 'error',
+                text: err instanceof Error ? err.message : '覆盖导入配对文件失败',
+              });
+            }
+          }
+        })();
+        return;
+      }
       if (ev.imported) {
         setNotice({ type: 'success', text: '已通过链接成功导入设备配对文件。' });
         void refreshStatus();
@@ -237,7 +309,6 @@ export function SigningUpdateSubpage({ onBack }: SigningUpdateSubpageProps) {
       }
     });
     return () => {
-      unProgress();
       unTwofa();
       unPairing();
     };
@@ -268,16 +339,27 @@ export function SigningUpdateSubpage({ onBack }: SigningUpdateSubpageProps) {
 
   const handleToggleConfigFlag = async (patch: Partial<SelfSigningConfig>) => {
     void haptics.selection();
-    const next: SelfSigningConfig = { ...config, ...patch };
+    const prev = config;
+    const next: SelfSigningConfig = { ...prev, ...patch };
     setConfig(next);
-    await selfSigningService.saveConfig(next);
-    if (patch.expiryReminderEnabled && isNativeIOS && status?.expiresAtUnix) {
-      const res = await selfSigningService.scheduleExpiryReminder(status.expiresAtUnix);
+    try {
+      await selfSigningService.saveConfig(next);
+      if (patch.expiryReminderEnabled && isNativeIOS && status?.expiresAtUnix) {
+        const res = await selfSigningService.scheduleExpiryReminder(status.expiresAtUnix);
+        if (!mountedRef.current) return;
+        setNotice({
+          type: res.authorized ? 'success' : 'info',
+          text: res.authorized
+            ? `已排程 ${res.scheduledCount} 条签名到期本地提醒（48 小时 / 12 小时前）。`
+            : '未获得系统通知权限，请在 iOS「设置 → 通知」允许错题本发送提醒。',
+        });
+      }
+    } catch (err) {
+      if (!mountedRef.current) return;
+      setConfig(prev);
       setNotice({
-        type: res.authorized ? 'success' : 'info',
-        text: res.authorized
-          ? `已排程 ${res.scheduledCount} 条签名到期本地提醒（48 小时 / 12 小时前）。`
-          : '未获得系统通知权限，请在 iOS「设置 → 通知」允许错题本发送提醒。',
+        type: 'error',
+        text: err instanceof Error ? `保存设置失败：${err.message}` : '保存设置失败，已恢复原状态。',
       });
     }
   };
@@ -299,6 +381,7 @@ export function SigningUpdateSubpage({ onBack }: SigningUpdateSubpageProps) {
         anisetteUrl: config.anisetteUrl,
         saveCredentials: true,
       });
+      if (!mountedRef.current) return;
       setPasswordInput('');
       setTwofaEvent(null);
       setNotice({
@@ -307,13 +390,17 @@ export function SigningUpdateSubpage({ onBack }: SigningUpdateSubpageProps) {
       });
       await refreshStatus();
     } catch (err) {
-      setNotice({
-        type: 'error',
-        text: err instanceof Error ? err.message : 'Apple 账号登录失败',
-      });
+      if (mountedRef.current) {
+        setNotice({
+          type: 'error',
+          text: err instanceof Error ? err.message : 'Apple 账号登录失败',
+        });
+      }
     } finally {
-      setPasswordInput('');
-      setAuthBusy(false);
+      if (mountedRef.current) {
+        setPasswordInput('');
+        setAuthBusy(false);
+      }
     }
   };
 
@@ -330,17 +417,21 @@ export function SigningUpdateSubpage({ onBack }: SigningUpdateSubpageProps) {
         code: action === 'submit' ? twofaCode.trim() : undefined,
         numberId,
       });
-      if (action === 'submit' || action === 'cancel') {
+      if (mountedRef.current && (action === 'submit' || action === 'cancel')) {
         setTwofaEvent(null);
         setTwofaCode('');
       }
     } catch (err) {
-      setNotice({
-        type: 'error',
-        text: err instanceof Error ? err.message : '提交双重认证失败',
-      });
+      if (mountedRef.current) {
+        setNotice({
+          type: 'error',
+          text: err instanceof Error ? err.message : '提交双重认证失败',
+        });
+      }
     } finally {
-      setTwofaSubmitting(false);
+      if (mountedRef.current) {
+        setTwofaSubmitting(false);
+      }
     }
   };
 
@@ -354,21 +445,26 @@ export function SigningUpdateSubpage({ onBack }: SigningUpdateSubpageProps) {
         { id: 'signout', title: '退出登录', style: 'destructive' },
       ],
     });
-    if (actionId !== 'signout') return;
+    if (actionId !== 'signout' || !mountedRef.current) return;
 
     setAuthBusy(true);
     setNotice(null);
     try {
       await selfSigningService.signOut();
+      if (!mountedRef.current) return;
       setNotice({ type: 'info', text: '已退出 Apple 账号并清理本机钥匙串凭据。' });
       await refreshStatus();
     } catch (err) {
-      setNotice({
-        type: 'error',
-        text: err instanceof Error ? err.message : '退出登录失败',
-      });
+      if (mountedRef.current) {
+        setNotice({
+          type: 'error',
+          text: err instanceof Error ? err.message : '退出登录失败',
+        });
+      }
     } finally {
-      setAuthBusy(false);
+      if (mountedRef.current) {
+        setAuthBusy(false);
+      }
     }
   };
 
@@ -384,29 +480,34 @@ export function SigningUpdateSubpage({ onBack }: SigningUpdateSubpageProps) {
     });
     if (actionId !== 'install') return;
 
-    setActiveTask('install');
-    setNotice(null);
-    setProgress({
-      phase: 'install',
-      stage: 'connect',
-      message: '正在连接本机回环安装通道…',
-      percent: 4,
+    setSigningRuntime({
+      activeTask: 'install',
+      progress: {
+        phase: 'install',
+        stage: 'connect',
+        message: '正在连接本机回环安装通道…',
+        percent: 4,
+      },
     });
+    setNotice(null);
     try {
       await selfSigningService.installPrepared(config.loopbackIp);
-      setNotice({
-        type: 'success',
-        text: '安装指令已提交至系统，应用刷新签名后将自动生效。',
-      });
+      if (mountedRef.current) {
+        setNotice({
+          type: 'success',
+          text: '安装指令已提交至系统，应用刷新签名后将自动生效。',
+        });
+      }
       await refreshStatus();
     } catch (err) {
-      setNotice({
-        type: 'error',
-        text: err instanceof Error ? err.message : '本机安装失败',
-      });
+      if (mountedRef.current) {
+        setNotice({
+          type: 'error',
+          text: err instanceof Error ? err.message : '本机安装失败',
+        });
+      }
     } finally {
-      setActiveTask('none');
-      setProgress(null);
+      setSigningRuntime({ activeTask: 'none', progress: null });
     }
   };
 
@@ -417,62 +518,72 @@ export function SigningUpdateSubpage({ onBack }: SigningUpdateSubpageProps) {
       return;
     }
 
-    setActiveTask('prepare_update');
-    setNotice(null);
-    setProgress({
-      phase: 'prepare',
-      stage: 'download',
-      message: `正在拉取官方 ${latestRelease.tag} 安装包…`,
-      percent: 3,
-      targetVersion: latestRelease.tag,
+    setSigningRuntime({
+      activeTask: 'prepare_update',
+      progress: {
+        phase: 'prepare',
+        stage: 'download',
+        message: `正在拉取官方 ${latestRelease.tag} 安装包…`,
+        percent: 3,
+        targetVersion: latestRelease.tag,
+      },
     });
+    setNotice(null);
     try {
       const prepared = await selfSigningService.prepareUpdate(latestRelease, config);
       await refreshStatus();
-      setNotice({
-        type: 'success',
-        text: `版本 ${prepared.version} 已完成官方校验与离线重签名，请点按「安装」生效。`,
-      });
+      if (mountedRef.current) {
+        setNotice({
+          type: 'success',
+          text: `版本 ${prepared.version} 已完成官方校验与离线重签名，请点按「安装」生效。`,
+        });
+      }
     } catch (err) {
-      setNotice({
-        type: 'error',
-        text: err instanceof Error ? err.message : '下载或离线重签名更新失败',
-      });
+      if (mountedRef.current) {
+        setNotice({
+          type: 'error',
+          text: err instanceof Error ? err.message : '下载或离线重签名更新失败',
+        });
+      }
     } finally {
-      setActiveTask('none');
-      setProgress(null);
+      setSigningRuntime({ activeTask: 'none', progress: null });
     }
   };
 
   const handlePrepareRenewal = async () => {
     if (!isNativeIOS || isBusy) return;
-    setActiveTask('prepare_renew');
-    setNotice(null);
-    setProgress({
-      phase: 'prepare',
-      stage: 'bundle',
-      message: '正在准备离线续签包…',
-      percent: 5,
-      targetVersion: status?.appVersion ?? null,
+    setSigningRuntime({
+      activeTask: 'prepare_renew',
+      progress: {
+        phase: 'prepare',
+        stage: 'bundle',
+        message: '正在准备离线续签包…',
+        percent: 5,
+        targetVersion: status?.appVersion ?? null,
+      },
     });
+    setNotice(null);
     try {
       const prepared = await selfSigningService.prepareRenewal(
         status?.appVersion ?? 'local',
         config,
       );
       await refreshStatus();
-      setNotice({
-        type: 'success',
-        text: `续签包（${prepared.version}）已离线重签名就绪，点按下方「安装已准备的续签」即可刷新有效期。`,
-      });
+      if (mountedRef.current) {
+        setNotice({
+          type: 'success',
+          text: `续签包（${prepared.version}）已离线重签名就绪，点按下方「安装已准备的续签」即可刷新有效期。`,
+        });
+      }
     } catch (err) {
-      setNotice({
-        type: 'error',
-        text: err instanceof Error ? err.message : '准备续签包失败',
-      });
+      if (mountedRef.current) {
+        setNotice({
+          type: 'error',
+          text: err instanceof Error ? err.message : '准备续签包失败',
+        });
+      }
     } finally {
-      setActiveTask('none');
-      setProgress(null);
+      setSigningRuntime({ activeTask: 'none', progress: null });
     }
   };
 
@@ -481,12 +592,16 @@ export function SigningUpdateSubpage({ onBack }: SigningUpdateSubpageProps) {
     try {
       await selfSigningService.clearPrepared();
       await refreshStatus();
-      setNotice({ type: 'info', text: '已清理暂存的预签安装包缓存。' });
+      if (mountedRef.current) {
+        setNotice({ type: 'info', text: '已清理暂存的预签安装包缓存。' });
+      }
     } catch (err) {
-      setNotice({
-        type: 'error',
-        text: err instanceof Error ? err.message : '清理缓存失败',
-      });
+      if (mountedRef.current) {
+        setNotice({
+          type: 'error',
+          text: err instanceof Error ? err.message : '清理缓存失败',
+        });
+      }
     }
   };
 
@@ -496,14 +611,20 @@ export function SigningUpdateSubpage({ onBack }: SigningUpdateSubpageProps) {
     setNotice(null);
     try {
       const res = await selfSigningService.checkLoopback(config.loopbackIp);
-      setLoopbackResult(res);
+      if (mountedRef.current) {
+        setLoopbackResult(res);
+      }
     } catch (err) {
-      setNotice({
-        type: 'error',
-        text: err instanceof Error ? err.message : '回环通道检测失败',
-      });
+      if (mountedRef.current) {
+        setNotice({
+          type: 'error',
+          text: err instanceof Error ? err.message : '回环通道检测失败',
+        });
+      }
     } finally {
-      setLoopbackChecking(false);
+      if (mountedRef.current) {
+        setLoopbackChecking(false);
+      }
     }
   };
 
@@ -513,6 +634,7 @@ export function SigningUpdateSubpage({ onBack }: SigningUpdateSubpageProps) {
     setNotice(null);
     try {
       const res = await selfSigningService.importPairingFile();
+      if (!mountedRef.current) return;
       if (res.imported) {
         setNotice({
           type: 'success',
@@ -521,12 +643,16 @@ export function SigningUpdateSubpage({ onBack }: SigningUpdateSubpageProps) {
         await refreshStatus();
       }
     } catch (err) {
-      setNotice({
-        type: 'error',
-        text: err instanceof Error ? err.message : '导入配对文件失败',
-      });
+      if (mountedRef.current) {
+        setNotice({
+          type: 'error',
+          text: err instanceof Error ? err.message : '导入配对文件失败',
+        });
+      }
     } finally {
-      setPairingImporting(false);
+      if (mountedRef.current) {
+        setPairingImporting(false);
+      }
     }
   };
 
@@ -541,18 +667,23 @@ export function SigningUpdateSubpage({ onBack }: SigningUpdateSubpageProps) {
     setNotice(null);
     try {
       const res = await selfSigningService.importPairingFile({ url: raw });
+      if (!mountedRef.current) return;
       if (res.imported) {
         setPairingSchemeInput('');
         setNotice({ type: 'success', text: '已通过 URL Scheme 成功导入设备配对文件。' });
         await refreshStatus();
       }
     } catch (err) {
-      setNotice({
-        type: 'error',
-        text: err instanceof Error ? err.message : '解析配对链接失败',
-      });
+      if (mountedRef.current) {
+        setNotice({
+          type: 'error',
+          text: err instanceof Error ? err.message : '解析配对链接失败',
+        });
+      }
     } finally {
-      setPairingImporting(false);
+      if (mountedRef.current) {
+        setPairingImporting(false);
+      }
     }
   };
 
@@ -583,6 +714,7 @@ export function SigningUpdateSubpage({ onBack }: SigningUpdateSubpageProps) {
         loopbackIp: ipCheck.value,
       };
       await selfSigningService.saveConfig(next);
+      if (!mountedRef.current) return;
       setConfig(next);
       setAnisetteDraft(next.anisetteUrl);
       setMirrorDraft(next.githubMirror);
@@ -590,12 +722,16 @@ export function SigningUpdateSubpage({ onBack }: SigningUpdateSubpageProps) {
       setNotice({ type: 'success', text: '已保存高级签名与网络配置。' });
       void refreshLatestRelease(next.githubMirror, true);
     } catch (err) {
-      setNotice({
-        type: 'error',
-        text: err instanceof Error ? err.message : '保存高级配置失败',
-      });
+      if (mountedRef.current) {
+        setNotice({
+          type: 'error',
+          text: err instanceof Error ? err.message : '保存高级配置失败',
+        });
+      }
     } finally {
-      setSavingAdvanced(false);
+      if (mountedRef.current) {
+        setSavingAdvanced(false);
+      }
     }
   };
 
@@ -609,6 +745,11 @@ export function SigningUpdateSubpage({ onBack }: SigningUpdateSubpageProps) {
       if (result.cancelled) {
         return;
       }
+      // 若页面已在选包返回前卸载，立即清理新暂存的大文件防止磁盘泄漏
+      if (!mountedRef.current) {
+        void selfSigningService.discardStagedIpa(result.stagedPath).catch(() => undefined);
+        return;
+      }
       if (prevStaged && prevStaged !== result.stagedPath) {
         void selfSigningService.discardStagedIpa(prevStaged).catch(() => undefined);
       }
@@ -616,12 +757,16 @@ export function SigningUpdateSubpage({ onBack }: SigningUpdateSubpageProps) {
       setRemoveExtensionsOpt(result.extensions.length > 0);
       setCacheForRenewalOpt(true);
     } catch (err) {
-      setNotice({
-        type: 'error',
-        text: err instanceof Error ? err.message : '读取所选 IPA 文件失败',
-      });
+      if (mountedRef.current) {
+        setNotice({
+          type: 'error',
+          text: err instanceof Error ? err.message : '读取所选 IPA 文件失败',
+        });
+      }
     } finally {
-      setPickingLocalIpa(false);
+      if (mountedRef.current) {
+        setPickingLocalIpa(false);
+      }
     }
   };
 
@@ -636,17 +781,19 @@ export function SigningUpdateSubpage({ onBack }: SigningUpdateSubpageProps) {
   const handleConfirmLocalIpa = async () => {
     if (!isNativeIOS || isBusy || !pickedIpa) return;
     const target = pickedIpa;
-    setActiveTask('local_ipa');
-    setNotice(null);
-    setProgress({
-      phase: 'local_install',
-      stage: 'inspect',
-      message: target.isSelfUpdate
-        ? `正在离线重签名「${target.appName}」更新包…`
-        : `正在签名并安装「${target.appName}」…`,
-      percent: 4,
-      targetVersion: target.version,
+    setSigningRuntime({
+      activeTask: 'local_ipa',
+      progress: {
+        phase: 'local_install',
+        stage: 'inspect',
+        message: target.isSelfUpdate
+          ? `正在离线重签名「${target.appName}」更新包…`
+          : `正在签名并安装「${target.appName}」…`,
+        percent: 4,
+        targetVersion: target.version,
+      },
     });
+    setNotice(null);
     try {
       const { outcome, installedApps } = await selfSigningService.installLocalIpa({
         stagedPath: target.stagedPath,
@@ -654,15 +801,18 @@ export function SigningUpdateSubpage({ onBack }: SigningUpdateSubpageProps) {
         cacheForRenewal: target.isSelfUpdate ? false : cacheForRenewalOpt,
         config,
       });
+      if (!mountedRef.current) return;
       setPickedIpa(null);
       setInstalledThirdPartyApps(installedApps);
 
       if (outcome.mode === 'self_prepared') {
         await refreshStatus();
-        setNotice({
-          type: 'success',
-          text: `本地更新包（v${outcome.preparedInfo.version}）已离线重签名就绪，请点按上方「安装已准备的续签」开始安装。`,
-        });
+        if (mountedRef.current) {
+          setNotice({
+            type: 'success',
+            text: `本地更新包（v${outcome.preparedInfo.version}）已离线重签名就绪，请点按上方「安装已准备的续签」开始安装。`,
+          });
+        }
       } else {
         setNotice({
           type: 'success',
@@ -672,13 +822,14 @@ export function SigningUpdateSubpage({ onBack }: SigningUpdateSubpageProps) {
         });
       }
     } catch (err) {
-      setNotice({
-        type: 'error',
-        text: err instanceof Error ? err.message : '本地 IPA 处理失败',
-      });
+      if (mountedRef.current) {
+        setNotice({
+          type: 'error',
+          text: err instanceof Error ? err.message : '本地 IPA 处理失败',
+        });
+      }
     } finally {
-      setActiveTask('none');
-      setProgress(null);
+      setSigningRuntime({ activeTask: 'none', progress: null });
     }
   };
 
@@ -693,41 +844,44 @@ export function SigningUpdateSubpage({ onBack }: SigningUpdateSubpageProps) {
           { id: 'pick', title: '选择 IPA 文件', style: 'default' },
         ],
       });
-      if (actionId === 'pick') {
+      if (actionId === 'pick' && mountedRef.current) {
         void handlePickLocalIpa();
       }
       return;
     }
 
-    setActiveTask('renew_third_party');
-    setRenewingAppId(record.id);
-    setNotice(null);
-    setProgress({
-      phase: 'local_renew',
-      stage: 'sign',
-      message: `正在原地重签并续期「${record.appName}」…`,
-      percent: 5,
-      targetVersion: record.version,
+    setSigningRuntime({
+      activeTask: 'renew_third_party',
+      renewingAppId: record.id,
+      progress: {
+        phase: 'local_renew',
+        stage: 'sign',
+        message: `正在原地重签并续期「${record.appName}」…`,
+        percent: 5,
+        targetVersion: record.version,
+      },
     });
+    setNotice(null);
     try {
       const { outcome, installedApps } = await selfSigningService.renewThirdPartyApp(
         record,
         config,
       );
+      if (!mountedRef.current) return;
       setInstalledThirdPartyApps(installedApps);
       setNotice({
         type: 'success',
         text: `「${outcome.appName}」已原地续签完成，有效期已刷新至 ${formatExpiryDate(outcome.expiresAt)}。`,
       });
     } catch (err) {
-      setNotice({
-        type: 'error',
-        text: err instanceof Error ? err.message : `续签「${record.appName}」失败`,
-      });
+      if (mountedRef.current) {
+        setNotice({
+          type: 'error',
+          text: err instanceof Error ? err.message : `续签「${record.appName}」失败`,
+        });
+      }
     } finally {
-      setActiveTask('none');
-      setRenewingAppId(null);
-      setProgress(null);
+      setSigningRuntime({ activeTask: 'none', renewingAppId: null, progress: null });
     }
   };
 
@@ -762,11 +916,12 @@ export function SigningUpdateSubpage({ onBack }: SigningUpdateSubpageProps) {
       choice = 'remove_record';
     }
 
-    if (!choice || choice === 'cancel') return;
+    if (!choice || choice === 'cancel' || !mountedRef.current) return;
     setNotice(null);
     try {
       if (choice === 'clear_cache') {
         const updated = await selfSigningService.clearThirdPartyAppCache(record);
+        if (!mountedRef.current) return;
         setInstalledThirdPartyApps(updated);
         setNotice({
           type: 'info',
@@ -774,16 +929,44 @@ export function SigningUpdateSubpage({ onBack }: SigningUpdateSubpageProps) {
         });
       } else if (choice === 'remove_record') {
         const updated = await selfSigningService.removeThirdPartyAppRecord(record);
+        if (!mountedRef.current) return;
         setInstalledThirdPartyApps(updated);
         setNotice({ type: 'info', text: `已移除「${record.appName}」记录。` });
       }
     } catch (err) {
-      setNotice({
-        type: 'error',
-        text: err instanceof Error ? err.message : '操作失败',
-      });
+      if (mountedRef.current) {
+        setNotice({
+          type: 'error',
+          text: err instanceof Error ? err.message : '操作失败',
+        });
+      }
     }
   };
+
+  const handleRefreshAll = useCallback(() => {
+    void refreshStatus();
+    void refreshLatestRelease(config.githubMirror, true);
+  }, [config.githubMirror, refreshLatestRelease, refreshStatus]);
+
+  const nativeRightItems = useMemo(
+    () => [
+      {
+        id: 'refresh',
+        icon: 'arrow.clockwise',
+        loading: checkingRelease || statusLoading,
+      },
+    ],
+    [checkingRelease, statusLoading],
+  );
+
+  const handleNativeRightItemPress = useCallback(
+    (itemId: string) => {
+      if (itemId === 'refresh') {
+        handleRefreshAll();
+      }
+    },
+    [handleRefreshAll],
+  );
 
   return (
     <SubpageShell
@@ -792,10 +975,7 @@ export function SigningUpdateSubpage({ onBack }: SigningUpdateSubpageProps) {
       rightAction={
         <button
           type="button"
-          onClick={() => {
-            void refreshStatus();
-            void refreshLatestRelease(config.githubMirror, true);
-          }}
+          onClick={handleRefreshAll}
           disabled={checkingRelease || statusLoading}
           className="inline-flex h-8 w-8 items-center justify-center rounded-full text-[var(--lg-accent)] active:opacity-65 disabled:opacity-40"
           aria-label="刷新签名与版本状态"
@@ -803,19 +983,8 @@ export function SigningUpdateSubpage({ onBack }: SigningUpdateSubpageProps) {
           <RefreshCw className={`h-4 w-4 ${checkingRelease || statusLoading ? 'animate-spin' : ''}`} />
         </button>
       }
-      nativeRightItems={[
-        {
-          id: 'refresh',
-          icon: 'arrow.clockwise',
-          loading: checkingRelease || statusLoading,
-        },
-      ]}
-      onNativeRightItemPress={(itemId) => {
-        if (itemId === 'refresh') {
-          void refreshStatus();
-          void refreshLatestRelease(config.githubMirror, true);
-        }
-      }}
+      nativeRightItems={nativeRightItems}
+      onNativeRightItemPress={handleNativeRightItemPress}
     >
       {!isNativeIOS && (
         <div role="status" data-tone="info" className="lg-banner">
@@ -1339,66 +1508,6 @@ export function SigningUpdateSubpage({ onBack }: SigningUpdateSubpageProps) {
                 </p>
               </form>
             )}
-
-            {/* 2FA 验证码交互卡片 */}
-            {twofaEvent && (
-              <div className="space-y-2.5 rounded-[var(--lg-radius-inner)] bg-[var(--lg-accent-soft)] p-3.5">
-                <div className="text-[14px] font-semibold text-[var(--lg-accent)]">
-                  请输入 6 位双重认证验证码
-                </div>
-                <p className="text-[13px] text-[var(--lg-text-secondary)]">{twofaEvent.hint}</p>
-                {twofaEvent.lastError && (
-                  <p className="text-[13px] font-medium text-[var(--lg-red)]">
-                    {twofaEvent.lastError}
-                  </p>
-                )}
-                <input
-                  type="text"
-                  inputMode="numeric"
-                  maxLength={6}
-                  value={twofaCode}
-                  onChange={(e) => setTwofaCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
-                  placeholder="6 位数字验证码"
-                  className="lg-input h-11 px-3 text-center font-mono text-[17px] tracking-widest"
-                />
-                <div className="flex flex-wrap gap-2">
-                  <button
-                    type="button"
-                    disabled={twofaSubmitting || twofaCode.trim().length < 6}
-                    onClick={() => void handleSubmit2FA('submit')}
-                    className="lg-primary-pill min-h-[38px] flex-1 px-3 text-[13px] font-semibold"
-                  >
-                    确认验证
-                  </button>
-                  <button
-                    type="button"
-                    disabled={twofaSubmitting}
-                    onClick={() => void handleSubmit2FA('resend')}
-                    className="lg-pill-btn min-h-[38px] px-3 text-[13px] font-medium"
-                  >
-                    重发
-                  </button>
-                  <button
-                    type="button"
-                    disabled={twofaSubmitting}
-                    onClick={() =>
-                      void handleSubmit2FA('sms', twofaEvent.numbers?.[0]?.id ?? 1)
-                    }
-                    className="lg-pill-btn min-h-[38px] px-3 text-[13px] font-medium"
-                  >
-                    短信验证
-                  </button>
-                  <button
-                    type="button"
-                    disabled={twofaSubmitting}
-                    onClick={() => void handleSubmit2FA('cancel')}
-                    className="lg-pill-btn min-h-[38px] px-3 text-[13px] font-medium text-[var(--lg-red)]"
-                  >
-                    取消
-                  </button>
-                </div>
-              </div>
-            )}
           </div>
 
           {/* 高级折叠入口 */}
@@ -1593,7 +1702,7 @@ export function SigningUpdateSubpage({ onBack }: SigningUpdateSubpageProps) {
                   </p>
                   <ul className="mt-1 list-disc space-y-0.5 pl-4">
                     <li>推荐直接开启 <strong>LocalDevVPN</strong>（零配置自动提供 10.7.0.1 回环，无需常驻，仅点按「安装」时开启即可）。</li>
-                    <li>若使用 <strong>Karing</strong> 或 <strong>Shadowrocket</strong>，请将 `10.7.0.1/32`（TCP 62078）配置为直连/本机回环路由并开启本地 VPN 开关。</li>
+                    <li>若使用 <strong>Karing</strong> 或 <strong>Shadowrocket</strong>，请将 10.7.0.1/32（TCP 62078）配置为直连/本机回环路由并开启本地 VPN 开关。</li>
                     <li>离线重签名准备阶段可无需开启回环 VPN；仅最终点按「安装」覆盖本机时需要回环通道。</li>
                   </ul>
                 </div>
@@ -1652,14 +1761,19 @@ export function SigningUpdateSubpage({ onBack }: SigningUpdateSubpageProps) {
         </div>
       </section>
 
-      {/* 底部实时进度条 */}
+      {/* 底部实时进度条（自动避让 iOS 原生 Tab Bar 与底部安全区） */}
       {progress && (
         <div
           role="progressbar"
           aria-valuenow={progress.percent}
           aria-valuemin={0}
           aria-valuemax={100}
-          className="lg-popover sticky bottom-3 z-20 p-3.5"
+          className="lg-popover sticky z-20 p-3.5"
+          style={{
+            bottom: isNativeIOS
+              ? 'calc(5.25rem + env(safe-area-inset-bottom))'
+              : 'calc(1rem + env(safe-area-inset-bottom))',
+          }}
         >
           <div className="flex items-center justify-between gap-2 text-[13px]">
             <span className="truncate font-medium text-[var(--lg-text)]">
@@ -1673,6 +1787,116 @@ export function SigningUpdateSubpage({ onBack }: SigningUpdateSubpageProps) {
             <span
               style={{ width: `${Math.max(2, Math.min(100, progress.percent))}%` }}
             />
+          </div>
+        </div>
+      )}
+
+      {/* 顶层 2FA 双重认证模态浮层（无论从哪一组触发登录/续签均立即可见，支持多手机号选择） */}
+      {twofaEvent && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Apple 双重认证验证码"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 px-5 backdrop-blur-sm"
+        >
+          <div className="lg-popover w-full max-w-sm space-y-3.5 p-5">
+            <div className="space-y-1">
+              <div className="text-[16px] font-semibold text-[var(--lg-text)]">
+                请输入 6 位双重认证验证码
+              </div>
+              <p className="text-[13px] leading-relaxed text-[var(--lg-text-secondary)]">
+                {twofaEvent.hint}
+              </p>
+              {twofaEvent.lastError && (
+                <p className="text-[13px] font-medium text-[var(--lg-red)]">
+                  {twofaEvent.lastError}
+                </p>
+              )}
+            </div>
+
+            <input
+              type="text"
+              inputMode="numeric"
+              autoFocus
+              maxLength={6}
+              value={twofaCode}
+              onChange={(e) => setTwofaCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+              placeholder="6 位数字验证码"
+              className="lg-input h-12 px-3 text-center font-mono text-[20px] tracking-[0.28em]"
+            />
+
+            {twofaEvent.numbers && twofaEvent.numbers.length > 0 && (
+              <div className="space-y-1.5">
+                <p className="lg-meta">接收短信的受信任手机号</p>
+                <div className="space-y-1.5">
+                  {twofaEvent.numbers.map((num) => {
+                    const selected = selectedSmsNumberId === num.id;
+                    return (
+                      <button
+                        key={num.id}
+                        type="button"
+                        disabled={twofaSubmitting}
+                        onClick={() => {
+                          void haptics.selection();
+                          setSelectedSmsNumberId(num.id);
+                        }}
+                        className={`flex w-full items-center justify-between rounded-[var(--lg-radius-control)] px-3 py-2 text-[13px] transition-colors ${
+                          selected
+                            ? 'bg-[var(--lg-accent-soft)] font-semibold text-[var(--lg-accent)]'
+                            : 'bg-[var(--lg-surface-secondary)] text-[var(--lg-text)]'
+                        }`}
+                      >
+                        <span className="font-mono">{num.numberWithDialCode}</span>
+                        {selected && <CheckCircle2 className="h-4 w-4 shrink-0" />}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            <div className="space-y-2 pt-1">
+              <button
+                type="button"
+                disabled={twofaSubmitting || twofaCode.trim().length < 6}
+                onClick={() => void handleSubmit2FA('submit')}
+                className="lg-primary-pill min-h-[44px] w-full px-4 text-[15px] font-semibold"
+              >
+                {twofaSubmitting && <Loader2 className="h-4 w-4 animate-spin" />}
+                <span>确认验证</span>
+              </button>
+              <div className="grid grid-cols-3 gap-2">
+                <button
+                  type="button"
+                  disabled={twofaSubmitting}
+                  onClick={() => void handleSubmit2FA('resend')}
+                  className="lg-pill-btn min-h-[38px] px-2 text-[13px] font-medium"
+                >
+                  重发
+                </button>
+                <button
+                  type="button"
+                  disabled={twofaSubmitting}
+                  onClick={() =>
+                    void handleSubmit2FA(
+                      'sms',
+                      selectedSmsNumberId || twofaEvent.numbers?.[0]?.id || 1,
+                    )
+                  }
+                  className="lg-pill-btn min-h-[38px] px-2 text-[13px] font-medium"
+                >
+                  短信验证
+                </button>
+                <button
+                  type="button"
+                  disabled={twofaSubmitting}
+                  onClick={() => void handleSubmit2FA('cancel')}
+                  className="lg-pill-btn min-h-[38px] px-2 text-[13px] font-medium text-[var(--lg-red)]"
+                >
+                  取消
+                </button>
+              </div>
+            </div>
           </div>
         </div>
       )}

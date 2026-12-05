@@ -1,3 +1,4 @@
+import { Capacitor, CapacitorHttp } from '@capacitor/core';
 import { isNativeIOSPlatform } from 'native-ios-kit';
 import {
   clearInstalledThirdPartyAppCacheRecord,
@@ -28,6 +29,7 @@ import {
   signInNativeAppleAccount,
   signOutNativeAppleAccount,
   submitNative2FA,
+  subscribeSelfSigningProgress,
   type AppleAccountResult,
   type AppleSignInOptions,
   type ImportPairingFileOptions,
@@ -36,6 +38,7 @@ import {
   type LoopbackCheckResult,
   type PickLocalIpaResult,
   type PreparedPackageInfo,
+  type SelfSigningProgressEvent,
   type SigningStatusResult,
   type Submit2FAOptions,
   type ThirdPartyInstalledOutcome,
@@ -49,6 +52,20 @@ export const EXPIRY_URGENT_SECONDS = 24 * 3600; // 不足 24 小时标红提示
 const RELEASE_CACHE_TTL_MS = 10 * 60 * 1000; // 10 分钟缓存
 const RELEASE_CACHE_STORAGE_KEY = 'mistake_book_ios_release_cache_v1';
 const AUTO_PREPARE_COOLDOWN_MS = 15 * 60 * 1000; // 后台静默失败退避 15 分钟，避免高频打苹果接口
+
+export type SigningActiveTask =
+  | 'none'
+  | 'prepare_update'
+  | 'prepare_renew'
+  | 'install'
+  | 'local_ipa'
+  | 'renew_third_party';
+
+export interface SigningRuntimeSnapshot {
+  activeTask: SigningActiveTask;
+  renewingAppId: string | null;
+  progress: SelfSigningProgressEvent | null;
+}
 
 export interface AppReleaseInfo {
   tag: string;
@@ -89,7 +106,56 @@ interface GhRelease {
 let memoryReleaseCache: ReleaseCacheEntry | null = null;
 let autoPrepareInFlight: Promise<PreparedPackageInfo | null> | null = null;
 let lastAutoPrepareAttemptAt = 0;
-let foregroundListenerInstalled = false;
+
+// 模块级共享运行态：退出并重进设置子页时保留进度与互斥态，且静默预签不会污染前景进度条
+let signingRuntime: SigningRuntimeSnapshot = {
+  activeTask: 'none',
+  renewingAppId: null,
+  progress: null,
+};
+const signingRuntimeListeners = new Set<() => void>();
+let progressBridgeBound = false;
+
+function emitSigningRuntime(): void {
+  signingRuntimeListeners.forEach((listener) => listener());
+}
+
+function ensureProgressBridgeBound(): void {
+  if (progressBridgeBound || !isNativeIOSPlatform()) return;
+  progressBridgeBound = true;
+  subscribeSelfSigningProgress((ev) => {
+    // 仅在存在前台显式任务时接收进度，防止后台静默预签残留进度条
+    if (signingRuntime.activeTask === 'none') return;
+    signingRuntime = {
+      ...signingRuntime,
+      progress: ev,
+    };
+    emitSigningRuntime();
+  });
+}
+
+export function getSigningRuntimeSnapshot(): SigningRuntimeSnapshot {
+  return signingRuntime;
+}
+
+export function subscribeSigningRuntime(listener: () => void): () => void {
+  ensureProgressBridgeBound();
+  signingRuntimeListeners.add(listener);
+  return () => {
+    signingRuntimeListeners.delete(listener);
+  };
+}
+
+export function setSigningRuntime(
+  patch: Partial<SigningRuntimeSnapshot>,
+): void {
+  ensureProgressBridgeBound();
+  signingRuntime = {
+    ...signingRuntime,
+    ...patch,
+  };
+  emitSigningRuntime();
+}
 
 export function normalizeVersionTag(raw: string | null | undefined): string {
   if (!raw) return '';
@@ -201,15 +267,43 @@ function isOfficialGitHubUrl(raw: string): boolean {
   try {
     const parsed = new URL(raw);
     if (parsed.protocol !== 'https:') return false;
-    return (
-      parsed.hostname === 'github.com' ||
-      parsed.hostname === 'api.github.com' ||
-      parsed.hostname === 'objects.githubusercontent.com' ||
-      parsed.hostname === 'release-assets.githubusercontent.com'
-    );
+    if (parsed.username || parsed.password) return false;
+    if (parsed.hostname !== 'github.com') return false;
+    const expectedPrefix = `/${GITHUB_REPO}/releases/download/`;
+    if (!parsed.pathname.startsWith(expectedPrefix)) return false;
+    const lowerRaw = raw.toLowerCase();
+    if (
+      parsed.pathname.includes('..') ||
+      parsed.pathname.includes('\\') ||
+      lowerRaw.includes('%2e') ||
+      lowerRaw.includes('%2f') ||
+      lowerRaw.includes('%5c')
+    ) {
+      return false;
+    }
+    return true;
   } catch {
     return false;
   }
+}
+
+function isSafePathSegment(raw: string): boolean {
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 128 || trimmed === '.' || trimmed === '..') return false;
+  const lower = trimmed.toLowerCase();
+  if (
+    trimmed.includes('/') ||
+    trimmed.includes('\\') ||
+    trimmed.includes('..') ||
+    trimmed.includes('?') ||
+    trimmed.includes('#') ||
+    lower.includes('%2e') ||
+    lower.includes('%2f') ||
+    lower.includes('%5c')
+  ) {
+    return false;
+  }
+  return /^[A-Za-z0-9._+-]+$/.test(trimmed);
 }
 
 function applyMirrorPrefix(url: string, mirror: string): string {
@@ -242,11 +336,54 @@ function parseSha256Sums(body: string, targetAsset: string): string | null {
   return null;
 }
 
-async function fetchWithTimeout(url: string, init: RequestInit = {}, timeoutMs = 15000): Promise<Response> {
+interface HttpTextResult {
+  ok: boolean;
+  status: number;
+  text: string;
+}
+
+async function httpGetText(
+  url: string,
+  headers: Record<string, string> = {},
+  timeoutMs = 15000,
+): Promise<HttpTextResult> {
+  // 原生端显式使用 CapacitorHttp 绕过 WKWebView 跨域限制并正确跟随 302 重定向
+  if (Capacitor.isNativePlatform()) {
+    const res = await CapacitorHttp.request({
+      method: 'GET',
+      url,
+      headers,
+      connectTimeout: timeoutMs,
+      readTimeout: timeoutMs,
+      responseType: 'text',
+    });
+    const text =
+      typeof res.data === 'string'
+        ? res.data
+        : res.data != null
+          ? JSON.stringify(res.data)
+          : '';
+    return {
+      ok: res.status >= 200 && res.status < 300,
+      status: res.status,
+      text,
+    };
+  }
+
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    return await fetch(url, { ...init, signal: controller.signal });
+    const resp = await fetch(url, {
+      headers,
+      cache: 'no-store',
+      signal: controller.signal,
+    });
+    const text = await resp.text();
+    return {
+      ok: resp.ok,
+      status: resp.status,
+      text,
+    };
   } finally {
     clearTimeout(timer);
   }
@@ -258,10 +395,9 @@ async function fetchWithTimeout(url: string, init: RequestInit = {}, timeoutMs =
 async function fetchOfficialSha256FromSums(sumsUrl: string, assetName: string): Promise<string | null> {
   if (!isOfficialGitHubUrl(sumsUrl)) return null;
   try {
-    const resp = await fetchWithTimeout(sumsUrl, { cache: 'no-store' }, 12000);
+    const resp = await httpGetText(sumsUrl, {}, 12000);
     if (!resp.ok) return null;
-    const text = await resp.text();
-    return parseSha256Sums(text, assetName);
+    return parseSha256Sums(resp.text, assetName);
   } catch {
     return null;
   }
@@ -273,7 +409,9 @@ function extractTagFromReleaseUrl(raw: string): string | null {
   if (idx < 0) return null;
   const tail = raw.slice(idx + marker.length);
   const tag = tail.split(/[?#/'"<>]/)[0]?.trim() ?? '';
-  if (!tag || tag.length > 64 || tag.startsWith('setup-v')) return null;
+  if (!tag || tag.length > 64 || tag.startsWith('setup-v') || !isSafePathSegment(tag)) {
+    return null;
+  }
   return tag;
 }
 
@@ -299,12 +437,7 @@ function extractIpaAssetFromExpandedHtml(html: string, tag: string): string | nu
     const start = pos + prefix.length;
     const tail = html.slice(start);
     const name = tail.split(/["'?#<>\s]/)[0]?.trim() ?? '';
-    if (
-      name &&
-      !name.includes('/') &&
-      !name.includes('..') &&
-      name.toLowerCase().endsWith('.ipa')
-    ) {
+    if (name && isSafePathSegment(name) && name.toLowerCase().endsWith('.ipa')) {
       return name;
     }
     offset = start;
@@ -375,10 +508,9 @@ async function discoverReleaseViaMirrorAtom(mirrorKey: string): Promise<AppRelea
   if (!mirrorKey) return null;
   const atomUrl = applyMirrorPrefix(`https://github.com/${GITHUB_REPO}/releases.atom`, mirrorKey);
   try {
-    const resp = await fetchWithTimeout(atomUrl, { cache: 'no-store' }, 12000);
+    const resp = await httpGetText(atomUrl, {}, 12000);
     if (!resp.ok) return null;
-    const xml = await resp.text();
-    const tag = extractAppTagFromAtom(xml);
+    const tag = extractAppTagFromAtom(resp.text);
     if (!tag) return null;
 
     let assetName = DEFAULT_IPA_ASSET_NAME;
@@ -387,10 +519,9 @@ async function discoverReleaseViaMirrorAtom(mirrorKey: string): Promise<AppRelea
       mirrorKey,
     );
     try {
-      const expResp = await fetchWithTimeout(expandedUrl, { cache: 'no-store' }, 10000);
+      const expResp = await httpGetText(expandedUrl, {}, 10000);
       if (expResp.ok) {
-        const html = await expResp.text();
-        assetName = extractIpaAssetFromExpandedHtml(html, tag) ?? DEFAULT_IPA_ASSET_NAME;
+        assetName = extractIpaAssetFromExpandedHtml(expResp.text, tag) ?? DEFAULT_IPA_ASSET_NAME;
       }
     } catch {
       // 回退默认文件名
@@ -422,7 +553,7 @@ async function discoverReleaseViaMirrorAtom(mirrorKey: string): Promise<AppRelea
 /**
  * 检查 GitHub Releases 最新 iOS App 版本：
  * - 自动跳过 draft 与 setup-v* 桌面安装器标签；
- * - 支持镜像回退；
+ * - 原生端使用 CapacitorHttp 绕过 WKWebView CORS；
  * - 强制仅采信官方 API digest 或直连 GitHub 官方 SHA256SUMS.txt；
  * - 内置 10 分钟缓存。
  */
@@ -455,12 +586,9 @@ export async function fetchLatestAppRelease(
 
   for (const candidate of candidates) {
     try {
-      const resp = await fetchWithTimeout(
+      const resp = await httpGetText(
         candidate.url,
-        {
-          headers: { Accept: 'application/vnd.github+json' },
-          cache: 'no-store',
-        },
+        { Accept: 'application/vnd.github+json' },
         15000,
       );
       if (resp.status === 403 || resp.status === 429) {
@@ -471,7 +599,7 @@ export async function fetchLatestAppRelease(
         lastError = `查询 GitHub Releases 失败（HTTP ${resp.status}）。`;
         continue;
       }
-      const list = (await resp.json()) as unknown;
+      const list = JSON.parse(resp.text) as unknown;
       if (Array.isArray(list)) {
         releases = list as GhRelease[];
         fromOfficialApi = candidate.official;
@@ -500,15 +628,28 @@ export async function fetchLatestAppRelease(
   for (const rel of releases) {
     if (rel.draft) continue;
     const tag = (rel.tag_name ?? '').trim();
-    if (!tag || tag.startsWith('setup-v')) continue;
+    if (!tag || tag.startsWith('setup-v') || !isSafePathSegment(tag)) continue;
     const assets = Array.isArray(rel.assets) ? rel.assets : [];
     const ipaAsset = assets.find((a) => (a.name ?? '').toLowerCase().endsWith('.ipa'));
-    if (!ipaAsset || !ipaAsset.name || !ipaAsset.browser_download_url) continue;
+    if (!ipaAsset || !ipaAsset.name || !isSafePathSegment(ipaAsset.name)) continue;
 
+    const canonicalDownloadUrl = `https://github.com/${GITHUB_REPO}/releases/download/${tag}/${ipaAsset.name}`;
+    const canonicalSumsUrl = `https://github.com/${GITHUB_REPO}/releases/download/${tag}/SHA256SUMS.txt`;
     const sumsAsset = assets.find((a) => (a.name ?? '').toLowerCase() === 'sha256sums.txt');
+
+    // 非官方 API 响应时绝不采信其返回 URL，按官方模板重构
+    const downloadUrl =
+      fromOfficialApi &&
+      ipaAsset.browser_download_url &&
+      isOfficialGitHubUrl(ipaAsset.browser_download_url)
+        ? ipaAsset.browser_download_url
+        : canonicalDownloadUrl;
     const sumsUrl =
-      sumsAsset?.browser_download_url ??
-      `https://github.com/${GITHUB_REPO}/releases/download/${tag}/SHA256SUMS.txt`;
+      fromOfficialApi &&
+      sumsAsset?.browser_download_url &&
+      isOfficialGitHubUrl(sumsAsset.browser_download_url)
+        ? sumsAsset.browser_download_url
+        : canonicalSumsUrl;
 
     let officialSha = fromOfficialApi ? parseSha256Hex(ipaAsset.digest) : null;
     if (!officialSha && sumsUrl) {
@@ -520,7 +661,7 @@ export async function fetchLatestAppRelease(
       version: normalizeVersionTag(tag),
       name: (rel.name ?? '').trim() || `MistakeBook ${tag}`,
       assetName: ipaAsset.name,
-      downloadUrl: ipaAsset.browser_download_url,
+      downloadUrl,
       size: typeof ipaAsset.size === 'number' ? ipaAsset.size : 0,
       publishedAt: rel.published_at ?? '',
       sha256: officialSha,
@@ -559,16 +700,18 @@ export function evaluateAutoPrepareNeed(
   const preparedVersion = normalizeVersionTag(status.preparedPackage?.version);
   const preparedExpiresAt = status.preparedPackage?.expiresAt ?? null;
   const nowSec = Math.floor(Date.now() / 1000);
+  // 若已预签包临近过期（<= 3 天）或已过期，则视为不再新鲜，允许重新预签刷新
   const preparedStillFresh =
     Boolean(status.hasPreparedPackage && status.preparedPackage) &&
-    (preparedExpiresAt === null || preparedExpiresAt - nowSec > AUTO_RENEW_LEAD_SECONDS);
+    preparedExpiresAt !== null &&
+    preparedExpiresAt - nowSec > AUTO_RENEW_LEAD_SECONDS;
 
-  // 1. 优先判断是否有可用的官方新版本（且官方 SHA-256 就绪，且尚未为该版本准备好）
+  // 1. 优先判断是否有可用的官方新版本（且官方 SHA-256 就绪，且尚未为该版本准备好新鲜预签包）
   if (
     latestRelease &&
     isNewerVersion(status.appVersion, latestRelease.tag) &&
     latestRelease.sha256Official &&
-    preparedVersion !== normalizeVersionTag(latestRelease.tag)
+    !(preparedVersion === normalizeVersionTag(latestRelease.tag) && preparedStillFresh)
   ) {
     return { shouldPrepare: true, reason: 'update', targetRelease: latestRelease };
   }
@@ -597,6 +740,7 @@ export async function maybeRunAutoPrepareOnForeground(options?: {
 }): Promise<PreparedPackageInfo | null> {
   if (!isNativeIOSPlatform()) return null;
   if (autoPrepareInFlight) return autoPrepareInFlight;
+  if (signingRuntime.activeTask !== 'none') return null;
 
   const now = Date.now();
   if (!options?.force && now - lastAutoPrepareAttemptAt < AUTO_PREPARE_COOLDOWN_MS) {
@@ -604,7 +748,6 @@ export async function maybeRunAutoPrepareOnForeground(options?: {
   }
 
   const task = (async (): Promise<PreparedPackageInfo | null> => {
-    lastAutoPrepareAttemptAt = Date.now();
     try {
       const [config, status] = await Promise.all([
         getSelfSigningConfig(),
@@ -617,7 +760,10 @@ export async function maybeRunAutoPrepareOnForeground(options?: {
         );
       }
 
-      if (!config.autoPrepareEnabled) return null;
+      // 未开启自动准备、未登录或未导入配对文件时直接返回，不消耗 15 分钟冷却期
+      if (!config.autoPrepareEnabled || !status.signedIn || !status.hasPairingFile) {
+        return null;
+      }
 
       let latest = options?.latestRelease ?? null;
       if (!latest) {
@@ -630,6 +776,9 @@ export async function maybeRunAutoPrepareOnForeground(options?: {
 
       const decision = evaluateAutoPrepareNeed(status, latest);
       if (!decision.shouldPrepare) return null;
+
+      // 仅在真正发起后台离线预签请求时才写入冷却时间戳
+      lastAutoPrepareAttemptAt = Date.now();
 
       if (decision.reason === 'update' && decision.targetRelease) {
         return await prepareNativeRenewalOrUpdate({
@@ -661,18 +810,10 @@ export async function maybeRunAutoPrepareOnForeground(options?: {
 }
 
 /**
- * 安装全局前后台切换监听（幂等，重复调用安全），在回到前台时自动检查到期前 3 天静默续签准备。
+ * 保留向后兼容导出：iOS 原生端由 App.tsx 的 CapacitorApp appStateChange 单一触发源驱动，不再重复绑定 visibilitychange。
  */
 export function ensureForegroundAutoPrepareListener(): void {
-  if (foregroundListenerInstalled || typeof document === 'undefined' || !isNativeIOSPlatform()) {
-    return;
-  }
-  foregroundListenerInstalled = true;
-  document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'visible') {
-      void maybeRunAutoPrepareOnForeground();
-    }
-  });
+  ensureProgressBridgeBound();
 }
 
 // 统一导出面向 UI 层的业务方法，隔离底层桥接与持久化细节

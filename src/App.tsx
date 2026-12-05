@@ -8,10 +8,7 @@ import { useHasCapturePages } from './features/capture/captureStore';
 import { LibraryPage } from './features/library/LibraryPage';
 import { PrintPage } from './features/print/PrintPage';
 import { SettingsPage } from './features/settings/SettingsPage';
-import {
-  ensureForegroundAutoPrepareListener,
-  maybeRunAutoPrepareOnForeground,
-} from './services/update/selfSigningService';
+import { maybeRunAutoPrepareOnForeground } from './services/update/selfSigningService';
 import { dispatchBackPress } from './utils/androidBack';
 import { haptics } from './utils/haptics';
 import { setNativeOverlaysSuppressed } from './utils/nativeIOSKit';
@@ -289,11 +286,10 @@ export function App() {
     };
   }, [isNativeIOS]);
 
-  // iOS 原生端：挂载应用启动与回到前台时的端内续签静默准备监听（绝不自动强杀覆盖安装）
+  // iOS 原生端：挂载应用启动与回到前台时的端内续签静默准备监听（单一 appStateChange 触发源，绝不自动强杀覆盖安装）
   useEffect(() => {
     if (!isNativeIOS) return;
 
-    ensureForegroundAutoPrepareListener();
     void maybeRunAutoPrepareOnForeground();
 
     let disposed = false;
