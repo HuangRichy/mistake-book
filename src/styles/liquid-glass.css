@@ -14,28 +14,43 @@
   --lg-bg: #F2F2F7;
   --lg-bg-ambient: none;
   --lg-surface: #FFFFFF;
+  --lg-surface-elevated: #FFFFFF;
   --lg-surface-secondary: rgba(118, 118, 128, 0.12);
   --lg-surface-tertiary: rgba(118, 118, 128, 0.18);
   --lg-card-border: rgba(60, 60, 67, 0.12);
   --lg-card-shadow: none;
 
-  /* 文本与系统发丝分隔线 */
+  /* 文本与系统发丝分隔线
+     WCAG AA：secondary 在 #FFFFFF ≈ 6.0:1、在 #F2F2F7 ≈ 5.4:1；tertiary 在 #FFFFFF ≈ 4.6:1（仅用于白色实体卡内微字/占位） */
   --lg-text: #000000;
-  --lg-text-secondary: rgba(60, 60, 67, 0.72);
-  --lg-text-tertiary: rgba(60, 60, 67, 0.48);
-  --lg-separator: rgba(60, 60, 67, 0.12);
+  --lg-text-secondary: rgba(60, 60, 67, 0.80);
+  --lg-text-tertiary: rgba(60, 60, 67, 0.70);
+  --lg-text-quaternary: rgba(60, 60, 67, 0.30);
+  --lg-separator: rgba(60, 60, 67, 0.16);
+  --lg-separator-opaque: #C6C6C8;
 
-  /* 纯正 iOS 系统强调色与语义色 */
-  --lg-accent: #007AFF;
-  --lg-accent-hover: #0066D6;
-  --lg-accent-soft: rgba(0, 122, 255, 0.12);
-  --lg-accent-border: rgba(0, 122, 255, 0.26);
-  --lg-green: #34C759;
-  --lg-green-soft: rgba(52, 199, 89, 0.13);
-  --lg-orange: #FF9500;
-  --lg-orange-soft: rgba(255, 149, 0, 0.13);
-  --lg-red: #FF3B30;
-  --lg-red-soft: rgba(255, 59, 48, 0.12);
+  /* iOS 系统强调色与语义色（浅色端采用 Apple「增强对比度」可访问变体，文字与白字按钮均 >= 4.5:1） */
+  --lg-accent: #0068D9;
+  --lg-accent-hover: #0058B8;
+  --lg-accent-fill: #0068D9;
+  --lg-accent-soft: rgba(0, 104, 217, 0.10);
+  --lg-accent-border: rgba(0, 104, 217, 0.28);
+  --lg-green: #1E7E34;
+  --lg-green-soft: rgba(52, 199, 89, 0.14);
+  --lg-orange: #C93400;
+  --lg-orange-soft: rgba(255, 149, 0, 0.14);
+  --lg-red: #D70015;
+  --lg-red-fill: #D70015;
+  --lg-red-soft: rgba(255, 59, 48, 0.10);
+
+  /* 设置索引左侧图标底色（iOS 设置 29pt 圆角方块，白色图形 >= 4.5:1） */
+  --lg-icon-blue: #0068D9;
+  --lg-icon-indigo: #4B44C8;
+  --lg-icon-teal: #00727F;
+  --lg-icon-green: #1E7E34;
+  --lg-icon-orange: #C93400;
+  --lg-icon-gray: #636366;
+  --lg-icon-purple: #8E3FB8;
 
   /* Web / Android 悬浮控制层克制磨砂回退（仅用于悬浮条、胶囊、抽屉与 Web 二级顶栏） */
   --lg-nav-glass-bg: rgba(242, 242, 247, 0.84);
@@ -43,6 +58,7 @@
   --lg-nav-glass-shadow: none;
   --lg-glass-bg: rgba(255, 255, 255, 0.80);
   --lg-glass-bg-strong: rgba(255, 255, 255, 0.92);
+  --lg-sheet-bg: rgba(242, 242, 247, 0.94);
   --lg-glass-backdrop: blur(20px) saturate(180%);
   --lg-glass-sheet-backdrop: blur(24px) saturate(180%);
   --lg-glass-border: rgba(60, 60, 67, 0.12);
@@ -99,20 +115,24 @@
   --lg-bg: #000000;
   --lg-bg-ambient: none;
   --lg-surface: #1C1C1E;
+  --lg-surface-elevated: #2C2C2E;
   --lg-surface-secondary: rgba(118, 118, 128, 0.24);
   --lg-surface-tertiary: rgba(118, 118, 128, 0.34);
   --lg-card-border: rgba(84, 84, 88, 0.45);
   --lg-card-shadow: none;
 
-  /* 文本与深色发丝分隔线 */
+  /* 文本与深色发丝分隔线（tertiary 在 #1C1C1E ≈ 5.2:1、在 #2C2C2E ≈ 4.7:1） */
   --lg-text: #FFFFFF;
-  --lg-text-secondary: rgba(235, 235, 245, 0.68);
-  --lg-text-tertiary: rgba(235, 235, 245, 0.42);
-  --lg-separator: rgba(84, 84, 88, 0.45);
+  --lg-text-secondary: rgba(235, 235, 245, 0.70);
+  --lg-text-tertiary: rgba(235, 235, 245, 0.55);
+  --lg-text-quaternary: rgba(235, 235, 245, 0.24);
+  --lg-separator: rgba(84, 84, 88, 0.60);
+  --lg-separator-opaque: #38383A;
 
-  /* 纯正 iOS 深色强调色与语义色 */
+  /* iOS 深色强调色与语义色（*-fill 为白字按钮专用的加深底色，白字 >= 4.5:1） */
   --lg-accent: #0A84FF;
   --lg-accent-hover: #2C96FF;
+  --lg-accent-fill: #0060DF;
   --lg-accent-soft: rgba(10, 132, 255, 0.18);
   --lg-accent-border: rgba(10, 132, 255, 0.36);
   --lg-green: #30D158;
@@ -120,7 +140,16 @@
   --lg-orange: #FF9F0A;
   --lg-orange-soft: rgba(255, 159, 10, 0.16);
   --lg-red: #FF453A;
+  --lg-red-fill: #D93025;
   --lg-red-soft: rgba(255, 69, 58, 0.16);
+
+  --lg-icon-blue: #0060DF;
+  --lg-icon-indigo: #4B44C8;
+  --lg-icon-teal: #00727F;
+  --lg-icon-green: #1E7E34;
+  --lg-icon-orange: #C93400;
+  --lg-icon-gray: #636366;
+  --lg-icon-purple: #8E3FB8;
 
   /* Web / Android 深色悬浮控制层克制磨砂回退 */
   --lg-nav-glass-bg: rgba(0, 0, 0, 0.80);
@@ -128,6 +157,7 @@
   --lg-nav-glass-shadow: none;
   --lg-glass-bg: rgba(28, 28, 30, 0.82);
   --lg-glass-bg-strong: rgba(28, 28, 30, 0.94);
+  --lg-sheet-bg: rgba(28, 28, 30, 0.96);
   --lg-glass-backdrop: blur(20px) saturate(180%);
   --lg-glass-sheet-backdrop: blur(24px) saturate(180%);
   --lg-glass-border: rgba(255, 255, 255, 0.12);
@@ -230,10 +260,10 @@ body {
       'SF Pro Display',
       'PingFang SC',
       sans-serif;
-    font-size: 30px;
-    line-height: 1.16;
+    font-size: 32px;
+    line-height: 1.15;
     font-weight: 700;
-    letter-spacing: -0.024em;
+    letter-spacing: -0.026em;
     color: var(--lg-text);
   }
 
@@ -288,10 +318,10 @@ body {
     -webkit-backdrop-filter: blur(22px) saturate(180%);
   }
 
-  /* 底部圆角抽屉 */
+  /* 底部圆角抽屉：分组画布质感（浅色 #F2F2F7 / 深色 #1C1C1E），内部实体行卡自动抬升一级 */
   .lg-sheet {
     border-radius: var(--lg-radius-outer);
-    background: var(--lg-glass-bg-strong);
+    background: var(--lg-sheet-bg);
     border: 0.5px solid var(--lg-glass-border);
     box-shadow:
       0 -6px 32px rgba(0, 0, 0, 0.14),
@@ -305,6 +335,22 @@ body {
     box-shadow:
       0 -8px 36px rgba(0, 0, 0, 0.62),
       0 20px 50px rgba(0, 0, 0, 0.70);
+  }
+
+  /* 抽屉/弹窗内部的实体表面自动抬升一级（深色 #2C2C2E），仅重定义变量、不提升选择器特异性 */
+  .lg-sheet,
+  .lg-popover {
+    --lg-surface: var(--lg-surface-elevated);
+  }
+
+  /* 抽屉顶部抓手 */
+  .lg-sheet-grabber {
+    display: block;
+    width: 36px;
+    height: 5px;
+    margin: 0 auto;
+    border-radius: 9999px;
+    background: var(--lg-text-quaternary);
   }
 
   /* 模态浮层卡片 */
@@ -352,7 +398,7 @@ body {
     justify-content: center;
     gap: 6px;
     border-radius: var(--lg-radius-pill);
-    background: var(--lg-accent);
+    background: var(--lg-accent-fill);
     border: 1px solid transparent;
     color: #FFFFFF;
     box-shadow: none;
@@ -364,7 +410,7 @@ body {
 
   .lg-primary-pill:active:not(:disabled) {
     transform: scale(0.96);
-    background: var(--lg-accent-hover);
+    filter: brightness(0.9);
   }
 
   .lg-primary-pill:disabled {
@@ -392,7 +438,7 @@ body {
   }
 
   .lg-chip[data-active='true'] {
-    background: var(--lg-accent);
+    background: var(--lg-accent-fill);
     border-color: transparent;
     color: #FFFFFF;
     box-shadow: none;
@@ -483,6 +529,390 @@ body {
     border-color: var(--lg-accent);
     background-color: var(--lg-surface);
     box-shadow: 0 0 0 3px var(--lg-accent-soft);
+  }
+
+  /* ==========================================================================
+     Inset Grouped 列表语汇（iOS 设置 / 抽屉 / 子页统一）
+     ========================================================================== */
+  .lg-group-header {
+    padding: 0 16px 7px;
+    font-size: 13px;
+    line-height: 1.3;
+    font-weight: 400;
+    letter-spacing: 0;
+    color: var(--lg-text-secondary);
+  }
+
+  .lg-group-footer {
+    padding: 7px 16px 0;
+    font-size: 12px;
+    line-height: 1.45;
+    color: var(--lg-text-secondary);
+  }
+
+  .lg-list-row {
+    --lg-row-inset: 16px;
+    position: relative;
+    display: flex;
+    width: 100%;
+    min-height: 44px;
+    align-items: center;
+    gap: 12px;
+    padding: 10px 16px;
+    text-align: left;
+    color: var(--lg-text);
+    background-color: transparent;
+    transition: background-color 0.15s ease;
+  }
+
+  .lg-list-row[data-has-icon='true'] {
+    --lg-row-inset: 57px;
+  }
+
+  /* 发丝分隔线从标题起始处开始（与 iOS 一致），首行无分隔线 */
+  .lg-list-row + .lg-list-row::before {
+    content: '';
+    position: absolute;
+    top: 0;
+    right: 0;
+    left: var(--lg-row-inset);
+    height: 0.5px;
+    background: var(--lg-separator);
+    pointer-events: none;
+  }
+
+  button.lg-list-row:active:not(:disabled) {
+    background-color: var(--lg-surface-secondary);
+  }
+
+  button.lg-list-row:disabled {
+    opacity: 0.45;
+  }
+
+  .lg-row-icon {
+    display: inline-flex;
+    width: 29px;
+    height: 29px;
+    flex-shrink: 0;
+    align-items: center;
+    justify-content: center;
+    border-radius: 7px;
+    color: #FFFFFF;
+    background: var(--lg-icon-gray);
+  }
+
+  .lg-row-title {
+    min-width: 0;
+    flex: 1 1 auto;
+    font-size: 16px;
+    line-height: 1.3;
+    font-weight: 400;
+    letter-spacing: -0.01em;
+    color: var(--lg-text);
+  }
+
+  .lg-row-value {
+    min-width: 0;
+    max-width: 48%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 15px;
+    line-height: 1.3;
+    color: var(--lg-text-secondary);
+  }
+
+  .lg-row-chevron {
+    flex-shrink: 0;
+    color: var(--lg-text-tertiary);
+  }
+
+  /* ==========================================================================
+     克制提示条：正文保持中性高对比，仅图标着色（对标 iOS 系统提示）
+     ========================================================================== */
+  .lg-banner {
+    display: flex;
+    align-items: flex-start;
+    gap: 10px;
+    padding: 10px 14px;
+    border-radius: var(--lg-radius-inner);
+    background: var(--lg-surface-secondary);
+    color: var(--lg-text);
+    font-size: 13px;
+    line-height: 1.45;
+  }
+
+  .lg-banner[data-tone='info'] {
+    background: var(--lg-accent-soft);
+  }
+
+  .lg-banner[data-tone='success'] {
+    background: var(--lg-green-soft);
+  }
+
+  .lg-banner[data-tone='warning'] {
+    background: var(--lg-orange-soft);
+  }
+
+  .lg-banner[data-tone='error'] {
+    background: var(--lg-red-soft);
+  }
+
+  .lg-banner-icon {
+    margin-top: 1px;
+    flex-shrink: 0;
+    color: var(--lg-text-secondary);
+  }
+
+  .lg-banner[data-tone='info'] .lg-banner-icon {
+    color: var(--lg-accent);
+  }
+
+  .lg-banner[data-tone='success'] .lg-banner-icon {
+    color: var(--lg-green);
+  }
+
+  .lg-banner[data-tone='warning'] .lg-banner-icon {
+    color: var(--lg-orange);
+  }
+
+  .lg-banner[data-tone='error'] .lg-banner-icon {
+    color: var(--lg-red);
+  }
+
+  /* ==========================================================================
+     微字、微标与勾选圈
+     ========================================================================== */
+  .lg-meta {
+    font-size: 12px;
+    line-height: 1.3;
+    letter-spacing: 0;
+    color: var(--lg-text-secondary);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .lg-tag {
+    display: inline-flex;
+    height: 20px;
+    flex-shrink: 0;
+    align-items: center;
+    gap: 3px;
+    padding: 0 7px;
+    border-radius: 6px;
+    background: var(--lg-surface-secondary);
+    color: var(--lg-text-secondary);
+    font-size: 11px;
+    line-height: 1;
+    font-weight: 600;
+    letter-spacing: 0.01em;
+    white-space: nowrap;
+  }
+
+  .lg-tag[data-tone='accent'] {
+    background: var(--lg-accent-soft);
+    color: var(--lg-accent);
+  }
+
+  .lg-tag[data-tone='orange'] {
+    background: var(--lg-orange-soft);
+    color: var(--lg-orange);
+  }
+
+  .lg-tag[data-tone='green'] {
+    background: var(--lg-green-soft);
+    color: var(--lg-green);
+  }
+
+  .lg-tag[data-tone='red'] {
+    background: var(--lg-red-soft);
+    color: var(--lg-red);
+  }
+
+  .lg-check {
+    display: inline-flex;
+    width: 22px;
+    height: 22px;
+    flex-shrink: 0;
+    align-items: center;
+    justify-content: center;
+    border-radius: 9999px;
+    border: 1.5px solid var(--lg-text-tertiary);
+    background: transparent;
+    color: transparent;
+    transition:
+      transform 0.2s var(--lg-spring),
+      background-color 0.16s ease,
+      border-color 0.16s ease;
+  }
+
+  .lg-check[data-checked='true'] {
+    border-color: transparent;
+    background: var(--lg-accent-fill);
+    color: #FFFFFF;
+  }
+
+  .lg-check:active {
+    transform: scale(0.88);
+  }
+
+  /* 圆形图标按钮（卡片内次级操作，44pt 触控热区由外层 padding 保证） */
+  .lg-icon-btn {
+    display: inline-flex;
+    width: 32px;
+    height: 32px;
+    flex-shrink: 0;
+    align-items: center;
+    justify-content: center;
+    border-radius: 9999px;
+    background: var(--lg-surface-secondary);
+    color: var(--lg-text-secondary);
+    transition:
+      transform 0.2s var(--lg-spring),
+      background-color 0.16s ease,
+      opacity 0.16s ease;
+  }
+
+  .lg-icon-btn:active:not(:disabled) {
+    transform: scale(0.92);
+    background: var(--lg-surface-tertiary);
+  }
+
+  .lg-icon-btn:disabled {
+    opacity: 0.4;
+  }
+
+  /* iOS 搜索栏（16px 字号避免 iOS 聚焦缩放） */
+  .lg-search {
+    display: flex;
+    height: 38px;
+    align-items: center;
+    gap: 6px;
+    padding: 0 10px;
+    border-radius: 11px;
+    background: var(--lg-surface-secondary);
+    color: var(--lg-text-secondary);
+    transition: box-shadow 0.18s ease;
+  }
+
+  .lg-search:focus-within {
+    box-shadow: 0 0 0 3px var(--lg-accent-soft);
+  }
+
+  .lg-search input {
+    min-width: 0;
+    flex: 1 1 auto;
+    border: 0;
+    background: transparent;
+    outline: none;
+    color: var(--lg-text);
+    font-size: 16px;
+    line-height: 1.25;
+  }
+
+  .lg-search input::placeholder {
+    color: var(--lg-text-secondary);
+  }
+
+  /* 细进度条 */
+  .lg-progress {
+    position: relative;
+    height: 3px;
+    overflow: hidden;
+    border-radius: 9999px;
+    background: var(--lg-surface-secondary);
+  }
+
+  .lg-progress > span {
+    display: block;
+    height: 100%;
+    border-radius: inherit;
+    background: var(--lg-accent);
+    transition: width 0.3s var(--lg-ease);
+  }
+
+  /* 用户手记：左侧细竖线（对标 Apple Notes 引用块） */
+  .lg-note {
+    border-left: 2px solid var(--lg-separator-opaque);
+    padding-left: 10px;
+    font-size: 13px;
+    line-height: 1.5;
+    color: var(--lg-text-secondary);
+  }
+
+  /* ==========================================================================
+     高中数理阅读级排版：题干 / 核对预览 / 解析共用
+     ========================================================================== */
+  .lg-reading {
+    font-size: 16px;
+    line-height: 1.72;
+    letter-spacing: 0.004em;
+    color: var(--lg-text);
+    overflow-wrap: anywhere;
+  }
+
+  .lg-reading[data-size='compact'] {
+    font-size: 15px;
+    line-height: 1.66;
+  }
+
+  .lg-reading p {
+    margin: 0 0 0.6em;
+  }
+
+  .lg-reading > :last-child,
+  .lg-reading p:last-child {
+    margin-bottom: 0;
+  }
+
+  .lg-reading ol,
+  .lg-reading ul {
+    margin: 0.35em 0 0.6em;
+    padding-left: 1.35em;
+  }
+
+  .lg-reading ol {
+    list-style: decimal;
+  }
+
+  .lg-reading ul {
+    list-style: disc;
+  }
+
+  .lg-reading li {
+    margin: 0.2em 0;
+  }
+
+  .lg-reading li::marker {
+    color: var(--lg-text-secondary);
+  }
+
+  .lg-reading strong {
+    font-weight: 600;
+  }
+
+  .lg-reading .katex {
+    font-size: 1.06em;
+  }
+
+  .lg-reading .katex-display,
+  .lg-reading .mistake-math-block {
+    margin: 0.7em 0;
+    padding: 0.2em 0;
+    overflow-x: auto;
+    overflow-y: hidden;
+    scrollbar-width: none;
+  }
+
+  .lg-reading .katex-display > .katex {
+    font-size: 1.1em;
+  }
+
+  .lg-reading .mistake-fig {
+    margin: 0.85em 0;
+  }
+
+  .lg-reading .mistake-fig img {
+    border-radius: 10px;
   }
 }
 
@@ -608,7 +1038,11 @@ body {
   .lg-segmented-thumb,
   .lg-tab-lens,
   .lg-fade-top,
-  .ios-scroll-edge-top {
+  .ios-scroll-edge-top,
+  .lg-list-row,
+  .lg-check,
+  .lg-icon-btn,
+  .lg-progress > span {
     transition-duration: 0.01ms !important;
   }
 }
@@ -631,6 +1065,7 @@ body {
   --lg-nav-glass-border: rgba(15, 23, 42, 0.20);
   --lg-glass-bg: #FFFFFF;
   --lg-glass-bg-strong: #FFFFFF;
+  --lg-sheet-bg: #F2F2F7;
   --lg-glass-backdrop: none;
   --lg-glass-sheet-backdrop: none;
   --lg-glass-border: rgba(15, 23, 42, 0.20);
@@ -658,6 +1093,7 @@ body {
   --lg-nav-glass-border: rgba(255, 255, 255, 0.24);
   --lg-glass-bg: #1C1C1E;
   --lg-glass-bg-strong: #1C1C1E;
+  --lg-sheet-bg: #1C1C1E;
   --lg-glass-backdrop: none;
   --lg-glass-sheet-backdrop: none;
   --lg-glass-border: rgba(255, 255, 255, 0.24);
@@ -697,6 +1133,7 @@ body {
     --lg-nav-glass-border: rgba(15, 23, 42, 0.20);
     --lg-glass-bg: #FFFFFF;
     --lg-glass-bg-strong: #FFFFFF;
+    --lg-sheet-bg: #F2F2F7;
     --lg-glass-backdrop: none;
     --lg-glass-sheet-backdrop: none;
     --lg-glass-border: rgba(15, 23, 42, 0.20);
@@ -724,6 +1161,7 @@ body {
     --lg-nav-glass-border: rgba(255, 255, 255, 0.24);
     --lg-glass-bg: #1C1C1E;
     --lg-glass-bg-strong: #1C1C1E;
+    --lg-sheet-bg: #1C1C1E;
     --lg-glass-backdrop: none;
     --lg-glass-sheet-backdrop: none;
     --lg-glass-border: rgba(255, 255, 255, 0.24);
@@ -829,7 +1267,11 @@ body {
   .lg-card,
   .lg-inset-group,
   .lg-surface,
-  .lg-subpage-header {
+  .lg-subpage-header,
+  .lg-banner,
+  .lg-tag,
+  .lg-icon-btn,
+  .lg-search {
     background: transparent !important;
     backdrop-filter: none !important;
     -webkit-backdrop-filter: none !important;
