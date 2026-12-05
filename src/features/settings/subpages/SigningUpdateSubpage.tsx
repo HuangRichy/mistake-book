@@ -367,7 +367,11 @@ export function SigningUpdateSubpage({ onBack }: SigningUpdateSubpageProps) {
   const handleSignIn = async (e: FormEvent) => {
     e.preventDefault();
     if (!isNativeIOS || isBusy) return;
-    if (!appleIdInput.trim() || !passwordInput) {
+    const trimmedEmail = appleIdInput.trim();
+    if (trimmedEmail !== appleIdInput) {
+      setAppleIdInput(trimmedEmail);
+    }
+    if (!trimmedEmail || !passwordInput) {
       setNotice({ type: 'error', text: '请输入完整的 Apple ID 邮箱与密码。' });
       return;
     }
@@ -376,7 +380,7 @@ export function SigningUpdateSubpage({ onBack }: SigningUpdateSubpageProps) {
     setTwofaEvent(null);
     try {
       const res = await selfSigningService.signIn({
-        appleId: appleIdInput.trim(),
+        appleId: trimmedEmail,
         password: passwordInput,
         anisetteUrl: config.anisetteUrl,
         saveCredentials: true,
@@ -386,7 +390,7 @@ export function SigningUpdateSubpage({ onBack }: SigningUpdateSubpageProps) {
       setTwofaEvent(null);
       setNotice({
         type: 'success',
-        text: `已登录 ${res.appleId ?? appleIdInput.trim()}，凭据已加密保存至本机 iOS 钥匙串。`,
+        text: `已登录 ${res.appleId ?? trimmedEmail}，凭据已加密保存至本机 iOS 钥匙串。`,
       });
       await refreshStatus();
     } catch (err) {
@@ -1177,7 +1181,7 @@ export function SigningUpdateSubpage({ onBack }: SigningUpdateSubpageProps) {
                 type="button"
                 disabled={!isNativeIOS || isBusy}
                 onClick={() => void handlePrepareRenewal()}
-                className="lg-pill-btn min-h-[44px] w-full px-4 text-[15px] font-semibold text-[var(--lg-accent)]"
+                className="lg-pill-btn min-h-[44px] w-full px-4 text-[15px] font-semibold text-[var(--lg-accent)] disabled:text-[var(--lg-text-secondary)]"
               >
                 {activeTask === 'prepare_renew' ? (
                   <Loader2 className="h-4 w-4 animate-spin" />
@@ -1479,7 +1483,11 @@ export function SigningUpdateSubpage({ onBack }: SigningUpdateSubpageProps) {
               <form onSubmit={(e) => void handleSignIn(e)} className="space-y-2.5">
                 <input
                   type="email"
-                  autoComplete="off"
+                  inputMode="email"
+                  autoComplete="username"
+                  autoCapitalize="none"
+                  autoCorrect="off"
+                  spellCheck={false}
                   value={appleIdInput}
                   onChange={(e) => setAppleIdInput(e.target.value)}
                   placeholder="Apple ID 邮箱（如 name@icloud.com）"
@@ -1489,6 +1497,9 @@ export function SigningUpdateSubpage({ onBack }: SigningUpdateSubpageProps) {
                 <input
                   type="password"
                   autoComplete="off"
+                  autoCapitalize="none"
+                  autoCorrect="off"
+                  spellCheck={false}
                   value={passwordInput}
                   onChange={(e) => setPasswordInput(e.target.value)}
                   placeholder="Apple ID 密码"

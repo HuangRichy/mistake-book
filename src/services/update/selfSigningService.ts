@@ -816,6 +816,57 @@ export function ensureForegroundAutoPrepareListener(): void {
   ensureProgressBridgeBound();
 }
 
+/**
+ * 清理 Rust `error-stack` 附带的文件路径行（如 `/Users/runner/.cargo/...`）与树形符号（`●`/`├`/`╰`/`│`），
+ * 并将常见 Apple GSA 错误码翻译为清晰中文提示。
+ */
+export function formatSelfSigningError(err: unknown, fallback = '操作失败，请稍后重试'): string {
+  const raw =
+    err instanceof Error
+      ? err.message
+      : typeof err === 'string'
+        ? err
+        : fallback;
+  const parts: string[] = [];
+  for (const line of raw.split(/\r?\n/)) {
+    const cleaned = line
+      .trim()
+      .replace(/^[●├╰│─▶•\s]+/, '')
+      .trim();
+    if (!cleaned) continue;
+    if (
+      /^at\s+/i.test(cleaned) ||
+      cleaned.includes('/.cargo/') ||
+      cleaned.includes('/Users/runner/') ||
+      cleaned.includes('\\.cargo\\') ||
+      (/\.rs:\d+/.test(cleaned) && cleaned.includes('/'))
+    ) {
+      continue;
+    }
+    if (!parts.includes(cleaned)) {
+      parts.push(cleaned);
+    }
+  }
+  const summary = parts.length > 0 ? parts.join('；') : raw.trim() || fallback;
+  const lower = summary.toLowerCase();
+
+  if (lower.includes('-20209') || lower.includes('account has been locked')) {
+    return 'Apple 账号已被临时锁定，请前往 iforgot.apple.com 解锁后再试，切勿短时间重复尝试。';
+  }
+  if (
+    lower.includes('-20970') ||
+    lower.includes('-22406') ||
+    lower.includes('bad credentials') ||
+    lower.includes('your apple id or password was incorrect')
+  ) {
+    return '账号或密码有误，请核对主 Apple ID 邮箱（不含多余空格）并确认输入的是主密码而非 App 专用密码。';
+  }
+  if (lower.includes('-22421') || lower.includes('-20101')) {
+    return 'Anisette 验证服务异常，请稍后重试或在「高级」中切换 Anisette 节点。';
+  }
+  return summary;
+}
+
 // 统一导出面向 UI 层的业务方法，隔离底层桥接与持久化细节
 export const selfSigningService = {
   getConfig: getSelfSigningConfig,
@@ -826,10 +877,23 @@ export const selfSigningService = {
   getStatus: getNativeSigningStatus,
   checkLoopback: (loopbackIp?: string): Promise<LoopbackCheckResult> =>
     checkNativeLoopbackAndPairing(loopbackIp ? { loopbackIp } : undefined),
-  signIn: (options: AppleSignInOptions): Promise<AppleAccountResult> =>
-    signInNativeAppleAccount(options),
-  submit2FA: (options: Submit2FAOptions): Promise<{ submitted: boolean }> =>
-    submitNative2FA(options),
+  signIn: async (options: AppleSignInOptions): Promise<AppleAccountResult> => {
+    try {
+      return await signInNativeAppleAccount({
+        ...options,
+        appleId: options.appleId.trim(),
+      });
+    } catch (err) {
+      throw new Error(formatSelfSigningError(err, 'Apple 账号登录失败'));
+    }
+  },
+  submit2FA: async (options: Submit2FAOptions): Promise<{ submitted: boolean }> => {
+    try {
+      return await submitNative2FA(options);
+    } catch (err) {
+      throw new Error(formatSelfSigningError(err, '提交双重认证失败'));
+    }
+  },
   signOut: (): Promise<{ signedOut: boolean }> => signOutNativeAppleAccount(),
   fetchLatestRelease: fetchLatestAppRelease,
   prepareUpdate: (

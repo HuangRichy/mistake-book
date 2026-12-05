@@ -133,8 +133,47 @@ pub struct TwoFactorPromptEvent {
     pub numbers: Vec<TrustedNumber>,
 }
 
+/// 剥离 `error-stack` 附带的文件路径行（如 `/Users/runner/.cargo/...`）与树形符号（`●`/`├`/`╰`/`│`），
+/// 仅保留可读的错误摘要。
+pub fn strip_error_stack_noise(raw: &str) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        // 剥离 error-stack 树形前缀与空白
+        let cleaned = trimmed
+            .trim_start_matches(|c: char| {
+                matches!(c, '●' | '├' | '╰' | '│' | '─' | '▶' | '•' | ' ')
+            })
+            .trim();
+        if cleaned.is_empty() {
+            continue;
+        }
+        // 过滤源文件路径与行号（如 `at /Users/runner/.cargo/registry/src/.../foo.rs:123:45`）
+        if cleaned.starts_with("at ")
+            || cleaned.contains("/.cargo/")
+            || cleaned.contains("/Users/runner/")
+            || cleaned.contains("\\.cargo\\")
+            || (cleaned.contains(".rs:") && cleaned.contains('/'))
+        {
+            continue;
+        }
+        if !parts.iter().any(|p| p == cleaned) {
+            parts.push(cleaned.to_string());
+        }
+    }
+    if parts.is_empty() {
+        raw.trim().to_string()
+    } else {
+        parts.join("；")
+    }
+}
+
 pub fn humanize_apple_error(raw: &str) -> String {
-    let lower = raw.to_ascii_lowercase();
+    let cleaned = strip_error_stack_noise(raw);
+    let lower = cleaned.to_ascii_lowercase();
     if lower.contains("maximum number of installed apps")
         || lower.contains("3 active")
         || lower.contains("max installed apps")
@@ -150,23 +189,26 @@ pub fn humanize_apple_error(raw: &str) -> String {
     if lower.contains("7460") || lower.contains("maximum number of certificates") {
         return "该 Apple ID 的个人开发证书已达上限（最多 2 个）。为避免误吊销 SideStore/AltStore 等其他工具证书，请前往桌面端安装助手或苹果开发者后台管理旧证书后重试。".into();
     }
-    if lower.contains("bad credentials")
-        || lower.contains("your apple id or password was incorrect")
-        || lower.contains("-20101")
-        || lower.contains("-22406")
-    {
-        return "Apple ID 或密码不正确，请核对后重试。".into();
+    if lower.contains("-20209") || lower.contains("account has been locked") {
+        return "Apple 账号已被临时锁定，请前往 iforgot.apple.com 解锁后再试，切勿短时间重复尝试。".into();
     }
-    if lower.contains("account has been locked") || lower.contains("-20209") {
-        return "该 Apple ID 已被苹果临时锁定，请前往 iforgot.apple.com 解锁后再登录。".into();
+    if lower.contains("-20970")
+        || lower.contains("-22406")
+        || lower.contains("bad credentials")
+        || lower.contains("your apple id or password was incorrect")
+    {
+        return "账号或密码有误，请核对主 Apple ID 邮箱（不含多余空格）并确认输入的是主密码而非 App 专用密码。".into();
+    }
+    if lower.contains("-22421") || lower.contains("-20101") {
+        return "Anisette 验证服务异常，请稍后重试或在「高级」中切换 Anisette 节点。".into();
     }
     if lower.contains("terms") && (lower.contains("agreement") || lower.contains("accept")) {
         return "请先在浏览器登录 developer.apple.com 同意最新的 Apple 开发者协议后再试。".into();
     }
     if lower.contains("timed out") || lower.contains("timeout") {
-        return format!("网络请求超时，请检查网络或切换 Anisette 节点后重试。（详情：{raw}）");
+        return format!("网络请求超时，请检查网络或切换 Anisette 节点后重试。（详情：{cleaned}）");
     }
-    raw.to_string()
+    cleaned
 }
 
 pub fn validate_anisette_url(raw: &str) -> Result<String, String> {
@@ -265,7 +307,7 @@ where
         Box::new(KeychainBridgeStorage::new()),
         "0".to_string(),
     )
-    .map_err(|e| format!("初始化 Anisette v3 服务失败：{e}"))?;
+    .map_err(|e| humanize_apple_error(&format!("初始化 Anisette v3 服务失败：{e}")))?;
 
     let on_twofa = Arc::new(on_twofa);
     let get_2fa = move |params: TwoFactorCallbackParams| {
@@ -441,5 +483,35 @@ pub async fn get_account_status() -> AccountStatus {
         apple_id,
         team_name,
         paid_team,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{humanize_apple_error, strip_error_stack_noise};
+
+    #[test]
+    fn strips_error_stack_paths_and_tree_glyphs() {
+        let raw = "Apple 账户登录失败：GSA auth failed\n\
+            ├ at /Users/runner/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/isideload-0.6.0/src/auth/gsa.rs:212:18\n\
+            ● inner error detail\n\
+            ╰ at /Users/runner/.cargo/registry/src/foo.rs:10:5";
+        let cleaned = strip_error_stack_noise(raw);
+        assert!(!cleaned.contains("/Users/runner/"));
+        assert!(!cleaned.contains(".cargo"));
+        assert!(!cleaned.contains('├'));
+        assert!(!cleaned.contains('╰'));
+        assert!(!cleaned.contains('●'));
+        assert!(cleaned.contains("GSA auth failed"));
+        assert!(cleaned.contains("inner error detail"));
+    }
+
+    #[test]
+    fn translates_common_apple_gsa_error_codes() {
+        assert!(humanize_apple_error("Auth error -20970").contains("主密码而非 App 专用密码"));
+        assert!(humanize_apple_error("Auth error -22406").contains("主密码而非 App 专用密码"));
+        assert!(humanize_apple_error("Auth error -20209").contains("iforgot.apple.com"));
+        assert!(humanize_apple_error("Auth error -22421").contains("Anisette"));
+        assert!(humanize_apple_error("Auth error -20101").contains("Anisette"));
     }
 }

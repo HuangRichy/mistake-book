@@ -389,7 +389,15 @@ body {
   }
 
   .lg-pill-btn:disabled {
-    opacity: 0.42;
+    opacity: 0.48;
+  }
+
+  :root[data-theme='dark'] .lg-pill-btn:disabled,
+  :root.dark .lg-pill-btn:disabled {
+    opacity: 1;
+    background: rgba(120, 120, 128, 0.24);
+    border-color: rgba(255, 255, 255, 0.1);
+    color: rgba(235, 235, 245, 0.72);
   }
 
   .lg-primary-pill {
@@ -414,7 +422,15 @@ body {
   }
 
   .lg-primary-pill:disabled {
-    opacity: 0.42;
+    opacity: 0.48;
+  }
+
+  :root[data-theme='dark'] .lg-primary-pill:disabled,
+  :root.dark .lg-primary-pill:disabled {
+    opacity: 1;
+    background: rgba(120, 120, 128, 0.34);
+    border-color: rgba(255, 255, 255, 0.1);
+    color: rgba(235, 235, 245, 0.78);
   }
 
   .lg-chip {
