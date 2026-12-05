@@ -1,0 +1,84 @@
+name: Attach Release Assets
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: '目标 GitHub Release 标签（例如 v0.3.0）'
+        required: true
+        type: string
+      ios_run_id:
+        description: 'Build iOS Unsigned IPA 的 Run ID'
+        required: true
+        type: string
+      android_run_id:
+        description: 'Build Android APK 的 Run ID'
+        required: true
+        type: string
+      setup_run_id:
+        description: 'Build MistakeBook Setup 的 Run ID'
+        required: true
+        type: string
+
+permissions:
+  contents: write
+  actions: read
+
+jobs:
+  attach-assets:
+    name: 汇总并上传 Release 安装包与校验清单
+    runs-on: ubuntu-24.04
+    steps:
+      - name: 下载已构建的 iOS / Android / Setup 产物并上传到 Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          TARGET_TAG: ${{ inputs.tag }}
+          IOS_RUN_ID: ${{ inputs.ios_run_id }}
+          ANDROID_RUN_ID: ${{ inputs.android_run_id }}
+          SETUP_RUN_ID: ${{ inputs.setup_run_id }}
+        run: |
+          set -euo pipefail
+          mkdir -p dl/ios dl/android dl/setup final
+
+          gh run download "$IOS_RUN_ID" -D dl/ios
+          gh run download "$ANDROID_RUN_ID" -D dl/android
+          gh run download "$SETUP_RUN_ID" -D dl/setup
+
+          IPA_SRC=$(find dl/ios -type f -name '*.ipa' | head -n 1)
+          APK_SRC=$(find dl/android -type f -name '*.apk' | head -n 1)
+          DMG_SRC=$(find dl/setup -type f -name '*.dmg' | head -n 1)
+          EXE_SRC=$(find dl/setup -type f -name '*.exe' | head -n 1)
+
+          for F in "$IPA_SRC" "$APK_SRC" "$DMG_SRC" "$EXE_SRC"; do
+            if [ -z "$F" ] || [ ! -f "$F" ]; then
+              echo "::error::缺少构建产物文件（IPA=$IPA_SRC, APK=$APK_SRC, DMG=$DMG_SRC, EXE=$EXE_SRC）"
+              exit 1
+            fi
+          done
+
+          cp "$DMG_SRC" "final/MistakeBook-Setup-${TARGET_TAG}-macOS-universal.dmg"
+          cp "$EXE_SRC" "final/MistakeBook-Setup-${TARGET_TAG}-Windows-x64-setup.exe"
+          cp "$IPA_SRC" "final/MistakeBook-unsigned.ipa"
+          cp "$APK_SRC" "final/MistakeBook-${TARGET_TAG}-android.apk"
+
+          (
+            cd final
+            sha256sum \
+              "MistakeBook-Setup-${TARGET_TAG}-macOS-universal.dmg" \
+              "MistakeBook-Setup-${TARGET_TAG}-Windows-x64-setup.exe" \
+              "MistakeBook-unsigned.ipa" \
+              "MistakeBook-${TARGET_TAG}-android.apk" > SHA256SUMS.txt
+            cat SHA256SUMS.txt
+          )
+
+          gh release upload "$TARGET_TAG" \
+            "final/MistakeBook-Setup-${TARGET_TAG}-macOS-universal.dmg" \
+            "final/MistakeBook-Setup-${TARGET_TAG}-Windows-x64-setup.exe" \
+            "final/MistakeBook-unsigned.ipa" \
+            "final/MistakeBook-${TARGET_TAG}-android.apk" \
+            "final/SHA256SUMS.txt" \
+            --clobber
+
+          gh release edit "$TARGET_TAG" --latest
+          gh release view "$TARGET_TAG" --json tagName,name,url,assets --jq '{tagName, name, url, assets: [.assets[] | {name, size}]}'
