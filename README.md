@@ -19,11 +19,11 @@
 1. 前往 [Releases](https://github.com/HuangRichy/mistake-book/releases) 下载对应电脑的 **错题本安装助手（MistakeBook Setup）**：
    - **macOS**：`MistakeBook-Setup-*-macOS-universal.dmg`（Apple Silicon / Intel 通用）
    - **Windows**：`MistakeBook-Setup-*-Windows-x64-setup.exe`（Windows 需先在微软商店装好苹果官方的「Apple 设备」或 iTunes）
-2. 数据线连接 iPhone，打开安装助手：点 **配对并信任此电脑** → 登录免费 Apple ID → 点 **一键签名并安装**。
+2. 数据线连接 iPhone，打开安装助手：点 **配对并信任此电脑** → 登录免费 Apple ID → 点 **一键签名并安装**（安装完成后会自动向手机沙盒写入本机续签凭证 Pairing File）。
 3. 首次打开 App 前，在 iPhone 上依次进入 **设置 → 通用 → VPN 与设备管理**，信任你的 Apple ID 开发者证书即可。
 
-> 免费 Apple ID 签名有效期为 7 天，到期前插线在安装助手的「我的设备」里点一下 **立即续签** 就行，本地错题数据不会丢。  
-> 详细图文避坑步骤看这里：[iPhone 自签名安装指南（小白版）](./docs/iphone-setup-guide.zh-CN.md)
+> **免连线端内续签与更新（纯 MIT 栈）**：首次安装完成后，后续无需再插电脑——在 iPhone 端开启 `10.7.0.1` 本机回环通道（如 LocalDevVPN / Karing）并在 App 内 **设置 → 安装签名与更新** 登录 Apple ID，即可享受 **到期前 3 天自动准备续签**、**一键校验官方 SHA-256 更新**，以及从 iPhone「文件」选择本地 `.ipa` 离线更新或安装其他应用（本地错题数据完整保留）。  
+> 详细图文避坑步骤看这里：[iPhone 自签名安装与端内续签指南（小白版）](./docs/iphone-setup-guide.zh-CN.md)
 
 如果你已经在用 AltStore / SideStore / Sideloadly / iLoader，也可以直接下载 Release 里的 `MistakeBook-unsigned.ipa` 自己签。
 
@@ -59,6 +59,7 @@ npm run dev
 - **拍题与去笔迹**：整页拍照或多图批量导入（兼容 iPhone HEIC），自动框选画了标记的题目；支持红蓝笔迹过滤、黑白去阴影、手动微调选框和手指涂抹擦除。
 - **整理与筛选**：按学科、自定义来源文件夹、标签和关键词检索，勾选题目直接组卷。
 - **打印排版**：内置 A4 / B5（单双栏）、80mm / 58mm 热敏纸，5 档字号、可调作答留白与点状书写线、KaTeX 公式渲染；iOS 端支持原生矢量 PDF 导出。
+- **iPhone 端内自签续签与本地 IPA 安装**：基于纯 MIT Rust 签名核心（`isideload` + `idevice`），支持到期前 3 天自动准备续签、官方 SHA-256 强校验一键更新，以及从系统「文件」选择本地 `.ipa` 更新本应用或签名安装其他应用（支持移除扩展省 App ID、缓存原包一键续签）。
 - **本地优先**：所有题目与图片存在本机 IndexedDB，支持高级设置里的识图思考控制与脱敏诊断日志导出。
 
 ---
@@ -67,10 +68,11 @@ npm run dev
 
 ```text
 mistake-book/
-├── src/                        # 主应用前端（React + TypeScript + Vite + Dexie）
-├── plugins/native-ios-kit/     # iOS 原生插件（液态玻璃底栏 & 矢量 PDF 导出）
+├── src/                        # 主应用前端（React + TypeScript + Vite + Dexie，Apple HIG 风格）
+├── rust/ios-signer/            # 纯 MIT iOS 端内自签与 10.7.0.1 回环安装核心（编译为 XCFramework）
+├── plugins/native-ios-kit/     # iOS 原生插件（液态玻璃导航/弹窗、矢量 PDF 导出与 SelfSigner 桥接）
 ├── setup/                      # 错题本桌面安装助手（Tauri 2 + Rust + isideload）
-├── docs/                       # 安装指南文档
+├── docs/                       # 安装与端内续签指南文档
 └── .github/workflows/          # Web 校验 / iOS IPA / Android APK / 桌面安装助手自动构建
 ```
 
@@ -79,11 +81,11 @@ mistake-book/
 ## 自行打包与发版
 
 - **本地构建主应用**：`npm run build`
-- **云端构建移动端**：在仓库 Actions 手动运行 `Build iOS Unsigned IPA` / `Build Android APK`，或推送 `v*` 标签自动触发。
+- **云端构建移动端**：在仓库 Actions 手动运行 `Build iOS Unsigned IPA` / `Build Android APK`，或推送 `v*` 标签自动触发（自动同步 `package.json` 版本号与构建号）。
 - **云端构建桌面安装助手**：在 Actions 手动运行 `Build MistakeBook Setup (Windows & macOS)`，或推送 `setup-v*.*.*` 标签自动打包 `.dmg` 与 `.exe` 并发布到 Release。
 
 ---
 
 ## 开源协议
 
-基于 [MIT License](./LICENSE) 开源（桌面安装助手 `setup/` 同样采用 MIT 协议）。
+基于 [MIT License](./LICENSE) 开源（桌面安装助手 `setup/` 与端侧签名库 `rust/ios-signer/` 均采用纯 MIT 协议）。
