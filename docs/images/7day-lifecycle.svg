@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" class="svg-chart" viewBox="0 0 680 270" role="img" aria-label="7天免费签名生命周期与续签示意图">
-  <rect width=\"100%\" height=\"100%\" fill=\"#FFFFFF\" rx=\"8\"/>
+  <rect width="100%" height="100%" fill="#FFFFFF" rx="8"/>
         <text x="60" y="28" font-size="14" font-weight="700" fill="#1E40AF">续签与数据安全要点：</text>
         <text x="60" y="52" font-size="13" fill="#374151">1. App 会在到期前 3 天自动静默准备好续签包，并在到期前 48 小时 / 12 小时推送本地提醒，届时点按「安装」即可。</text>
         <text x="60" y="74" font-size="13" fill="#374151">2. 续签前无需卸载旧版，直接覆盖安装即可保留全部错题照片与分类文件夹。</text>
