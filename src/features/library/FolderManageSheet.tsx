@@ -227,7 +227,7 @@ export function FolderManageSheet({
                       }}
                       className={`h-5 w-5 rounded-full transition-transform disabled:opacity-40 ${
                         newColor === color
-                          ? 'scale-115 ring-2 ring-[var(--lg-text)]/45 ring-offset-2 ring-offset-[var(--lg-surface)]'
+                          ? 'scale-110 ring-2 ring-[var(--lg-text)]/45 ring-offset-2 ring-offset-[var(--lg-surface)]'
                           : 'opacity-80'
                       }`}
                       style={{ backgroundColor: color }}
@@ -308,7 +308,7 @@ export function FolderManageSheet({
                                 }}
                                 className={`h-5 w-5 rounded-full transition-transform disabled:opacity-40 ${
                                   editColor === color
-                                    ? 'scale-115 ring-2 ring-[var(--lg-text)]/45 ring-offset-2 ring-offset-[var(--lg-surface)]'
+                                    ? 'scale-110 ring-2 ring-[var(--lg-text)]/45 ring-offset-2 ring-offset-[var(--lg-surface)]'
                                     : 'opacity-80'
                                 }`}
                                 style={{ backgroundColor: color }}

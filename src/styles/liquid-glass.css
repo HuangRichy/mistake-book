@@ -129,19 +129,19 @@
   --lg-separator: rgba(84, 84, 88, 0.60);
   --lg-separator-opaque: #38383A;
 
-  /* iOS 深色强调色与语义色（*-fill 为白字按钮专用的加深底色，白字 >= 4.5:1） */
-  --lg-accent: #0A84FF;
-  --lg-accent-hover: #2C96FF;
+  /* iOS 深色强调色与语义色（WCAG AA >= 4.5:1；*-fill 为白字按钮专用的加深底色） */
+  --lg-accent: #409CFF;
+  --lg-accent-hover: #5CAEFF;
   --lg-accent-fill: #0060DF;
-  --lg-accent-soft: rgba(10, 132, 255, 0.18);
-  --lg-accent-border: rgba(10, 132, 255, 0.36);
+  --lg-accent-soft: rgba(64, 156, 255, 0.18);
+  --lg-accent-border: rgba(64, 156, 255, 0.36);
   --lg-green: #30D158;
   --lg-green-soft: rgba(48, 209, 88, 0.16);
   --lg-orange: #FF9F0A;
   --lg-orange-soft: rgba(255, 159, 10, 0.16);
-  --lg-red: #FF453A;
+  --lg-red: #FF6961;
   --lg-red-fill: #D93025;
-  --lg-red-soft: rgba(255, 69, 58, 0.16);
+  --lg-red-soft: rgba(255, 105, 97, 0.16);
 
   --lg-icon-blue: #0060DF;
   --lg-icon-indigo: #4B44C8;
@@ -383,7 +383,7 @@ body {
       opacity 0.18s ease;
   }
 
-  .lg-pill-btn:active:not(:disabled) {
+  :where(.lg-pill-btn:active:not(:disabled)) {
     transform: scale(0.96);
     opacity: 0.82;
   }
@@ -416,7 +416,7 @@ body {
       opacity 0.18s ease;
   }
 
-  .lg-primary-pill:active:not(:disabled) {
+  :where(.lg-primary-pill:active:not(:disabled)) {
     transform: scale(0.96);
     filter: brightness(0.9);
   }
@@ -597,7 +597,7 @@ body {
     pointer-events: none;
   }
 
-  button.lg-list-row:active:not(:disabled) {
+  :where(button.lg-list-row:active:not(:disabled)) {
     background-color: var(--lg-surface-secondary);
   }
 
@@ -788,7 +788,7 @@ body {
       opacity 0.16s ease;
   }
 
-  .lg-icon-btn:active:not(:disabled) {
+  :where(.lg-icon-btn:active:not(:disabled)) {
     transform: scale(0.92);
     background: var(--lg-surface-tertiary);
   }

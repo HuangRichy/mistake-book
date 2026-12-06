@@ -13,6 +13,7 @@ import type {
   InstalledThirdPartyAppRecord,
   SelfSigningConfig,
 } from '../../types/schema';
+import { appLogger } from '../../utils/appLogger';
 import {
   checkNativeLoopbackAndPairing,
   clearNativePreparedPackage,
@@ -340,6 +341,8 @@ interface HttpTextResult {
   ok: boolean;
   status: number;
   text: string;
+  data?: unknown;
+  finalUrl?: string;
 }
 
 async function httpGetText(
@@ -357,16 +360,23 @@ async function httpGetText(
       readTimeout: timeoutMs,
       responseType: 'text',
     });
-    const text =
-      typeof res.data === 'string'
-        ? res.data
-        : res.data != null
-          ? JSON.stringify(res.data)
-          : '';
+    let text = '';
+    if (typeof res.data === 'string') {
+      text = res.data;
+    } else if (res.data !== null && res.data !== undefined) {
+      try {
+        text = JSON.stringify(res.data);
+      } catch {
+        text = '';
+      }
+    }
+    const status = typeof res.status === 'number' ? res.status : 0;
     return {
-      ok: res.status >= 200 && res.status < 300,
-      status: res.status,
+      ok: status >= 200 && status < 300,
+      status,
       text,
+      data: res.data,
+      finalUrl: typeof res.url === 'string' && res.url ? res.url : url,
     };
   }
 
@@ -383,14 +393,47 @@ async function httpGetText(
       ok: resp.ok,
       status: resp.status,
       text,
+      finalUrl: resp.url || url,
     };
   } finally {
     clearTimeout(timer);
   }
 }
 
+function parseJsonFromHttpResult(resp: HttpTextResult): unknown {
+  if (resp.data !== undefined && resp.data !== null && typeof resp.data === 'object') {
+    return resp.data;
+  }
+  return JSON.parse(resp.text) as unknown;
+}
+
+function summarizeReleaseFetchError(err: unknown): string {
+  const msg = err instanceof Error ? err.message : typeof err === 'string' ? err : '';
+  const lower = msg.toLowerCase();
+  if (lower.includes('403') || lower.includes('429') || lower.includes('限流')) {
+    return lower.includes('429') ? 'API 限流 (429)' : 'API 限流 (403)';
+  }
+  if (
+    lower.includes('abort') ||
+    lower.includes('timeout') ||
+    lower.includes('timed out') ||
+    lower.includes('超时')
+  ) {
+    return '请求超时';
+  }
+  if (lower.includes('json') || lower.includes('syntax') || lower.includes('解析')) {
+    return '解析异常';
+  }
+  const httpMatch = msg.match(/HTTP\s*(\d{3})/i);
+  if (httpMatch) {
+    return `HTTP ${httpMatch[1]}`;
+  }
+  return '网络异常';
+}
+
 /**
- * 严格仅从 GitHub 官方域拉取 SHA256SUMS.txt，绝不信任第三方镜像提供的哈希值
+ * 严格仅从 GitHub 官方域拉取 SHA256SUMS.txt，绝不信任第三方镜像提供的哈希值；
+ * 原生端经 CapacitorHttp 自动跟随 302 重定向到 objects.githubusercontent.com。
  */
 async function fetchOfficialSha256FromSums(sumsUrl: string, assetName: string): Promise<string | null> {
   if (!isOfficialGitHubUrl(sumsUrl)) return null;
@@ -445,12 +488,45 @@ function extractIpaAssetFromExpandedHtml(html: string, tag: string): string | nu
   return null;
 }
 
+function isValidCachedReleaseInfo(info: unknown): info is AppReleaseInfo {
+  if (!info || typeof info !== 'object') return false;
+  const rec = info as Partial<AppReleaseInfo>;
+  if (
+    typeof rec.tag !== 'string' ||
+    !isSafePathSegment(rec.tag) ||
+    rec.tag.startsWith('setup-v')
+  ) {
+    return false;
+  }
+  if (typeof rec.assetName !== 'string' || !isSafePathSegment(rec.assetName)) {
+    return false;
+  }
+  if (typeof rec.downloadUrl !== 'string' || !isOfficialGitHubUrl(rec.downloadUrl)) {
+    return false;
+  }
+  if (rec.sha256SumsUrl !== null && rec.sha256SumsUrl !== undefined) {
+    if (typeof rec.sha256SumsUrl !== 'string' || !isOfficialGitHubUrl(rec.sha256SumsUrl)) {
+      return false;
+    }
+  }
+  if (rec.sha256 !== null && rec.sha256 !== undefined) {
+    if (typeof rec.sha256 !== 'string' || !parseSha256Hex(rec.sha256)) {
+      return false;
+    }
+  }
+  if (rec.sha256Official && !rec.sha256) {
+    return false;
+  }
+  return true;
+}
+
 function readCachedRelease(mirrorKey: string): AppReleaseInfo | null {
   const now = Date.now();
   if (
     memoryReleaseCache &&
     memoryReleaseCache.mirrorKey === mirrorKey &&
-    now - memoryReleaseCache.fetchedAt < RELEASE_CACHE_TTL_MS
+    now - memoryReleaseCache.fetchedAt < RELEASE_CACHE_TTL_MS &&
+    isValidCachedReleaseInfo(memoryReleaseCache.info)
   ) {
     return memoryReleaseCache.info;
   }
@@ -463,11 +539,13 @@ function readCachedRelease(mirrorKey: string): AppReleaseInfo | null {
           parsed.mirrorKey === mirrorKey &&
           typeof parsed.fetchedAt === 'number' &&
           now - parsed.fetchedAt < RELEASE_CACHE_TTL_MS &&
-          parsed.info?.tag &&
-          parsed.info?.downloadUrl
+          isValidCachedReleaseInfo(parsed.info)
         ) {
           memoryReleaseCache = parsed as ReleaseCacheEntry;
           return parsed.info;
+        }
+        if (parsed.info && !isValidCachedReleaseInfo(parsed.info)) {
+          window.localStorage.removeItem(RELEASE_CACHE_STORAGE_KEY);
         }
       }
     }
@@ -504,58 +582,100 @@ export function invalidateReleaseCache(): void {
   }
 }
 
-async function discoverReleaseViaMirrorAtom(mirrorKey: string): Promise<AppReleaseInfo | null> {
-  if (!mirrorKey) return null;
-  const atomUrl = applyMirrorPrefix(`https://github.com/${GITHUB_REPO}/releases.atom`, mirrorKey);
-  try {
-    const resp = await httpGetText(atomUrl, {}, 12000);
-    if (!resp.ok) return null;
-    const tag = extractAppTagFromAtom(resp.text);
-    if (!tag) return null;
+async function buildReleaseInfoFromTag(
+  tag: string,
+  mirrorKey: string,
+): Promise<AppReleaseInfo> {
+  let assetName = DEFAULT_IPA_ASSET_NAME;
+  const expandedDirectUrl = `https://github.com/${GITHUB_REPO}/releases/expanded_assets/${tag}`;
+  const expandedCandidates = mirrorKey
+    ? [applyMirrorPrefix(expandedDirectUrl, mirrorKey), expandedDirectUrl]
+    : [expandedDirectUrl];
 
-    let assetName = DEFAULT_IPA_ASSET_NAME;
-    const expandedUrl = applyMirrorPrefix(
-      `https://github.com/${GITHUB_REPO}/releases/expanded_assets/${tag}`,
-      mirrorKey,
-    );
+  for (const expUrl of expandedCandidates) {
     try {
-      const expResp = await httpGetText(expandedUrl, {}, 10000);
+      const expResp = await httpGetText(expUrl, {}, 10000);
       if (expResp.ok) {
-        assetName = extractIpaAssetFromExpandedHtml(expResp.text, tag) ?? DEFAULT_IPA_ASSET_NAME;
+        const found = extractIpaAssetFromExpandedHtml(expResp.text, tag);
+        if (found) {
+          assetName = found;
+          break;
+        }
       }
     } catch {
-      // 回退默认文件名
+      // 忽略并尝试下一个候选或回退默认文件名
     }
-
-    const downloadUrl = `https://github.com/${GITHUB_REPO}/releases/download/${tag}/${assetName}`;
-    const sumsUrl = `https://github.com/${GITHUB_REPO}/releases/download/${tag}/SHA256SUMS.txt`;
-    // 即使版本发现走镜像，SHA-256 仍严格只从 GitHub 官方源直连拉取
-    const officialSha = await fetchOfficialSha256FromSums(sumsUrl, assetName);
-
-    return {
-      tag,
-      version: normalizeVersionTag(tag),
-      name: `MistakeBook ${tag}`,
-      assetName,
-      downloadUrl,
-      size: 0,
-      publishedAt: '',
-      sha256: officialSha,
-      sha256Official: officialSha !== null,
-      sha256SumsUrl: sumsUrl,
-      checkedAt: Date.now(),
-    };
-  } catch {
-    return null;
   }
+
+  const downloadUrl = `https://github.com/${GITHUB_REPO}/releases/download/${tag}/${assetName}`;
+  const sumsUrl = `https://github.com/${GITHUB_REPO}/releases/download/${tag}/SHA256SUMS.txt`;
+  // 即使版本发现走镜像或网页降级，SHA-256 仍严格只从 GitHub 官方源直连拉取
+  const officialSha = await fetchOfficialSha256FromSums(sumsUrl, assetName);
+
+  return {
+    tag,
+    version: normalizeVersionTag(tag),
+    name: `MistakeBook ${tag}`,
+    assetName,
+    downloadUrl,
+    size: 0,
+    publishedAt: '',
+    sha256: officialSha,
+    sha256Official: officialSha !== null,
+    sha256SumsUrl: sumsUrl,
+    checkedAt: Date.now(),
+  };
+}
+
+async function discoverReleaseViaAtom(mirrorKey: string): Promise<AppReleaseInfo | null> {
+  const directAtomUrl = `https://github.com/${GITHUB_REPO}/releases.atom`;
+  const candidates = mirrorKey
+    ? [directAtomUrl, applyMirrorPrefix(directAtomUrl, mirrorKey)]
+    : [directAtomUrl];
+
+  for (const atomUrl of candidates) {
+    try {
+      const resp = await httpGetText(atomUrl, { Accept: 'application/atom+xml,application/xml,text/xml' }, 12000);
+      if (!resp.ok) continue;
+      const tag = extractAppTagFromAtom(resp.text);
+      if (!tag) continue;
+      return await buildReleaseInfoFromTag(tag, mirrorKey);
+    } catch {
+      // 尝试下一个候选
+    }
+  }
+  return null;
+}
+
+async function discoverReleaseViaLatestRedirect(mirrorKey: string): Promise<AppReleaseInfo | null> {
+  const directLatestUrl = `https://github.com/${GITHUB_REPO}/releases/latest`;
+  const candidates = mirrorKey
+    ? [directLatestUrl, applyMirrorPrefix(directLatestUrl, mirrorKey)]
+    : [directLatestUrl];
+
+  for (const latestUrl of candidates) {
+    try {
+      const resp = await httpGetText(latestUrl, { Accept: 'text/html' }, 12000);
+      if (!resp.ok) continue;
+      const tag =
+        (resp.finalUrl ? extractTagFromReleaseUrl(resp.finalUrl) : null) ??
+        extractAppTagFromAtom(resp.text);
+      if (!tag) continue;
+      return await buildReleaseInfoFromTag(tag, mirrorKey);
+    } catch {
+      // 尝试下一个候选
+    }
+  }
+  return null;
 }
 
 /**
  * 检查 GitHub Releases 最新 iOS App 版本：
  * - 自动跳过 draft 与 setup-v* 桌面安装器标签；
- * - 原生端使用 CapacitorHttp 绕过 WKWebView CORS；
+ * - 原生端使用 CapacitorHttp 绕过 WKWebView CORS 并兼容 JSON 自动反序列化；
+ * - 当 api.github.com 限流 (403/429) 或超时时，自动无缝降级到 releases.atom 与 releases/latest 重定向解析；
  * - 强制仅采信官方 API digest 或直连 GitHub 官方 SHA256SUMS.txt；
- * - 内置 10 分钟缓存。
+ * - 内置 10 分钟缓存并在读取时重校验官方域与哈希格式。
  */
 export async function fetchLatestAppRelease(
   mirrorUrl?: string,
@@ -583,6 +703,7 @@ export async function fetchLatestAppRelease(
   let releases: GhRelease[] | null = null;
   let fromOfficialApi = false;
   let lastError = '';
+  let shortReason = '';
 
   for (const candidate of candidates) {
     try {
@@ -592,37 +713,76 @@ export async function fetchLatestAppRelease(
         15000,
       );
       if (resp.status === 403 || resp.status === 429) {
-        lastError = 'GitHub 匿名查询请求暂时达到限流上限，请稍后再试。';
+        shortReason = `API 限流 (${resp.status})`;
+        lastError = `GitHub 匿名查询达到限流上限（HTTP ${resp.status}）`;
+        appLogger.warn('system', 'GitHub Releases API 限流，准备尝试降级源', {
+          status: resp.status,
+          official: candidate.official,
+        });
         continue;
       }
       if (!resp.ok) {
-        lastError = `查询 GitHub Releases 失败（HTTP ${resp.status}）。`;
+        shortReason = `HTTP ${resp.status}`;
+        lastError = `查询 GitHub Releases 失败（HTTP ${resp.status}）`;
+        appLogger.warn('system', 'GitHub Releases API 返回非 2xx 状态码', {
+          status: resp.status,
+          official: candidate.official,
+        });
         continue;
       }
-      const list = JSON.parse(resp.text) as unknown;
+      const list = parseJsonFromHttpResult(resp);
       if (Array.isArray(list)) {
         releases = list as GhRelease[];
         fromOfficialApi = candidate.official;
         break;
       }
+      shortReason = '解析异常';
+      lastError = 'GitHub Releases 响应格式异常';
+      appLogger.warn('system', 'GitHub Releases API 返回非数组 JSON', {
+        official: candidate.official,
+        dataType: typeof resp.data,
+      });
     } catch (err) {
+      shortReason = summarizeReleaseFetchError(err);
       lastError =
         err instanceof Error
-          ? `无法连接 GitHub 检查最新版本（可在高级设置配置 https:// 镜像）：${err.message}`
-          : '无法连接 GitHub 检查最新版本。';
+          ? `无法连接 GitHub（${shortReason}）：${err.message}`
+          : `无法连接 GitHub（${shortReason}）`;
+      appLogger.warn('system', 'GitHub Releases API 请求失败，尝试降级', {
+        reason: shortReason,
+        official: candidate.official,
+        error: err instanceof Error ? err.message : String(err),
+      });
     }
   }
 
-  if (!releases && mirrorKey) {
-    const fallback = await discoverReleaseViaMirrorAtom(mirrorKey);
-    if (fallback) {
-      writeCachedRelease(mirrorKey, fallback);
-      return fallback;
-    }
-  }
-
+  // API 限流、超时或解析异常时，无论是否配置镜像均自动降级到 releases.atom 与 releases/latest 重定向解析
   if (!releases) {
-    throw new Error(lastError || '获取最新版本失败，请检查网络连接后重试。');
+    const atomFallback = await discoverReleaseViaAtom(mirrorKey);
+    if (atomFallback) {
+      appLogger.info('system', '已通过 releases.atom 降级获取最新版本', {
+        tag: atomFallback.tag,
+        sha256Official: atomFallback.sha256Official,
+      });
+      writeCachedRelease(mirrorKey, atomFallback);
+      return atomFallback;
+    }
+    const latestFallback = await discoverReleaseViaLatestRedirect(mirrorKey);
+    if (latestFallback) {
+      appLogger.info('system', '已通过 releases/latest 重定向降级获取最新版本', {
+        tag: latestFallback.tag,
+        sha256Official: latestFallback.sha256Official,
+      });
+      writeCachedRelease(mirrorKey, latestFallback);
+      return latestFallback;
+    }
+
+    const reasonLabel = shortReason || '网络异常';
+    appLogger.error('system', '检测最新版本失败（API 与降级源均不可用）', {
+      reason: reasonLabel,
+      detail: lastError,
+    });
+    throw new Error(`${reasonLabel}：${lastError || '请检查网络连接或在高级设置配置镜像'}`);
   }
 
   for (const rel of releases) {
@@ -673,7 +833,7 @@ export async function fetchLatestAppRelease(
     return info;
   }
 
-  throw new Error('GitHub Releases 中暂未找到适用于 iOS 的 .ipa 发布包。');
+  throw new Error('未找到 iOS 安装包：GitHub Releases 中暂未找到适用于 iOS 的 .ipa 发布包。');
 }
 
 export interface AutoPrepareDecision {
@@ -850,6 +1010,9 @@ export function formatSelfSigningError(err: unknown, fallback = '操作失败，
   const summary = parts.length > 0 ? parts.join('；') : raw.trim() || fallback;
   const lower = summary.toLowerCase();
 
+  if (lower.includes('7460') || lower.includes('maximum number of certificates')) {
+    return '该 Apple ID 的个人开发证书已达上限（最多 2 个）。请前往桌面端安装助手或苹果开发者后台管理旧证书后重试。';
+  }
   if (lower.includes('-20209') || lower.includes('account has been locked')) {
     return 'Apple 账号已被临时锁定，请前往 iforgot.apple.com 解锁后再试，切勿短时间重复尝试。';
   }
@@ -867,6 +1030,14 @@ export function formatSelfSigningError(err: unknown, fallback = '操作失败，
   return summary;
 }
 
+async function wrapNativeError<T>(fn: () => Promise<T>, fallback: string): Promise<T> {
+  try {
+    return await fn();
+  } catch (err) {
+    throw new Error(formatSelfSigningError(err, fallback));
+  }
+}
+
 // 统一导出面向 UI 层的业务方法，隔离底层桥接与持久化细节
 export const selfSigningService = {
   getConfig: getSelfSigningConfig,
@@ -874,61 +1045,73 @@ export const selfSigningService = {
     await saveSelfSigningConfig(cfg);
     invalidateReleaseCache();
   },
-  getStatus: getNativeSigningStatus,
+  getStatus: (): Promise<SigningStatusResult> =>
+    wrapNativeError(() => getNativeSigningStatus(), '读取签名状态失败'),
   checkLoopback: (loopbackIp?: string): Promise<LoopbackCheckResult> =>
-    checkNativeLoopbackAndPairing(loopbackIp ? { loopbackIp } : undefined),
-  signIn: async (options: AppleSignInOptions): Promise<AppleAccountResult> => {
-    try {
-      return await signInNativeAppleAccount({
-        ...options,
-        appleId: options.appleId.trim(),
-      });
-    } catch (err) {
-      throw new Error(formatSelfSigningError(err, 'Apple 账号登录失败'));
-    }
-  },
-  submit2FA: async (options: Submit2FAOptions): Promise<{ submitted: boolean }> => {
-    try {
-      return await submitNative2FA(options);
-    } catch (err) {
-      throw new Error(formatSelfSigningError(err, '提交双重认证失败'));
-    }
-  },
-  signOut: (): Promise<{ signedOut: boolean }> => signOutNativeAppleAccount(),
+    wrapNativeError(
+      () => checkNativeLoopbackAndPairing(loopbackIp ? { loopbackIp } : undefined),
+      '回环通道检测失败',
+    ),
+  signIn: (options: AppleSignInOptions): Promise<AppleAccountResult> =>
+    wrapNativeError(
+      () =>
+        signInNativeAppleAccount({
+          ...options,
+          appleId: options.appleId.trim(),
+        }),
+      'Apple 账号登录失败',
+    ),
+  submit2FA: (options: Submit2FAOptions): Promise<{ submitted: boolean }> =>
+    wrapNativeError(() => submitNative2FA(options), '提交双重认证失败'),
+  signOut: (): Promise<{ signedOut: boolean }> =>
+    wrapNativeError(() => signOutNativeAppleAccount(), '退出 Apple 账号失败'),
   fetchLatestRelease: fetchLatestAppRelease,
   prepareUpdate: (
     release: AppReleaseInfo,
     config: SelfSigningConfig,
   ): Promise<PreparedPackageInfo> =>
-    prepareNativeRenewalOrUpdate({
-      ipaUrl: release.downloadUrl,
-      expectedSha256: release.sha256 ?? undefined,
-      targetVersion: release.tag,
-      mirrorUrl: config.githubMirror || undefined,
-      anisetteUrl: config.anisetteUrl || undefined,
-      loopbackIp: config.loopbackIp || undefined,
-      silent: false,
-    }),
+    wrapNativeError(
+      () =>
+        prepareNativeRenewalOrUpdate({
+          ipaUrl: release.downloadUrl,
+          expectedSha256: release.sha256 ?? undefined,
+          targetVersion: release.tag,
+          mirrorUrl: config.githubMirror || undefined,
+          anisetteUrl: config.anisetteUrl || undefined,
+          loopbackIp: config.loopbackIp || undefined,
+          silent: false,
+        }),
+      '下载或离线重签名更新失败',
+    ),
   prepareRenewal: (
     currentVersion: string,
     config: SelfSigningConfig,
   ): Promise<PreparedPackageInfo> =>
-    prepareNativeRenewalOrUpdate({
-      targetVersion: currentVersion,
-      anisetteUrl: config.anisetteUrl || undefined,
-      loopbackIp: config.loopbackIp || undefined,
-      silent: false,
-    }),
+    wrapNativeError(
+      () =>
+        prepareNativeRenewalOrUpdate({
+          targetVersion: currentVersion,
+          anisetteUrl: config.anisetteUrl || undefined,
+          loopbackIp: config.loopbackIp || undefined,
+          silent: false,
+        }),
+      '准备离线续签包失败',
+    ),
   installPrepared: (loopbackIp?: string): Promise<PreparedPackageInfo> =>
-    installNativePreparedPackage(loopbackIp ? { loopbackIp } : undefined),
-  clearPrepared: (): Promise<{ cleared: boolean }> => clearNativePreparedPackage(),
+    wrapNativeError(
+      () => installNativePreparedPackage(loopbackIp ? { loopbackIp } : undefined),
+      '本机覆盖安装失败',
+    ),
+  clearPrepared: (): Promise<{ cleared: boolean }> =>
+    wrapNativeError(() => clearNativePreparedPackage(), '清理暂存包缓存失败'),
   importPairingFile: (options?: ImportPairingFileOptions): Promise<ImportPairingFileResult> =>
-    importNativePairingFile(options),
+    wrapNativeError(() => importNativePairingFile(options), '导入设备配对文件失败'),
   scheduleExpiryReminder: (expiresAtUnix?: number) =>
     scheduleNativeExpiryReminder(expiresAtUnix ? { expiresAtUnix } : undefined),
   getInstalledThirdPartyApps: (): Promise<InstalledThirdPartyAppRecord[]> =>
     getInstalledThirdPartyApps(),
-  pickLocalIpa: (): Promise<PickLocalIpaResult> => pickNativeLocalIpa(),
+  pickLocalIpa: (): Promise<PickLocalIpaResult> =>
+    wrapNativeError(() => pickNativeLocalIpa(), '读取本地 IPA 文件失败'),
   discardStagedIpa: (stagedPath: string): Promise<{ discarded: boolean }> =>
     discardNativeStagedIpa({ stagedPath }),
   installLocalIpa: async (params: {
@@ -940,13 +1123,17 @@ export const selfSigningService = {
     outcome: InstallLocalIpaResult;
     installedApps: InstalledThirdPartyAppRecord[];
   }> => {
-    const outcome = await installNativeLocalIpa({
-      stagedPath: params.stagedPath,
-      removeExtensions: params.removeExtensions,
-      cacheForRenewal: params.cacheForRenewal,
-      anisetteUrl: params.config.anisetteUrl || undefined,
-      loopbackIp: params.config.loopbackIp || undefined,
-    });
+    const outcome = await wrapNativeError(
+      () =>
+        installNativeLocalIpa({
+          stagedPath: params.stagedPath,
+          removeExtensions: params.removeExtensions,
+          cacheForRenewal: params.cacheForRenewal,
+          anisetteUrl: params.config.anisetteUrl || undefined,
+          loopbackIp: params.config.loopbackIp || undefined,
+        }),
+      '本地 IPA 签名安装失败',
+    );
     if (outcome.mode === 'third_party_installed') {
       const installedApps = await upsertInstalledThirdPartyApp({
         appName: outcome.appName,
@@ -975,12 +1162,16 @@ export const selfSigningService = {
     if (!record.cachedIpaPath) {
       throw new Error('该应用未缓存原 IPA 文件，请重新从「文件」选择原 IPA 安装。');
     }
-    const outcome = await renewNativeCachedThirdPartyApp({
-      cachedIpaPath: record.cachedIpaPath,
-      removeExtensions: record.removeExtensions,
-      anisetteUrl: config.anisetteUrl || undefined,
-      loopbackIp: config.loopbackIp || undefined,
-    });
+    const outcome = await wrapNativeError(
+      () =>
+        renewNativeCachedThirdPartyApp({
+          cachedIpaPath: record.cachedIpaPath!,
+          removeExtensions: record.removeExtensions,
+          anisetteUrl: config.anisetteUrl || undefined,
+          loopbackIp: config.loopbackIp || undefined,
+        }),
+      `续签「${record.appName}」失败`,
+    );
     const installedApps = await upsertInstalledThirdPartyApp({
       id: record.id,
       appName: outcome.appName || record.appName,
@@ -1000,7 +1191,10 @@ export const selfSigningService = {
     record: InstalledThirdPartyAppRecord,
   ): Promise<InstalledThirdPartyAppRecord[]> => {
     if (record.cachedIpaPath) {
-      await deleteNativeCachedThirdPartyIpa({ cachedIpaPath: record.cachedIpaPath });
+      await wrapNativeError(
+        () => deleteNativeCachedThirdPartyIpa({ cachedIpaPath: record.cachedIpaPath! }),
+        '清理本地 IPA 缓存失败',
+      );
     }
     return clearInstalledThirdPartyAppCacheRecord(record.id);
   },

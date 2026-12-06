@@ -39,14 +39,15 @@ import {
   type AppReleaseInfo,
   type SigningRuntimeSnapshot,
 } from '../../../services/update/selfSigningService';
+import {
+  SIGNING_STATUS_CHANGED_EVENT,
+  type SigningStatusChangedDetail,
+} from '../../../components/SelfSigningGlobalOverlays';
 import { haptics } from '../../../utils/haptics';
 import {
   presentNativeAlert,
-  subscribeSelfSigningPairingImported,
-  subscribeSelfSigningTwoFactor,
   type LoopbackCheckResult,
   type PickLocalIpaResult,
-  type SelfSigningTwoFactorEvent,
   type SigningStatusResult,
 } from '../../../utils/nativeIOSKit';
 import { formatBytes, NoticeBanner, SubpageShell, type StatusNotice } from './shared';
@@ -119,16 +120,10 @@ export function SigningUpdateSubpage({ onBack }: SigningUpdateSubpageProps) {
   const activeStagedPathRef = useRef<string | null>(null);
   activeStagedPathRef.current = pickedIpa?.stagedPath ?? null;
 
-  // Apple 账号登录与 2FA 顶层浮层状态
+  // Apple 账号登录状态（2FA 与 DeepLink 配对确认已提升至 App.tsx 根级浮层）
   const [appleIdInput, setAppleIdInput] = useState('');
   const [passwordInput, setPasswordInput] = useState('');
   const [authBusy, setAuthBusy] = useState(false);
-  const [twofaEvent, setTwofaEvent] = useState<SelfSigningTwoFactorEvent | null>(null);
-  const [twofaCode, setTwofaCode] = useState('');
-  const [selectedSmsNumberId, setSelectedSmsNumberId] = useState<number>(1);
-  const [twofaSubmitting, setTwofaSubmitting] = useState(false);
-  const twofaNonceRef = useRef<number | null>(null);
-  twofaNonceRef.current = twofaEvent?.nonce ?? null;
 
   // 高级设置状态
   const [advancedOpen, setAdvancedOpen] = useState(false);
@@ -235,15 +230,9 @@ export function SigningUpdateSubpage({ onBack }: SigningUpdateSubpageProps) {
     return () => {
       active = false;
       mountedRef.current = false;
-      // 卸载时自动取消未决 2FA 会话，避免后端 OpGuard 锁死 5 分钟
-      const pendingNonce = twofaNonceRef.current;
-      if (pendingNonce !== null) {
-        void selfSigningService
-          .submit2FA({ nonce: pendingNonce, action: 'cancel' })
-          .catch(() => undefined);
-      }
+      // 仅在未进入 local_ipa 签名安装流程时清理未使用的暂存 IPA，避免离开子页误删正在签名的本地包
       const leftover = activeStagedPathRef.current;
-      if (leftover) {
+      if (leftover && getSigningRuntimeSnapshot().activeTask !== 'local_ipa') {
         void selfSigningService.discardStagedIpa(leftover).catch(() => undefined);
       }
     };
@@ -257,60 +246,19 @@ export function SigningUpdateSubpage({ onBack }: SigningUpdateSubpageProps) {
     return () => clearInterval(timer);
   }, []);
 
-  // 订阅原生 2FA 与 URL Scheme 配对文件导入事件（含覆盖确认保护）
+  // 监听 App 根级浮层完成的配对文件导入事件，实时刷新当前子页状态
   useEffect(() => {
-    const unTwofa = subscribeSelfSigningTwoFactor((ev) => {
+    const handleStatusChanged = (event: Event) => {
       if (!mountedRef.current) return;
-      setTwofaEvent(ev);
-      setTwofaCode('');
-      if (ev.numbers && ev.numbers.length > 0) {
-        setSelectedSmsNumberId(ev.numbers[0].id);
+      const custom = event as CustomEvent<SigningStatusChangedDetail | undefined>;
+      if (custom.detail?.notice) {
+        setNotice(custom.detail.notice);
       }
-    });
-    const unPairing = subscribeSelfSigningPairingImported((ev) => {
-      if (!mountedRef.current) return;
-      if (ev.requiresConfirmation && ev.pendingContentBase64) {
-        const pendingBase64 = ev.pendingContentBase64;
-        void (async () => {
-          const choice = await presentNativeAlert({
-            title: '覆盖现有配对文件？',
-            message: `检测到外部配对文件导入链接${ev.udid ? `（UDID: ${ev.udid.slice(0, 8)}…）` : ''}。本机已存在有效配对文件，是否确认覆盖？`,
-            actions: [
-              { id: 'cancel', title: '保留现有', style: 'cancel' },
-              { id: 'overwrite', title: '确认覆盖', style: 'destructive' },
-            ],
-          });
-          if (choice !== 'overwrite' || !mountedRef.current) return;
-          try {
-            const res = await selfSigningService.importPairingFile({
-              contentBase64: pendingBase64,
-            });
-            if (!mountedRef.current) return;
-            if (res.imported) {
-              setNotice({ type: 'success', text: '已确认覆盖并更新本机设备配对文件。' });
-              await refreshStatus();
-            }
-          } catch (err) {
-            if (mountedRef.current) {
-              setNotice({
-                type: 'error',
-                text: err instanceof Error ? err.message : '覆盖导入配对文件失败',
-              });
-            }
-          }
-        })();
-        return;
-      }
-      if (ev.imported) {
-        setNotice({ type: 'success', text: '已通过链接成功导入设备配对文件。' });
-        void refreshStatus();
-      } else if (ev.error) {
-        setNotice({ type: 'error', text: ev.error });
-      }
-    });
+      void refreshStatus();
+    };
+    window.addEventListener(SIGNING_STATUS_CHANGED_EVENT, handleStatusChanged);
     return () => {
-      unTwofa();
-      unPairing();
+      window.removeEventListener(SIGNING_STATUS_CHANGED_EVENT, handleStatusChanged);
     };
   }, [refreshStatus]);
 
@@ -377,7 +325,6 @@ export function SigningUpdateSubpage({ onBack }: SigningUpdateSubpageProps) {
     }
     setAuthBusy(true);
     setNotice(null);
-    setTwofaEvent(null);
     try {
       const res = await selfSigningService.signIn({
         appleId: trimmedEmail,
@@ -387,7 +334,6 @@ export function SigningUpdateSubpage({ onBack }: SigningUpdateSubpageProps) {
       });
       if (!mountedRef.current) return;
       setPasswordInput('');
-      setTwofaEvent(null);
       setNotice({
         type: 'success',
         text: `已登录 ${res.appleId ?? trimmedEmail}，凭据已加密保存至本机 iOS 钥匙串。`,
@@ -404,37 +350,6 @@ export function SigningUpdateSubpage({ onBack }: SigningUpdateSubpageProps) {
       if (mountedRef.current) {
         setPasswordInput('');
         setAuthBusy(false);
-      }
-    }
-  };
-
-  const handleSubmit2FA = async (
-    action: 'submit' | 'resend' | 'devices' | 'sms' | 'cancel',
-    numberId?: number,
-  ) => {
-    if (!twofaEvent || twofaSubmitting) return;
-    setTwofaSubmitting(true);
-    try {
-      await selfSigningService.submit2FA({
-        nonce: twofaEvent.nonce,
-        action,
-        code: action === 'submit' ? twofaCode.trim() : undefined,
-        numberId,
-      });
-      if (mountedRef.current && (action === 'submit' || action === 'cancel')) {
-        setTwofaEvent(null);
-        setTwofaCode('');
-      }
-    } catch (err) {
-      if (mountedRef.current) {
-        setNotice({
-          type: 'error',
-          text: err instanceof Error ? err.message : '提交双重认证失败',
-        });
-      }
-    } finally {
-      if (mountedRef.current) {
-        setTwofaSubmitting(false);
       }
     }
   };
@@ -785,6 +700,8 @@ export function SigningUpdateSubpage({ onBack }: SigningUpdateSubpageProps) {
   const handleConfirmLocalIpa = async () => {
     if (!isNativeIOS || isBusy || !pickedIpa) return;
     const target = pickedIpa;
+    // 进入 local_ipa 签名安装前清零暂存路径引用，杜绝离开子页卸载清理误删正在签名的本地包
+    activeStagedPathRef.current = null;
     setSigningRuntime({
       activeTask: 'local_ipa',
       progress: {
@@ -1050,13 +967,20 @@ export function SigningUpdateSubpage({ onBack }: SigningUpdateSubpageProps) {
                   </div>
                 </div>
               ) : (
-                <button
-                  type="button"
-                  onClick={() => void refreshLatestRelease(config.githubMirror, true)}
-                  className="text-[13px] font-medium text-[var(--lg-accent)] active:opacity-65"
-                >
-                  {releaseError ? '检测失败，点此重试' : '点此检查'}
-                </button>
+                <div className="flex flex-col items-end">
+                  <button
+                    type="button"
+                    onClick={() => void refreshLatestRelease(config.githubMirror, true)}
+                    className="text-[13px] font-medium text-[var(--lg-accent)] active:opacity-65"
+                  >
+                    {releaseError ? '检测失败，点此重试' : '点此检查'}
+                  </button>
+                  {releaseError && (
+                    <div className="lg-meta mt-0.5 max-w-[200px] truncate text-[var(--lg-red)]">
+                      {releaseError.split('：')[0] || releaseError}
+                    </div>
+                  )}
+                </div>
               )}
             </div>
           </div>
@@ -1798,116 +1722,6 @@ export function SigningUpdateSubpage({ onBack }: SigningUpdateSubpageProps) {
             <span
               style={{ width: `${Math.max(2, Math.min(100, progress.percent))}%` }}
             />
-          </div>
-        </div>
-      )}
-
-      {/* 顶层 2FA 双重认证模态浮层（无论从哪一组触发登录/续签均立即可见，支持多手机号选择） */}
-      {twofaEvent && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-label="Apple 双重认证验证码"
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 px-5 backdrop-blur-sm"
-        >
-          <div className="lg-popover w-full max-w-sm space-y-3.5 p-5">
-            <div className="space-y-1">
-              <div className="text-[16px] font-semibold text-[var(--lg-text)]">
-                请输入 6 位双重认证验证码
-              </div>
-              <p className="text-[13px] leading-relaxed text-[var(--lg-text-secondary)]">
-                {twofaEvent.hint}
-              </p>
-              {twofaEvent.lastError && (
-                <p className="text-[13px] font-medium text-[var(--lg-red)]">
-                  {twofaEvent.lastError}
-                </p>
-              )}
-            </div>
-
-            <input
-              type="text"
-              inputMode="numeric"
-              autoFocus
-              maxLength={6}
-              value={twofaCode}
-              onChange={(e) => setTwofaCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
-              placeholder="6 位数字验证码"
-              className="lg-input h-12 px-3 text-center font-mono text-[20px] tracking-[0.28em]"
-            />
-
-            {twofaEvent.numbers && twofaEvent.numbers.length > 0 && (
-              <div className="space-y-1.5">
-                <p className="lg-meta">接收短信的受信任手机号</p>
-                <div className="space-y-1.5">
-                  {twofaEvent.numbers.map((num) => {
-                    const selected = selectedSmsNumberId === num.id;
-                    return (
-                      <button
-                        key={num.id}
-                        type="button"
-                        disabled={twofaSubmitting}
-                        onClick={() => {
-                          void haptics.selection();
-                          setSelectedSmsNumberId(num.id);
-                        }}
-                        className={`flex w-full items-center justify-between rounded-[var(--lg-radius-control)] px-3 py-2 text-[13px] transition-colors ${
-                          selected
-                            ? 'bg-[var(--lg-accent-soft)] font-semibold text-[var(--lg-accent)]'
-                            : 'bg-[var(--lg-surface-secondary)] text-[var(--lg-text)]'
-                        }`}
-                      >
-                        <span className="font-mono">{num.numberWithDialCode}</span>
-                        {selected && <CheckCircle2 className="h-4 w-4 shrink-0" />}
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-            )}
-
-            <div className="space-y-2 pt-1">
-              <button
-                type="button"
-                disabled={twofaSubmitting || twofaCode.trim().length < 6}
-                onClick={() => void handleSubmit2FA('submit')}
-                className="lg-primary-pill min-h-[44px] w-full px-4 text-[15px] font-semibold"
-              >
-                {twofaSubmitting && <Loader2 className="h-4 w-4 animate-spin" />}
-                <span>确认验证</span>
-              </button>
-              <div className="grid grid-cols-3 gap-2">
-                <button
-                  type="button"
-                  disabled={twofaSubmitting}
-                  onClick={() => void handleSubmit2FA('resend')}
-                  className="lg-pill-btn min-h-[38px] px-2 text-[13px] font-medium"
-                >
-                  重发
-                </button>
-                <button
-                  type="button"
-                  disabled={twofaSubmitting}
-                  onClick={() =>
-                    void handleSubmit2FA(
-                      'sms',
-                      selectedSmsNumberId || twofaEvent.numbers?.[0]?.id || 1,
-                    )
-                  }
-                  className="lg-pill-btn min-h-[38px] px-2 text-[13px] font-medium"
-                >
-                  短信验证
-                </button>
-                <button
-                  type="button"
-                  disabled={twofaSubmitting}
-                  onClick={() => void handleSubmit2FA('cancel')}
-                  className="lg-pill-btn min-h-[38px] px-2 text-[13px] font-medium text-[var(--lg-red)]"
-                >
-                  取消
-                </button>
-              </div>
-            </div>
           </div>
         </div>
       )}

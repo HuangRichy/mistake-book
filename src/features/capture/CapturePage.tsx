@@ -27,6 +27,7 @@ import { isNativeIOSPlatform } from 'native-ios-kit';
 import { createFolder, db, FOLDER_COLOR_PRESETS } from '../../db';
 import type { FolderItem } from '../../types/schema';
 import { useBackHandler } from '../../utils/androidBack';
+import { useBodyScrollLock } from '../../utils/bodyScrollLock';
 import { haptics } from '../../utils/haptics';
 import {
   presentNativeAlert,
@@ -92,6 +93,7 @@ export function CapturePage({ onSaved, onOpenSettings }: CapturePageProps) {
   const [folderPickerOpen, setFolderPickerOpen] = useState(false);
 
   useHideNativeTabBar(apiKeyDialog.open || folderPickerOpen);
+  useBodyScrollLock(apiKeyDialog.open || folderPickerOpen);
   useBackHandler(apiKeyDialog.open, () => {
     const dialog = apiKeyDialogRef.current;
     if (dialog?.open) {
@@ -776,7 +778,7 @@ export function CapturePage({ onSaved, onOpenSettings }: CapturePageProps) {
                     className="inline-flex h-8 items-center gap-1 rounded-full px-2.5 text-[13px] font-medium text-[var(--lg-text-secondary)] active:bg-[var(--lg-surface-tertiary)] disabled:opacity-45"
                   >
                     <RotateCcw className="h-3.5 w-3.5" />
-                    <span className="hidden xs:inline sm:inline">
+                    <span className="hidden sm:inline">
                       {pages.length === 1 ? '重拍' : '清空'}
                     </span>
                   </button>
@@ -1445,7 +1447,7 @@ export function CapturePage({ onSaved, onOpenSettings }: CapturePageProps) {
                           }}
                           className={`h-5 w-5 rounded-full transition-transform ${
                             newFolderColor === color
-                              ? 'scale-115 ring-2 ring-[var(--lg-text)]/45 ring-offset-2 ring-offset-[var(--lg-surface)]'
+                              ? 'scale-110 ring-2 ring-[var(--lg-text)]/45 ring-offset-2 ring-offset-[var(--lg-surface)]'
                               : 'opacity-80'
                           }`}
                           style={{ backgroundColor: color }}

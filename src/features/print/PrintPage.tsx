@@ -27,6 +27,7 @@ import { db, resolveEffectiveAnalysisConfig } from '../../db';
 import type { MistakeQuestion } from '../../types/schema';
 import { useBlobUrls } from '../../utils/blobUrlPool';
 import { useBackHandler } from '../../utils/androidBack';
+import { useBodyScrollLock } from '../../utils/bodyScrollLock';
 import { haptics } from '../../utils/haptics';
 import { renderMistakeHtml } from '../../utils/markdown';
 import { useNativeTopBar } from '../../utils/nativeIOSKit';
@@ -212,6 +213,7 @@ export function PrintPage({ questionIds, onBack }: PrintPageProps) {
   const isNativeIOS = isNativeIOSPlatform();
 
   useHideNativeTabBar(controlsOpen);
+  useBodyScrollLock(controlsOpen);
   useBackHandler(controlsOpen, () => {
     void haptics.impactLight();
     setControlsOpen(false);

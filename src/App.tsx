@@ -8,6 +8,7 @@ import { useHasCapturePages } from './features/capture/captureStore';
 import { LibraryPage } from './features/library/LibraryPage';
 import { PrintPage } from './features/print/PrintPage';
 import { SettingsPage } from './features/settings/SettingsPage';
+import { SelfSigningGlobalOverlays } from './components/SelfSigningGlobalOverlays';
 import { maybeRunAutoPrepareOnForeground } from './services/update/selfSigningService';
 import { dispatchBackPress } from './utils/androidBack';
 import { haptics } from './utils/haptics';
@@ -260,12 +261,17 @@ export function App() {
   useEffect(() => {
     if (!isNativeIOS) return;
 
+    let tabBarHiddenForPrint = false;
+
     const handleBeforePrint = () => {
+      tabBarHiddenForPrint = true;
       void NativeIOSKit.hideTopBar().catch(() => undefined);
       void NativeIOSKit.hideFloatingActionBar().catch(() => undefined);
       void NativeIOSKit.hideTabBar().catch(() => undefined);
     };
-    const handleAfterPrint = () => {
+    const restoreTabBarAfterPrint = () => {
+      if (!tabBarHiddenForPrint) return;
+      tabBarHiddenForPrint = false;
       if (!shouldHideNativeTabBarRef.current) {
         const idx = activeTabIndexRef.current;
         lastSyncedNativeTabRef.current = idx;
@@ -274,15 +280,23 @@ export function App() {
           glassStyle: glassStyleRef.current,
         }).catch(() => undefined);
       }
-      // 通知各页面与原生顶栏/悬浮栏协调器按当前状态恢复展示
-      window.dispatchEvent(new CustomEvent('mistake-book:afterprint-restore'));
+    };
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        restoreTabBarAfterPrint();
+      }
     };
 
     window.addEventListener('beforeprint', handleBeforePrint);
-    window.addEventListener('afterprint', handleAfterPrint);
+    // 与原生顶栏保持一致的 afterprint + focus + visibilitychange 三重恢复兜底，防止 iOS WebView 漏发 afterprint 锁死底栏
+    window.addEventListener('afterprint', restoreTabBarAfterPrint);
+    window.addEventListener('focus', restoreTabBarAfterPrint);
+    document.addEventListener('visibilitychange', handleVisibilityChange);
     return () => {
       window.removeEventListener('beforeprint', handleBeforePrint);
-      window.removeEventListener('afterprint', handleAfterPrint);
+      window.removeEventListener('afterprint', restoreTabBarAfterPrint);
+      window.removeEventListener('focus', restoreTabBarAfterPrint);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
     };
   }, [isNativeIOS]);
 
@@ -515,6 +529,9 @@ export function App() {
           </div>
         </div>
       )}
+
+      {/* iOS 自签名全局 2FA 弹窗与 DeepLink 配对确认浮层 */}
+      <SelfSigningGlobalOverlays />
     </div>
   );
 }

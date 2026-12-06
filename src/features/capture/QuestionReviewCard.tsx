@@ -16,6 +16,7 @@ import {
 import { LiquidSegmented } from '../../components/LiquidSegmented';
 import type { CleanMode } from '../../types/schema';
 import { useBackHandler } from '../../utils/androidBack';
+import { useBodyScrollLock } from '../../utils/bodyScrollLock';
 import { haptics } from '../../utils/haptics';
 import { cropAndCleanBBox } from '../../utils/imageProcessor';
 import { renderMistakeHtml } from '../../utils/markdown';
@@ -116,6 +117,7 @@ export function QuestionReviewCard({
   }, [activeFigureId, activeFigure]);
 
   useHideNativeTabBar(Boolean(activeFigure));
+  useBodyScrollLock(Boolean(activeFigure));
   useBackHandler(Boolean(activeFigure) && !eraserTarget, () => {
     void haptics.impactLight();
     setActiveFigureId(null);
