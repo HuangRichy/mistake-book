@@ -1,6 +1,6 @@
 [package]
 name = "mistakebook-setup"
-version = "0.3.0"
+version = "0.3.1"
 description = "MIT-licensed Windows & macOS self-signing installer for MistakeBook (错题本)."
 authors = ["HuangRichy"]
 license = "MIT"
