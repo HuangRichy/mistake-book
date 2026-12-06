@@ -2,8 +2,12 @@ import { Capacitor, WebPlugin, registerPlugin } from '@capacitor/core';
 import type {
   AppleAccountResult,
   AppleSignInOptions,
+  BackgroundKeepAliveOptions,
+  BackgroundKeepAliveResult,
   DeleteCachedThirdPartyIpaOptions,
   DiscardStagedIpaOptions,
+  EndCaptureLiveActivityOptions,
+  EndCaptureLiveActivityResult,
   ExportPdfOptions,
   ExportPdfResult,
   ImportPairingFileOptions,
@@ -28,9 +32,12 @@ import type {
   ShowFloatingActionBarOptions,
   ShowTabBarOptions,
   SigningStatusResult,
+  StartCaptureLiveActivityOptions,
+  StartCaptureLiveActivityResult,
   Submit2FAOptions,
   SystemGlassPreferences,
   ThirdPartyInstalledOutcome,
+  UpdateCaptureLiveActivityOptions,
 } from './definitions';
 
 export * from './definitions';
@@ -188,6 +195,35 @@ class NativeIOSKitWeb extends WebPlugin implements NativeIOSKitPlugin {
     _options: DeleteCachedThirdPartyIpaOptions,
   ): Promise<{ deleted: boolean }> {
     return { deleted: true };
+  }
+
+  async startBackgroundKeepAlive(
+    options?: BackgroundKeepAliveOptions,
+  ): Promise<BackgroundKeepAliveResult> {
+    const requested = typeof options?.maxDurationSec === 'number' ? options.maxDurationSec : 600;
+    return { active: false, maxDurationSec: Math.min(600, Math.max(10, Math.round(requested))) };
+  }
+
+  async stopBackgroundKeepAlive(): Promise<{ active: boolean }> {
+    return { active: false };
+  }
+
+  async startCaptureLiveActivity(
+    _options?: StartCaptureLiveActivityOptions,
+  ): Promise<StartCaptureLiveActivityResult> {
+    return { started: false, mode: 'none' };
+  }
+
+  async updateCaptureLiveActivity(
+    _options: UpdateCaptureLiveActivityOptions,
+  ): Promise<{ updated: boolean }> {
+    return { updated: false };
+  }
+
+  async endCaptureLiveActivity(
+    _options?: EndCaptureLiveActivityOptions,
+  ): Promise<EndCaptureLiveActivityResult> {
+    return { ended: true, mode: 'none', alertTriggered: false };
   }
 }
 

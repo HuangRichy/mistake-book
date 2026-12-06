@@ -38,7 +38,12 @@ public class NativeIOSKitPlugin: CAPPlugin, CAPBridgedPlugin {
         CAPPluginMethod(name: "discardStagedIpa", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "installLocalIpa", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "renewCachedThirdPartyApp", returnType: CAPPluginReturnPromise),
-        CAPPluginMethod(name: "deleteCachedThirdPartyIpa", returnType: CAPPluginReturnPromise)
+        CAPPluginMethod(name: "deleteCachedThirdPartyIpa", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "startBackgroundKeepAlive", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "stopBackgroundKeepAlive", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "startCaptureLiveActivity", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "updateCaptureLiveActivity", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "endCaptureLiveActivity", returnType: CAPPluginReturnPromise)
     ]
 
     private var tabBarCoordinator: NativeTabBarCoordinator?
@@ -50,6 +55,14 @@ public class NativeIOSKitPlugin: CAPPlugin, CAPBridgedPlugin {
     public override func load() {
         super.load()
         SelfSignerRuntime.shared.ensureInitialized()
+
+        Task { @MainActor [weak self] in
+            CaptureLiveActivityController.shared.bindDeepLinkHandler { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    self?.emitCaptureDeepLinkFromNotification()
+                }
+            }
+        }
 
         let center = NotificationCenter.default
         let reduceTransparencyObserver = center.addObserver(
@@ -83,6 +96,7 @@ public class NativeIOSKitPlugin: CAPPlugin, CAPBridgedPlugin {
             }
             Task { @MainActor in
                 plugin.handleIncomingPairingDeepLink(url)
+                plugin.handleIncomingCaptureDeepLink(url)
             }
         }
         accessibilityObservers = [reduceTransparencyObserver, darkerColorsObserver, openUrlObserver]

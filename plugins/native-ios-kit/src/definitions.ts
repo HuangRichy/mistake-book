@@ -330,6 +330,58 @@ export interface DeleteCachedThirdPartyIpaOptions {
   cachedIpaPath: string;
 }
 
+export type CaptureLiveActivityStatus = 'running' | 'completed' | 'failed';
+export type CaptureLiveActivityMode = 'live_activity' | 'notification_fallback' | 'none';
+
+export interface BackgroundKeepAliveOptions {
+  reason?: string;
+  maxDurationSec?: number;
+}
+
+export interface BackgroundKeepAliveResult {
+  active: boolean;
+  maxDurationSec: number;
+}
+
+export interface StartCaptureLiveActivityOptions {
+  totalPages?: number;
+  title?: string;
+}
+
+export interface StartCaptureLiveActivityResult {
+  started: boolean;
+  mode: CaptureLiveActivityMode;
+  activityId?: string;
+}
+
+export interface UpdateCaptureLiveActivityOptions {
+  completedPages: number;
+  totalPages: number;
+  recognizedCount: number;
+  status: CaptureLiveActivityStatus;
+  summaryText?: string;
+}
+
+export interface EndCaptureLiveActivityOptions {
+  completedPages?: number;
+  totalPages?: number;
+  recognizedCount?: number;
+  status?: CaptureLiveActivityStatus;
+  alertTitle?: string;
+  alertBody?: string;
+}
+
+export interface EndCaptureLiveActivityResult {
+  ended: boolean;
+  mode: CaptureLiveActivityMode;
+  alertTriggered: boolean;
+}
+
+export interface CaptureDeepLinkEvent {
+  url: string;
+  source: string;
+}
+
 export interface NativeIOSKitPlugin {
   showTabBar(options: ShowTabBarOptions): Promise<void>;
   hideTabBar(): Promise<void>;
@@ -358,6 +410,11 @@ export interface NativeIOSKitPlugin {
   installLocalIpa(options: InstallLocalIpaOptions): Promise<InstallLocalIpaResult>;
   renewCachedThirdPartyApp(options: RenewCachedThirdPartyAppOptions): Promise<ThirdPartyInstalledOutcome>;
   deleteCachedThirdPartyIpa(options: DeleteCachedThirdPartyIpaOptions): Promise<{ deleted: boolean }>;
+  startBackgroundKeepAlive(options?: BackgroundKeepAliveOptions): Promise<BackgroundKeepAliveResult>;
+  stopBackgroundKeepAlive(): Promise<{ active: boolean }>;
+  startCaptureLiveActivity(options?: StartCaptureLiveActivityOptions): Promise<StartCaptureLiveActivityResult>;
+  updateCaptureLiveActivity(options: UpdateCaptureLiveActivityOptions): Promise<{ updated: boolean }>;
+  endCaptureLiveActivity(options?: EndCaptureLiveActivityOptions): Promise<EndCaptureLiveActivityResult>;
   addListener(
     eventName: 'tabSelected',
     listenerFunc: (event: TabSelectedEvent) => void,
@@ -397,6 +454,10 @@ export interface NativeIOSKitPlugin {
   addListener(
     eventName: 'selfSigningPairingImported',
     listenerFunc: (event: SelfSigningPairingImportedEvent) => void,
+  ): Promise<PluginListenerHandle>;
+  addListener(
+    eventName: 'captureDeepLinkOpened',
+    listenerFunc: (event: CaptureDeepLinkEvent) => void,
   ): Promise<PluginListenerHandle>;
   removeAllListeners(): Promise<void>;
 }

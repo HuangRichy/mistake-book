@@ -1728,7 +1728,32 @@ final class SelfSignerRuntime: @unchecked Sendable {
             let dstItem = dstBundle.appendingPathComponent(item.lastPathComponent)
             try FileManager.default.copyItem(at: item, to: dstItem)
         }
+        // 同步清理嵌入式扩展（如 PlugIns/MistakeBookLiveActivity.appex）中的旧签名文件，避免残留旧描述文件干扰重签
+        Self.stripNestedSignatureArtifacts(in: dstBundle, skipNames: skipNames)
         return dstBundle
+    }
+
+    private static func stripNestedSignatureArtifacts(in appBundle: URL, skipNames: Set<String>) {
+        let fm = FileManager.default
+        for subdir in ["PlugIns", "Extensions", "Watch"] {
+            let dir = appBundle.appendingPathComponent(subdir, isDirectory: true)
+            guard let children = try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) else {
+                continue
+            }
+            for child in children {
+                let ext = child.pathExtension.lowercased()
+                guard ext == "appex" || ext == "app" else { continue }
+                for name in skipNames {
+                    let target = child.appendingPathComponent(name)
+                    if fm.fileExists(atPath: target.path) {
+                        try? fm.removeItem(at: target)
+                    }
+                }
+                if ext == "app" {
+                    stripNestedSignatureArtifacts(in: child, skipNames: skipNames)
+                }
+            }
+        }
     }
 
     private static func withOptionalCString<R>(_ value: String?, _ body: (UnsafePointer<CChar>?) -> R) -> R {

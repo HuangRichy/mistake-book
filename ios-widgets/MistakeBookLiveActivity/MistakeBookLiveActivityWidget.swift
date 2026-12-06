@@ -1,0 +1,190 @@
+import SwiftUI
+import WidgetKit
+#if canImport(ActivityKit)
+import ActivityKit
+
+@available(iOS 16.2, *)
+private struct CaptureStatusPresentation {
+    let isCompleted: Bool
+    let isFailed: Bool
+    let safeTotal: Int
+    let safeCompleted: Int
+    let progressValue: Double
+    let tintColor: Color
+    let statusSymbol: String
+    let statusBadgeText: String
+    let compactProgressText: String
+
+    init(state: CaptureActivityAttributes.ContentState) {
+        let completed = state.status == "completed"
+        let failed = state.status == "failed"
+        let total = max(1, state.totalPages)
+        let done = min(max(0, state.completedPages), total)
+
+        self.isCompleted = completed
+        self.isFailed = failed
+        self.safeTotal = total
+        self.safeCompleted = done
+        self.progressValue = completed ? 1.0 : Double(done) / Double(total)
+
+        if completed {
+            self.tintColor = .green
+            self.statusSymbol = "checkmark.circle.fill"
+            self.statusBadgeText = "已完成"
+            self.compactProgressText = "\(state.recognizedCount)题"
+        } else if failed {
+            self.tintColor = .orange
+            self.statusSymbol = "exclamationmark.triangle.fill"
+            self.statusBadgeText = "需处理"
+            self.compactProgressText = "\(done)/\(total)"
+        } else {
+            self.tintColor = .blue
+            self.statusSymbol = "doc.text.viewfinder"
+            self.statusBadgeText = "\(done)/\(total) 页"
+            self.compactProgressText = "\(done)/\(total)"
+        }
+    }
+}
+
+/// 锁屏与刘海屏横幅实时活动卡片（深浅色模式自适应，全机型 iOS 16.2+ 可用）。
+@available(iOS 16.2, *)
+private struct CaptureLockScreenLiveActivityView: View {
+    let context: ActivityViewContext<CaptureActivityAttributes>
+
+    var body: some View {
+        let model = CaptureStatusPresentation(state: context.state)
+
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .center, spacing: 8) {
+                Image(systemName: model.statusSymbol)
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(model.tintColor)
+
+                Text(context.attributes.title)
+                    .font(.headline)
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+
+                Spacer(minLength: 8)
+
+                Text(model.statusBadgeText)
+                    .font(.caption.weight(.semibold).monospacedDigit())
+                    .foregroundStyle(model.tintColor)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(model.tintColor.opacity(0.16), in: Capsule())
+            }
+
+            ProgressView(value: model.progressValue, total: 1.0)
+                .progressViewStyle(.linear)
+                .tint(model.tintColor)
+
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text(context.state.summaryText)
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+
+                Spacer(minLength: 8)
+
+                Text("已识别 \(context.state.recognizedCount) 题")
+                    .font(.caption.weight(.medium).monospacedDigit())
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 14)
+        .widgetURL(URL(string: "mistakebook://capture"))
+    }
+}
+
+@available(iOS 16.2, *)
+struct MistakeBookLiveActivityWidget: Widget {
+    var body: some WidgetConfiguration {
+        ActivityConfiguration(for: CaptureActivityAttributes.self) { context in
+            CaptureLockScreenLiveActivityView(context: context)
+                .activitySystemActionForegroundColor(.primary)
+        } dynamicIsland: { context in
+            let model = CaptureStatusPresentation(state: context.state)
+            let captureURL = URL(string: "mistakebook://capture")
+
+            return DynamicIsland {
+                DynamicIslandExpandedRegion(.leading) {
+                    HStack(spacing: 6) {
+                        Image(systemName: model.statusSymbol)
+                            .font(.system(size: 16, weight: .semibold))
+                            .foregroundStyle(model.tintColor)
+                        Text(context.attributes.title)
+                            .font(.subheadline.weight(.semibold))
+                            .lineLimit(1)
+                    }
+                    .padding(.leading, 4)
+                }
+
+                DynamicIslandExpandedRegion(.trailing) {
+                    Text(model.statusBadgeText)
+                        .font(.caption.weight(.semibold).monospacedDigit())
+                        .foregroundStyle(model.tintColor)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(model.tintColor.opacity(0.18), in: Capsule())
+                        .padding(.trailing, 4)
+                }
+
+                DynamicIslandExpandedRegion(.bottom) {
+                    VStack(alignment: .leading, spacing: 8) {
+                        ProgressView(value: model.progressValue, total: 1.0)
+                            .progressViewStyle(.linear)
+                            .tint(model.tintColor)
+
+                        HStack(alignment: .firstTextBaseline, spacing: 8) {
+                            Text(context.state.summaryText)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+
+                            Spacer(minLength: 6)
+
+                            Text("已识别 \(context.state.recognizedCount) 道错题")
+                                .font(.caption.weight(.semibold).monospacedDigit())
+                                .foregroundStyle(.primary)
+                                .lineLimit(1)
+                        }
+                    }
+                    .padding(.horizontal, 4)
+                    .padding(.top, 2)
+                }
+            } compactLeading: {
+                Image(systemName: "book.pages.fill")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(model.tintColor)
+            } compactTrailing: {
+                if model.isCompleted {
+                    Image(systemName: "checkmark.circle.fill")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(.green)
+                } else {
+                    Text(model.compactProgressText)
+                        .font(.caption2.weight(.semibold).monospacedDigit())
+                        .foregroundStyle(model.tintColor)
+                }
+            } minimal: {
+                Image(systemName: model.statusSymbol)
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(model.tintColor)
+            }
+            .widgetURL(captureURL)
+            .keylineTint(model.tintColor)
+        }
+    }
+}
+
+@available(iOS 16.2, *)
+@main
+struct MistakeBookLiveActivityBundle: WidgetBundle {
+    var body: some Widget {
+        MistakeBookLiveActivityWidget()
+    }
+}
+#endif

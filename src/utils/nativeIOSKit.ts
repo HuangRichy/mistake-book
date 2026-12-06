@@ -4,8 +4,15 @@ import {
   NativeIOSKit,
   type AppleAccountResult,
   type AppleSignInOptions,
+  type BackgroundKeepAliveOptions,
+  type BackgroundKeepAliveResult,
+  type CaptureDeepLinkEvent,
+  type CaptureLiveActivityMode,
+  type CaptureLiveActivityStatus,
   type DeleteCachedThirdPartyIpaOptions,
   type DiscardStagedIpaOptions,
+  type EndCaptureLiveActivityOptions,
+  type EndCaptureLiveActivityResult,
   type ImportPairingFileOptions,
   type ImportPairingFileResult,
   type InstallLocalIpaOptions,
@@ -33,16 +40,26 @@ import {
   type SetTopBarOptions,
   type ShowFloatingActionBarOptions,
   type SigningStatusResult,
+  type StartCaptureLiveActivityOptions,
+  type StartCaptureLiveActivityResult,
   type Submit2FAOptions,
   type ThirdPartyInstalledOutcome,
+  type UpdateCaptureLiveActivityOptions,
 } from 'native-ios-kit';
 import { useIsNativeTabBarSuppressed } from './nativeTabBar';
 
 export type {
   AppleAccountResult,
   AppleSignInOptions,
+  BackgroundKeepAliveOptions,
+  BackgroundKeepAliveResult,
+  CaptureDeepLinkEvent,
+  CaptureLiveActivityMode,
+  CaptureLiveActivityStatus,
   DeleteCachedThirdPartyIpaOptions,
   DiscardStagedIpaOptions,
+  EndCaptureLiveActivityOptions,
+  EndCaptureLiveActivityResult,
   ImportPairingFileOptions,
   ImportPairingFileResult,
   InstallLocalIpaOptions,
@@ -70,8 +87,11 @@ export type {
   SetTopBarOptions,
   ShowFloatingActionBarOptions,
   SigningStatusResult,
+  StartCaptureLiveActivityOptions,
+  StartCaptureLiveActivityResult,
   Submit2FAOptions,
   ThirdPartyInstalledOutcome,
+  UpdateCaptureLiveActivityOptions,
 };
 
 export interface NativeTopBarHookConfig extends SetTopBarOptions {
@@ -650,4 +670,91 @@ export function subscribeSelfSigningPairingImported(
     void removeHandle?.();
   };
 }
+
+// MARK: - iOS 批量拍题静默后台保活与灵动岛 / 锁屏实时活动（ActivityKit）
+
+export async function startNativeBackgroundKeepAlive(
+  options?: BackgroundKeepAliveOptions,
+): Promise<BackgroundKeepAliveResult> {
+  if (!isNativeIOSPlatform()) {
+    return { active: false, maxDurationSec: options?.maxDurationSec ?? 600 };
+  }
+  try {
+    return await NativeIOSKit.startBackgroundKeepAlive(options);
+  } catch {
+    return { active: false, maxDurationSec: options?.maxDurationSec ?? 600 };
+  }
+}
+
+export async function stopNativeBackgroundKeepAlive(): Promise<{ active: boolean }> {
+  if (!isNativeIOSPlatform()) {
+    return { active: false };
+  }
+  try {
+    return await NativeIOSKit.stopBackgroundKeepAlive();
+  } catch {
+    return { active: false };
+  }
+}
+
+export async function startNativeCaptureLiveActivity(
+  options?: StartCaptureLiveActivityOptions,
+): Promise<StartCaptureLiveActivityResult> {
+  if (!isNativeIOSPlatform()) {
+    return { started: false, mode: 'none' };
+  }
+  try {
+    return await NativeIOSKit.startCaptureLiveActivity(options);
+  } catch {
+    return { started: false, mode: 'none' };
+  }
+}
+
+export async function updateNativeCaptureLiveActivity(
+  options: UpdateCaptureLiveActivityOptions,
+): Promise<{ updated: boolean }> {
+  if (!isNativeIOSPlatform()) {
+    return { updated: false };
+  }
+  try {
+    return await NativeIOSKit.updateCaptureLiveActivity(options);
+  } catch {
+    return { updated: false };
+  }
+}
+
+export async function endNativeCaptureLiveActivity(
+  options?: EndCaptureLiveActivityOptions,
+): Promise<EndCaptureLiveActivityResult> {
+  if (!isNativeIOSPlatform()) {
+    return { ended: true, mode: 'none', alertTriggered: false };
+  }
+  try {
+    return await NativeIOSKit.endCaptureLiveActivity(options);
+  } catch {
+    return { ended: true, mode: 'none', alertTriggered: false };
+  }
+}
+
+export function subscribeCaptureDeepLink(
+  listener: (event: CaptureDeepLinkEvent) => void,
+): () => void {
+  if (!isNativeIOSPlatform()) return () => undefined;
+  let disposed = false;
+  let removeHandle: (() => Promise<void>) | null = null;
+  void NativeIOSKit.addListener('captureDeepLinkOpened', listener)
+    .then((handle) => {
+      if (disposed) {
+        void handle.remove();
+      } else {
+        removeHandle = () => handle.remove();
+      }
+    })
+    .catch(() => undefined);
+  return () => {
+    disposed = true;
+    void removeHandle?.();
+  };
+}
+
 

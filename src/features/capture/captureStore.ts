@@ -15,6 +15,13 @@ import type {
 } from '../../types/schema';
 import { haptics } from '../../utils/haptics';
 import {
+  endNativeCaptureLiveActivity,
+  startNativeBackgroundKeepAlive,
+  startNativeCaptureLiveActivity,
+  stopNativeBackgroundKeepAlive,
+  updateNativeCaptureLiveActivity,
+} from '../../utils/nativeIOSKit';
+import {
   cropAndCleanBBox,
   describeImageFile,
   evictDecodedSource,
@@ -121,8 +128,274 @@ const inFlightOcrKeys = new Set<string>();
 const pageOcrBatchStartedAt = new Map<string, number>();
 let apiKeyPromptedOnce = false;
 
+const LIVE_ACTIVITY_THROTTLE_MS = 800;
+
+interface NativeCaptureSessionState {
+  active: boolean;
+  trackedPageIds: Set<string>;
+  lastCompletedPages: number;
+  lastUpdateAt: number;
+  lastSignature: string | null;
+  pendingTimer: ReturnType<typeof setTimeout> | null;
+  suppressAlert: boolean;
+}
+
+const nativeCaptureSession: NativeCaptureSessionState = {
+  active: false,
+  trackedPageIds: new Set<string>(),
+  lastCompletedPages: -1,
+  lastUpdateAt: 0,
+  lastSignature: null,
+  pendingTimer: null,
+  suppressAlert: false,
+};
+
+function isPageOcrBusy(pageId: string, page?: PageTask): boolean {
+  if (pendingOcrQueue.some((t) => t.pageId === pageId)) return true;
+  const prefix = `${pageId}:`;
+  for (const key of inFlightOcrKeys) {
+    if (key.startsWith(prefix)) return true;
+  }
+  for (const key of singleRecControllers.keys()) {
+    if (key.startsWith(prefix)) return true;
+  }
+  if (page && page.questions.some((q) => q.recognizing || q.ocrStatus === 'recognizing')) {
+    return true;
+  }
+  return false;
+}
+
+function isPageActivelyProcessing(page: PageTask): boolean {
+  return (
+    page.status === 'queued' ||
+    page.status === 'normalizing' ||
+    page.status === 'recognizing' ||
+    Boolean(page.streamingLayout) ||
+    inFlightPageIds.has(page.id) ||
+    isPageOcrBusy(page.id, page)
+  );
+}
+
+function hasAnyActiveCaptureWork(): boolean {
+  if (
+    inFlightPageIds.size > 0 ||
+    pendingOcrQueue.length > 0 ||
+    inFlightOcrKeys.size > 0 ||
+    singleRecControllers.size > 0
+  ) {
+    return true;
+  }
+  return state.pages.some((p) => isPageActivelyProcessing(p));
+}
+
+function computeNativeCaptureProgress(): {
+  completedPages: number;
+  totalPages: number;
+  recognizedCount: number;
+  errorPages: number;
+  summaryText: string;
+} {
+  const trackedPages = state.pages.filter((p) => nativeCaptureSession.trackedPageIds.has(p.id));
+  const totalPages = Math.max(1, trackedPages.length);
+  let completedPages = 0;
+  let errorPages = 0;
+  let recognizedCount = 0;
+
+  for (const page of trackedPages) {
+    recognizedCount += page.questions.length;
+    if (page.status === 'error') {
+      errorPages += 1;
+    }
+    const settled =
+      (page.status === 'ready' || page.status === 'error') &&
+      !isPageActivelyProcessing(page);
+    if (settled) {
+      completedPages += 1;
+    }
+  }
+
+  let summaryText: string;
+  if (totalPages > 1) {
+    if (completedPages >= totalPages) {
+      summaryText = `共识别 ${recognizedCount} 道错题`;
+    } else if (recognizedCount > 0) {
+      summaryText = `已识别 ${recognizedCount} 道错题 · 进度 ${completedPages}/${totalPages} 页`;
+    } else {
+      summaryText = `正在后台识别第 ${Math.min(completedPages + 1, totalPages)}/${totalPages} 页…`;
+    }
+  } else if (recognizedCount > 0) {
+    summaryText = `已定位 ${recognizedCount} 道错题，正在识别内容…`;
+  } else {
+    summaryText = '正在识别题目内容…';
+  }
+
+  return {
+    completedPages,
+    totalPages,
+    recognizedCount,
+    errorPages,
+    summaryText,
+  };
+}
+
+function flushThrottledLiveActivityUpdate(force = false): void {
+  if (!nativeCaptureSession.active) return;
+
+  const progress = computeNativeCaptureProgress();
+  const signature = `${progress.completedPages}|${progress.totalPages}|${progress.recognizedCount}|${progress.summaryText}`;
+  if (!force && signature === nativeCaptureSession.lastSignature) {
+    return;
+  }
+
+  const now = Date.now();
+  const elapsed = now - nativeCaptureSession.lastUpdateAt;
+  const pageCompletedAdvanced = progress.completedPages !== nativeCaptureSession.lastCompletedPages;
+
+  if (!force && !pageCompletedAdvanced && elapsed < LIVE_ACTIVITY_THROTTLE_MS) {
+    if (nativeCaptureSession.pendingTimer === null) {
+      nativeCaptureSession.pendingTimer = setTimeout(() => {
+        nativeCaptureSession.pendingTimer = null;
+        flushThrottledLiveActivityUpdate(true);
+      }, LIVE_ACTIVITY_THROTTLE_MS - elapsed);
+    }
+    return;
+  }
+
+  if (nativeCaptureSession.pendingTimer !== null) {
+    clearTimeout(nativeCaptureSession.pendingTimer);
+    nativeCaptureSession.pendingTimer = null;
+  }
+  nativeCaptureSession.lastUpdateAt = now;
+  nativeCaptureSession.lastCompletedPages = progress.completedPages;
+  nativeCaptureSession.lastSignature = signature;
+
+  void updateNativeCaptureLiveActivity({
+    completedPages: progress.completedPages,
+    totalPages: progress.totalPages,
+    recognizedCount: progress.recognizedCount,
+    status: 'running',
+    summaryText: progress.summaryText,
+  });
+}
+
+function endNativeCaptureSessionNow(options?: { suppressAlert?: boolean }): void {
+  if (!nativeCaptureSession.active) return;
+
+  if (nativeCaptureSession.pendingTimer !== null) {
+    clearTimeout(nativeCaptureSession.pendingTimer);
+    nativeCaptureSession.pendingTimer = null;
+  }
+
+  const suppressAlert = Boolean(options?.suppressAlert || nativeCaptureSession.suppressAlert);
+  const trackedPages = state.pages.filter((p) => nativeCaptureSession.trackedPageIds.has(p.id));
+  const progress = computeNativeCaptureProgress();
+
+  // 先重置会话态，确保即使原生调用异常也不重入或泄漏保活状态
+  nativeCaptureSession.active = false;
+  nativeCaptureSession.trackedPageIds.clear();
+  nativeCaptureSession.lastCompletedPages = -1;
+  nativeCaptureSession.lastUpdateAt = 0;
+  nativeCaptureSession.lastSignature = null;
+  nativeCaptureSession.suppressAlert = false;
+
+  try {
+    if (suppressAlert || trackedPages.length === 0) {
+      void endNativeCaptureLiveActivity({
+        completedPages: progress.completedPages,
+        totalPages: progress.totalPages,
+        recognizedCount: progress.recognizedCount,
+        status: 'failed',
+      });
+    } else if (progress.errorPages > 0 && progress.errorPages >= trackedPages.length) {
+      void endNativeCaptureLiveActivity({
+        completedPages: progress.completedPages,
+        totalPages: progress.totalPages,
+        recognizedCount: progress.recognizedCount,
+        status: 'failed',
+        alertTitle: '错题识图未完成',
+        alertBody:
+          progress.totalPages > 1
+            ? `${progress.errorPages}/${progress.totalPages} 页识别失败，点按返回查看重试`
+            : '题目识别失败，点按返回查看或重试',
+      });
+    } else {
+      const successPages = Math.max(0, trackedPages.length - progress.errorPages);
+      const alertTitle = progress.totalPages > 1 ? '批量错题识图已完成' : '错题识图已完成';
+      const alertBody =
+        progress.errorPages > 0
+          ? `已完成 ${successPages}/${progress.totalPages} 页，识别 ${progress.recognizedCount} 道错题（${progress.errorPages} 页待重试）`
+          : progress.totalPages > 1
+            ? `共完成 ${progress.totalPages} 页，识别 ${progress.recognizedCount} 道错题，点按核对入库`
+            : `已识别 ${progress.recognizedCount} 道错题，点按核对入库`;
+      void endNativeCaptureLiveActivity({
+        completedPages: progress.totalPages,
+        totalPages: progress.totalPages,
+        recognizedCount: progress.recognizedCount,
+        status: 'completed',
+        alertTitle,
+        alertBody,
+      });
+    }
+  } finally {
+    // 无论 Live Activity 是否成功结束，始终同步释放静默后台音频保活，杜绝耗电泄漏
+    void stopNativeBackgroundKeepAlive();
+  }
+}
+
+function syncCaptureNativeSession(options?: {
+  suppressAlertIfEnded?: boolean;
+  markMissingApiKey?: boolean;
+}): void {
+  const activePages = state.pages.filter((p) => isPageActivelyProcessing(p));
+  const hasWork = activePages.length > 0 || hasAnyActiveCaptureWork();
+
+  if (options?.markMissingApiKey) {
+    nativeCaptureSession.suppressAlert = true;
+  }
+
+  if (hasWork) {
+    for (const page of activePages) {
+      nativeCaptureSession.trackedPageIds.add(page.id);
+    }
+
+    if (!nativeCaptureSession.active) {
+      if (nativeCaptureSession.trackedPageIds.size === 0) {
+        for (const page of state.pages) {
+          nativeCaptureSession.trackedPageIds.add(page.id);
+        }
+      }
+      const totalPages = Math.max(1, nativeCaptureSession.trackedPageIds.size);
+      nativeCaptureSession.active = true;
+      nativeCaptureSession.suppressAlert = false;
+      nativeCaptureSession.lastCompletedPages = 0;
+      nativeCaptureSession.lastUpdateAt = Date.now();
+      nativeCaptureSession.lastSignature = null;
+
+      void startNativeBackgroundKeepAlive({
+        reason: 'capture_recognition',
+        maxDurationSec: 600,
+      });
+      void startNativeCaptureLiveActivity({
+        totalPages,
+        title: totalPages > 1 ? '批量错题识图' : '错题识图',
+      });
+      return;
+    }
+
+    flushThrottledLiveActivityUpdate(false);
+    return;
+  }
+
+  if (nativeCaptureSession.active) {
+    endNativeCaptureSessionNow({ suppressAlert: options?.suppressAlertIfEnded });
+  }
+}
+
 function emitChange(): void {
   listeners.forEach((listener) => listener());
+  if (nativeCaptureSession.active) {
+    flushThrottledLiveActivityUpdate(false);
+  }
 }
 
 function setState(patch: Partial<CaptureStoreSnapshot>): void {
@@ -484,6 +757,7 @@ function pumpQueue(): void {
     inFlightPageIds.add(nextPage.id);
     void executePageTask(nextPage.id);
   }
+  syncCaptureNativeSession();
 }
 
 /**
@@ -584,6 +858,7 @@ function pumpOcrQueue(): void {
     inFlightOcrKeys.add(lockKey);
     void runSingleQuestionOcr(pageId, tempId, true);
   }
+  syncCaptureNativeSession();
 }
 
 async function executePageTask(pageId: string): Promise<void> {
@@ -663,6 +938,7 @@ async function executePageTask(pageId: string): Promise<void> {
         errorStage: null,
         errorMessage: null,
       }));
+      syncCaptureNativeSession({ markMissingApiKey: true });
       if (!apiKeyPromptedOnce) {
         apiKeyPromptedOnce = true;
         setState({ apiKeyDialog: { open: true, reason: 'entry' } });
@@ -1057,6 +1333,7 @@ export function cancelCapturePageRecognition(pageId: string): void {
       questions: nextQuestions,
     };
   });
+  syncCaptureNativeSession({ suppressAlertIfEnded: true });
   pumpQueue();
 }
 
@@ -1098,6 +1375,7 @@ export function removeCapturePage(pageId: string): void {
     ...(nextPages.length === 0 ? { saveError: null, saveNotice: null } : {}),
   });
 
+  syncCaptureNativeSession({ suppressAlertIfEnded: true });
   pumpQueue();
 }
 
@@ -1122,6 +1400,7 @@ export function resetAllCapturePages(): void {
     saveError: null,
     saveNotice: null,
   });
+  syncCaptureNativeSession({ suppressAlertIfEnded: true });
 }
 
 // ===== 单页题目与选框编辑动作 =====
@@ -1251,9 +1530,11 @@ function cancelQuestionOcr(pageId: string, tempId: string): void {
   }
   if (inFlightOcrKeys.delete(lockKey)) {
     checkPageOcrBatchSettled(pageId);
+    syncCaptureNativeSession({ suppressAlertIfEnded: true });
     pumpOcrQueue();
   } else {
     checkPageOcrBatchSettled(pageId);
+    syncCaptureNativeSession({ suppressAlertIfEnded: true });
   }
 }
 
@@ -1645,6 +1926,7 @@ async function runSingleQuestionOcr(
     recognizeError: null,
     recognizeRawOutput: undefined,
   }));
+  syncCaptureNativeSession();
 
   try {
     const cfg = isStage2Batch && state.vlmConfig?.apiKey?.trim()
@@ -1659,6 +1941,7 @@ async function runSingleQuestionOcr(
         ocrStatus: q.markdownContent.trim() ? 'done' : 'idle',
         recognizing: false,
       }));
+      syncCaptureNativeSession({ markMissingApiKey: true });
       if (!isStage2Batch) {
         setState({ apiKeyDialog: { open: true, reason: 'recognize' } });
       }
@@ -1782,6 +2065,8 @@ async function runSingleQuestionOcr(
     }
     if (isStage2Batch) {
       pumpOcrQueue();
+    } else {
+      syncCaptureNativeSession();
     }
   }
 }
