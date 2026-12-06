@@ -1,0 +1,10 @@
+{
+  "app": {
+    "bundleName": "com.local.mistakebook",
+    "vendor": "HuangRichy",
+    "versionCode": 30000,
+    "versionName": "0.3.0",
+    "icon": "$media:app_icon",
+    "label": "$string:app_name"
+  }
+}

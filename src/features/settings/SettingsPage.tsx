@@ -6,7 +6,7 @@ import {
   useState,
   type ChangeEvent,
 } from 'react';
-import { Capacitor } from '@capacitor/core';
+import { getRuntimePlatform } from '../../utils/harmonyBridge';
 import {
   Archive,
   ChevronRight,
@@ -122,11 +122,11 @@ const DEFAULT_ANALYSIS_STATE: AnalysisModelConfig = {
 };
 
 function getExportSavedHint(): string {
-  const platform = Capacitor.isNativePlatform() ? Capacitor.getPlatform() : 'web';
+  const platform = getRuntimePlatform();
   if (platform === 'ios') {
     return '可存入「文件」或 iCloud 云盘长期留档。';
   }
-  if (platform === 'android') {
+  if (platform === 'android' || platform === 'harmonyos') {
     return '可通过系统分享或文件管理器妥善保存。';
   }
   return '已触发本地文件下载，请妥善留档。';

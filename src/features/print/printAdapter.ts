@@ -5,6 +5,10 @@ import {
   NativeIOSKit,
   type NativePdfPaperSize,
 } from 'native-ios-kit';
+import {
+  harmonyExportPdf,
+  isNativeHarmonyPlatform,
+} from '../../utils/harmonyBridge';
 import { setNativePdfExportSuppressed } from '../../utils/nativeIOSKit';
 
 export interface ExecutePrintOptions {
@@ -30,7 +34,7 @@ export interface ExportMistakePdfResult {
  * 判断当前是否运行在 Capacitor 原生容器（iOS / Android）中
  */
 export function isNativePrintPlatform(): boolean {
-  return Capacitor.isNativePlatform();
+  return Capacitor.isNativePlatform() || isNativeHarmonyPlatform();
 }
 
 /**
@@ -104,6 +108,15 @@ export async function executePrint(
   await nextAnimationFrame();
 
   try {
+    // 原生鸿蒙端通过 API 14+ ArkWeb createPdf() 导出矢量 PDF 并调起系统分享/打印面板
+    if (isNativeHarmonyPlatform()) {
+      await exportMistakePdf({
+        title: safeTitle,
+        paperSize: 'a4',
+      });
+      return;
+    }
+
     // 原生环境（iOS / Android）一律通过原生打印插件唤起系统打印服务，严禁在 Android WebView 退回 window.print()
     if (Capacitor.isNativePlatform() || Capacitor.getPlatform() === 'android') {
       await Printer.printWebView({ name: safeTitle });
@@ -184,6 +197,46 @@ export async function exportMistakePdf(
       };
     } finally {
       setNativePdfExportSuppressed(false);
+      rootEl.classList.remove('native-pdf-export');
+      overrideStyle.remove();
+      window.scrollTo(savedScrollX, savedScrollY);
+    }
+  }
+
+  if (isNativeHarmonyPlatform()) {
+    await waitForPrintAssetsReady(options.onBeforeCapture);
+
+    const savedScrollX = window.scrollX;
+    const savedScrollY = window.scrollY;
+    const rootEl = document.documentElement;
+    const overrideStyle = document.createElement('style');
+    overrideStyle.setAttribute('data-native-pdf-page-override', 'true');
+    overrideStyle.textContent = '@page { margin: 0 !important; }';
+
+    rootEl.classList.add('native-pdf-export');
+    document.head.appendChild(overrideStyle);
+    window.scrollTo(0, 0);
+
+    try {
+      await nextAnimationFrame();
+      await nextAnimationFrame();
+
+      const measuredContentHeightMm = options.measureContentHeightMm?.();
+      const res = await harmonyExportPdf({
+        filename: safeTitle,
+        paperSize: options.paperSize,
+        ...(typeof measuredContentHeightMm === 'number' &&
+        Number.isFinite(measuredContentHeightMm) &&
+        measuredContentHeightMm > 0
+          ? { contentHeightMm: measuredContentHeightMm }
+          : {}),
+      });
+      return {
+        mode: 'native',
+        fileName: res.fileName,
+        message: `已生成矢量 PDF（${res.fileName || safeTitle}），可在系统分享面板保存或打印`,
+      };
+    } finally {
       rootEl.classList.remove('native-pdf-export');
       overrideStyle.remove();
       window.scrollTo(savedScrollX, savedScrollY);

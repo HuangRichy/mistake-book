@@ -19,6 +19,11 @@ on:
         description: 'Build MistakeBook Setup 的 Run ID'
         required: true
         type: string
+      harmony_run_id:
+        description: 'Build HarmonyOS NEXT HAP 的 Run ID（可选）'
+        required: false
+        default: ''
+        type: string
       set_latest:
         description: '是否将该 Release 设为仓库 Latest（默认否，避免补传旧版误覆盖最新版）'
         required: false
@@ -42,13 +47,14 @@ jobs:
           IOS_RUN_ID: ${{ inputs.ios_run_id }}
           ANDROID_RUN_ID: ${{ inputs.android_run_id }}
           SETUP_RUN_ID: ${{ inputs.setup_run_id }}
+          HARMONY_RUN_ID: ${{ inputs.harmony_run_id }}
           SET_LATEST: ${{ inputs.set_latest }}
         run: |
           set -euo pipefail
 
           # 1. 正则强校验 Tag 与 Run ID，杜绝参数注入或误填
           if ! [[ "$TARGET_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$ ]]; then
-            echo "::error::非法 TARGET_TAG 格式：$TARGET_TAG（期望如 v0.3.0）"
+            echo "::error::非法 TARGET_TAG 格式：$TARGET_TAG（期望如 v0.3.1）"
             exit 1
           fi
           for ID_VAR in IOS_RUN_ID ANDROID_RUN_ID SETUP_RUN_ID; do
@@ -58,6 +64,10 @@ jobs:
               exit 1
             fi
           done
+          if [ -n "$HARMONY_RUN_ID" ] && ! [[ "$HARMONY_RUN_ID" =~ ^[0-9]+$ ]]; then
+            echo "::error::非法 HARMONY_RUN_ID 格式：${HARMONY_RUN_ID}（仅允许纯数字 Run ID）"
+            exit 1
+          fi
 
           # 2. 通过 gh run view 校验 workflow 名称、执行结论（success）与 headSha 完全一致
           verify_run() {
@@ -93,7 +103,16 @@ jobs:
             echo "::error::三端构建产物来自不同提交（iOS=${IOS_SHA}, Android=${ANDROID_SHA}, Setup=${SETUP_SHA}），已中止上传"
             exit 1
           fi
-          echo "已校验三端构建 Run 均成功且 headSha 一致：${IOS_SHA}"
+          if [ -n "$HARMONY_RUN_ID" ]; then
+            HARMONY_SHA=$(verify_run "$HARMONY_RUN_ID" "Build HarmonyOS NEXT HAP")
+            if [ "$IOS_SHA" != "$HARMONY_SHA" ]; then
+              echo "::error::鸿蒙构建产物与其他端来自不同提交（iOS=${IOS_SHA}, Harmony=${HARMONY_SHA}），已中止上传"
+              exit 1
+            fi
+            echo "已校验四端构建 Run 均成功且 headSha 一致：${IOS_SHA}"
+          else
+            echo "已校验三端构建 Run 均成功且 headSha 一致：${IOS_SHA}"
+          fi
 
           mkdir -p dl/ios dl/android dl/setup final
 
@@ -118,23 +137,48 @@ jobs:
           cp "$IPA_SRC" "final/MistakeBook-unsigned.ipa"
           cp "$APK_SRC" "final/MistakeBook-${TARGET_TAG}-android.apk"
 
+          EXTRA_ASSETS=()
+          if [ -n "$HARMONY_RUN_ID" ]; then
+            mkdir -p dl/harmony
+            gh run download "$HARMONY_RUN_ID" -D dl/harmony
+            HAP_SRC=$(find dl/harmony -type f -name '*signed*.hap' ! -name '*unsigned*' | head -n 1)
+            HAP_OUT="MistakeBook-${TARGET_TAG}-harmonyos.hap"
+            if [ -z "$HAP_SRC" ]; then
+              HAP_SRC=$(find dl/harmony -type f -name '*.hap' | head -n 1)
+              HAP_OUT="MistakeBook-${TARGET_TAG}-harmonyos-unsigned.hap"
+            fi
+            if [ -n "$HAP_SRC" ] && [ -f "$HAP_SRC" ]; then
+              cp "$HAP_SRC" "final/${HAP_OUT}"
+              EXTRA_ASSETS+=("${HAP_OUT}")
+            else
+              echo "::error::已指定 HARMONY_RUN_ID=${HARMONY_RUN_ID} 但未在产物中找到 .hap 文件"
+              exit 1
+            fi
+          fi
+
           (
             cd final
             sha256sum \
               "MistakeBook-Setup-${TARGET_TAG}-macOS-universal.dmg" \
               "MistakeBook-Setup-${TARGET_TAG}-Windows-x64-setup.exe" \
               "MistakeBook-unsigned.ipa" \
-              "MistakeBook-${TARGET_TAG}-android.apk" > SHA256SUMS.txt
+              "MistakeBook-${TARGET_TAG}-android.apk" \
+              "${EXTRA_ASSETS[@]}" > SHA256SUMS.txt
             cat SHA256SUMS.txt
           )
 
-          gh release upload "$TARGET_TAG" \
-            "final/MistakeBook-Setup-${TARGET_TAG}-macOS-universal.dmg" \
-            "final/MistakeBook-Setup-${TARGET_TAG}-Windows-x64-setup.exe" \
-            "final/MistakeBook-unsigned.ipa" \
-            "final/MistakeBook-${TARGET_TAG}-android.apk" \
-            "final/SHA256SUMS.txt" \
-            --clobber
+          UPLOAD_FILES=(
+            "final/MistakeBook-Setup-${TARGET_TAG}-macOS-universal.dmg"
+            "final/MistakeBook-Setup-${TARGET_TAG}-Windows-x64-setup.exe"
+            "final/MistakeBook-unsigned.ipa"
+            "final/MistakeBook-${TARGET_TAG}-android.apk"
+          )
+          for EXTRA in "${EXTRA_ASSETS[@]}"; do
+            UPLOAD_FILES+=("final/${EXTRA}")
+          done
+          UPLOAD_FILES+=("final/SHA256SUMS.txt")
+
+          gh release upload "$TARGET_TAG" "${UPLOAD_FILES[@]}" --clobber
 
           if [ "$SET_LATEST" = "true" ]; then
             echo "已显式勾选 set_latest=true，将 ${TARGET_TAG} 标记为仓库 Latest Release"

@@ -1,5 +1,5 @@
 import { useCallback, useMemo, type ChangeEvent, type RefObject } from 'react';
-import { Capacitor } from '@capacitor/core';
+import { getRuntimePlatform } from '../../../utils/harmonyBridge';
 import { Download, Loader2, RefreshCw, Trash2, Upload } from 'lucide-react';
 import type { NativeTopBarItem } from 'native-ios-kit';
 import type { StorageStats } from '../../../db';
@@ -30,11 +30,11 @@ interface DataBackupSubpageProps {
 }
 
 function getPlatformBackupHint(): string {
-  const platform = Capacitor.isNativePlatform() ? Capacitor.getPlatform() : 'web';
+  const platform = getRuntimePlatform();
   if (platform === 'ios') {
     return '导出的 .zip 备份包可存入「文件」或 iCloud 云盘长期留档，跨设备导入按修改时间自动合并。';
   }
-  if (platform === 'android') {
+  if (platform === 'android' || platform === 'harmonyos') {
     return '导出的 .zip 备份包可通过系统分享或文件管理器保存，跨设备导入按修改时间自动合并。';
   }
   return '导出的 .zip 备份包将下载到本地，跨设备导入按修改时间自动合并。';

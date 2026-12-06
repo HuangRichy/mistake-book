@@ -1,6 +1,10 @@
 import { Capacitor, CapacitorHttp } from '@capacitor/core';
 import { isNativeIOSPlatform } from 'native-ios-kit';
 import {
+  harmonyHttpRequest,
+  isNativeHarmonyPlatform,
+} from '../../utils/harmonyBridge';
+import {
   clearInstalledThirdPartyAppCacheRecord,
   DEFAULT_SELF_SIGNING_CONFIG,
   getInstalledThirdPartyApps,
@@ -350,6 +354,23 @@ async function httpGetText(
   headers: Record<string, string> = {},
   timeoutMs = 15000,
 ): Promise<HttpTextResult> {
+  // 原生鸿蒙端通过 @kit.NetworkKit 绕过 WebView 跨域限制
+  if (isNativeHarmonyPlatform()) {
+    const res = await harmonyHttpRequest({
+      method: 'GET',
+      url,
+      headers,
+      connectTimeout: timeoutMs,
+      readTimeout: timeoutMs,
+      responseType: 'text',
+    });
+    return {
+      ok: res.status >= 200 && res.status < 300,
+      status: res.status,
+      text: res.data ?? '',
+    };
+  }
+
   // 原生端显式使用 CapacitorHttp 绕过 WKWebView 跨域限制并正确跟随 302 重定向
   if (Capacitor.isNativePlatform()) {
     const res = await CapacitorHttp.request({

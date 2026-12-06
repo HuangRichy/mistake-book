@@ -11,6 +11,11 @@ import type {
   SyncManifest,
 } from '../../types/schema';
 import { appLogger, cleanupExpiredCacheFiles } from '../../utils/appLogger';
+import {
+  harmonyShareCacheFile,
+  harmonyWriteCacheFileChunk,
+  isNativeHarmonyPlatform,
+} from '../../utils/harmonyBridge';
 import { isValidBlobKey } from '../../utils/id';
 import {
   collectReferencedBlobKeys,
@@ -370,7 +375,28 @@ export async function exportBackupZip(
   const fileName = buildBackupFileName();
   let sizeBytes = 0;
 
-  if (Capacitor.isNativePlatform()) {
+  if (isNativeHarmonyPlatform()) {
+    await cleanupExpiredBackupCacheFiles();
+    onProgress?.('正在生成 ZIP 并写入鸿蒙临时缓存...');
+    const zipBytes = await zip.generateAsync({ type: 'uint8array' });
+    sizeBytes = zipBytes.byteLength;
+
+    if (zipBytes.byteLength === 0) {
+      await harmonyWriteCacheFileChunk(fileName, '', false);
+    } else {
+      for (let offset = 0; offset < zipBytes.byteLength; offset += NATIVE_ZIP_CHUNK_BYTES) {
+        const chunk = zipBytes.subarray(
+          offset,
+          Math.min(offset + NATIVE_ZIP_CHUNK_BYTES, zipBytes.byteLength),
+        );
+        const base64Chunk = uint8ArrayToBase64(chunk);
+        await harmonyWriteCacheFileChunk(fileName, base64Chunk, offset > 0);
+      }
+    }
+
+    onProgress?.('正在调起鸿蒙系统分享面板...');
+    await harmonyShareCacheFile(fileName, 'application/zip', fileName);
+  } else if (Capacitor.isNativePlatform()) {
     await cleanupExpiredBackupCacheFiles();
     onProgress?.('正在生成 ZIP 并写入临时缓存...');
     const zipBytes = await zip.generateAsync({ type: 'uint8array' });

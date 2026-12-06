@@ -6,7 +6,9 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc -b && vite build",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "harmony:sync": "node scripts/sync-harmony-web.mjs",
+    "harmony:build": "npm run build && npm run harmony:sync"
   },
   "dependencies": {
     "@capacitor/android": "^8.6.3",
