@@ -286,6 +286,17 @@ jobs:
             console.log("已校验 iOS 三套 AppIcon 与 Contents.json:", json.images.map((i) => i.filename).join(", "));
           ' "$ICON_SET"
 
+      - name: 注入 Live Activity Widget Extension 与后台音频保活配置
+        run: |
+          set -euo pipefail
+          export GEM_HOME="$HOME/.gem"
+          export GEM_PATH="$GEM_HOME:$(gem env gempath)"
+          export PATH="$GEM_HOME/bin:$PATH"
+          if ! ruby -e 'require "xcodeproj"' >/dev/null 2>&1; then
+            gem install --no-document -i "$GEM_HOME" xcodeproj
+          fi
+          ruby scripts/inject-ios-live-activity.rb
+
       - name: 执行 xcodebuild archive 编译无签名归档
         env:
           REQUIRE_RUST_SIGNER: "1"
@@ -334,6 +345,34 @@ jobs:
           fi
           if [ "$ARCHIVED_BUILD" != "$BUILD_NUMBER" ]; then
             echo "::error::归档产物构建号校验失败：期望 ${BUILD_NUMBER}，实际 ${ARCHIVED_BUILD}"
+            exit 1
+          fi
+
+          # 校验主 App Info.plist 的 Live Activities 与后台音频保活声明
+          LIVE_ACT_ENABLED=$(/usr/libexec/PlistBuddy -c 'Print :NSSupportsLiveActivities' "$APP_PATH/Info.plist" 2>/dev/null || echo "")
+          if [ "$LIVE_ACT_ENABLED" != "true" ]; then
+            echo "::error::归档主 App Info.plist 缺少 NSSupportsLiveActivities=true（实际：${LIVE_ACT_ENABLED}）"
+            exit 1
+          fi
+          BG_MODES_OUT=$(/usr/libexec/PlistBuddy -c 'Print :UIBackgroundModes' "$APP_PATH/Info.plist" 2>/dev/null || echo "")
+          if ! printf '%s\n' "$BG_MODES_OUT" | grep -qw "audio"; then
+            echo "::error::归档主 App Info.plist 的 UIBackgroundModes 缺少 audio（实际：${BG_MODES_OUT}）"
+            exit 1
+          fi
+
+          # 校验嵌入式 Live Activity Widget Extension 存在且版本号与主 App 完全一致
+          EXT_APPEX="$APP_PATH/PlugIns/MistakeBookLiveActivity.appex"
+          if [ ! -f "$EXT_APPEX/Info.plist" ]; then
+            echo "::error::归档产物缺少嵌入式扩展 $EXT_APPEX/Info.plist"
+            ls -la "$APP_PATH/PlugIns" 2>/dev/null || true
+            exit 1
+          fi
+          EXT_VERSION=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$EXT_APPEX/Info.plist")
+          EXT_BUILD=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$EXT_APPEX/Info.plist")
+          EXT_BUNDLE_ID=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$EXT_APPEX/Info.plist")
+          echo "已确认嵌入式扩展：${EXT_BUNDLE_ID}（版本 ${EXT_VERSION} / build ${EXT_BUILD}）"
+          if [ "$EXT_VERSION" != "$APP_VERSION" ] || [ "$EXT_BUILD" != "$BUILD_NUMBER" ]; then
+            echo "::error::Live Activity 扩展版本号与主 App 不一致：期望 ${APP_VERSION} (${BUILD_NUMBER})，实际 ${EXT_VERSION} (${EXT_BUILD})"
             exit 1
           fi
 

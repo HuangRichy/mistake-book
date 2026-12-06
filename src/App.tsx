@@ -12,7 +12,7 @@ import { SelfSigningGlobalOverlays } from './components/SelfSigningGlobalOverlay
 import { maybeRunAutoPrepareOnForeground } from './services/update/selfSigningService';
 import { dispatchBackPress } from './utils/androidBack';
 import { haptics } from './utils/haptics';
-import { setNativeOverlaysSuppressed } from './utils/nativeIOSKit';
+import { setNativeOverlaysSuppressed, subscribeCaptureDeepLink } from './utils/nativeIOSKit';
 import { useIsNativeTabBarSuppressed } from './utils/nativeTabBar';
 import { useGlassPreferences, useThemeMode } from './utils/theme';
 
@@ -326,6 +326,54 @@ export function App() {
       disposed = true;
       if (removeStateListener) {
         void removeStateListener().catch(() => undefined);
+      }
+    };
+  }, [isNativeIOS]);
+
+  // iOS 原生端：监听灵动岛 / 锁屏实时活动 / 降级通知点击触发的 mistakebook://capture 深链，冷/热启动直达拍题核对页
+  useEffect(() => {
+    if (!isNativeIOS) return;
+
+    const handleCaptureUrl = (rawUrl?: string | null) => {
+      if (!rawUrl) return;
+      if (!/^mistakebook:\/\/capture(?:[/?#]|$)/i.test(rawUrl.trim())) {
+        return;
+      }
+      switchTabRef.current('capture', { skipHaptics: true });
+    };
+
+    const unsubscribeNative = subscribeCaptureDeepLink((event) => {
+      handleCaptureUrl(event?.url || 'mistakebook://capture');
+    });
+
+    let disposed = false;
+    let removeUrlListener: (() => Promise<void>) | null = null;
+
+    void CapacitorApp.getLaunchUrl()
+      .then((launch) => {
+        if (!disposed) {
+          handleCaptureUrl(launch?.url);
+        }
+      })
+      .catch(() => undefined);
+
+    void CapacitorApp.addListener('appUrlOpen', ({ url }) => {
+      handleCaptureUrl(url);
+    })
+      .then((handle) => {
+        if (disposed) {
+          void handle.remove();
+        } else {
+          removeUrlListener = () => handle.remove();
+        }
+      })
+      .catch(() => undefined);
+
+    return () => {
+      disposed = true;
+      unsubscribeNative();
+      if (removeUrlListener) {
+        void removeUrlListener().catch(() => undefined);
       }
     };
   }, [isNativeIOS]);
