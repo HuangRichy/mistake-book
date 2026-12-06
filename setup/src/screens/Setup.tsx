@@ -64,6 +64,15 @@ export default function SetupScreen({
   const [installedRec, setInstalledRec] = useState<DeviceRecord | null>(null);
   const [pairingActionBusy, setPairingActionBusy] = useState(false);
   const [pairingNotice, setPairingNotice] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
+  const clipboardTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (clipboardTimerRef.current !== null) {
+        clearTimeout(clipboardTimerRef.current);
+      }
+    };
+  }, []);
 
   const loadPhones = useCallback(async (manual = false) => {
     if (phonePollBusyRef.current) return;
@@ -129,7 +138,10 @@ export default function SetupScreen({
     };
   }, []);
 
+  const anyInstallBusy = activeInstallSource !== null || installing;
+
   const handlePair = async (udid: string) => {
+    if (anyInstallBusy || pairingUdid !== null || pairingActionBusy) return;
     setPairingUdid(udid);
     setPairError(null);
     try {
@@ -177,6 +189,7 @@ export default function SetupScreen({
   };
 
   const runInstall = async () => {
+    if (pairingActionBusy || pairingUdid !== null) return;
     if (!onAcquireInstallSource('setup')) return;
     setInstalling(true);
     setInstallError(null);
@@ -196,6 +209,7 @@ export default function SetupScreen({
   };
 
   const handleInjectPairing = async (udid: string) => {
+    if (anyInstallBusy || pairingActionBusy || pairingUdid !== null) return;
     setPairingActionBusy(true);
     setPairingNotice(null);
     try {
@@ -215,6 +229,7 @@ export default function SetupScreen({
   };
 
   const handleExportPairing = async (udid: string) => {
+    if (anyInstallBusy || pairingActionBusy || pairingUdid !== null) return;
     setPairingActionBusy(true);
     setPairingNotice(null);
     try {
@@ -230,12 +245,23 @@ export default function SetupScreen({
   };
 
   const handleCopyPairingUrl = async (udid: string) => {
+    if (anyInstallBusy || pairingActionBusy || pairingUdid !== null) return;
     setPairingActionBusy(true);
     setPairingNotice(null);
     try {
       const res = await api.getPairingSchemeUrl(udid);
       await navigator.clipboard.writeText(res.url);
       setPairingNotice({ kind: 'ok', text: t.pairingUrlCopied });
+      if (clipboardTimerRef.current !== null) {
+        clearTimeout(clipboardTimerRef.current);
+      }
+      clipboardTimerRef.current = setTimeout(() => {
+        clipboardTimerRef.current = null;
+        void navigator.clipboard.writeText('').then(
+          () => setPairingNotice({ kind: 'ok', text: t.pairingClipboardCleared }),
+          () => {}
+        );
+      }, 60_000);
     } catch (err) {
       setPairingNotice({ kind: 'err', text: parseError(err).message });
     } finally {
@@ -245,9 +271,13 @@ export default function SetupScreen({
 
   const isWindows = appInfo?.os === 'windows';
   const selectedPhone = phones.find((p) => p.udid === selectedUdid) ?? phones[0] ?? null;
-  const anyInstallBusy = activeInstallSource !== null || installing;
   const canInstall = Boolean(
-    account?.signed_in && selectedPhone?.paired && !selectedPhone?.locked && !anyInstallBusy && !pairingUdid
+    account?.signed_in &&
+      selectedPhone?.paired &&
+      !selectedPhone?.locked &&
+      !anyInstallBusy &&
+      !pairingUdid &&
+      !pairingActionBusy
   );
 
   return (
@@ -325,7 +355,7 @@ export default function SetupScreen({
             {!p.paired && !p.locked && (
               <button
                 className="btn btn-primary"
-                disabled={pairingUdid === p.udid}
+                disabled={anyInstallBusy || pairingUdid !== null || pairingActionBusy}
                 onClick={(e) => {
                   e.stopPropagation();
                   handlePair(p.udid);
@@ -478,30 +508,40 @@ export default function SetupScreen({
               </p>
             )}
             <div className="row" style={{ marginTop: 10, flexWrap: 'wrap' }}>
+              <button
+                className="btn btn-primary"
+                disabled={anyInstallBusy || pairingActionBusy || pairingUdid !== null}
+                onClick={() => handleExportPairing(installedRec.udid)}
+              >
+                {t.exportPairingBtn}
+              </button>
               {!installedRec.pairing_injected && (
                 <button
-                  className="btn btn-primary"
-                  disabled={pairingActionBusy}
+                  className="btn"
+                  disabled={anyInstallBusy || pairingActionBusy || pairingUdid !== null}
                   onClick={() => handleInjectPairing(installedRec.udid)}
                 >
                   {pairingActionBusy ? t.injectingPairingBtn : t.injectPairingBtn}
                 </button>
               )}
-              <button
-                className="btn"
-                disabled={pairingActionBusy}
-                onClick={() => handleExportPairing(installedRec.udid)}
-              >
-                {t.exportPairingBtn}
-              </button>
-              <button
-                className="btn"
-                disabled={pairingActionBusy}
-                onClick={() => handleCopyPairingUrl(installedRec.udid)}
-              >
-                {t.copyPairingUrlBtn}
-              </button>
             </div>
+            <details style={{ marginTop: 8 }}>
+              <summary className="muted" style={{ cursor: 'pointer', fontSize: 12.5 }}>
+                {t.pairingUrlAdvancedSummary}
+              </summary>
+              <div className="banner banner-warn" style={{ marginTop: 6, fontSize: 12 }}>
+                <p>{t.pairingUrlSecurityWarning}</p>
+                <div style={{ marginTop: 8 }}>
+                  <button
+                    className="btn"
+                    disabled={anyInstallBusy || pairingActionBusy || pairingUdid !== null}
+                    onClick={() => handleCopyPairingUrl(installedRec.udid)}
+                  >
+                    {t.copyPairingUrlBtn}
+                  </button>
+                </div>
+              </div>
+            </details>
             {pairingNotice && (
               <div
                 className={`banner ${pairingNotice.kind === 'ok' ? 'banner-ok' : 'banner-err'}`}

@@ -212,11 +212,34 @@ pub fn inspect_ipa(
                 main_info_index = Some(i);
             }
 
-            // 应用扩展：Payload/<App>.app/PlugIns/<Ext>.appex/...
-            if parts.len() >= 4 && parts[2] == "PlugIns" && parts[3].ends_with(".appex") {
-                extension_names.insert(parts[3].clone());
+            // 应用扩展：Payload/<App>.app/{PlugIns,Extensions}/<Ext>.appex/...
+            if parts.len() >= 4
+                && (parts[2] == "PlugIns" || parts[2] == "Extensions")
+                && parts[3].ends_with(".appex")
+            {
+                let ext_key = format!("{}/{}", parts[2], parts[3]);
+                extension_names.insert(ext_key.clone());
                 if parts.len() == 5 && parts[4] == "Info.plist" {
-                    extension_plist_indices.push((parts[3].clone(), i));
+                    extension_plist_indices.push((ext_key, i));
+                }
+            }
+
+            // Watch 应用及其内嵌扩展：Payload/<App>.app/Watch/<WatchApp>.app/...
+            if parts.len() >= 4 && parts[2] == "Watch" && parts[3].ends_with(".app") {
+                let watch_key = format!("Watch/{}", parts[3]);
+                extension_names.insert(watch_key.clone());
+                if parts.len() == 5 && parts[4] == "Info.plist" {
+                    extension_plist_indices.push((watch_key, i));
+                }
+                if parts.len() >= 6
+                    && (parts[4] == "PlugIns" || parts[4] == "Extensions")
+                    && parts[5].ends_with(".appex")
+                {
+                    let nested_key = format!("Watch/{}/{}/{}", parts[3], parts[4], parts[5]);
+                    extension_names.insert(nested_key.clone());
+                    if parts.len() == 7 && parts[6] == "Info.plist" {
+                        extension_plist_indices.push((nested_key, i));
+                    }
                 }
             }
         }

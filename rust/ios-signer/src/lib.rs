@@ -247,5 +247,147 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(dir);
     }
+
+    #[test]
+    fn loopback_ip_allowlist_is_tightened() {
+        assert!(parse_loopback_ip(Some("10.7.0.1")).is_ok());
+        assert!(parse_loopback_ip(Some("10.7.0.254")).is_ok());
+        assert!(parse_loopback_ip(Some("127.0.0.1")).is_ok());
+        assert!(parse_loopback_ip(Some("::1")).is_ok());
+        // Disallow general LAN / ULA / public IPs
+        assert!(parse_loopback_ip(Some("192.168.1.10")).is_err());
+        assert!(parse_loopback_ip(Some("10.0.0.1")).is_err());
+        assert!(parse_loopback_ip(Some("10.7.1.1")).is_err());
+        assert!(parse_loopback_ip(Some("fd00::1")).is_err());
+        assert!(parse_loopback_ip(Some("8.8.8.8")).is_err());
+    }
+
+    #[test]
+    fn strip_team_suffix_rewrites_plugins_and_watch_recursively() {
+        let dir = make_temp_dir("strip-sub-bundles");
+        let app_dir = dir.join("App.app");
+        let plugin_dir = app_dir.join("PlugIns").join("LiveActivity.appex");
+        let ext_dir = app_dir.join("Extensions").join("Share.appex");
+        let watch_dir = app_dir.join("Watch").join("WatchApp.app");
+        let watch_ext_dir = watch_dir.join("PlugIns").join("WatchExt.appex");
+        for d in [&app_dir, &plugin_dir, &ext_dir, &watch_dir, &watch_ext_dir] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+
+        std::fs::write(
+            app_dir.join("Info.plist"),
+            build_plist_xml(&[("CFBundleIdentifier", "com.local.mistakebook.A1B2C3D4E5")]),
+        )
+        .unwrap();
+        std::fs::write(
+            plugin_dir.join("Info.plist"),
+            build_plist_xml(&[(
+                "CFBundleIdentifier",
+                "com.local.mistakebook.A1B2C3D4E5.LiveActivity",
+            )]),
+        )
+        .unwrap();
+        std::fs::write(
+            ext_dir.join("Info.plist"),
+            build_plist_xml(&[(
+                "CFBundleIdentifier",
+                "com.local.mistakebook.share.A1B2C3D4E5",
+            )]),
+        )
+        .unwrap();
+        std::fs::write(
+            watch_dir.join("Info.plist"),
+            build_plist_xml(&[
+                (
+                    "CFBundleIdentifier",
+                    "com.local.mistakebook.A1B2C3D4E5.watchkitapp",
+                ),
+                (
+                    "WKCompanionAppBundleIdentifier",
+                    "com.local.mistakebook.A1B2C3D4E5",
+                ),
+            ]),
+        )
+        .unwrap();
+        std::fs::write(
+            watch_ext_dir.join("Info.plist"),
+            build_plist_xml(&[(
+                "CFBundleIdentifier",
+                "com.local.mistakebook.A1B2C3D4E5.watchkitapp.watchkitextension",
+            )]),
+        )
+        .unwrap();
+
+        crate::signer::strip_team_suffix_in_app(&app_dir, "A1B2C3D4E5").unwrap();
+
+        let read_key = |p: PathBuf, key: &str| -> String {
+            let v: plist::Value = plist::from_file(p).unwrap();
+            v.as_dictionary()
+                .unwrap()
+                .get(key)
+                .unwrap()
+                .as_string()
+                .unwrap()
+                .to_string()
+        };
+
+        assert_eq!(
+            read_key(app_dir.join("Info.plist"), "CFBundleIdentifier"),
+            "com.local.mistakebook"
+        );
+        assert_eq!(
+            read_key(plugin_dir.join("Info.plist"), "CFBundleIdentifier"),
+            "com.local.mistakebook.LiveActivity"
+        );
+        assert_eq!(
+            read_key(ext_dir.join("Info.plist"), "CFBundleIdentifier"),
+            "com.local.mistakebook.share"
+        );
+        assert_eq!(
+            read_key(watch_dir.join("Info.plist"), "CFBundleIdentifier"),
+            "com.local.mistakebook.watchkitapp"
+        );
+        assert_eq!(
+            read_key(
+                watch_dir.join("Info.plist"),
+                "WKCompanionAppBundleIdentifier"
+            ),
+            "com.local.mistakebook"
+        );
+        assert_eq!(
+            read_key(watch_ext_dir.join("Info.plist"), "CFBundleIdentifier"),
+            "com.local.mistakebook.watchkitapp.watchkitextension"
+        );
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn inspect_ipa_scans_watch_and_extensions() {
+        let dir = make_temp_dir("inspect-watch-ext");
+        let ipa_path = dir.join("WatchAndExt.ipa");
+        let ext_plist = build_plist_xml(&[
+            ("CFBundleDisplayName", "ExtraExt"),
+            ("CFBundleIdentifier", "com.local.mistakebook.extra"),
+        ]);
+        let watch_plist = build_plist_xml(&[
+            ("CFBundleDisplayName", "WatchApp"),
+            ("CFBundleIdentifier", "com.local.mistakebook.watchkitapp"),
+        ]);
+        write_synthetic_ipa(
+            &ipa_path,
+            &[
+                ("Payload/App.app/Extensions/Extra.appex/Info.plist", ext_plist),
+                ("Payload/App.app/Watch/WatchApp.app/Info.plist", watch_plist),
+            ],
+        );
+
+        let info = inspect_ipa(&ipa_path, Some("com.local.mistakebook")).unwrap();
+        assert_eq!(info.extensions.len(), 2);
+        assert!(info.extensions.iter().any(|s| s.contains("com.local.mistakebook.extra")));
+        assert!(info.extensions.iter().any(|s| s.contains("com.local.mistakebook.watchkitapp")));
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }
 

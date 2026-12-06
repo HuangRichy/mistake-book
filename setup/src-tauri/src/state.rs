@@ -123,7 +123,7 @@ pub fn rename_with_retry(from: &Path, to: &Path) -> Result<(), String> {
     Err("写入文件失败".into())
 }
 
-fn atomic_write_private(path: &Path, data: &[u8]) -> Result<(), String> {
+pub fn atomic_write_private(path: &Path, data: &[u8]) -> Result<(), String> {
     let parent = path
         .parent()
         .ok_or_else(|| "无法定位本地数据目录".to_string())?;
@@ -316,6 +316,7 @@ pub enum ActiveOperation {
     SigningIn,
     SigningOut,
     Installing,
+    Pairing,
 }
 
 pub struct AuthSession {

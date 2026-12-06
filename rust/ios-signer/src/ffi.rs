@@ -4,12 +4,13 @@ use crate::loopback;
 use crate::signer;
 use crate::storage::{MbKeychainCallbacks, register_keychain_callbacks};
 use serde::Serialize;
-use std::ffi::{CStr, CString, c_char, c_void};
+use std::ffi::{CString, c_char, c_void};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use zeroize::Zeroizing;
+
+const MAX_FFI_CSTR_BYTES: usize = 64 * 1024;
 
 pub type MbProgressCallback =
     Option<unsafe extern "C" fn(*mut c_void, *const c_char, *const c_char, u32)>;
@@ -73,8 +74,21 @@ unsafe fn opt_c_str(ptr: *const c_char) -> Result<Option<String>, (&'static str,
     if ptr.is_null() {
         return Ok(None);
     }
-    let s = unsafe { CStr::from_ptr(ptr) }
-        .to_str()
+    let mut len = 0usize;
+    while len <= MAX_FFI_CSTR_BYTES {
+        if unsafe { *ptr.add(len) } == 0 {
+            break;
+        }
+        len += 1;
+    }
+    if len > MAX_FFI_CSTR_BYTES {
+        return Err((
+            "invalid_arg",
+            format!("传入参数长度超过安全上限（{MAX_FFI_CSTR_BYTES} 字节）"),
+        ));
+    }
+    let bytes = unsafe { std::slice::from_raw_parts(ptr as *const u8, len) };
+    let s = std::str::from_utf8(bytes)
         .map_err(|_| ("invalid_utf8", "传入参数包含无效 UTF-8 字符串".to_string()))?;
     Ok(Some(s.to_string()))
 }
@@ -91,7 +105,8 @@ unsafe fn req_c_str(
 
 struct SendPtr(*mut c_void);
 // SAFETY: Host context pointers passed to C callbacks are thread-safe or managed by the host runtime,
-// and invocations are gated by `CallbackLifetimeGuard` so callbacks never fire after FFI return.
+// and invocations hold the `CallbackLifetimeGuard` mutex across the entire C callback execution
+// so `Drop` cannot return while a callback is still dereferencing `ctx`.
 unsafe impl Send for SendPtr {}
 unsafe impl Sync for SendPtr {}
 
@@ -102,31 +117,31 @@ impl SendPtr {
 }
 
 /// Ensures host callback context pointers are never dereferenced after the synchronous FFI call returns.
-struct CallbackLifetimeGuard(Arc<AtomicBool>);
+/// Callback threads acquire the mutex for the entire duration of the C call; `Drop` acquires the mutex
+/// to flip the flag to `false`, guaranteeing mutual exclusion against in-flight callbacks.
+struct CallbackLifetimeGuard(Arc<Mutex<bool>>);
 
 impl CallbackLifetimeGuard {
-    fn new() -> (Self, Arc<AtomicBool>) {
-        let alive = Arc::new(AtomicBool::new(true));
+    fn new() -> (Self, Arc<Mutex<bool>>) {
+        let alive = Arc::new(Mutex::new(true));
         (Self(alive.clone()), alive)
     }
 }
 
 impl Drop for CallbackLifetimeGuard {
     fn drop(&mut self) {
-        self.0.store(false, Ordering::Release);
+        let mut guard = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        *guard = false;
     }
 }
 
 fn make_progress_closure(
     cb: MbProgressCallback,
     ctx: *mut c_void,
-    alive: Arc<AtomicBool>,
+    alive: Arc<Mutex<bool>>,
 ) -> impl Fn(&str, &str, u32) + Send + Sync + 'static {
     let ctx_wrap = SendPtr(ctx);
     move |stage: &str, message: &str, percent: u32| {
-        if !alive.load(Ordering::Acquire) {
-            return;
-        }
         if let Some(f) = cb {
             let Ok(c_stage) = CString::new(stage).or_else(|_| CString::new("progress")) else {
                 return;
@@ -134,11 +149,12 @@ fn make_progress_closure(
             let Ok(c_msg) = CString::new(message).or_else(|_| CString::new("")) else {
                 return;
             };
-            if !alive.load(Ordering::Acquire) {
+            let alive_guard = alive.lock().unwrap_or_else(|e| e.into_inner());
+            if !*alive_guard {
                 return;
             }
             // SAFETY: `c_stage` and `c_msg` remain alive for the duration of the synchronous callback,
-            // and `alive` guarantees the FFI caller frame (and `ctx_wrap`) is still live.
+            // and holding `alive_guard` guarantees `CallbackLifetimeGuard::drop` cannot complete until `f` returns.
             unsafe {
                 f(ctx_wrap.as_ptr(), c_stage.as_ptr(), c_msg.as_ptr(), percent);
             }
@@ -212,22 +228,26 @@ pub unsafe extern "C" fn mb_signer_apple_sign_in(
             Err(e) => return into_c_json::<serde_json::Value>(Err(e)),
         };
 
+        let Some(twofa_fn) = twofa_cb else {
+            return into_c_json::<serde_json::Value>(Err((
+                "invalid_arg",
+                "缺少必要参数：twofa_cb（双重认证回调函数不可为空）".to_string(),
+            )));
+        };
+
         let (_cb_guard, alive) = CallbackLifetimeGuard::new();
         let ctx_wrap = SendPtr(twofa_ctx);
         let on_twofa = move |event: TwoFactorPromptEvent| {
-            if !alive.load(Ordering::Acquire) {
-                return;
-            }
-            if let Some(f) = twofa_cb {
-                if let Ok(json) = serde_json::to_string(&event) {
-                    if let Ok(c_json) = CString::new(json) {
-                        if !alive.load(Ordering::Acquire) {
-                            return;
-                        }
-                        // SAFETY: `c_json` is valid for the duration of the callback and `alive` guards `ctx_wrap`.
-                        unsafe {
-                            f(ctx_wrap.as_ptr(), c_json.as_ptr());
-                        }
+            if let Ok(json) = serde_json::to_string(&event) {
+                if let Ok(c_json) = CString::new(json) {
+                    let alive_guard = alive.lock().unwrap_or_else(|e| e.into_inner());
+                    if !*alive_guard {
+                        return;
+                    }
+                    // SAFETY: `c_json` is valid for the duration of the callback, and holding `alive_guard`
+                    // guarantees `CallbackLifetimeGuard::drop` cannot complete while `twofa_fn` is executing.
+                    unsafe {
+                        twofa_fn(ctx_wrap.as_ptr(), c_json.as_ptr());
                     }
                 }
             }

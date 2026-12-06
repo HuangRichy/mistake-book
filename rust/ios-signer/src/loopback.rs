@@ -1,19 +1,25 @@
 use idevice::IdeviceService;
+use idevice::afc::AfcClient;
 use idevice::installation_proxy::InstallationProxyClient;
 use idevice::lockdown::LockdownClient;
 use idevice::misagent::MisagentClient;
 use idevice::pairing_file::PairingFile;
 use idevice::provider::TcpProvider;
 use serde::Serialize;
-use std::net::{IpAddr, Ipv4Addr};
+use std::net::IpAddr;
 use std::path::Path;
-use std::time::Duration;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+use zeroize::Zeroizing;
 
 pub const DEFAULT_LOOPBACK_IP: &str = "10.7.0.1";
 const LOOPBACK_PROBE_TIMEOUT: Duration = Duration::from_secs(6);
 const SERVICE_PROBE_TIMEOUT: Duration = Duration::from_secs(5);
 const LOCKDOWN_RPC_TIMEOUT: Duration = Duration::from_secs(15);
-const LOOPBACK_INSTALL_TIMEOUT: Duration = Duration::from_secs(300);
+const LOOPBACK_STALL_TIMEOUT: Duration = Duration::from_secs(90);
+const LOOPBACK_MIN_TOTAL_TIMEOUT_SECS: u64 = 180;
+const LOOPBACK_MAX_TOTAL_TIMEOUT_SECS: u64 = 900;
+const MAX_PAIRING_FILE_BYTES: u64 = 256 * 1024;
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -34,13 +40,10 @@ pub struct LoopbackCheckResult {
 fn is_allowed_loopback_addr(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(v4) => {
-            v4 == Ipv4Addr::new(10, 7, 0, 1) || v4.is_loopback() || v4.is_private()
+            let [a, b, c, _] = v4.octets();
+            (a == 10 && b == 7 && c == 0) || v4.is_loopback()
         }
-        IpAddr::V6(v6) => {
-            let seg0 = v6.segments()[0];
-            let is_unique_local = (seg0 & 0xfe00) == 0xfc00;
-            v6.is_loopback() || is_unique_local
-        }
+        IpAddr::V6(v6) => v6.is_loopback(),
     }
 }
 
@@ -52,7 +55,7 @@ pub fn parse_loopback_ip(raw: Option<&str>) -> Result<IpAddr, String> {
         .map_err(|_| format!("回环 IP 地址无效：{ip_str}（推荐使用 10.7.0.1）"))?;
     if !is_allowed_loopback_addr(ip) {
         return Err(format!(
-            "为防止配对凭证泄露至公网，回环 IP 仅允许 10.7.0.1、本机回环或私有内网地址（已拒绝 {ip}）。"
+            "为防止配对凭证泄露，回环 IP 仅允许 10.7.0.0/24 或本机回环地址（已拒绝 {ip}）。"
         ));
     }
     Ok(ip)
@@ -62,10 +65,22 @@ pub fn load_pairing_file(pairing_path: &Path) -> Result<PairingFile, String> {
     if !pairing_path.is_file() {
         return Err("尚未导入设备配对文件（Pairing File）。请用电脑端安装助手首次安装自动写入，或在高级设置中手动导入。".into());
     }
-    let bytes = std::fs::read(pairing_path)
-        .map_err(|e| format!("无法读取设备配对文件：{e}"))?;
+    let meta = std::fs::metadata(pairing_path)
+        .map_err(|e| format!("无法读取设备配对文件元数据：{e}"))?;
+    if meta.len() == 0 {
+        return Err("设备配对文件为空，请重新导入。".into());
+    }
+    if meta.len() > MAX_PAIRING_FILE_BYTES {
+        return Err("设备配对文件体积超过 256 KB 安全上限，已拒绝读取。".into());
+    }
+    let bytes = Zeroizing::new(
+        std::fs::read(pairing_path).map_err(|e| format!("无法读取设备配对文件：{e}"))?,
+    );
     if bytes.is_empty() {
         return Err("设备配对文件为空，请重新导入。".into());
+    }
+    if (bytes.len() as u64) > MAX_PAIRING_FILE_BYTES {
+        return Err("设备配对文件体积超过 256 KB 安全上限，已拒绝读取。".into());
     }
     PairingFile::from_bytes(&bytes).map_err(|e| {
         format!("设备配对文件格式无效或已损坏（请使用最新配对文件重新导入）：{e}")
@@ -356,6 +371,65 @@ pub async fn resolve_device_identity(
     ))
 }
 
+fn dir_size_bytes(path: &Path) -> u64 {
+    let mut total = 0u64;
+    let Ok(entries) = std::fs::read_dir(path) else {
+        return 0;
+    };
+    for entry in entries.filter_map(Result::ok) {
+        let Ok(ft) = entry.file_type() else {
+            continue;
+        };
+        if ft.is_symlink() {
+            continue;
+        }
+        if ft.is_dir() {
+            total = total.saturating_add(dir_size_bytes(&entry.path()));
+        } else if let Ok(meta) = entry.metadata() {
+            total = total.saturating_add(meta.len());
+        }
+    }
+    total
+}
+
+fn compute_dynamic_install_timeout(bundle_bytes: u64) -> Duration {
+    let mb = bundle_bytes / (1024 * 1024);
+    let secs = LOOPBACK_MIN_TOTAL_TIMEOUT_SECS
+        .saturating_add(mb.saturating_mul(2))
+        .clamp(LOOPBACK_MIN_TOTAL_TIMEOUT_SECS, LOOPBACK_MAX_TOTAL_TIMEOUT_SECS);
+    Duration::from_secs(secs)
+}
+
+async fn cleanup_public_staging_best_effort(provider: &TcpProvider, signed_app_dir: &Path) {
+    let app_name = signed_app_dir
+        .file_name()
+        .and_then(|s| s.to_str())
+        .filter(|s| !s.is_empty());
+    let Ok(Ok(mut afc)) =
+        tokio::time::timeout(SERVICE_PROBE_TIMEOUT, AfcClient::connect(provider)).await
+    else {
+        return;
+    };
+    if let Some(name) = app_name {
+        let target = format!("/PublicStaging/{name}");
+        let _ = tokio::time::timeout(SERVICE_PROBE_TIMEOUT, afc.remove_all(&target)).await;
+    }
+    // 清理可能由 isideload 创建的同名残留目录
+    if let Ok(Ok(entries)) =
+        tokio::time::timeout(SERVICE_PROBE_TIMEOUT, afc.list_dir("/PublicStaging")).await
+    {
+        for entry in entries {
+            if entry == "." || entry == ".." {
+                continue;
+            }
+            if app_name.is_some_and(|n| entry == n) || entry.ends_with(".app") {
+                let target = format!("/PublicStaging/{entry}");
+                let _ = tokio::time::timeout(SERVICE_PROBE_TIMEOUT, afc.remove_all(&target)).await;
+            }
+        }
+    }
+}
+
 /// 将已离线签名完成的 `.app` 目录通过 10.7.0.1 回环通道（misagent + AFC + installation_proxy）覆盖安装到本机。
 pub async fn install_signed_bundle_over_loopback<F>(
     pairing_path: &Path,
@@ -369,6 +443,12 @@ where
     let pairing = load_pairing_file(pairing_path)?;
     let ip = parse_loopback_ip(loopback_ip_raw)?;
     let provider = make_loopback_provider(pairing, ip);
+
+    let app_dir_for_size = signed_app_dir.to_path_buf();
+    let bundle_bytes = tokio::task::spawn_blocking(move || dir_size_bytes(&app_dir_for_size))
+        .await
+        .unwrap_or(0);
+    let total_timeout = compute_dynamic_install_timeout(bundle_bytes);
 
     progress_cb("connect", "正在连接本机回环安装通道…", 5);
 
@@ -388,11 +468,18 @@ where
 
     progress_cb("upload", "正在通过本机回环推送已签名安装包…", 12);
 
-    let progress_cb = std::sync::Arc::new(progress_cb);
+    let progress_cb = Arc::new(progress_cb);
     let cb_clone = progress_cb.clone();
-    let install_res = tokio::time::timeout(
-        LOOPBACK_INSTALL_TIMEOUT,
-        isideload::sideload::install::install_app(&provider, signed_app_dir, move |pct| {
+    let last_progress = Arc::new(Mutex::new(Instant::now()));
+    let last_progress_cb = last_progress.clone();
+
+    let install_fut = isideload::sideload::install::install_app(
+        &provider,
+        signed_app_dir,
+        move |pct| {
+            if let Ok(mut ts) = last_progress_cb.lock() {
+                *ts = Instant::now();
+            }
             let clamped = (pct as u32).min(100);
             let mapped = 12 + (clamped.saturating_mul(86) / 100);
             let (stage, msg) = if clamped < 70 {
@@ -401,16 +488,40 @@ where
                 ("install", format!("正在覆盖安装并刷新签名… ({mapped}%)"))
             };
             cb_clone(stage, &msg, mapped);
-        }),
-    )
-    .await;
+        },
+    );
 
-    match install_res {
-        Ok(Ok(())) => {
+    enum InstallWaitOutcome<E> {
+        Finished(Result<(), E>),
+        Stalled,
+        TotalTimeout,
+    }
+
+    let outcome = tokio::select! {
+        res = install_fut => InstallWaitOutcome::Finished(res),
+        _ = tokio::time::sleep(total_timeout) => InstallWaitOutcome::TotalTimeout,
+        _ = async {
+            let mut ticker = tokio::time::interval(Duration::from_secs(5));
+            loop {
+                ticker.tick().await;
+                let elapsed = last_progress
+                    .lock()
+                    .map(|ts| ts.elapsed())
+                    .unwrap_or(Duration::ZERO);
+                if elapsed >= LOOPBACK_STALL_TIMEOUT {
+                    break;
+                }
+            }
+        } => InstallWaitOutcome::Stalled,
+    };
+
+    match outcome {
+        InstallWaitOutcome::Finished(Ok(())) => {
             progress_cb("done", "安装完成，应用将自动重新载入。", 100);
             Ok(())
         }
-        Ok(Err(e)) => {
+        InstallWaitOutcome::Finished(Err(e)) => {
+            cleanup_public_staging_best_effort(&provider, signed_app_dir).await;
             let raw = e.to_string();
             let lower = raw.to_ascii_lowercase();
             if lower.contains("connection refused")
@@ -426,6 +537,16 @@ where
                 Err(format!("本机覆盖安装失败：{raw}"))
             }
         }
-        Err(_) => Err("本机安装超时，请确认回环 VPN 保持开启且屏幕未锁定后重试。".into()),
+        InstallWaitOutcome::Stalled => {
+            cleanup_public_staging_best_effort(&provider, signed_app_dir).await;
+            Err("本机安装超过 90 秒无进度响应，请确认回环 VPN 保持开启且屏幕未锁定后重试。".into())
+        }
+        InstallWaitOutcome::TotalTimeout => {
+            cleanup_public_staging_best_effort(&provider, signed_app_dir).await;
+            Err(format!(
+                "本机安装总耗时超过 {} 秒上限，请确认回环 VPN 保持开启且屏幕未锁定后重试。",
+                total_timeout.as_secs()
+            ))
+        }
     }
 }

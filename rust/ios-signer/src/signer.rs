@@ -1,15 +1,14 @@
-use crate::auth::{ActiveAuthOp, OpGuard, SIGNER_STATE, humanize_apple_error};
+use crate::auth::{APPLE_API_TIMEOUT, ActiveAuthOp, OpGuard, SIGNER_STATE, humanize_apple_error};
 use crate::ipa::{
-    IpaInspectionInfo, MAX_INFO_PLIST_BYTES, MAX_LOCAL_IPA_BYTES, extract_ipa_streaming,
-    inspect_ipa, read_bounded_zip_entry, strip_team_id_suffix, validate_single_normal_component,
-    validate_zip_entry_path,
+    IpaInspectionInfo, MAX_LOCAL_IPA_BYTES, extract_ipa_streaming, inspect_ipa,
+    strip_team_id_suffix, validate_single_normal_component,
 };
 use crate::loopback::{install_signed_bundle_over_loopback, resolve_device_identity};
 use isideload::dev::devices::DevicesApi;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::io::Read;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -190,9 +189,9 @@ fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// 若输入的 `.ipa` 内部 `.app` 的 `CFBundleIdentifier` 已经带有 `.{team_id}` 后缀，
-/// 提前剥离该后缀至临时 `.app` 目录，确保 `isideload::Sideloader::sign_app` 不会重复追加 `.{team_id}`，
-/// 从而严格保留原安装应用的 Bundle ID 与沙盒数据。
+/// 统一将输入 `.ipa` 全量通过 `extract_ipa_streaming` 受控流式解压至临时目录（彻底杜绝 ZIP 扫描提前截断绕过），
+/// 并递归剥离主包及 `PlugIns/*.appex`、`Extensions/*.appex`、`Watch/*.app` 的 `.{team_id}` 后缀，
+/// 确保 `isideload::Sideloader::sign_app` 不会重复追加 `.{team_id}`，严格保留原应用与扩展的 Bundle ID 与沙盒数据。
 fn normalize_input_for_signing(
     ipa_path: &Path,
     team_id: &str,
@@ -210,62 +209,136 @@ fn normalize_input_for_signing(
         return Ok((copied_app, Some(work_dir.to_path_buf())));
     }
 
-    // 检查 IPA 内的主 Info.plist（严格深度 3：Payload/<App>.app/Info.plist）是否已含 team_id 后缀
-    let suffix = format!(".{team_id}");
-    let needs_extract = {
-        let file = std::fs::File::open(ipa_path)
-            .map_err(|e| format!("打开 IPA 压缩包失败：{e}"))?;
-        let mut archive = zip::ZipArchive::new(file)
-            .map_err(|e| format!("解析 IPA ZIP 结构失败：{e}"))?;
-        let mut found_suffixed = false;
-        for i in 0..archive.len() {
-            let mut entry = archive
-                .by_index(i)
-                .map_err(|e| format!("读取 IPA 压缩包条目失败：{e}"))?;
-            let raw_name = entry
-                .name()
-                .map_err(|e| format!("IPA 包含无效文件名编码：{e}"))?
-                .to_string();
-            let rel_path = validate_zip_entry_path(&raw_name)?;
-            let parts: Vec<String> = rel_path
-                .components()
-                .filter_map(|c| match c {
-                    Component::Normal(s) => Some(s.to_string_lossy().to_string()),
-                    _ => None,
-                })
-                .collect();
-
-            if parts.len() == 3
-                && parts[0] == "Payload"
-                && parts[1].ends_with(".app")
-                && parts[2] == "Info.plist"
-            {
-                let bytes = read_bounded_zip_entry(&mut entry, MAX_INFO_PLIST_BYTES)?;
-                if let Ok(plist::Value::Dictionary(dict)) = plist::from_bytes(&bytes) {
-                    if let Some(bid) =
-                        dict.get("CFBundleIdentifier").and_then(|v| v.as_string())
-                    {
-                        if bid.ends_with(&suffix) {
-                            found_suffixed = true;
-                        }
-                    }
-                }
-                break;
-            }
-        }
-        found_suffixed
-    };
-
-    if !needs_extract {
-        return Ok((ipa_path.to_path_buf(), None));
-    }
-
     let app_dir = extract_ipa_streaming(ipa_path, work_dir, false)?;
     strip_team_suffix_in_app(&app_dir, team_id)?;
     Ok((app_dir, Some(work_dir.to_path_buf())))
 }
 
-fn strip_team_suffix_in_app(app_dir: &Path, team_id: &str) -> Result<(), String> {
+fn rewrite_bundle_id_value(
+    bid: &str,
+    suffix: &str,
+    orig_main_bid: Option<&str>,
+    base_main_bid: Option<&str>,
+) -> String {
+    let trimmed = bid.trim();
+    let prefix_fixed = match (orig_main_bid, base_main_bid) {
+        (Some(orig), Some(base)) if orig != base => {
+            if trimmed == orig {
+                base.to_string()
+            } else if let Some(rest) = trimmed.strip_prefix(&format!("{orig}.")) {
+                format!("{base}.{rest}")
+            } else {
+                trimmed.to_string()
+            }
+        }
+        _ => trimmed.to_string(),
+    };
+    prefix_fixed
+        .strip_suffix(suffix)
+        .unwrap_or_else(|| strip_team_id_suffix(&prefix_fixed))
+        .to_string()
+}
+
+fn rewrite_sub_bundle_plist(
+    bundle_dir: &Path,
+    suffix: &str,
+    orig_main_bid: Option<&str>,
+    base_main_bid: Option<&str>,
+) -> Result<(), String> {
+    let info_plist_path = bundle_dir.join("Info.plist");
+    if !info_plist_path.is_file() {
+        return Ok(());
+    }
+    let bytes = std::fs::read(&info_plist_path)
+        .map_err(|e| format!("读取子包 Info.plist 失败（{}）：{e}", info_plist_path.display()))?;
+    let mut val: plist::Value = plist::from_bytes(&bytes)
+        .map_err(|e| format!("解析子包 Info.plist 失败（{}）：{e}", info_plist_path.display()))?;
+
+    let mut changed = false;
+    if let Some(dict) = val.as_dictionary_mut() {
+        for key in ["CFBundleIdentifier", "WKCompanionAppBundleIdentifier"] {
+            if let Some(cur) = dict.get(key).and_then(|v| v.as_string()).map(str::to_string) {
+                let updated = rewrite_bundle_id_value(&cur, suffix, orig_main_bid, base_main_bid);
+                if updated != cur {
+                    dict.insert(key.to_string(), plist::Value::String(updated));
+                    changed = true;
+                }
+            }
+        }
+        if let Some(ext_dict) = dict.get_mut("NSExtension").and_then(|v| v.as_dictionary_mut()) {
+            if let Some(attrs) = ext_dict
+                .get_mut("NSExtensionAttributes")
+                .and_then(|v| v.as_dictionary_mut())
+            {
+                if let Some(cur) = attrs
+                    .get("WKAppBundleIdentifier")
+                    .and_then(|v| v.as_string())
+                    .map(str::to_string)
+                {
+                    let updated =
+                        rewrite_bundle_id_value(&cur, suffix, orig_main_bid, base_main_bid);
+                    if updated != cur {
+                        attrs.insert(
+                            "WKAppBundleIdentifier".to_string(),
+                            plist::Value::String(updated),
+                        );
+                        changed = true;
+                    }
+                }
+            }
+        }
+    }
+
+    if changed {
+        let mut out = Vec::new();
+        plist::to_writer_xml(&mut out, &val)
+            .map_err(|e| format!("写回子包 Info.plist 失败（{}）：{e}", info_plist_path.display()))?;
+        std::fs::write(&info_plist_path, out)
+            .map_err(|e| format!("保存子包 Info.plist 失败（{}）：{e}", info_plist_path.display()))?;
+    }
+
+    Ok(())
+}
+
+fn strip_team_suffix_in_sub_bundles(
+    parent_bundle_dir: &Path,
+    suffix: &str,
+    orig_main_bid: Option<&str>,
+    base_main_bid: Option<&str>,
+) -> Result<(), String> {
+    for subdir in ["PlugIns", "Extensions"] {
+        let dir = parent_bundle_dir.join(subdir);
+        if !dir.is_dir() {
+            continue;
+        }
+        let entries = std::fs::read_dir(&dir)
+            .map_err(|e| format!("读取扩展目录 {} 失败：{e}", dir.display()))?;
+        for entry in entries.filter_map(Result::ok) {
+            let path = entry.path();
+            if path.is_dir() && path.extension().is_some_and(|ext| ext == "appex") {
+                rewrite_sub_bundle_plist(&path, suffix, orig_main_bid, base_main_bid)?;
+            }
+        }
+    }
+
+    let watch_dir = parent_bundle_dir.join("Watch");
+    if watch_dir.is_dir() {
+        let entries = std::fs::read_dir(&watch_dir)
+            .map_err(|e| format!("读取 Watch 目录 {} 失败：{e}", watch_dir.display()))?;
+        for entry in entries.filter_map(Result::ok) {
+            let path = entry.path();
+            if path.is_dir() && path.extension().is_some_and(|ext| ext == "app") {
+                rewrite_sub_bundle_plist(&path, suffix, orig_main_bid, base_main_bid)?;
+                // 递归修正 Watch/*.app/PlugIns/*.appex 与 Extensions/*.appex
+                strip_team_suffix_in_sub_bundles(&path, suffix, orig_main_bid, base_main_bid)?;
+            }
+        }
+    }
+
+    Ok(())
+}
+
+pub(crate) fn strip_team_suffix_in_app(app_dir: &Path, team_id: &str) -> Result<(), String> {
     let suffix = format!(".{team_id}");
     let info_plist_path = app_dir.join("Info.plist");
     if !info_plist_path.is_file() {
@@ -275,6 +348,10 @@ fn strip_team_suffix_in_app(app_dir: &Path, team_id: &str) -> Result<(), String>
         .map_err(|e| format!("读取 Info.plist 失败：{e}"))?;
     let mut val: plist::Value =
         plist::from_bytes(&bytes).map_err(|e| format!("解析 Info.plist 失败：{e}"))?;
+
+    let mut orig_main_bid: Option<String> = None;
+    let mut base_main_bid: Option<String> = None;
+
     if let Some(dict) = val.as_dictionary_mut() {
         if let Some(bid) = dict
             .get("CFBundleIdentifier")
@@ -283,11 +360,14 @@ fn strip_team_suffix_in_app(app_dir: &Path, team_id: &str) -> Result<(), String>
         {
             let stripped = bid
                 .strip_suffix(&suffix)
-                .unwrap_or_else(|| strip_team_id_suffix(&bid));
+                .unwrap_or_else(|| strip_team_id_suffix(&bid))
+                .to_string();
+            orig_main_bid = Some(bid.clone());
+            base_main_bid = Some(stripped.clone());
             if stripped != bid {
                 dict.insert(
                     "CFBundleIdentifier".to_string(),
-                    plist::Value::String(stripped.to_string()),
+                    plist::Value::String(stripped),
                 );
                 let mut out = Vec::new();
                 plist::to_writer_xml(&mut out, &val)
@@ -297,6 +377,13 @@ fn strip_team_suffix_in_app(app_dir: &Path, team_id: &str) -> Result<(), String>
             }
         }
     }
+
+    strip_team_suffix_in_sub_bundles(
+        app_dir,
+        &suffix,
+        orig_main_bid.as_deref(),
+        base_main_bid.as_deref(),
+    )?;
     Ok(())
 }
 
@@ -368,9 +455,18 @@ fn compute_bundle_digest(app_dir: &Path) -> Result<(String, String), String> {
     if !code_res_path.is_file() {
         return Err("已签名包缺少 _CodeSignature/CodeResources，签名完整性校验失败。".into());
     }
-    let cr = std::fs::read(&code_res_path)
+    let mut cr_file = std::fs::File::open(&code_res_path)
         .map_err(|e| format!("读取 _CodeSignature/CodeResources 失败：{e}"))?;
-    hasher.update(&cr);
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        let n = cr_file
+            .read(&mut buf)
+            .map_err(|e| format!("哈希 _CodeSignature/CodeResources 失败：{e}"))?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
 
     let exec_path = app_dir.join(&executable);
     if !exec_path.is_file() {
@@ -378,7 +474,6 @@ fn compute_bundle_digest(app_dir: &Path) -> Result<(String, String), String> {
     }
     let mut f = std::fs::File::open(&exec_path)
         .map_err(|e| format!("读取已签名主二进制失败：{e}"))?;
-    let mut buf = [0u8; 64 * 1024];
     loop {
         let n = f.read(&mut buf).map_err(|e| format!("哈希主二进制失败：{e}"))?;
         if n == 0 {
@@ -459,18 +554,21 @@ where
         .ok_or_else(|| "请先登录你的 Apple 账号，再准备续签或更新。".to_string())?;
 
     progress_cb("apple", "正在验证 Apple 开发者团队与设备注册状态…", 18);
-    let team = session
-        .sideloader
-        .get_team()
+    let team = tokio::time::timeout(APPLE_API_TIMEOUT, session.sideloader.get_team())
         .await
+        .map_err(|_| "获取 Apple 开发者团队超时，请检查网络连接后重试。".to_string())?
         .map_err(|e| humanize_apple_error(&format!("获取 Apple 开发者团队失败：{e}")))?;
 
-    session
-        .sideloader
-        .get_dev_session()
-        .ensure_device_registered(&team, &device_name, &udid, None)
-        .await
-        .map_err(|e| humanize_apple_error(&format!("注册当前 iPhone 到开发者账号失败：{e}")))?;
+    tokio::time::timeout(
+        APPLE_API_TIMEOUT,
+        session
+            .sideloader
+            .get_dev_session()
+            .ensure_device_registered(&team, &device_name, &udid, None),
+    )
+    .await
+    .map_err(|_| "注册当前 iPhone 到开发者账号超时，请检查网络连接后重试。".to_string())?
+    .map_err(|e| humanize_apple_error(&format!("注册当前 iPhone 到开发者账号失败：{e}")))?;
 
     let work_dir = cache_dir.join(format!("work-{}", uuid::Uuid::new_v4()));
     let ipa_for_norm = ipa_path.to_path_buf();
@@ -513,6 +611,8 @@ where
     .await;
 
     drop(auth_guard);
+    // 签名完成立即释放解压临时目录，避免与已签名输出及暂存目录同时占用双倍磁盘空间
+    drop(_work_guard);
 
     let (signed_app_path, _special) = match sign_res {
         Ok(Ok(pair)) => pair,
@@ -523,6 +623,7 @@ where
             return Err("离线重签名超时（超过 5 分钟），请检查网络连接后重试。".into());
         }
     };
+    let signed_guard = TempDirGuard(signed_app_path.clone());
 
     progress_cb("stage", "正在校验并暂存就绪安装包…", 90);
 
@@ -538,11 +639,17 @@ where
     let team_id_owned = team.team_id.clone();
     let team_name_fallback = team.name.clone();
     let info = tokio::task::spawn_blocking(move || -> Result<PreparedPackageInfo, String> {
+        let _signed_guard = signed_guard;
         let staging_dir = cache_dir_owned.join(format!("staging-{}", uuid::Uuid::new_v4()));
         let staged_app_dir = staging_dir.join(&app_dir_name_owned);
         let res = (|| -> Result<PreparedPackageInfo, String> {
-            copy_dir_recursive(&signed_app_path, &staged_app_dir)?;
-            let _ = std::fs::remove_dir_all(&signed_app_path);
+            std::fs::create_dir_all(&staging_dir)
+                .map_err(|e| format!("创建暂存目录失败：{e}"))?;
+            // 同卷优先零拷贝原子移动，跨卷再回退递归拷贝
+            if std::fs::rename(&signed_app_path, &staged_app_dir).is_err() {
+                copy_dir_recursive(&signed_app_path, &staged_app_dir)?;
+                let _ = std::fs::remove_dir_all(&signed_app_path);
+            }
 
             let (bundle_id, bundle_digest) = compute_bundle_digest(&staged_app_dir)?;
             let prov_bytes = std::fs::read(staged_app_dir.join("embedded.mobileprovision"))
@@ -743,18 +850,21 @@ where
         .ok_or_else(|| "请先登录你的 Apple 账号，再签名安装本地 IPA。".to_string())?;
 
     progress_cb("apple", "正在验证 Apple 开发者团队与设备注册状态…", 16);
-    let team = session
-        .sideloader
-        .get_team()
+    let team = tokio::time::timeout(APPLE_API_TIMEOUT, session.sideloader.get_team())
         .await
+        .map_err(|_| "获取 Apple 开发者团队超时，请检查网络连接后重试。".to_string())?
         .map_err(|e| humanize_apple_error(&format!("获取 Apple 开发者团队失败：{e}")))?;
 
-    session
-        .sideloader
-        .get_dev_session()
-        .ensure_device_registered(&team, &device_name, &udid, None)
-        .await
-        .map_err(|e| humanize_apple_error(&format!("注册当前 iPhone 到开发者账号失败：{e}")))?;
+    tokio::time::timeout(
+        APPLE_API_TIMEOUT,
+        session
+            .sideloader
+            .get_dev_session()
+            .ensure_device_registered(&team, &device_name, &udid, None),
+    )
+    .await
+    .map_err(|_| "注册当前 iPhone 到开发者账号超时，请检查网络连接后重试。".to_string())?
+    .map_err(|e| humanize_apple_error(&format!("注册当前 iPhone 到开发者账号失败：{e}")))?;
 
     // 若本地 IPA 已含 team_id 后缀则先剥离，确保 isideload 追加一次 `.team_id` 避免重复后缀
     let app_dir_for_strip = app_dir.clone();
@@ -795,6 +905,7 @@ where
     .await;
 
     drop(auth_guard);
+    drop(_work_guard);
 
     let (signed_app_path, _special) = match sign_res {
         Ok(Ok(pair)) => pair,

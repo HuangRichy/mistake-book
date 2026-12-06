@@ -67,8 +67,8 @@ pub async fn build_device_pairing_bytes(
 const LOOKUP_RETRY_DELAY: Duration = Duration::from_secs(1);
 const MAX_LOOKUP_RETRIES: usize = 2;
 
-fn is_installation_lookup_failed(err: &str) -> bool {
-    err.contains("InstallationLookupFailed")
+fn is_lookup_failed(err: &str) -> bool {
+    err.contains("InstallationLookupFailed") || err.contains("ApplicationLookupFailed")
 }
 
 /// 在已安装的用户应用中定位当前设备上的 MistakeBook 真实 `CFBundleIdentifier`（绝不猜测拼接未验证包名）。
@@ -136,6 +136,10 @@ async fn resolve_with_retries(
                     attempt + 1,
                     e
                 );
+                // 仅对查找失败（刚装完尚未刷新索引）重试；遇到锁屏、断连、超时立即快速失败
+                if !is_lookup_failed(&e) {
+                    return Err(e);
+                }
                 last_err = e;
             }
         }
@@ -172,10 +176,14 @@ pub async fn inject_pairing_into_sandbox(
                     current_bundle_id,
                     e
                 );
+                // 遇到锁屏、USB 断连或超时等非查找错误立即快速失败，避免无谓阻塞重试
+                if !is_lookup_failed(&e) {
+                    return Err(e);
+                }
                 last_err = e;
 
-                // 若遇到 InstallationLookupFailed，通过 installation_proxy 查询设备上真实已安装的 CFBundleIdentifier 再重试
-                if is_installation_lookup_failed(&last_err) && attempt < MAX_LOOKUP_RETRIES {
+                // 仅当遇到 InstallationLookupFailed / ApplicationLookupFailed 时，重新通过 installation_proxy 查询真实包名再重试
+                if attempt < MAX_LOOKUP_RETRIES {
                     match resolve_installed_mistakebook_bundle_id(provider, preferred_team_id).await
                     {
                         Ok(resolved) => {
@@ -190,9 +198,12 @@ pub async fn inject_pairing_into_sandbox(
                         }
                         Err(resolve_err) => {
                             log::warn!(
-                                "installation_proxy re-lookup after InstallationLookupFailed failed: {}",
+                                "installation_proxy re-lookup after lookup failure failed: {}",
                                 resolve_err
                             );
+                            if !is_lookup_failed(&resolve_err) {
+                                return Err(resolve_err);
+                            }
                         }
                     }
                 }
@@ -303,8 +314,21 @@ async fn try_inject_once(
     Ok(())
 }
 
-/// 生成 `mistakebook://pairing?data=<base64url>` 自定义 URL Scheme 导入链接，作为手动兜底方式。
+/// 生成 `mistakebook://pairing?enc=deflate&data=<base64url>` 自定义 URL Scheme 导入链接，
+/// 使用 raw deflate（RFC 1951，与 iOS `NSData.CompressionAlgorithm.zlib` / `COMPRESSION_ZLIB` 兼容）压缩载荷以避免超长 URL 截断。
 pub fn build_pairing_scheme_url(pairing_bytes: &[u8]) -> String {
+    use flate2::{Compression, write::DeflateEncoder};
+    use std::io::Write;
+
+    let mut encoder = DeflateEncoder::new(Vec::new(), Compression::best());
+    if encoder.write_all(pairing_bytes).is_ok() {
+        if let Ok(compressed) = encoder.finish() {
+            if !compressed.is_empty() && compressed.len() < pairing_bytes.len() {
+                let encoded = URL_SAFE_NO_PAD.encode(&compressed);
+                return format!("mistakebook://pairing?enc=deflate&data={encoded}");
+            }
+        }
+    }
     let encoded = URL_SAFE_NO_PAD.encode(pairing_bytes);
     format!("{PAIRING_SCHEME_PREFIX}{encoded}")
 }

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   api,
   parseError,
@@ -36,6 +36,15 @@ export default function DevicesScreen({
   const [progress, setProgress] = useState<ProgressEvent | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const clipboardTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (clipboardTimerRef.current !== null) {
+        clearTimeout(clipboardTimerRef.current);
+      }
+    };
+  }, []);
 
   const load = useCallback(async () => {
     try {
@@ -75,7 +84,7 @@ export default function DevicesScreen({
   const anyInstallBusy = activeInstallSource !== null || busyUdid !== null;
 
   const handleRenew = async (udid: string) => {
-    if (anyInstallBusy) return;
+    if (anyInstallBusy || pairingBusyUdid !== null) return;
     if (!account?.signed_in) {
       setError(t.renewSignInFirst);
       return;
@@ -138,6 +147,16 @@ export default function DevicesScreen({
       const res = await api.getPairingSchemeUrl(udid);
       await navigator.clipboard.writeText(res.url);
       setNotice(t.pairingUrlCopied);
+      if (clipboardTimerRef.current !== null) {
+        clearTimeout(clipboardTimerRef.current);
+      }
+      clipboardTimerRef.current = setTimeout(() => {
+        clipboardTimerRef.current = null;
+        void navigator.clipboard.writeText('').then(
+          () => setNotice(t.pairingClipboardCleared),
+          () => {}
+        );
+      }, 60_000);
     } catch (err) {
       setError(parseError(err).message);
     } finally {
@@ -146,7 +165,7 @@ export default function DevicesScreen({
   };
 
   const handleForget = async (udid: string) => {
-    if (anyInstallBusy) return;
+    if (anyInstallBusy || pairingBusyUdid !== null) return;
     setError(null);
     setNotice(null);
     try {
@@ -230,14 +249,7 @@ export default function DevicesScreen({
 
               <div className="row" style={{ marginTop: 10, flexWrap: 'wrap' }}>
                 <button
-                  className="btn"
-                  disabled={anyInstallBusy || pairingBusyUdid !== null}
-                  onClick={() => handleInjectPairing(rec.udid)}
-                >
-                  {isPairingBusyThis ? t.injectingPairingBtn : t.injectPairingBtn}
-                </button>
-                <button
-                  className="btn"
+                  className="btn btn-primary"
                   disabled={anyInstallBusy || pairingBusyUdid !== null}
                   onClick={() => handleExportPairing(rec.udid)}
                 >
@@ -246,11 +258,29 @@ export default function DevicesScreen({
                 <button
                   className="btn"
                   disabled={anyInstallBusy || pairingBusyUdid !== null}
-                  onClick={() => handleCopyPairingUrl(rec.udid)}
+                  onClick={() => handleInjectPairing(rec.udid)}
                 >
-                  {t.copyPairingUrlBtn}
+                  {isPairingBusyThis ? t.injectingPairingBtn : t.injectPairingBtn}
                 </button>
               </div>
+
+              <details style={{ marginTop: 8 }}>
+                <summary className="muted" style={{ cursor: 'pointer', fontSize: 12.5 }}>
+                  {t.pairingUrlAdvancedSummary}
+                </summary>
+                <div className="banner banner-warn" style={{ marginTop: 6, fontSize: 12 }}>
+                  <p>{t.pairingUrlSecurityWarning}</p>
+                  <div style={{ marginTop: 8 }}>
+                    <button
+                      className="btn"
+                      disabled={anyInstallBusy || pairingBusyUdid !== null}
+                      onClick={() => handleCopyPairingUrl(rec.udid)}
+                    >
+                      {t.copyPairingUrlBtn}
+                    </button>
+                  </div>
+                </div>
+              </details>
 
               {isRenewingThis && progress ? (
                 <div>

@@ -31,6 +31,7 @@ pub const DEFAULT_ANISETTE_NODES: &[&str] = &[
 
 const TWOFA_TIMEOUT_SECS: u64 = 300;
 const ANISETTE_PROBE_TIMEOUT_SECS: u64 = 8;
+pub const APPLE_API_TIMEOUT: Duration = Duration::from_secs(40);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ActiveAuthOp {
@@ -235,6 +236,22 @@ pub fn validate_anisette_url(raw: &str) -> Result<String, String> {
     }
 }
 
+fn is_valid_anisette_probe_json(val: &serde_json::Value) -> bool {
+    let Some(obj) = val.as_object() else {
+        return false;
+    };
+    if obj.is_empty() {
+        return false;
+    }
+    // Anisette v3 nodes respond to GET / with either client_info / version metadata or Anisette header fields.
+    obj.contains_key("client_info")
+        || obj.contains_key("X-Apple-I-MD")
+        || obj.contains_key("X-Apple-I-MD-M")
+        || obj.contains_key("X-Apple-I-Client-Time")
+        || obj.contains_key("version")
+        || obj.contains_key("name")
+}
+
 pub async fn select_healthy_anisette(configured: Option<&str>) -> String {
     let mut candidates = Vec::new();
     if let Some(raw) = configured {
@@ -251,6 +268,11 @@ pub async fn select_healthy_anisette(configured: Option<&str>) -> String {
         }
     }
 
+    let fallback = candidates
+        .first()
+        .cloned()
+        .unwrap_or_else(|| DEFAULT_ANISETTE_V3_URL.to_string());
+
     let client = match reqwest::Client::builder()
         .user_agent(concat!("MistakeBookSigner/", env!("CARGO_PKG_VERSION")))
         .connect_timeout(Duration::from_secs(ANISETTE_PROBE_TIMEOUT_SECS))
@@ -258,26 +280,34 @@ pub async fn select_healthy_anisette(configured: Option<&str>) -> String {
         .build()
     {
         Ok(c) => c,
-        Err(_) => {
-            return candidates
-                .into_iter()
-                .next()
-                .unwrap_or_else(|| DEFAULT_ANISETTE_V3_URL.to_string());
-        }
+        Err(_) => return fallback,
     };
 
-    for url in &candidates {
-        if let Ok(resp) = client.get(url).send().await {
-            if resp.status().is_success() || resp.status().as_u16() == 405 {
-                return url.clone();
+    let mut probes = tokio::task::JoinSet::new();
+    for url in candidates {
+        let client_clone = client.clone();
+        probes.spawn(async move {
+            let resp = client_clone.get(&url).send().await.ok()?;
+            if !resp.status().is_success() {
+                return None;
             }
+            let json = resp.json::<serde_json::Value>().await.ok()?;
+            if is_valid_anisette_probe_json(&json) {
+                Some(url)
+            } else {
+                None
+            }
+        });
+    }
+
+    while let Some(res) = probes.join_next().await {
+        if let Ok(Some(healthy_url)) = res {
+            probes.abort_all();
+            return healthy_url;
         }
     }
 
-    candidates
-        .into_iter()
-        .next()
-        .unwrap_or_else(|| DEFAULT_ANISETTE_V3_URL.to_string())
+    fallback
 }
 
 pub async fn apple_sign_in<F>(
@@ -289,7 +319,7 @@ pub async fn apple_sign_in<F>(
 where
     F: Fn(TwoFactorPromptEvent) + Send + Sync + 'static,
 {
-    let email = apple_id.trim().to_string();
+    let email = apple_id.trim().to_ascii_lowercase();
     if email.is_empty() || password.is_empty() {
         return Err("请输入完整的 Apple ID 与密码。".into());
     }
@@ -361,12 +391,21 @@ where
     let mut account =
         login_res.map_err(|e| humanize_apple_error(&format!("Apple 账户登录失败：{e}")))?;
 
-    let mut dev_session = DeveloperSession::from_account(&mut account)
-        .await
-        .map_err(|e| humanize_apple_error(&format!("获取 Apple 开发者会话失败：{e}")))?;
+    let mut dev_session = tokio::time::timeout(
+        APPLE_API_TIMEOUT,
+        DeveloperSession::from_account(&mut account),
+    )
+    .await
+    .map_err(|_| "获取 Apple 开发者会话超时，请检查网络连接后重试。".to_string())?
+    .map_err(|e| humanize_apple_error(&format!("获取 Apple 开发者会话失败：{e}")))?;
 
-    let (team_id, team_name, paid_team) = match dev_session.list_teams().await {
-        Ok(teams) => {
+    let (team_id, team_name, paid_team) = match tokio::time::timeout(
+        APPLE_API_TIMEOUT,
+        dev_session.list_teams(),
+    )
+    .await
+    {
+        Ok(Ok(teams)) => {
             if let Some(first) = teams.first() {
                 let is_paid = first
                     .r#type
@@ -387,10 +426,12 @@ where
                 (None, None, false)
             }
         }
-        Err(_) => (None, None, false),
+        Ok(Err(_)) | Err(_) => (None, None, false),
     };
 
-    // 默认绝不静默吊销第三方（如 SideStore/AltStore）开发证书
+    // 默认绝不静默吊销第三方（如 SideStore/AltStore）开发证书；
+    // 当应用保留扩展（含错题本自身扩展 / Live Activity）时使用 ExtensionsBehavior::RegisterAll 独立注册扩展 App ID，
+    // 剔除扩展场景已在流式解压阶段移除 PlugIns/Watch/Extensions 目录。
     let sideloader = SideloaderBuilder::<MaxCertsCallbackBox, ExtensionsBehaviorCallbackBox>::new(
         dev_session,
         email.clone(),
@@ -398,7 +439,7 @@ where
     .team_selection(TeamSelection::First)
     .max_certs_behavior(MaxCertsBehavior::Error)
     .extensions_behavior(ExtensionsBehaviorSelection::Fixed(
-        ExtensionsBehavior::ReuseMain,
+        ExtensionsBehavior::RegisterAll,
     ))
     .storage(Box::new(KeychainBridgeStorage::new()))
     .machine_name("MistakeBook iOS".to_string())

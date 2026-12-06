@@ -2,7 +2,7 @@ use crate::pairing;
 use crate::release::{self, ReleaseInfo};
 use crate::state::{
     ActiveOperation, AppSettings, AppState, AuthSession, BUNDLE_ID, DEFAULT_ANISETTE_NODES,
-    DEFAULT_ANISETTE_V3_URL, DeviceRecord, GITHUB_REPO, KEYRING_SERVICE, apply_file_permissions,
+    DEFAULT_ANISETTE_V3_URL, DeviceRecord, GITHUB_REPO, KEYRING_SERVICE, atomic_write_private,
     data_dir, load_records, load_settings, now_unix, put_record, remove_record, save_settings,
     update_record_pairing,
 };
@@ -90,6 +90,19 @@ impl Drop for ActiveOperationGuard {
         if *guard == Some(self.expected) {
             *guard = None;
         }
+    }
+}
+
+fn op_busy_error(current: ActiveOperation) -> ApiError {
+    match current {
+        ActiveOperation::SigningIn => {
+            ApiError::msg("正在登录 Apple 账户中，请先完成或取消当前验证弹窗后再试。")
+        }
+        ActiveOperation::Installing => {
+            ApiError::msg("已有安装或续签任务正在进行，请等待完成后再试。")
+        }
+        ActiveOperation::SigningOut => ApiError::msg("正在切换账户中，请稍后再试。"),
+        ActiveOperation::Pairing => ApiError::msg("正在执行设备配对或凭证操作，请等待完成后再试。"),
     }
 }
 
@@ -324,7 +337,10 @@ pub async fn phones() -> CmdResult<Vec<PhoneView>> {
 }
 
 #[tauri::command]
-pub async fn pair_phone(udid: String) -> CmdResult<()> {
+pub async fn pair_phone(state: State<'_, Arc<AppState>>, udid: String) -> CmdResult<()> {
+    let _op_guard =
+        ActiveOperationGuard::try_acquire(state.inner().clone(), ActiveOperation::Pairing)
+            .map_err(op_busy_error)?;
     let mut mux = UsbmuxdConnection::default()
         .await
         .map_err(|_| ApiError::usbmuxd(usbmuxd_missing_msg()))?;
@@ -430,15 +446,7 @@ pub async fn sign_in(
         state.inner().clone(),
         ActiveOperation::SigningIn,
     )
-    .map_err(|current| match current {
-        ActiveOperation::SigningIn => {
-            ApiError::msg("正在登录中，请完成当前的验证弹窗或取消后再试。")
-        }
-        ActiveOperation::Installing => {
-            ApiError::msg("正在签名安装或续签中，请等待当前任务完成后再登录。")
-        }
-        ActiveOperation::SigningOut => ApiError::msg("正在切换账户中，请稍后再试。"),
-    })?;
+    .map_err(op_busy_error)?;
 
     let settings = load_settings();
     let active_anisette_url = select_healthy_anisette(&settings.anisette_url).await;
@@ -661,15 +669,7 @@ pub async fn sign_out(state: State<'_, Arc<AppState>>) -> CmdResult<()> {
         state.inner().clone(),
         ActiveOperation::SigningOut,
     )
-    .map_err(|current| match current {
-        ActiveOperation::SigningIn => ApiError::msg(
-            "正在登录 Apple 账户中，请先完成或取消当前验证弹窗后再切换账户。",
-        ),
-        ActiveOperation::Installing => {
-            ApiError::msg("正在签名安装或续签中，请等待当前任务完成后再切换账户。")
-        }
-        ActiveOperation::SigningOut => ApiError::msg("正在切换账户中，请稍候。"),
-    })?;
+    .map_err(op_busy_error)?;
 
     let removed_email = state.signed_in_apple_id.write().await.take();
     *state.team_id.write().await = None;
@@ -732,15 +732,7 @@ pub async fn install(
         state.inner().clone(),
         ActiveOperation::Installing,
     )
-    .map_err(|current| match current {
-        ActiveOperation::SigningIn => {
-            ApiError::msg("正在登录 Apple 账户中，请等待登录完成后再安装。")
-        }
-        ActiveOperation::Installing => {
-            ApiError::msg("已有安装或续签任务正在进行，请等待完成后再试。")
-        }
-        ActiveOperation::SigningOut => ApiError::msg("正在切换账户中，请稍后再试。"),
-    })?;
+    .map_err(op_busy_error)?;
 
     let task_source = source
         .as_deref()
@@ -1015,6 +1007,9 @@ pub async fn inject_pairing_file(
     state: State<'_, Arc<AppState>>,
     udid: String,
 ) -> CmdResult<PairingInjectResult> {
+    let _op_guard =
+        ActiveOperationGuard::try_acquire(state.inner().clone(), ActiveOperation::Pairing)
+            .map_err(op_busy_error)?;
     // 读取独立 RwLock 缓存的 team_id 与历史已记录的真实包名，避免 install 持有 state.auth 锁时阻塞本命令
     let preferred_team_id = state.team_id.read().await.clone();
     let saved_bundle_id = load_records()
@@ -1022,9 +1017,11 @@ pub async fn inject_pairing_file(
         .find(|r| r.udid == udid)
         .and_then(|r| r.installed_bundle_id);
     let (mut mux, provider) = connect_device_for_pairing(&udid).await?;
-    let pairing_bytes = pairing::build_device_pairing_bytes(&mut mux, &provider, &udid)
-        .await
-        .map_err(ApiError::msg)?;
+    let pairing_bytes = Zeroizing::new(
+        pairing::build_device_pairing_bytes(&mut mux, &provider, &udid)
+            .await
+            .map_err(ApiError::msg)?,
+    );
     let bundle_id = pairing::inject_pairing_into_sandbox(
         &provider,
         saved_bundle_id.as_deref(),
@@ -1046,21 +1043,26 @@ pub async fn inject_pairing_file(
 
 #[tauri::command]
 pub async fn export_pairing_file(
+    state: State<'_, Arc<AppState>>,
     udid: String,
     save_path: String,
 ) -> CmdResult<PairingExportResult> {
+    let _op_guard =
+        ActiveOperationGuard::try_acquire(state.inner().clone(), ActiveOperation::Pairing)
+            .map_err(op_busy_error)?;
     let trimmed_path = save_path.trim();
     if trimmed_path.is_empty() {
         return Err(ApiError::msg("请选择配对文件保存位置。"));
     }
     let (mut mux, provider) = connect_device_for_pairing(&udid).await?;
-    let pairing_bytes = pairing::build_device_pairing_bytes(&mut mux, &provider, &udid)
-        .await
-        .map_err(ApiError::msg)?;
+    let pairing_bytes = Zeroizing::new(
+        pairing::build_device_pairing_bytes(&mut mux, &provider, &udid)
+            .await
+            .map_err(ApiError::msg)?,
+    );
     let dest = PathBuf::from(trimmed_path);
-    std::fs::write(&dest, &pairing_bytes)
+    atomic_write_private(&dest, &pairing_bytes)
         .map_err(|e| ApiError::msg(format!("导出配对文件失败：{e}")))?;
-    apply_file_permissions(&dest);
     Ok(PairingExportResult {
         udid,
         path: dest.to_string_lossy().to_string(),
@@ -1069,11 +1071,19 @@ pub async fn export_pairing_file(
 }
 
 #[tauri::command]
-pub async fn get_pairing_scheme_url(udid: String) -> CmdResult<PairingSchemeResult> {
+pub async fn get_pairing_scheme_url(
+    state: State<'_, Arc<AppState>>,
+    udid: String,
+) -> CmdResult<PairingSchemeResult> {
+    let _op_guard =
+        ActiveOperationGuard::try_acquire(state.inner().clone(), ActiveOperation::Pairing)
+            .map_err(op_busy_error)?;
     let (mut mux, provider) = connect_device_for_pairing(&udid).await?;
-    let pairing_bytes = pairing::build_device_pairing_bytes(&mut mux, &provider, &udid)
-        .await
-        .map_err(ApiError::msg)?;
+    let pairing_bytes = Zeroizing::new(
+        pairing::build_device_pairing_bytes(&mut mux, &provider, &udid)
+            .await
+            .map_err(ApiError::msg)?,
+    );
     let url = pairing::build_pairing_scheme_url(&pairing_bytes);
     Ok(PairingSchemeResult { udid, url })
 }
