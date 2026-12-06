@@ -2,6 +2,7 @@ import Foundation
 import UIKit
 import Security
 import CryptoKit
+import Compression
 import UserNotifications
 import UniformTypeIdentifiers
 import Capacitor
@@ -23,15 +24,24 @@ private enum SelfSignerKeychain {
     private static let appleIdAccountKey = "apple_id"
     private static let passwordAccountKey = "apple_password"
 
+    private static func accessibility(forService service: String, key: String) -> CFString {
+        if service == credentialService && key == passwordAccountKey {
+            return kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+        }
+        return kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+    }
+
     private static func setValueUnlocked(_ value: String, forKey key: String, service: String) -> Bool {
         guard let data = value.data(using: .utf8) else { return false }
+        let accessible = accessibility(forService: service, key: key)
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
             kSecAttrAccount as String: key
         ]
         let attributesToUpdate: [String: Any] = [
-            kSecValueData as String: data
+            kSecValueData as String: data,
+            kSecAttrAccessible as String: accessible
         ]
         let updateStatus = SecItemUpdate(query as CFDictionary, attributesToUpdate as CFDictionary)
         if updateStatus == errSecSuccess {
@@ -40,7 +50,7 @@ private enum SelfSignerKeychain {
         if updateStatus == errSecItemNotFound {
             var addQuery = query
             addQuery[kSecValueData as String] = data
-            addQuery[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+            addQuery[kSecAttrAccessible as String] = accessible
             return SecItemAdd(addQuery as CFDictionary, nil) == errSecSuccess
         }
         return false
@@ -309,8 +319,15 @@ private enum PairingFileStore {
         }
     }
 
+    static let maxEncodedSchemeBytes = 2_800_000
+    static let maxDecodedPairingBytes = 256 * 1024
+
     static func decodePairingSchemeURL(_ rawURL: String) throws -> Data {
-        guard let components = URLComponents(string: rawURL.trimmingCharacters(in: .whitespacesAndNewlines)),
+        let trimmed = rawURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.utf8.count <= maxEncodedSchemeBytes else {
+            throw SelfSignerError.invalidInput("配对导入链接过长（超过 2.8 MB 安全上限），已拒绝解析。")
+        }
+        guard let components = URLComponents(string: trimmed),
               components.scheme?.lowercased() == "mistakebook",
               components.host?.lowercased() == "pairing" else {
             throw SelfSignerError.invalidInput("无法识别的配对导入链接，需以 mistakebook://pairing?data=... 开头。")
@@ -319,10 +336,54 @@ private enum PairingFileStore {
               !encoded.isEmpty else {
             throw SelfSignerError.invalidInput("配对导入链接缺少 data 参数。")
         }
-        return try decodeBase64Flexible(encoded)
+        guard encoded.utf8.count <= maxEncodedSchemeBytes else {
+            throw SelfSignerError.invalidInput("配对数据编码长度超过安全上限，已拒绝解析。")
+        }
+        let decoded = try decodeBase64Flexible(encoded)
+        let enc = components.queryItems?.first(where: { $0.name == "enc" })?.value?.lowercased()
+        if enc == "deflate" {
+            return try decompressRawDeflate(decoded, maxBytes: maxDecodedPairingBytes)
+        }
+        guard decoded.count <= maxDecodedPairingBytes else {
+            throw SelfSignerError.invalidInput("配对文件体积超过 256 KB 安全上限，已拒绝解析。")
+        }
+        return decoded
+    }
+
+    private static func decompressRawDeflate(_ compressed: Data, maxBytes: Int) throws -> Data {
+        guard !compressed.isEmpty else {
+            throw SelfSignerError.invalidInput("配对数据的压缩载荷为空。")
+        }
+        let capacity = maxBytes + 1
+        var out = Data(count: capacity)
+        let decodedSize = compressed.withUnsafeBytes { srcBuf -> Int in
+            guard let srcBase = srcBuf.bindMemory(to: UInt8.self).baseAddress else { return 0 }
+            return out.withUnsafeMutableBytes { dstBuf -> Int in
+                guard let dstBase = dstBuf.bindMemory(to: UInt8.self).baseAddress else { return 0 }
+                return compression_decode_buffer(
+                    dstBase,
+                    capacity,
+                    srcBase,
+                    compressed.count,
+                    nil,
+                    COMPRESSION_ZLIB
+                )
+            }
+        }
+        guard decodedSize > 0 else {
+            throw SelfSignerError.invalidInput("无法解压配对数据（deflate 载荷损坏或无效）。")
+        }
+        guard decodedSize <= maxBytes else {
+            throw SelfSignerError.invalidInput("解压后的配对文件体积超过 256 KB 安全上限，已拒绝导入。")
+        }
+        out.count = decodedSize
+        return out
     }
 
     static func decodeBase64Flexible(_ raw: String) throws -> Data {
+        guard raw.utf8.count <= maxEncodedSchemeBytes else {
+            throw SelfSignerError.invalidInput("配对数据的 Base64 长度超过安全上限。")
+        }
         var cleaned = raw
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .replacingOccurrences(of: "-", with: "+")
@@ -335,6 +396,55 @@ private enum PairingFileStore {
             throw SelfSignerError.invalidInput("配对数据的 Base64 编码无效。")
         }
         return data
+    }
+}
+
+/// 原生侧暂存 DeepLink 待确认配对载荷（以 UUID 临时 token 引用，避免将设备私钥通过事件队列传回 JS）。
+private enum PendingPairingTokenStore {
+    private struct Entry {
+        let data: Data
+        let createdAt: Date
+    }
+
+    private static let lock = NSLock()
+    private static let ttlSeconds: TimeInterval = 300
+    private static let maxEntries = 4
+    private static var entries: [String: Entry] = [:]
+
+    private static func purgeExpiredUnlocked(now: Date) {
+        entries = entries.filter { now.timeIntervalSince($0.value.createdAt) <= ttlSeconds }
+    }
+
+    static func store(_ data: Data) -> String {
+        let now = Date()
+        let token = UUID().uuidString
+        lock.lock()
+        defer { lock.unlock() }
+        purgeExpiredUnlocked(now: now)
+        while entries.count >= maxEntries,
+              let oldestKey = entries.min(by: { $0.value.createdAt < $1.value.createdAt })?.key {
+            entries.removeValue(forKey: oldestKey)
+        }
+        entries[token] = Entry(data: data, createdAt: now)
+        return token
+    }
+
+    static func consume(_ token: String) -> Data? {
+        let now = Date()
+        let key = token.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !key.isEmpty else { return nil }
+        lock.lock()
+        defer { lock.unlock() }
+        purgeExpiredUnlocked(now: now)
+        return entries.removeValue(forKey: key)?.data
+    }
+
+    static func discard(_ token: String) {
+        let key = token.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !key.isEmpty else { return }
+        lock.lock()
+        defer { lock.unlock() }
+        entries.removeValue(forKey: key)
     }
 }
 
@@ -563,8 +673,14 @@ private final class BackgroundTaskHandle: @unchecked Sendable {
         taskId = .invalid
         lock.unlock()
         guard id != .invalid else { return }
-        Task { @MainActor in
-            UIApplication.shared.endBackgroundTask(id)
+        if Thread.isMainThread {
+            MainActor.assumeIsolated {
+                UIApplication.shared.endBackgroundTask(id)
+            }
+        } else {
+            Task { @MainActor in
+                UIApplication.shared.endBackgroundTask(id)
+            }
         }
     }
 }
@@ -638,7 +754,16 @@ private final class StreamingIpaDownloader: NSObject, URLSessionDownloadDelegate
         destinationDir: URL,
         onProgress: @escaping @Sendable (String, String, UInt32) -> Void
     ) async throws -> URL {
-        let normalizedExpectedSha = normalizeSha256(expectedSha256)
+        let trimmedExpectedSha = expectedSha256?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let normalizedExpectedSha: String?
+        if trimmedExpectedSha.isEmpty {
+            normalizedExpectedSha = nil
+        } else {
+            guard let parsedSha = normalizeSha256(trimmedExpectedSha) else {
+                throw SelfSignerError.invalidInput("官方 SHA-256 校验值格式无效，已中止下载。")
+            }
+            normalizedExpectedSha = parsedSha
+        }
         let validMirror = validateHttpsMirror(mirrorUrl)
         let officialUrl = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let parsedOfficial = URL(string: officialUrl), parsedOfficial.scheme?.lowercased() == "https" else {
@@ -714,6 +839,22 @@ private final class StreamingIpaDownloader: NSObject, URLSessionDownloadDelegate
         continuation = nil
         lock.unlock()
         cont?.resume(with: result)
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        willPerformHTTPRedirection response: HTTPURLResponse,
+        newRequest request: URLRequest,
+        completionHandler: @escaping (URLRequest?) -> Void
+    ) {
+        guard request.url?.scheme?.lowercased() == "https" else {
+            completionHandler(nil)
+            task.cancel()
+            finish(with: .failure(SelfSignerError.invalidInput("检测到安装包下载重定向降级至非 HTTPS 地址，已中止下载。")))
+            return
+        }
+        completionHandler(request)
     }
 
     func urlSession(
@@ -1157,6 +1298,7 @@ final class SelfSignerRuntime: @unchecked Sendable {
 
     func appleSignOut() async throws {
         ensureInitialized()
+        defer { SelfSignerKeychain.clearAllAccountCredentials() }
         #if canImport(MistakeBookSigner)
         _ = try await runOnWorker { () -> Bool in
             let ptr = mb_signer_sign_out()
@@ -1164,7 +1306,6 @@ final class SelfSignerRuntime: @unchecked Sendable {
             return true
         }
         #endif
-        SelfSignerKeychain.clearAllAccountCredentials()
     }
 
     func clearPreparedPackage() async throws {
@@ -1254,7 +1395,9 @@ final class SelfSignerRuntime: @unchecked Sendable {
             cleanupURL = downloaded
         } else {
             onProgress("bundle", "正在打包当前已安装版本用于离线续签…", 20)
-            let copiedApp = try copyCurrentBundleForRenewal(into: cacheDir)
+            let copiedApp = try await runOnWorker {
+                try self.copyCurrentBundleForRenewal(into: cacheDir)
+            }
             inputPathToSign = copiedApp
             cleanupURL = copiedApp.deletingLastPathComponent()
         }
@@ -1789,49 +1932,60 @@ extension NativeIOSKitPlugin {
               url.host?.lowercased() == "pairing" else {
             return
         }
-        do {
-            let data = try PairingFileStore.decodePairingSchemeURL(url.absoluteString)
-            let validatedUdid = try PairingFileStore.validatePairingData(data)
-
-            // 若本机已存在有效配对文件，绝不静默覆盖，改为暂存待确认载荷并交由前端弹窗二次确认
-            if PairingFileStore.resolveExistingPairingURL() != nil {
-                notifyListeners(
-                    "selfSigningPairingImported",
-                    data: [
-                        "imported": false,
-                        "requiresConfirmation": true,
-                        "source": "url_scheme",
-                        "udid": validatedUdid ?? NSNull(),
-                        "pendingContentBase64": data.base64EncodedString()
-                    ],
-                    retainUntilConsumed: true
-                )
-                return
-            }
-
-            let saved = try PairingFileStore.validateAndSavePairingData(data)
-            notifyListeners(
-                "selfSigningPairingImported",
-                data: [
-                    "imported": true,
-                    "requiresConfirmation": false,
-                    "source": "url_scheme",
-                    "path": saved.path,
-                    "udid": saved.udid ?? NSNull()
-                ],
-                retainUntilConsumed: true
-            )
-        } catch {
+        let rawString = url.absoluteString
+        guard rawString.utf8.count <= PairingFileStore.maxEncodedSchemeBytes else {
             notifyListeners(
                 "selfSigningPairingImported",
                 data: [
                     "imported": false,
                     "requiresConfirmation": false,
                     "source": "url_scheme",
-                    "error": error.localizedDescription
+                    "error": "配对导入链接过长（超过 2.8 MB 安全上限），已拒绝解析。"
                 ],
                 retainUntilConsumed: true
             )
+            return
+        }
+
+        Task { [weak self] in
+            do {
+                let (token, validatedUdid, hasExisting) = try await SelfSignerRuntime.shared.runOnWorker { () -> (String, String?, Bool) in
+                    let data = try PairingFileStore.decodePairingSchemeURL(rawString)
+                    let udid = try PairingFileStore.validatePairingData(data)
+                    let existing = PairingFileStore.resolveExistingPairingURL() != nil
+                    let pendingToken = PendingPairingTokenStore.store(data)
+                    return (pendingToken, udid, existing)
+                }
+
+                // 无论本机是否已有配对文件，DeepLink 一律强制二次确认；载荷留在原生侧以 UUID 临时 token 引用
+                await MainActor.run { [weak self] in
+                    self?.notifyListeners(
+                        "selfSigningPairingImported",
+                        data: [
+                            "imported": false,
+                            "requiresConfirmation": true,
+                            "hasExistingPairing": hasExisting,
+                            "source": "url_scheme",
+                            "udid": validatedUdid ?? NSNull(),
+                            "pendingToken": token
+                        ],
+                        retainUntilConsumed: true
+                    )
+                }
+            } catch {
+                await MainActor.run { [weak self] in
+                    self?.notifyListeners(
+                        "selfSigningPairingImported",
+                        data: [
+                            "imported": false,
+                            "requiresConfirmation": false,
+                            "source": "url_scheme",
+                            "error": error.localizedDescription
+                        ],
+                        retainUntilConsumed: true
+                    )
+                }
+            }
         }
     }
 
@@ -2011,25 +2165,54 @@ extension NativeIOSKitPlugin {
     }
 
     @objc public func importPairingFile(_ call: CAPPluginCall) {
+        let pendingToken = call.getString("pendingToken")
+        let discardPending = call.getBool("discard") ?? false
         let schemeUrl = call.getString("url")
         let contentBase64 = call.getString("contentBase64")
         let contentUtf8 = call.getString("contentUtf8")
 
         Task { @MainActor [weak self] in
             do {
+                if let pendingToken, !pendingToken.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    if discardPending {
+                        PendingPairingTokenStore.discard(pendingToken)
+                        call.resolve(["imported": false, "cancelled": true])
+                        return
+                    }
+                    guard let stagedData = PendingPairingTokenStore.consume(pendingToken) else {
+                        throw SelfSignerError.invalidInput("配对确认凭证已过期或已被使用，请重新打开导入链接。")
+                    }
+                    let saved = try await SelfSignerRuntime.shared.runOnWorker {
+                        try PairingFileStore.validateAndSavePairingData(stagedData)
+                    }
+                    call.resolve([
+                        "imported": true,
+                        "cancelled": false,
+                        "path": saved.path,
+                        "udid": saved.udid ?? NSNull()
+                    ])
+                    return
+                }
+
                 let rawData: Data
                 if let schemeUrl, !schemeUrl.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    rawData = try PairingFileStore.decodePairingSchemeURL(schemeUrl)
+                    rawData = try await SelfSignerRuntime.shared.runOnWorker {
+                        try PairingFileStore.decodePairingSchemeURL(schemeUrl)
+                    }
                 } else if let contentBase64, !contentBase64.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    rawData = try PairingFileStore.decodeBase64Flexible(contentBase64)
+                    rawData = try await SelfSignerRuntime.shared.runOnWorker {
+                        try PairingFileStore.decodeBase64Flexible(contentBase64)
+                    }
                 } else if let contentUtf8, !contentUtf8.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     guard let utf8Data = contentUtf8.data(using: .utf8) else {
                         throw SelfSignerError.invalidInput("配对文件文本编码无效。")
                     }
                     rawData = utf8Data
                 } else {
-                    guard let presenter = self?.bridge?.viewController else {
-                        throw SelfSignerError.bridgeFailure("无法打开系统文件选择器。")
+                    guard let presenter = self?.bridge?.viewController,
+                          presenter.viewIfLoaded?.window != nil,
+                          !presenter.isBeingDismissed else {
+                        throw SelfSignerError.bridgeFailure("当前页面尚未就绪，暂时无法打开系统文件选择器。")
                     }
                     guard presenter.presentedViewController == nil else {
                         throw SelfSignerError.invalidInput("当前已有弹窗正在展示，请先关闭后再选择配对文件。")
@@ -2050,7 +2233,9 @@ extension NativeIOSKitPlugin {
                     }
                 }
 
-                let saved = try PairingFileStore.validateAndSavePairingData(rawData)
+                let saved = try await SelfSignerRuntime.shared.runOnWorker {
+                    try PairingFileStore.validateAndSavePairingData(rawData)
+                }
                 call.resolve([
                     "imported": true,
                     "cancelled": false,
@@ -2083,8 +2268,10 @@ extension NativeIOSKitPlugin {
 
     @objc public func pickLocalIpa(_ call: CAPPluginCall) {
         Task { @MainActor [weak self] in
-            guard let presenter = self?.bridge?.viewController else {
-                call.reject("无法打开系统文件选择器。", "bridge_error")
+            guard let presenter = self?.bridge?.viewController,
+                  presenter.viewIfLoaded?.window != nil,
+                  !presenter.isBeingDismissed else {
+                call.reject("当前页面尚未就绪，暂时无法打开系统文件选择器。", "bridge_error")
                 return
             }
             guard presenter.presentedViewController == nil else {

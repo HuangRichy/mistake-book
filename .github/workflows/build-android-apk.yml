@@ -12,6 +12,9 @@ on:
     tags:
       - 'v*'
 
+permissions:
+  contents: read
+
 jobs:
   build-android-apk:
     name: 编译 Android APK
@@ -288,6 +291,7 @@ jobs:
 
           if [ -n "$ANDROID_KEYSTORE_BASE64" ] && [ -n "$ANDROID_KEYSTORE_PASSWORD" ] && [ -n "$ANDROID_KEY_ALIAS" ] && [ -n "$ANDROID_KEY_PASSWORD" ]; then
             echo "检测到完整签名 Secrets，切换至 Release 正式签名构建模式"
+            trap 'rm -f android/app/release.keystore' EXIT
             printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d '\r\n' | base64 -d > android/app/release.keystore
 
             node -e '
@@ -315,17 +319,17 @@ jobs:
                 gradle = gradle.replace(/^([ \t]*)buildTypes\s*\{/m, `${signingBlock}\n$1buildTypes {`);
               }
 
-              // 2. 再向 buildTypes { release { ... } } 注入 signingConfig signingConfigs.release
+              // 2. 再向 buildTypes { ... release { ... } } 注入 signingConfig signingConfigs.release（兼容 debug 块或注释位于 release 之前）
               if (!/signingConfig\s+signingConfigs\.release/.test(gradle)) {
                 gradle = gradle.replace(
-                  /(buildTypes\s*\{\s*release\s*\{)/,
+                  /(buildTypes\s*\{[\s\S]*?\brelease\s*\{)/,
                   "$1\n            signingConfig signingConfigs.release"
                 );
               }
 
               // 3. 强断言两段签名配置均已完整写入，缺一即立即失败
               const hasSigningDef = /signingConfigs\s*\{[\s\S]*?release\s*\{[\s\S]*?release\.keystore/.test(gradle);
-              const hasSigningRef = /buildTypes\s*\{\s*release\s*\{[\s\S]*?signingConfig\s+signingConfigs\.release/.test(gradle);
+              const hasSigningRef = /buildTypes\s*\{[\s\S]*?\brelease\s*\{[\s\S]*?signingConfig\s+signingConfigs\.release/.test(gradle);
               if (!hasSigningDef || !hasSigningRef) {
                 console.error("::error::Android Release 签名配置注入校验失败", {
                   hasSigningDef,

@@ -222,6 +222,8 @@ export interface InstallPreparedPackageOptions {
 }
 
 export interface ImportPairingFileOptions {
+  pendingToken?: string;
+  discard?: boolean;
   url?: string;
   contentBase64?: string;
   contentUtf8?: string;
@@ -255,7 +257,8 @@ export interface SelfSigningProgressEvent {
 export interface SelfSigningPairingImportedEvent {
   imported: boolean;
   requiresConfirmation?: boolean;
-  pendingContentBase64?: string;
+  hasExistingPairing?: boolean;
+  pendingToken?: string;
   source: string;
   path?: string | null;
   udid?: string | null;

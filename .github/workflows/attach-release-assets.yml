@@ -19,6 +19,11 @@ on:
         description: 'Build MistakeBook Setup 的 Run ID'
         required: true
         type: string
+      set_latest:
+        description: '是否将该 Release 设为仓库 Latest（默认否，避免补传旧版误覆盖最新版）'
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: write
@@ -29,7 +34,7 @@ jobs:
     name: 汇总并上传 Release 安装包与校验清单
     runs-on: ubuntu-24.04
     steps:
-      - name: 下载已构建的 iOS / Android / Setup 产物并上传到 Release
+      - name: 校验参数与构建 Run 一致性后下载并上传到 Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
@@ -37,8 +42,59 @@ jobs:
           IOS_RUN_ID: ${{ inputs.ios_run_id }}
           ANDROID_RUN_ID: ${{ inputs.android_run_id }}
           SETUP_RUN_ID: ${{ inputs.setup_run_id }}
+          SET_LATEST: ${{ inputs.set_latest }}
         run: |
           set -euo pipefail
+
+          # 1. 正则强校验 Tag 与 Run ID，杜绝参数注入或误填
+          if ! [[ "$TARGET_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::非法 TARGET_TAG 格式：$TARGET_TAG（期望如 v0.3.0）"
+            exit 1
+          fi
+          for ID_VAR in IOS_RUN_ID ANDROID_RUN_ID SETUP_RUN_ID; do
+            ID_VAL="${!ID_VAR}"
+            if ! [[ "$ID_VAL" =~ ^[0-9]+$ ]]; then
+              echo "::error::非法 ${ID_VAR} 格式：${ID_VAL}（仅允许纯数字 Run ID）"
+              exit 1
+            fi
+          done
+
+          # 2. 通过 gh run view 校验 workflow 名称、执行结论（success）与 headSha 完全一致
+          verify_run() {
+            local RUN_ID="$1"
+            local EXPECTED_WF="$2"
+            local JSON
+            JSON=$(gh run view "$RUN_ID" --json workflowName,conclusion,headSha)
+            local WF CONC SHA
+            WF=$(printf '%s' "$JSON" | jq -r '.workflowName // ""')
+            CONC=$(printf '%s' "$JSON" | jq -r '.conclusion // ""')
+            SHA=$(printf '%s' "$JSON" | jq -r '.headSha // ""')
+
+            if [ "$WF" != "$EXPECTED_WF" ]; then
+              echo "::error::Run ${RUN_ID} 所属工作流不匹配：期望 '${EXPECTED_WF}'，实际 '${WF}'"
+              exit 1
+            fi
+            if [ "$CONC" != "success" ]; then
+              echo "::error::Run ${RUN_ID} (${WF}) 尚未成功完成（conclusion=${CONC}），禁止发布"
+              exit 1
+            fi
+            if [ -z "$SHA" ]; then
+              echo "::error::无法读取 Run ${RUN_ID} 的 headSha"
+              exit 1
+            fi
+            printf '%s' "$SHA"
+          }
+
+          IOS_SHA=$(verify_run "$IOS_RUN_ID" "Build iOS Unsigned IPA")
+          ANDROID_SHA=$(verify_run "$ANDROID_RUN_ID" "Build Android APK")
+          SETUP_SHA=$(verify_run "$SETUP_RUN_ID" "Build MistakeBook Setup (Windows & macOS)")
+
+          if [ "$IOS_SHA" != "$ANDROID_SHA" ] || [ "$IOS_SHA" != "$SETUP_SHA" ]; then
+            echo "::error::三端构建产物来自不同提交（iOS=${IOS_SHA}, Android=${ANDROID_SHA}, Setup=${SETUP_SHA}），已中止上传"
+            exit 1
+          fi
+          echo "已校验三端构建 Run 均成功且 headSha 一致：${IOS_SHA}"
+
           mkdir -p dl/ios dl/android dl/setup final
 
           gh run download "$IOS_RUN_ID" -D dl/ios
@@ -80,5 +136,10 @@ jobs:
             "final/SHA256SUMS.txt" \
             --clobber
 
-          gh release edit "$TARGET_TAG" --latest
+          if [ "$SET_LATEST" = "true" ]; then
+            echo "已显式勾选 set_latest=true，将 ${TARGET_TAG} 标记为仓库 Latest Release"
+            gh release edit "$TARGET_TAG" --latest
+          else
+            echo "未勾选 set_latest，保持现有仓库 Latest Release 指针不变"
+          fi
           gh release view "$TARGET_TAG" --json tagName,name,url,assets --jq '{tagName, name, url, assets: [.assets[] | {name, size}]}'

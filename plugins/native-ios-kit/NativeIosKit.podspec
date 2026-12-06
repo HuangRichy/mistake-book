@@ -21,5 +21,8 @@ Pod::Spec.new do |s|
   xcframework_path = File.join(__dir__, 'ios/Frameworks/MistakeBookSigner.xcframework')
   if File.exist?(xcframework_path)
     s.vendored_frameworks = 'ios/Frameworks/MistakeBookSigner.xcframework'
+    s.pod_target_xcconfig = {
+      'SWIFT_ACTIVE_COMPILATION_CONDITIONS' => '$(inherited) REQUIRE_RUST_SIGNER'
+    }
   end
 end
