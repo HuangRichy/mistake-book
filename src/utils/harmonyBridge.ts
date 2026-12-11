@@ -37,6 +37,7 @@ export interface HarmonyHttpResponse {
 
 interface NativeHarmonyKitProxy {
   getPlatformInfo?: () => string;
+  setLocale?: (locale: string) => void;
   vibrate?: (style: string) => void;
   setSystemBarStyle?: (isDark: boolean) => void;
   exitApp?: () => void;
@@ -82,6 +83,14 @@ export function getRuntimePlatform(): string {
     return Capacitor.isNativePlatform() ? Capacitor.getPlatform() : 'web';
   } catch {
     return 'web';
+  }
+}
+
+export function harmonySetLocale(locale: string): void {
+  try {
+    getProxy()?.setLocale?.(locale);
+  } catch {
+    // 静默降级
   }
 }
 

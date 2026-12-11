@@ -1,6 +1,7 @@
 import { useMemo, type ReactNode } from 'react';
 import { AlertCircle, CheckCircle2, ChevronLeft, Info } from 'lucide-react';
 import { isNativeIOSPlatform } from 'native-ios-kit';
+import { t, useI18n } from '../../../i18n';
 import {
   useNativeTopBar,
   type NativeTopBarItem,
@@ -50,7 +51,7 @@ export function formatBytes(bytes: number): string {
 }
 
 export function formatDateTime(ts?: number): string {
-  if (!ts) return '尚未同步';
+  if (!ts) return t('sync.neverSynced');
   const d = new Date(ts);
   const pad = (n: number) => String(n).padStart(2, '0');
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
@@ -108,7 +109,7 @@ interface SubpageShellProps {
 export function SubpageShell({
   title,
   onBack,
-  backLabel = '设置',
+  backLabel,
   zIndexClass = 'z-[28]',
   rightAction,
   nativeTopBarPriority = 20,
@@ -118,6 +119,8 @@ export function SubpageShell({
   children,
 }: SubpageShellProps) {
   const isNativeIOS = isNativeIOSPlatform();
+  const { t: tr } = useI18n();
+  const resolvedBackLabel = backLabel ?? tr('settings.title');
 
   const nativeTopBarConfig = useMemo(() => {
     if (!isNativeIOS) return null;
@@ -166,7 +169,7 @@ export function SubpageShell({
             className="inline-flex min-h-[44px] items-center justify-self-start gap-0.5 rounded-full pl-1 pr-2.5 text-[16px] text-[var(--lg-accent)] active:opacity-60"
           >
             <ChevronLeft className="h-[22px] w-[22px]" strokeWidth={2.4} />
-            <span className="truncate">{backLabel}</span>
+            <span className="truncate">{resolvedBackLabel}</span>
           </button>
 
           <h2 className="lg-nav-title max-w-[56vw] truncate text-center sm:max-w-[240px]">

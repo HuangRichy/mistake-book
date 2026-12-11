@@ -18,6 +18,7 @@ import type {
   SelfSigningConfig,
 } from '../../types/schema';
 import { appLogger } from '../../utils/appLogger';
+import { t } from '../../i18n';
 import {
   checkNativeLoopbackAndPairing,
   clearNativePreparedPackage,
@@ -210,20 +211,20 @@ export function validateHttpsMirrorUrl(raw: string): { ok: true; value: string }
   try {
     const parsed = new URL(trimmed);
     if (parsed.protocol !== 'https:') {
-      return { ok: false, error: '为防篡改安装包，GitHub 镜像仅支持 https:// 地址。' };
+      return { ok: false, error: t('signingService.mirrorHttpsOnly') };
     }
     if (!parsed.hostname) {
-      return { ok: false, error: 'GitHub 镜像缺少有效域名。' };
+      return { ok: false, error: t('signingService.mirrorNoHost') };
     }
     if (parsed.username || parsed.password) {
-      return { ok: false, error: 'GitHub 镜像地址不允许包含账号或密码。' };
+      return { ok: false, error: t('signingService.mirrorNoAuth') };
     }
     if (parsed.search || parsed.hash) {
-      return { ok: false, error: 'GitHub 镜像地址不允许包含查询参数（?）或锚点（#）。' };
+      return { ok: false, error: t('signingService.mirrorNoQuery') };
     }
     return { ok: true, value: trimmed };
   } catch {
-    return { ok: false, error: 'GitHub 镜像地址格式无效，请填写完整 https:// 网址或留空。' };
+    return { ok: false, error: t('signingService.mirrorInvalid') };
   }
 }
 
@@ -235,10 +236,10 @@ export function validateAnisetteUrl(raw: string): { ok: true; value: string } | 
   try {
     const parsed = new URL(trimmed);
     if (!parsed.hostname) {
-      return { ok: false, error: 'Anisette 服务器地址缺少有效主机名。' };
+      return { ok: false, error: t('signingService.anisetteNoHost') };
     }
     if (parsed.username || parsed.password) {
-      return { ok: false, error: 'Anisette 地址不允许包含账号或密码。' };
+      return { ok: false, error: t('signingService.anisetteNoAuth') };
     }
     const isLocal =
       parsed.hostname === 'localhost' ||
@@ -249,10 +250,10 @@ export function validateAnisetteUrl(raw: string): { ok: true; value: string } | 
     }
     return {
       ok: false,
-      error: 'Anisette 服务器必须使用 https://（仅 localhost / 127.0.0.1 允许 http://）。',
+      error: t('signingService.anisetteHttpsOnly'),
     };
   } catch {
-    return { ok: false, error: 'Anisette 服务器地址格式无效。' };
+    return { ok: false, error: t('signingService.anisetteInvalid') };
   }
 }
 
@@ -265,7 +266,7 @@ export function validateLoopbackIp(raw: string): { ok: true; value: string } | {
   if (ipv4Re.test(trimmed)) {
     return { ok: true, value: trimmed };
   }
-  return { ok: false, error: '回环地址格式无效，推荐使用默认 10.7.0.1。' };
+  return { ok: false, error: t('signingService.loopbackInvalid') };
 }
 
 function isOfficialGitHubUrl(raw: string): boolean {
@@ -432,7 +433,7 @@ function summarizeReleaseFetchError(err: unknown): string {
   const msg = err instanceof Error ? err.message : typeof err === 'string' ? err : '';
   const lower = msg.toLowerCase();
   if (lower.includes('403') || lower.includes('429') || lower.includes('限流')) {
-    return lower.includes('429') ? 'API 限流 (429)' : 'API 限流 (403)';
+    return t('signingService.errRateLimit', { status: lower.includes('429') ? 429 : 403 });
   }
   if (
     lower.includes('abort') ||
@@ -440,16 +441,16 @@ function summarizeReleaseFetchError(err: unknown): string {
     lower.includes('timed out') ||
     lower.includes('超时')
   ) {
-    return '请求超时';
+    return t('signingService.errTimeout');
   }
   if (lower.includes('json') || lower.includes('syntax') || lower.includes('解析')) {
-    return '解析异常';
+    return t('signingService.errParse');
   }
   const httpMatch = msg.match(/HTTP\s*(\d{3})/i);
   if (httpMatch) {
     return `HTTP ${httpMatch[1]}`;
   }
-  return '网络异常';
+  return t('signingService.errNetwork');
 }
 
 /**
@@ -798,12 +799,12 @@ export async function fetchLatestAppRelease(
       return latestFallback;
     }
 
-    const reasonLabel = shortReason || '网络异常';
+    const reasonLabel = shortReason || t('signingService.errNetwork');
     appLogger.error('system', '检测最新版本失败（API 与降级源均不可用）', {
       reason: reasonLabel,
       detail: lastError,
     });
-    throw new Error(`${reasonLabel}：${lastError || '请检查网络连接或在高级设置配置镜像'}`);
+    throw new Error(`${reasonLabel}: ${lastError || t('signingService.errCheckHint')}`);
   }
 
   for (const rel of releases) {
@@ -854,7 +855,7 @@ export async function fetchLatestAppRelease(
     return info;
   }
 
-  throw new Error('未找到 iOS 安装包：GitHub Releases 中暂未找到适用于 iOS 的 .ipa 发布包。');
+  throw new Error(t('signingService.errNoIpaAsset'));
 }
 
 export interface AutoPrepareDecision {
@@ -1001,7 +1002,7 @@ export function ensureForegroundAutoPrepareListener(): void {
  * 清理 Rust `error-stack` 附带的文件路径行（如 `/Users/runner/.cargo/...`）与树形符号（`●`/`├`/`╰`/`│`），
  * 并将常见 Apple GSA 错误码翻译为清晰中文提示。
  */
-export function formatSelfSigningError(err: unknown, fallback = '操作失败，请稍后重试'): string {
+export function formatSelfSigningError(err: unknown, fallback = t('signingService.errGeneric')): string {
   const raw =
     err instanceof Error
       ? err.message
@@ -1032,10 +1033,10 @@ export function formatSelfSigningError(err: unknown, fallback = '操作失败，
   const lower = summary.toLowerCase();
 
   if (lower.includes('7460') || lower.includes('maximum number of certificates')) {
-    return '该 Apple ID 的个人开发证书已达上限（最多 2 个）。请前往桌面端安装助手或苹果开发者后台管理旧证书后重试。';
+    return t('signingService.errCertLimit');
   }
   if (lower.includes('-20209') || lower.includes('account has been locked')) {
-    return 'Apple 账号已被临时锁定，请前往 iforgot.apple.com 解锁后再试，切勿短时间重复尝试。';
+    return t('signingService.errAccountLocked');
   }
   if (
     lower.includes('-20970') ||
@@ -1043,10 +1044,10 @@ export function formatSelfSigningError(err: unknown, fallback = '操作失败，
     lower.includes('bad credentials') ||
     lower.includes('your apple id or password was incorrect')
   ) {
-    return '账号或密码有误，请核对主 Apple ID 邮箱（不含多余空格）并确认输入的是主密码而非 App 专用密码。';
+    return t('signingService.errBadCredentials');
   }
   if (lower.includes('-22421') || lower.includes('-20101')) {
-    return 'Anisette 验证服务异常，请稍后重试或在「高级」中切换 Anisette 节点。';
+    return t('signingService.errAnisette');
   }
   return summary;
 }
@@ -1181,7 +1182,7 @@ export const selfSigningService = {
     installedApps: InstalledThirdPartyAppRecord[];
   }> => {
     if (!record.cachedIpaPath) {
-      throw new Error('该应用未缓存原 IPA 文件，请重新从「文件」选择原 IPA 安装。');
+      throw new Error(t('signingService.errNoCachedIpa'));
     }
     const outcome = await wrapNativeError(
       () =>

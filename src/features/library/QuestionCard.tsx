@@ -1,5 +1,6 @@
 import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import { Check } from 'lucide-react';
+import { useI18n } from '../../i18n';
 import type { FolderItem, MistakeQuestion } from '../../types/schema';
 import { useBlobUrls } from '../../utils/blobUrlPool';
 import { renderMistakeHtml } from '../../utils/markdown';
@@ -26,6 +27,7 @@ export const QuestionCard = memo(function QuestionCard({
   onToggleSelect,
   onEdit,
 }: QuestionCardProps) {
+  const { t, getSubjectLabel } = useI18n();
   // 按渲染模式按需收集图片 blobKey
   const neededBlobKeys = useMemo(() => {
     if (question.renderMode === 'crop_only') {
@@ -118,7 +120,7 @@ export const QuestionCard = memo(function QuestionCard({
             role="checkbox"
             aria-checked={selected}
             data-checked={selected}
-            aria-label={selected ? '取消勾选此错题' : '勾选此错题用于打印'}
+            aria-label={selected ? t('questionCard.deselectAria') : t('questionCard.selectAria')}
             onClick={(e) => {
               e.stopPropagation();
               onToggleSelect(question.id);
@@ -128,7 +130,7 @@ export const QuestionCard = memo(function QuestionCard({
             <Check className="h-3.5 w-3.5" strokeWidth={2.75} />
           </button>
 
-          <span className="lg-tag">{question.subject || '其他'}</span>
+          <span className="lg-tag">{getSubjectLabel(question.subject || '其他')}</span>
 
           {folder && (
             <span className="lg-meta inline-flex min-w-0 max-w-[140px] items-center gap-1.5">
@@ -153,27 +155,29 @@ export const QuestionCard = memo(function QuestionCard({
           {cropUrl ? (
             <img
               src={cropUrl}
-              alt="整题裁剪图"
+              alt={t('questionCard.cropAlt')}
               loading="lazy"
               className="max-h-64 w-full rounded-[6px] object-contain"
             />
           ) : (
             <div className="flex h-24 items-center justify-center text-[13px] text-slate-500">
-              正在加载裁剪图…
+              {t('questionCard.cropLoading')}
             </div>
           )}
         </div>
       ) : (
         <div ref={contentContainerRef} className="relative max-h-64 overflow-hidden">
-          <div
-            data-size="compact"
-            className="lg-reading no-scrollbar overflow-x-auto"
-            dangerouslySetInnerHTML={{
-              __html:
-                renderedHtml ||
-                '<p class="text-[13px] text-[var(--lg-text-tertiary)]">（空白题干）</p>',
-            }}
-          />
+          {renderedHtml ? (
+            <div
+              data-size="compact"
+              className="lg-reading no-scrollbar overflow-x-auto"
+              dangerouslySetInnerHTML={{ __html: renderedHtml }}
+            />
+          ) : (
+            <p className="text-[13px] text-[var(--lg-text-tertiary)]">
+              {t('questionCard.emptyContent')}
+            </p>
+          )}
           {isContentOverflowing && (
             <div
               aria-hidden="true"

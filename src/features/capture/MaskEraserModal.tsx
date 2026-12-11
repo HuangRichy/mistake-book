@@ -2,6 +2,7 @@ import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import type { PointerEvent as ReactPointerEvent } from 'react';
 import { Check, Eraser, Loader2, RotateCcw, Undo2, X } from 'lucide-react';
 import { LiquidSegmented } from '../../components/LiquidSegmented';
+import { t as translate, useI18n, type TranslationKey } from '../../i18n';
 import { useBackHandler } from '../../utils/androidBack';
 import { haptics } from '../../utils/haptics';
 import { canvasToBlob } from '../../utils/imageProcessor';
@@ -28,14 +29,14 @@ interface StrokeCommand {
 
 const BRUSH_PRESETS: ReadonlyArray<{
   key: BrushPreset;
-  label: string;
+  labelKey: TranslationKey;
   dotClass: string;
   ratio: number;
   minPx: number;
 }> = [
-  { key: 'small', label: '细', dotClass: 'h-2 w-2', ratio: 0.018, minPx: 8 },
-  { key: 'medium', label: '中', dotClass: 'h-3 w-3', ratio: 0.036, minPx: 18 },
-  { key: 'large', label: '粗', dotClass: 'h-4 w-4', ratio: 0.068, minPx: 34 },
+  { key: 'small', labelKey: 'eraser.brush.small', dotClass: 'h-2 w-2', ratio: 0.018, minPx: 8 },
+  { key: 'medium', labelKey: 'eraser.brush.medium', dotClass: 'h-3 w-3', ratio: 0.036, minPx: 18 },
+  { key: 'large', labelKey: 'eraser.brush.large', dotClass: 'h-4 w-4', ratio: 0.068, minPx: 34 },
 ];
 
 /**
@@ -51,7 +52,7 @@ function loadBlobAsImage(blob: Blob): Promise<HTMLImageElement> {
     };
     img.onerror = () => {
       URL.revokeObjectURL(url);
-      reject(new Error('画板加载图片失败'));
+      reject(new Error(translate('eraser.loadError')));
     };
     img.src = url;
   });
@@ -94,6 +95,7 @@ export function MaskEraserModal({
   onClose,
   onApply,
 }: MaskEraserModalProps) {
+  const { t } = useI18n();
   useHideNativeTabBar(open);
   const dialogRef = useRef<HTMLDialogElement | null>(null);
   const workspaceRef = useRef<HTMLDivElement | null>(null);
@@ -262,7 +264,7 @@ export function MaskEraserModal({
     if (!open) return;
     const activeInitial = initialBlob ?? baseBlob;
     if (!activeInitial) {
-      setLoadError('暂无可编辑图片，请稍候重试');
+      setLoadError(t('eraser.noEditableImage'));
       return;
     }
 
@@ -298,14 +300,14 @@ export function MaskEraserModal({
       } catch (err) {
         if (cancelled) return;
         setLoading(false);
-        setLoadError(err instanceof Error ? err.message : '加载图片失败');
+        setLoadError(err instanceof Error ? err.message : t('eraser.loadFailedGeneric'));
       }
     })();
 
     return () => {
       cancelled = true;
     };
-  }, [open, baseBlob, initialBlob, redrawCanvas]);
+  }, [open, baseBlob, initialBlob, redrawCanvas, t]);
 
   // 计算严格等比锁定的 Canvas 展示尺寸（保证 scaleX === scaleY，杜绝椭圆笔刷与偏移）
   const lockedDisplaySize =
@@ -528,7 +530,7 @@ export function MaskEraserModal({
     } catch (err) {
       if (sessionIdRef.current !== currentSessionId) return;
       void haptics.notifyWarning();
-      setSaveError(err instanceof Error ? err.message : '保存擦除结果失败，请重试');
+      setSaveError(err instanceof Error ? err.message : t('eraser.saveFailedGeneric'));
     } finally {
       if (sessionIdRef.current === currentSessionId) {
         setApplying(false);
@@ -554,14 +556,14 @@ export function MaskEraserModal({
                 {title}
               </h2>
               <p className="mt-0.5 truncate text-[12px] text-[var(--lg-text-secondary)]">
-                单指涂抹白笔遮盖残留字迹
+                {t('eraser.subtitle')}
               </p>
             </div>
           </div>
 
           <button
             type="button"
-            aria-label="关闭擦笔迹画板"
+            aria-label={t('eraser.closeAria')}
             onClick={() => {
               void haptics.impactLight();
               onClose();
@@ -585,7 +587,7 @@ export function MaskEraserModal({
           {loading && (
             <div className="flex flex-col items-center gap-2 text-[13px] text-[var(--lg-text-secondary)]">
               <Loader2 className="h-5 w-5 animate-spin text-[var(--lg-accent)]" />
-              <span>正在加载原图…</span>
+              <span>{t('eraser.loadingImage')}</span>
             </div>
           )}
 
@@ -651,7 +653,7 @@ export function MaskEraserModal({
                 <button
                   type="button"
                   onClick={() => setSaveError(null)}
-                  aria-label="关闭保存错误提示"
+                  aria-label={t('capture.toolbar.closeSaveError')}
                   className="shrink-0 rounded-full p-1 text-[var(--lg-text-secondary)] active:opacity-65"
                 >
                   <X className="h-3.5 w-3.5" />
@@ -665,13 +667,13 @@ export function MaskEraserModal({
             <div className="lg-capsule pointer-events-auto flex w-full max-w-lg flex-wrap items-center justify-between gap-2 px-2.5 py-2">
               <div className="w-[152px] shrink-0">
                 <LiquidSegmented<BrushPreset>
-                  ariaLabel="选择白笔粗细"
+                  ariaLabel={t('eraser.brushAria')}
                   size="xs"
                   value={brushPreset}
                   onChange={setBrushPreset}
                   options={BRUSH_PRESETS.map((preset) => ({
                     value: preset.key,
-                    label: preset.label,
+                    label: t(preset.labelKey),
                     icon: (
                       <span
                         className={`inline-block rounded-full border border-current bg-white ${preset.dotClass}`}
@@ -686,24 +688,24 @@ export function MaskEraserModal({
                   type="button"
                   disabled={undoCount === 0 || loading || applying}
                   onClick={handleUndo}
-                  title="撤销上一步"
-                  aria-label="撤销"
+                  title={t('eraser.undoTitle')}
+                  aria-label={t('eraser.undoShort')}
                   className="lg-pill-btn h-9 px-3 text-[12px] font-medium tabular-nums"
                 >
                   <Undo2 className="h-3.5 w-3.5" />
-                  <span>{undoCount > 0 ? undoCount : '撤销'}</span>
+                  <span>{undoCount > 0 ? undoCount : t('eraser.undoShort')}</span>
                 </button>
 
                 <button
                   type="button"
                   disabled={loading || applying || Boolean(loadError)}
                   onClick={handleResetToBase}
-                  title="重置为基准原图"
-                  aria-label="重置原图"
+                  title={t('eraser.resetTitle')}
+                  aria-label={t('eraser.resetAria')}
                   className="lg-pill-btn h-9 px-3 text-[12px] font-medium"
                 >
                   <RotateCcw className="h-3.5 w-3.5" />
-                  <span>重置</span>
+                  <span>{t('common.reset')}</span>
                 </button>
 
                 <button
@@ -717,7 +719,7 @@ export function MaskEraserModal({
                   ) : (
                     <Check className="h-3.5 w-3.5" />
                   )}
-                  <span>{applying ? '保存中' : '完成'}</span>
+                  <span>{applying ? t('capture.saveBar.savingShort') : t('common.done')}</span>
                 </button>
               </div>
             </div>

@@ -1,4 +1,5 @@
 import { AlertTriangle, Camera, Image as ImageIcon } from 'lucide-react';
+import { useI18n } from '../../i18n';
 import { haptics } from '../../utils/haptics';
 
 export interface CaptureEmptyStateProps {
@@ -16,13 +17,15 @@ export function CaptureEmptyState({
   onOpenAlbum,
   onOpenSettings,
 }: CaptureEmptyStateProps) {
+  const { t } = useI18n();
+
   return (
     <div className="flex flex-1 flex-col justify-between gap-6 px-4 pb-6 pt-2">
       {/* 未配置 API Key：克制提示条 + 文字按钮 */}
       {configLoaded && !hasApiKey ? (
         <div className="lg-banner items-center" data-tone="warning" role="status">
           <AlertTriangle className="lg-banner-icon h-4 w-4" aria-hidden="true" />
-          <span className="min-w-0 flex-1 truncate">尚未配置模型 API Key</span>
+          <span className="min-w-0 flex-1 truncate">{t('capture.empty.apiBannerShort')}</span>
           <button
             type="button"
             onClick={() => {
@@ -31,7 +34,7 @@ export function CaptureEmptyState({
             }}
             className="-my-2 -mr-2 inline-flex min-h-[36px] shrink-0 items-center px-2 text-[13px] font-semibold text-[var(--lg-accent)] active:opacity-60"
           >
-            去设置
+            {t('capture.empty.goSettings')}
           </button>
         </div>
       ) : (
@@ -46,10 +49,10 @@ export function CaptureEmptyState({
           aria-hidden="true"
         />
         <h2 className="text-[22px] font-semibold leading-tight tracking-[-0.02em] text-[var(--lg-text)]">
-          拍下试卷
+          {t('capture.empty.title')}
         </h2>
         <p className="mt-2 max-w-[260px] text-[15px] leading-snug text-[var(--lg-text-secondary)]">
-          圈出的错题会被自动识别并选中
+          {t('capture.empty.desc')}
         </p>
       </div>
 
@@ -64,7 +67,7 @@ export function CaptureEmptyState({
           className="lg-primary-pill h-[54px] w-full text-[17px] font-semibold"
         >
           <Camera className="h-5 w-5" aria-hidden="true" />
-          拍照
+          {t('capture.toolbar.camera')}
         </button>
 
         <button
@@ -76,7 +79,7 @@ export function CaptureEmptyState({
           className="lg-pill-btn h-[50px] w-full text-[16px] font-medium text-[var(--lg-accent)]"
         >
           <ImageIcon className="h-[18px] w-[18px]" aria-hidden="true" />
-          从相册选取
+          {t('capture.empty.fromAlbumShort')}
         </button>
       </div>
     </div>

@@ -10,6 +10,8 @@ import type {
   EndCaptureLiveActivityResult,
   ExportPdfOptions,
   ExportPdfResult,
+  HideFloatingActionBarOptions,
+  HideTopBarOptions,
   ImportPairingFileOptions,
   ImportPairingFileResult,
   InstallLocalIpaOptions,
@@ -18,6 +20,7 @@ import type {
   LoopbackCheckOptions,
   LoopbackCheckResult,
   NativeIOSKitPlugin,
+  NativeLocaleConfigOptions,
   PickLocalIpaResult,
   PreparedPackageInfo,
   PrepareRenewalOrUpdateOptions,
@@ -80,7 +83,7 @@ class NativeIOSKitWeb extends WebPlugin implements NativeIOSKitPlugin {
     // Web / Android 平台静默降级，由页面内 HTML 顶栏接管
   }
 
-  async hideTopBar(): Promise<void> {
+  async hideTopBar(_options?: HideTopBarOptions): Promise<void> {
     // Web / Android 平台静默降级
   }
 
@@ -88,7 +91,11 @@ class NativeIOSKitWeb extends WebPlugin implements NativeIOSKitPlugin {
     // Web / Android 平台静默降级，由前端 HTML 悬浮条接管展示
   }
 
-  async hideFloatingActionBar(): Promise<void> {
+  async hideFloatingActionBar(_options?: HideFloatingActionBarOptions): Promise<void> {
+    // Web / Android 平台静默降级
+  }
+
+  async setLocaleConfig(_options: NativeLocaleConfigOptions): Promise<void> {
     // Web / Android 平台静默降级
   }
 

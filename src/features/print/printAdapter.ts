@@ -5,6 +5,7 @@ import {
   NativeIOSKit,
   type NativePdfPaperSize,
 } from 'native-ios-kit';
+import { t } from '../../i18n';
 import {
   harmonyExportPdf,
   isNativeHarmonyPlatform,
@@ -98,7 +99,7 @@ export async function executePrint(
 ): Promise<void> {
   const options: ExecutePrintOptions =
     typeof titleOrOptions === 'string' ? { title: titleOrOptions } : titleOrOptions;
-  const safeTitle = options.title.trim() || '错题巩固练习卷';
+  const safeTitle = options.title.trim() || t('print.defaultDocTitle');
 
   await waitForPrintAssetsReady(options.onBeforeCapture);
 
@@ -156,7 +157,7 @@ export async function executePrint(
 export async function exportMistakePdf(
   options: ExportMistakePdfOptions,
 ): Promise<ExportMistakePdfResult> {
-  const safeTitle = options.title.trim() || '错题巩固练习卷';
+  const safeTitle = options.title.trim() || t('print.defaultDocTitle');
 
   if (isNativeIOSPlatform()) {
     await waitForPrintAssetsReady(options.onBeforeCapture);
@@ -193,7 +194,10 @@ export async function exportMistakePdf(
         mode: 'native',
         fileName: res.fileName,
         pageCount: res.pageCount,
-        message: `已生成 ${res.pageCount} 页矢量 PDF（${res.fileName}）`,
+        message: t('print.adapter.iosExported', {
+          pages: res.pageCount,
+          fileName: res.fileName,
+        }),
       };
     } finally {
       setNativePdfExportSuppressed(false);
@@ -234,7 +238,9 @@ export async function exportMistakePdf(
       return {
         mode: 'native',
         fileName: res.fileName,
-        message: `已生成矢量 PDF（${res.fileName || safeTitle}），可在系统分享面板保存或打印`,
+        message: t('print.adapter.harmonyExported', {
+          fileName: res.fileName || safeTitle,
+        }),
       };
     } finally {
       rootEl.classList.remove('native-pdf-export');
@@ -255,7 +261,7 @@ export async function exportMistakePdf(
       await Printer.printWebView({ name: safeTitle });
       return {
         mode: 'android_print',
-        message: '请在系统打印面板顶部选择“另存为 PDF”',
+        message: t('print.adapter.androidHint'),
       };
     } finally {
       window.scrollTo(savedScrollX, savedScrollY);
@@ -268,6 +274,6 @@ export async function exportMistakePdf(
   });
   return {
     mode: 'web_fallback',
-    message: '请在打印面板中选择“另存为 PDF”',
+    message: t('print.adapter.webSavePdfHint'),
   };
 }

@@ -14,6 +14,7 @@ import {
   X,
 } from 'lucide-react';
 import { LiquidSegmented } from '../../components/LiquidSegmented';
+import { getSubjectLabel, useI18n, type TranslationKey } from '../../i18n';
 import type { CleanMode } from '../../types/schema';
 import { useBackHandler } from '../../utils/androidBack';
 import { useBodyScrollLock } from '../../utils/bodyScrollLock';
@@ -27,6 +28,12 @@ import {
   COMMON_SUBJECTS,
   type DraftQuestion,
 } from './types';
+
+const CLEAN_MODE_LABEL_KEYS: Record<CleanMode, TranslationKey> = {
+  remove_red_blue: 'editSheet.cleanMode.removeRedBlue',
+  bw_enhance: 'editSheet.cleanMode.bwEnhance',
+  original: 'editSheet.cleanMode.original',
+};
 
 interface EraserTargetState {
   kind: 'crop' | 'figure';
@@ -85,6 +92,7 @@ export function QuestionReviewCard({
   onDeleteFigure,
   onReRecognize,
 }: QuestionReviewCardProps) {
+  const { t, locale } = useI18n();
   const [figureUrlMap, setFigureUrlMap] = useState<Record<string, string>>({});
   const [figureLoading, setFigureLoading] = useState(false);
   const [questionCropUrl, setQuestionCropUrl] = useState<string>('');
@@ -218,7 +226,7 @@ export function QuestionReviewCard({
         } catch (err) {
           createdUrls.forEach((u) => URL.revokeObjectURL(u));
           if (!cancelled) {
-            setCropError(err instanceof Error ? err.message : '裁剪插图失败，请重试');
+            setCropError(err instanceof Error ? err.message : t('reviewCard.errCropFigure'));
           }
         } finally {
           if (!cancelled) {
@@ -232,7 +240,7 @@ export function QuestionReviewCard({
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [sourceBlob, figuresSignature]);
+  }, [sourceBlob, figuresSignature, t]);
 
   // 仅裁剪模式下实时防抖裁剪并净化整道原题（若已有手擦 customCropBlob 则优先使用）
   useEffect(() => {
@@ -274,7 +282,7 @@ export function QuestionReviewCard({
           }
         } catch (err) {
           if (!cancelled) {
-            setCropError(err instanceof Error ? err.message : '生成原题裁剪图失败，请重试');
+            setCropError(err instanceof Error ? err.message : t('reviewCard.errCropQuestion'));
           }
         } finally {
           if (!cancelled) {
@@ -288,7 +296,7 @@ export function QuestionReviewCard({
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [sourceBlob, question.renderMode, questionBBoxSignature]);
+  }, [sourceBlob, question.renderMode, questionBBoxSignature, t]);
 
   // 切换源图时清空基准 Blob 缓存
   useEffect(() => {
@@ -345,13 +353,13 @@ export function QuestionReviewCard({
       }
       setEraserTarget({
         kind: 'crop',
-        title: `擦笔迹 · 题 ${index + 1}`,
+        title: t('reviewCard.eraserCropTitle', { index: index + 1 }),
         baseBlob,
         initialBlob: question.customCropBlob ?? baseBlob,
       });
     } catch (err) {
       void haptics.notifyWarning();
-      setCropError(err instanceof Error ? err.message : '打开擦笔迹画板失败，请重试');
+      setCropError(err instanceof Error ? err.message : t('reviewCard.errOpenCropEraser'));
     } finally {
       setPreparingEraserKey(null);
     }
@@ -380,13 +388,13 @@ export function QuestionReviewCard({
       setEraserTarget({
         kind: 'figure',
         figureId,
-        title: `擦笔迹 · ${figureId}`,
+        title: t('reviewCard.eraserFigureTitle', { figId: figureId }),
         baseBlob,
         initialBlob: fig.customBlob ?? baseBlob,
       });
     } catch (err) {
       void haptics.notifyWarning();
-      setCropError(err instanceof Error ? err.message : '打开插图擦除画板失败，请重试');
+      setCropError(err instanceof Error ? err.message : t('reviewCard.errOpenFigureEraser'));
     } finally {
       setPreparingEraserKey(null);
     }
@@ -446,7 +454,7 @@ export function QuestionReviewCard({
     void haptics.selection();
     onChange((prev) => ({
       ...prev,
-      tags: prev.tags.filter((t) => t !== target),
+      tags: prev.tags.filter((item) => item !== target),
     }));
   };
 
@@ -467,7 +475,11 @@ export function QuestionReviewCard({
               role="checkbox"
               aria-checked={question.selected}
               data-checked={question.selected}
-              aria-label={`${question.selected ? '取消勾选' : '勾选'}第 ${index + 1} 题`}
+              aria-label={
+                question.selected
+                  ? t('bbox.uncheckQuestionAria', { index: index + 1 })
+                  : t('bbox.checkQuestionAria', { index: index + 1 })
+              }
               onClick={(e) => {
                 e.stopPropagation();
                 if (disabled) return;
@@ -479,17 +491,19 @@ export function QuestionReviewCard({
             </button>
 
             <span className="shrink-0 text-[15px] font-semibold tabular-nums text-[var(--lg-text)]">
-              题 {index + 1}
+              {t('bbox.questionShort', { index: index + 1 })}
             </span>
 
             {question.subject && (
-              <span className="lg-tag max-w-[76px] truncate">{question.subject}</span>
+              <span className="lg-tag max-w-[76px] truncate">
+                {getSubjectLabel(question.subject, locale)}
+              </span>
             )}
 
             {question.isMarked && !question.isManual && (
-              <span className="lg-tag" data-tone="orange" aria-label="已圈画">
+              <span className="lg-tag" data-tone="orange" aria-label={t('reviewCard.markedAria')}>
                 <Star className="h-2.5 w-2.5 fill-current" aria-hidden="true" />
-                <span>圈画</span>
+                <span>{t('reviewCard.markedBadge')}</span>
               </span>
             )}
           </div>
@@ -497,7 +511,7 @@ export function QuestionReviewCard({
           <div className="flex shrink-0 items-center gap-1.5">
             <div className="w-[116px]" onClick={(e) => e.stopPropagation()}>
               <LiquidSegmented<'hybrid' | 'crop_only'>
-                ariaLabel={`第 ${index + 1} 题呈现模式`}
+                ariaLabel={t('reviewCard.renderModeAria', { index: index + 1 })}
                 size="xs"
                 value={question.renderMode}
                 onChange={(mode) => {
@@ -507,13 +521,13 @@ export function QuestionReviewCard({
                 options={[
                   {
                     value: 'hybrid',
-                    label: '图文',
+                    label: t('reviewCard.modeHybridShort'),
                     icon: <FileText className="h-3 w-3" />,
                     disabled,
                   },
                   {
                     value: 'crop_only',
-                    label: '裁剪',
+                    label: t('reviewCard.modeCropShort'),
                     icon: <Crop className="h-3 w-3" />,
                     disabled,
                   },
@@ -524,7 +538,7 @@ export function QuestionReviewCard({
             <button
               type="button"
               disabled={disabled}
-              aria-label={`删除第 ${index + 1} 题`}
+              aria-label={t('reviewCard.deleteQuestionAria', { index: index + 1 })}
               onClick={(e) => {
                 e.stopPropagation();
                 if (disabled) return;
@@ -546,18 +560,18 @@ export function QuestionReviewCard({
                 {questionCropUrl ? (
                   <img
                     src={questionCropUrl}
-                    alt={`第 ${index + 1} 题裁剪预览`}
+                    alt={t('reviewCard.cropAlt', { index: index + 1 })}
                     className="mx-auto max-h-72 w-auto rounded-[6px] object-contain"
                   />
                 ) : (
                   <div className="flex h-20 items-center justify-center text-[13px] text-slate-500">
-                    正在生成裁剪图…
+                    {t('reviewCard.cropLoading')}
                   </div>
                 )}
                 {questionCropLoading && (
                   <div className="absolute right-2 top-2 inline-flex items-center gap-1 rounded-full bg-black/70 px-2.5 py-0.5 text-[11px] font-medium text-white">
                     <Loader2 className="h-3 w-3 animate-spin" />
-                    处理中
+                    {t('reviewCard.processingBadge')}
                   </div>
                 )}
               </div>
@@ -569,7 +583,7 @@ export function QuestionReviewCard({
               >
                 <div className="w-[168px]">
                   <LiquidSegmented<CleanMode>
-                    ariaLabel="原题净化方式"
+                    ariaLabel={t('reviewCard.cleanModeAria')}
                     size="xs"
                     value={question.cropCleanMode}
                     onChange={(mode) => {
@@ -582,7 +596,7 @@ export function QuestionReviewCard({
                     }}
                     options={CLEAN_MODE_OPTIONS.map((opt) => ({
                       value: opt.value,
-                      label: opt.shortLabel,
+                      label: t(CLEAN_MODE_LABEL_KEYS[opt.value]),
                       disabled,
                     }))}
                   />
@@ -600,7 +614,11 @@ export function QuestionReviewCard({
                     ) : (
                       <Eraser className="h-3.5 w-3.5 text-[var(--lg-accent)]" />
                     )}
-                    <span>{question.customCropBlob ? '已擦' : '擦笔迹'}</span>
+                    <span>
+                      {question.customCropBlob
+                        ? t('reviewCard.erasedShort')
+                        : t('reviewCard.eraseHandwriting')}
+                    </span>
                   </button>
 
                   <button
@@ -617,7 +635,11 @@ export function QuestionReviewCard({
                     ) : (
                       <Sparkles className="h-3.5 w-3.5" />
                     )}
-                    <span>{question.recognizing ? '识别中' : '转文字'}</span>
+                    <span>
+                      {question.recognizing
+                        ? t('reviewCard.recognizingBtn')
+                        : t('reviewCard.toTextBtn')}
+                    </span>
                   </button>
                 </div>
               </div>
@@ -635,14 +657,14 @@ export function QuestionReviewCard({
                 ) : question.recognizing ? (
                   <div className="flex items-center justify-center gap-2 py-5 text-[13px] text-[var(--lg-text-secondary)]">
                     <Loader2 className="h-4 w-4 animate-spin text-[var(--lg-accent)]" />
-                    <span>正在识别题干…</span>
+                    <span>{t('reviewCard.recognizingStem')}</span>
                   </div>
                 ) : (
                   <div className="flex items-center justify-between gap-3 py-2">
                     <span className="text-[13px] text-[var(--lg-text-secondary)]">
                       {!question.selected && question.ocrStatus === 'idle'
-                        ? '勾选后自动识别，或手动触发'
-                        : '暂无题干内容'}
+                        ? t('reviewCard.idleUncheckedHint')
+                        : t('reviewCard.emptyStem')}
                     </span>
                     <button
                       type="button"
@@ -655,7 +677,7 @@ export function QuestionReviewCard({
                       className="inline-flex h-8 shrink-0 items-center gap-1 rounded-full bg-[var(--lg-accent-soft)] px-3 text-[12px] font-semibold text-[var(--lg-accent)] transition-transform active:scale-95 disabled:opacity-45"
                     >
                       <Sparkles className="h-3.5 w-3.5" />
-                      AI 识别
+                      {t('reviewCard.aiRecognize')}
                     </button>
                   </div>
                 )}
@@ -663,7 +685,7 @@ export function QuestionReviewCard({
                 {figureLoading && (
                   <div className="mt-2 inline-flex items-center gap-1.5 text-[12px] text-[var(--lg-text-secondary)]">
                     <Loader2 className="h-3.5 w-3.5 animate-spin text-[var(--lg-accent)]" />
-                    正在处理插图…
+                    {t('reviewCard.processingFigures')}
                   </div>
                 )}
               </div>
@@ -702,7 +724,7 @@ export function QuestionReviewCard({
                           </span>
                           {fig.customBlob && (
                             <span
-                              aria-label="已擦笔迹"
+                              aria-label={t('reviewCard.erasedBadge')}
                               className="absolute right-1 top-1 h-2 w-2 rounded-full bg-[var(--lg-green)] ring-1 ring-white"
                             />
                           )}
@@ -710,7 +732,7 @@ export function QuestionReviewCard({
                       );
                     })}
                     <span className="shrink-0 pl-1 text-[12px] text-[var(--lg-text-secondary)]">
-                      点图净化或擦笔迹
+                      {t('reviewCard.tapFigureHint')}
                     </span>
                   </div>
                 </div>
@@ -724,7 +746,7 @@ export function QuestionReviewCard({
               <span className="min-w-0 flex-1 break-words">{cropError}</span>
               <button
                 type="button"
-                aria-label="关闭错误提示"
+                aria-label={t('reviewCard.closeErrorAria')}
                 onClick={(e) => {
                   e.stopPropagation();
                   setCropError(null);
@@ -742,7 +764,7 @@ export function QuestionReviewCard({
               {question.recognizeRawOutput && (
                 <details className="w-full overflow-hidden rounded-[10px] bg-[var(--lg-surface)]">
                   <summary className="cursor-pointer px-3 py-2 text-[12px] font-medium text-[var(--lg-text-secondary)]">
-                    查看模型原始返回
+                    {t('capture.status.viewRawOutput')}
                   </summary>
                   <pre className="no-scrollbar max-h-40 overflow-auto whitespace-pre-wrap break-all border-t border-[var(--lg-separator)] bg-[var(--lg-surface-secondary)] p-2.5 font-mono text-[11px] leading-relaxed text-[var(--lg-text)]">
                     {question.recognizeRawOutput}
@@ -763,7 +785,7 @@ export function QuestionReviewCard({
               }}
               className="flex min-h-[32px] w-full items-center justify-between text-[13px] font-medium text-[var(--lg-text-secondary)] active:text-[var(--lg-text)]"
             >
-              <span>微调 / 编辑</span>
+              <span>{t('reviewCard.expandEditor')}</span>
               {editorExpanded ? (
                 <ChevronUp className="h-4 w-4 text-[var(--lg-text-tertiary)]" />
               ) : (
@@ -778,7 +800,7 @@ export function QuestionReviewCard({
               >
                 {/* 学科选择 */}
                 <div className="space-y-2">
-                  <label className="lg-section-label block">学科</label>
+                  <label className="lg-section-label block">{t('editSheet.subject')}</label>
                   <div className="flex flex-wrap gap-1.5">
                     {COMMON_SUBJECTS.map((subj) => {
                       const active = question.subject === subj;
@@ -794,7 +816,7 @@ export function QuestionReviewCard({
                           }}
                           className="lg-chip px-3 py-1.5 text-[12px] font-medium disabled:opacity-45"
                         >
-                          {subj}
+                          {getSubjectLabel(subj, locale)}
                         </button>
                       );
                     })}
@@ -803,7 +825,7 @@ export function QuestionReviewCard({
 
                 {/* 标签 */}
                 <div className="space-y-2">
-                  <label className="lg-section-label block">标签</label>
+                  <label className="lg-section-label block">{t('reviewCard.tagsLabel')}</label>
                   {question.tags.length > 0 && (
                     <div className="flex flex-wrap gap-1.5">
                       {Array.from(new Set(question.tags)).map((tag) => (
@@ -815,7 +837,7 @@ export function QuestionReviewCard({
                           <button
                             type="button"
                             disabled={disabled}
-                            aria-label={`删除标签 ${tag}`}
+                            aria-label={t('editSheet.removeTagAria', { tag })}
                             onClick={() => handleRemoveTag(tag)}
                             className="rounded-full p-0.5 active:opacity-65 disabled:opacity-40"
                           >
@@ -837,7 +859,7 @@ export function QuestionReviewCard({
                           handleAddTag();
                         }
                       }}
-                      placeholder="添加知识点标签"
+                      placeholder={t('reviewCard.tagPlaceholder')}
                       className="lg-input h-9 min-w-0 flex-1 px-3 text-[13px] disabled:opacity-55"
                     />
                     <button
@@ -847,7 +869,7 @@ export function QuestionReviewCard({
                       className="lg-pill-btn h-9 shrink-0 px-3.5 text-[13px] font-medium"
                     >
                       <Plus className="h-3.5 w-3.5" />
-                      添加
+                      {t('common.add')}
                     </button>
                   </div>
                 </div>
@@ -860,7 +882,7 @@ export function QuestionReviewCard({
                         htmlFor={`md-editor-${question.tempId}`}
                         className="lg-section-label"
                       >
-                        题干文本
+                        {t('reviewCard.stemTextLabel')}
                       </label>
                       <button
                         type="button"
@@ -872,7 +894,7 @@ export function QuestionReviewCard({
                         className="inline-flex items-center gap-1 text-[12px] font-semibold text-[var(--lg-accent)] active:opacity-65 disabled:opacity-45"
                       >
                         <Sparkles className="h-3.5 w-3.5" />
-                        重新识别
+                        {t('reviewCard.reRecognize')}
                       </button>
                     </div>
                     <textarea
@@ -886,7 +908,7 @@ export function QuestionReviewCard({
                           markdownContent: e.target.value,
                         }))
                       }
-                      placeholder="编辑题干或公式…"
+                      placeholder={t('reviewCard.stemPlaceholder')}
                       className="lg-input p-3 font-mono text-[13px] leading-relaxed disabled:opacity-55"
                     />
                   </div>
@@ -903,7 +925,7 @@ export function QuestionReviewCard({
           className="no-print lg-animate-backdrop fixed inset-0 z-50 flex items-end justify-center bg-black/45 p-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] backdrop-blur-[3px]"
           role="dialog"
           aria-modal="true"
-          aria-label={`编辑插图 ${activeFigure.id}`}
+          aria-label={t('reviewCard.editFigureAria', { figId: activeFigure.id })}
           onClick={(e) => {
             if (e.target === e.currentTarget) {
               void haptics.impactLight();
@@ -919,7 +941,7 @@ export function QuestionReviewCard({
                   <h3 className="lg-nav-title truncate">{activeFigure.id}</h3>
                   {activeFigure.customBlob && (
                     <span className="lg-tag" data-tone="green">
-                      已擦笔迹
+                      {t('reviewCard.erasedBadge')}
                     </span>
                   )}
                 </div>
@@ -929,7 +951,7 @@ export function QuestionReviewCard({
                     void haptics.impactLight();
                     setActiveFigureId(null);
                   }}
-                  aria-label="关闭插图操作"
+                  aria-label={t('reviewCard.closeFigureSheetAria')}
                   className="lg-icon-btn"
                 >
                   <X className="h-4 w-4" />
@@ -951,9 +973,11 @@ export function QuestionReviewCard({
               </div>
 
               <div className="space-y-2">
-                <span className="lg-group-header block px-1 pb-0">图像净化</span>
+                <span className="lg-group-header block px-1 pb-0">
+                  {t('reviewCard.figureCleanLabel')}
+                </span>
                 <LiquidSegmented<CleanMode>
-                  ariaLabel={`${activeFigure.id} 净化模式`}
+                  ariaLabel={t('reviewCard.figureCleanAria', { figId: activeFigure.id })}
                   size="sm"
                   value={activeFigure.cleanMode}
                   onChange={(mode) => {
@@ -962,7 +986,7 @@ export function QuestionReviewCard({
                   }}
                   options={CLEAN_MODE_OPTIONS.map((opt) => ({
                     value: opt.value,
-                    label: opt.shortLabel,
+                    label: t(CLEAN_MODE_LABEL_KEYS[opt.value]),
                     disabled,
                   }))}
                 />
@@ -980,7 +1004,7 @@ export function QuestionReviewCard({
                   ) : (
                     <Eraser className="h-4 w-4" />
                   )}
-                  擦笔迹
+                  {t('reviewCard.eraseHandwriting')}
                 </button>
 
                 {!question.markdownContent.includes(`{{${activeFigure.id}}}`) && (
@@ -990,7 +1014,7 @@ export function QuestionReviewCard({
                     onClick={() => handleInsertPlaceholder(activeFigure.id)}
                     className="lg-pill-btn h-11 px-4 text-[13px] font-semibold text-[var(--lg-accent)]"
                   >
-                    插入题干
+                    {t('reviewCard.insertIntoStem')}
                   </button>
                 )}
 
@@ -1003,7 +1027,7 @@ export function QuestionReviewCard({
                     setActiveFigureId(null);
                     onDeleteFigure(targetId);
                   }}
-                  aria-label={`移除插图 ${activeFigure.id}`}
+                  aria-label={t('editSheet.figureRemoveAria', { id: activeFigure.id })}
                   className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-[var(--lg-red-soft)] text-[var(--lg-red)] transition-transform active:scale-95 disabled:opacity-40"
                 >
                   <Trash2 className="h-4 w-4" />
@@ -1016,7 +1040,7 @@ export function QuestionReviewCard({
 
       <MaskEraserModal
         open={Boolean(eraserTarget)}
-        title={eraserTarget?.title ?? '擦笔迹'}
+        title={eraserTarget?.title ?? t('reviewCard.eraseHandwriting')}
         baseBlob={eraserTarget?.baseBlob ?? null}
         initialBlob={eraserTarget?.initialBlob ?? null}
         onClose={() => setEraserTarget(null)}

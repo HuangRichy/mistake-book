@@ -3,6 +3,7 @@ import type { ErrorInfo, ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import './index.css';
 import { App } from './App';
+import { t } from './i18n';
 import {
   cleanupExpiredBackupCacheFiles,
   exportBackupZip,
@@ -113,27 +114,31 @@ class AppErrorBoundary extends Component<{ children: ReactNode }, ErrorBoundaryS
       }, 2200);
     } else {
       this.setState({
-        exportMessage: '无法写入剪贴板，请长按上方错误堆栈手动全选复制',
+        exportMessage: t('errorBoundary.copyFailed'),
       });
     }
   };
 
   private handleEmergencyBackup = async () => {
     if (this.state.exporting) return;
-    this.setState({ exporting: true, exportMessage: '正在打包本地错题与图片...' });
+    this.setState({ exporting: true, exportMessage: t('errorBoundary.backupProgress') });
     try {
       const result = await exportBackupZip();
       this.setState({
         exporting: false,
-        exportMessage: `已导出 ${result.fileName}（${result.activeQuestions} 题 / ${result.blobCount} 图）`,
+        exportMessage: t('errorBoundary.backupDone', {
+          fileName: result.fileName,
+          questions: result.activeQuestions,
+          blobs: result.blobCount,
+        }),
       });
     } catch (err) {
       this.setState({
         exporting: false,
         exportMessage:
           err instanceof Error
-            ? `导出失败：${redactSensitiveText(err.message)}`
-            : '紧急导出失败，请重试',
+            ? t('errorBoundary.backupFailed', { error: redactSensitiveText(err.message) })
+            : t('errorBoundary.backupFailedGeneric'),
       });
     }
   };
@@ -152,9 +157,9 @@ class AppErrorBoundary extends Component<{ children: ReactNode }, ErrorBoundaryS
       <div className="lg-canvas flex min-h-[100dvh] items-center justify-center px-5 py-10">
         <div className="lg-card w-full max-w-sm space-y-4 p-5 text-[var(--lg-text)]">
           <div className="space-y-1">
-            <h1 className="text-[17px] font-semibold">页面遇到异常</h1>
+            <h1 className="text-[17px] font-semibold">{t('errorBoundary.title')}</h1>
             <p className="text-[12px] leading-relaxed text-[var(--lg-text-secondary)]">
-              本地错题数据库不受影响。你可以先重新加载页面，复制错误详情用于定位，或紧急导出 ZIP 备份确保数据安全。
+              {t('errorBoundary.desc')}
             </p>
           </div>
 
@@ -165,7 +170,7 @@ class AppErrorBoundary extends Component<{ children: ReactNode }, ErrorBoundaryS
           {safeErrorStack && (
             <details className="rounded-2xl border border-[var(--lg-card-border)] bg-[var(--lg-surface-secondary)]">
               <summary className="cursor-pointer px-3 py-2 text-[11px] font-semibold text-[var(--lg-text-secondary)]">
-                错误堆栈（已脱敏）
+                {t('errorBoundary.stackSummary')}
               </summary>
               <pre className="max-h-36 overflow-auto whitespace-pre-wrap break-all border-t border-[var(--lg-card-border)] p-3 font-mono text-[10px] leading-relaxed text-[var(--lg-text-secondary)]">
                 {safeErrorStack}
@@ -176,7 +181,7 @@ class AppErrorBoundary extends Component<{ children: ReactNode }, ErrorBoundaryS
           {safeComponentStack && (
             <div className="space-y-1">
               <p className="text-[11px] font-semibold text-[var(--lg-text-secondary)]">
-                组件调用栈（Component Stack）
+                {t('errorBoundary.componentStack')}
               </p>
               <pre className="max-h-40 overflow-auto whitespace-pre-wrap break-all rounded-2xl border border-[var(--lg-card-border)] bg-[var(--lg-surface-secondary)] p-3 font-mono text-[10px] leading-relaxed text-[var(--lg-text-secondary)]">
                 {safeComponentStack}
@@ -196,14 +201,14 @@ class AppErrorBoundary extends Component<{ children: ReactNode }, ErrorBoundaryS
               onClick={() => window.location.reload()}
               className="lg-primary-pill h-11 w-full text-[14px] font-semibold"
             >
-              重新加载
+              {t('errorBoundary.reload')}
             </button>
             <button
               type="button"
               onClick={() => void this.handleCopyDetails()}
               className="lg-pill-btn h-10 w-full text-[13px] font-semibold"
             >
-              {copied ? '已复制错误详情' : '复制错误详情'}
+              {copied ? t('errorBoundary.copied') : t('errorBoundary.copy')}
             </button>
             <button
               type="button"
@@ -211,7 +216,7 @@ class AppErrorBoundary extends Component<{ children: ReactNode }, ErrorBoundaryS
               onClick={() => void this.handleEmergencyBackup()}
               className="lg-pill-btn h-10 w-full text-[13px] font-semibold disabled:opacity-50"
             >
-              {exporting ? '正在导出备份...' : '紧急导出 ZIP 备份'}
+              {exporting ? t('errorBoundary.backingUp') : t('errorBoundary.backup')}
             </button>
           </div>
         </div>

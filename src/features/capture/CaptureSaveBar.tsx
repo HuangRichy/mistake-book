@@ -1,4 +1,5 @@
 import { Check, Folder, Layers, Loader2, Save } from 'lucide-react';
+import { useI18n } from '../../i18n';
 import type { PageTask } from './types';
 
 export interface CaptureSaveBarProps {
@@ -34,6 +35,7 @@ export function CaptureSaveBar({
   onSaveCurrent,
   onSaveAll,
 }: CaptureSaveBarProps) {
+  const { t } = useI18n();
   const isStreamingLayout = Boolean(activePage.streamingLayout);
   const discoveredCount = activePage.streamedCount ?? activePage.questions.length;
 
@@ -47,14 +49,17 @@ export function CaptureSaveBar({
           <div className="min-w-0 flex-1">
             <p className="truncate text-[13px] font-semibold tabular-nums leading-tight text-[var(--lg-text)]">
               {saving
-                ? saveProgress || '正在保存…'
+                ? saveProgress || t('capture.saveBar.saving')
                 : isStreamingLayout
                   ? discoveredCount > 0
-                    ? `正在框选 · 已发现 ${discoveredCount} 题`
-                    : '正在定位题目…'
+                    ? t('capture.saveBar.locatingFoundCompact', { count: discoveredCount })
+                    : t('capture.saveBar.locating')
                   : activePage.saved
-                    ? `本页已保存 ${activePage.savedIds.length} 题`
-                    : `已选 ${activePageSelectedCount} / ${activePage.questions.length} 题`}
+                    ? t('capture.saveBar.pageSavedTitle', { count: activePage.savedIds.length })
+                    : t('capture.saveBar.selectedCompact', {
+                        selected: activePageSelectedCount,
+                        total: activePage.questions.length,
+                      })}
             </p>
             <button
               type="button"
@@ -66,7 +71,9 @@ export function CaptureSaveBar({
                 className="h-3 w-3 shrink-0"
                 style={targetFolderColor ? { color: targetFolderColor } : undefined}
               />
-              <span className="truncate">存入：{targetFolderName}</span>
+              <span className="truncate">
+                {t('capture.saveBar.saveToFolder', { folder: targetFolderName })}
+              </span>
             </button>
           </div>
 
@@ -79,22 +86,22 @@ export function CaptureSaveBar({
             {saving ? (
               <>
                 <Loader2 className="h-4 w-4 shrink-0 animate-spin" />
-                <span>保存中</span>
+                <span>{t('capture.saveBar.savingShort')}</span>
               </>
             ) : isStreamingLayout ? (
               <>
                 <Loader2 className="h-4 w-4 shrink-0 animate-spin" />
-                <span>定位中</span>
+                <span>{t('capture.saveBar.locatingShort')}</span>
               </>
             ) : activePage.saved ? (
               <>
                 <Check className="h-4 w-4 shrink-0" />
-                <span>已保存</span>
+                <span>{t('capture.saveBar.savedBtn')}</span>
               </>
             ) : (
               <>
                 <Save className="h-4 w-4 shrink-0" />
-                <span>存入错题本</span>
+                <span>{t('capture.saveBar.saveSelected')}</span>
               </>
             )}
           </button>
@@ -117,7 +124,9 @@ export function CaptureSaveBar({
                   className="h-3.5 w-3.5 shrink-0"
                   style={targetFolderColor ? { color: targetFolderColor } : undefined}
                 />
-                <span className="truncate">存入：{targetFolderName}</span>
+                <span className="truncate">
+                  {t('capture.saveBar.saveToFolder', { folder: targetFolderName })}
+                </span>
               </button>
             )}
           </div>
@@ -132,18 +141,21 @@ export function CaptureSaveBar({
               {isStreamingLayout ? (
                 <>
                   <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-[var(--lg-accent)]" />
-                  <span className="truncate">定位中…</span>
+                  <span className="truncate">{t('capture.saveBar.locatingShortEllipsis')}</span>
                 </>
               ) : activePage.saved ? (
                 <>
                   <Check className="h-3.5 w-3.5 shrink-0 text-[var(--lg-green)]" />
-                  <span className="truncate">本页已存</span>
+                  <span className="truncate">{t('capture.saveBar.pageSavedShort')}</span>
                 </>
               ) : (
                 <>
                   <Save className="h-3.5 w-3.5 shrink-0" />
                   <span className="truncate">
-                    存本页 ({activePageSelectedCount}/{activePage.questions.length})
+                    {t('capture.saveBar.saveCurrentCount', {
+                      selected: activePageSelectedCount,
+                      total: activePage.questions.length,
+                    })}
                   </span>
                 </>
               )}
@@ -158,12 +170,14 @@ export function CaptureSaveBar({
               {saving ? (
                 <>
                   <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" />
-                  <span>保存中…</span>
+                  <span>{t('capture.saveBar.savingBtn')}</span>
                 </>
               ) : (
                 <>
                   <Layers className="h-3.5 w-3.5 shrink-0" />
-                  <span>保存全部 ({unsavedQuestionCount})</span>
+                  <span>
+                    {t('capture.saveBar.saveAllCount', { count: unsavedQuestionCount })}
+                  </span>
                 </>
               )}
             </button>

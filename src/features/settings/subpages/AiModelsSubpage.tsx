@@ -16,6 +16,7 @@ import {
 } from 'lucide-react';
 import { isNativeIOSPlatform, type NativeTopBarItem } from 'native-ios-kit';
 import { LiquidSegmented } from '../../../components/LiquidSegmented';
+import { useI18n, type TranslationKey } from '../../../i18n';
 import type {
   ActiveModelBindings,
   ModelProviderProfile,
@@ -37,8 +38,8 @@ import {
 
 interface ProviderPresetTemplate {
   id: string;
-  name: string;
-  subtitle: string;
+  nameKey: TranslationKey;
+  subtitleKey: TranslationKey;
   protocol: 'openai' | 'gemini';
   baseUrl: string;
   models: Array<{ modelId: string; label?: string; supportsVision: boolean }>;
@@ -47,8 +48,8 @@ interface ProviderPresetTemplate {
 const PROVIDER_PRESETS: ProviderPresetTemplate[] = [
   {
     id: 'dashscope',
-    name: '阿里云百炼',
-    subtitle: 'Qwen3.8 / Qwen-VL',
+    nameKey: 'aiModels.preset.aliyun',
+    subtitleKey: 'aiModels.preset.dashscopeSub',
     protocol: 'openai',
     baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
     models: [
@@ -58,8 +59,8 @@ const PROVIDER_PRESETS: ProviderPresetTemplate[] = [
   },
   {
     id: 'deepseek',
-    name: 'DeepSeek',
-    subtitle: 'R1 / V3 错题详解',
+    nameKey: 'aiModels.preset.deepseek',
+    subtitleKey: 'aiModels.preset.deepseekSub',
     protocol: 'openai',
     baseUrl: 'https://api.deepseek.com/v1',
     models: [
@@ -69,8 +70,8 @@ const PROVIDER_PRESETS: ProviderPresetTemplate[] = [
   },
   {
     id: 'gemini',
-    name: 'Google Gemini',
-    subtitle: 'Gemini 2.5 原生接口',
+    nameKey: 'aiModels.preset.gemini',
+    subtitleKey: 'aiModels.preset.geminiSub',
     protocol: 'gemini',
     baseUrl: DEFAULT_GEMINI_BASE_URL,
     models: [
@@ -80,40 +81,40 @@ const PROVIDER_PRESETS: ProviderPresetTemplate[] = [
   },
   {
     id: 'zhipu',
-    name: '智谱 GLM',
-    subtitle: 'GLM-4.6V / GLM-4.5',
+    nameKey: 'aiModels.preset.zhipu',
+    subtitleKey: 'aiModels.preset.zhipuSub',
     protocol: 'openai',
     baseUrl: 'https://open.bigmodel.cn/api/paas/v4',
     models: [{ modelId: 'glm-4.6v-flash', supportsVision: true }],
   },
   {
     id: 'kimi',
-    name: 'Kimi',
-    subtitle: 'Moonshot Vision',
+    nameKey: 'aiModels.preset.kimi',
+    subtitleKey: 'aiModels.preset.kimiSub',
     protocol: 'openai',
     baseUrl: 'https://api.moonshot.cn/v1',
     models: [{ modelId: 'moonshot-v1-8k-vision-preview', supportsVision: true }],
   },
   {
     id: 'minimax',
-    name: 'MiniMax',
-    subtitle: 'MiniMax 兼容接口',
+    nameKey: 'aiModels.preset.minimax',
+    subtitleKey: 'aiModels.preset.minimaxSub',
     protocol: 'openai',
     baseUrl: 'https://api.minimaxi.com/v1',
     models: [{ modelId: 'MiniMax-Text-01', supportsVision: true }],
   },
   {
     id: 'openrouter',
-    name: 'OpenRouter',
-    subtitle: '聚合多厂模型',
+    nameKey: 'aiModels.preset.openrouter',
+    subtitleKey: 'aiModels.preset.openrouterSub',
     protocol: 'openai',
     baseUrl: 'https://openrouter.ai/api/v1',
     models: [{ modelId: 'google/gemini-2.5-flash', supportsVision: true }],
   },
   {
     id: 'custom_openai',
-    name: '自定义 OpenAI',
-    subtitle: 'OpenAI / 私有反代',
+    nameKey: 'aiModels.preset.customOpenai',
+    subtitleKey: 'aiModels.preset.customOpenaiSub',
     protocol: 'openai',
     baseUrl: DEFAULT_OPENAI_BASE_URL,
     models: [{ modelId: 'gpt-4o', supportsVision: true }],
@@ -207,6 +208,7 @@ export function AiModelsSubpage({
   onUpdateRegistry,
   onBack,
 }: AiModelsSubpageProps) {
+  const { t } = useI18n();
   const [presetPickerOpen, setPresetPickerOpen] = useState(false);
   const [editingDraft, setEditingDraft] = useState<ProviderDraft | null>(null);
   const [showDraftKey, setShowDraftKey] = useState(false);
@@ -273,11 +275,11 @@ export function AiModelsSubpage({
     if (isDraftDirty) {
       if (isNativeIOSPlatform()) {
         void presentNativeAlert({
-          title: '放弃未保存的更改？',
-          message: '当前供应商配置尚未保存，直接返回将丢失本次修改。',
+          title: t('aiModels.discardTitle'),
+          message: t('aiModels.discardDesc'),
           actions: [
-            { id: 'cancel', title: '继续编辑', style: 'cancel' },
-            { id: 'discard', title: '放弃修改', style: 'destructive' },
+            { id: 'cancel', title: t('common.continueEdit'), style: 'cancel' },
+            { id: 'discard', title: t('aiModels.discardBtnIOS'), style: 'destructive' },
           ],
         }).then((actionId) => {
           if (actionId === 'discard') {
@@ -291,7 +293,7 @@ export function AiModelsSubpage({
       return;
     }
     forceCloseEditor();
-  }, [isDraftDirty, forceCloseEditor]);
+  }, [isDraftDirty, forceCloseEditor, t]);
 
   // Android 返回键逐层出栈：放弃确认弹窗 -> 三级供应商编辑器 -> 预设模板面板 -> 设置首页
   useBackHandler(editingDraft !== null && confirmDiscardOpen, () => {
@@ -370,7 +372,7 @@ export function AiModelsSubpage({
     setPresetPickerOpen(false);
     const nextProfile: ModelProviderProfile = {
       id: generateLocalId('prv'),
-      name: preset.name,
+      name: t(preset.nameKey),
       protocol: preset.protocol,
       baseUrl: preset.baseUrl,
       apiKey: '',
@@ -413,7 +415,7 @@ export function AiModelsSubpage({
       ...bindings,
       captureRef: ref,
     });
-    onUpdateRegistry(providers, nextBindings, '已切换拍题识图模型。');
+    onUpdateRegistry(providers, nextBindings, t('aiModels.noticeCaptureSwitchedSimple'));
   };
 
   // 一键切换错题详解模型
@@ -429,7 +431,7 @@ export function AiModelsSubpage({
       onUpdateRegistry(
         providers,
         nextBindings,
-        '错题详解已设为跟随拍题识图模型。',
+        t('aiModels.noticeAnalysisFollow'),
       );
       return;
     }
@@ -445,7 +447,9 @@ export function AiModelsSubpage({
     onUpdateRegistry(
       providers,
       nextBindings,
-      `错题详解已切换为 ${model?.modelId ?? '指定模型'}。`,
+      t('aiModels.noticeAnalysisSwitched', {
+        name: model?.modelId ?? t('aiModels.specifiedModelFallback'),
+      }),
     );
   };
 
@@ -458,7 +462,9 @@ export function AiModelsSubpage({
         ...bindings,
         analysisIncludeImages: nextVal,
       },
-      nextVal ? '已开启详解附带题目图片。' : '已关闭详解附带题目图片。',
+      nextVal
+        ? t('aiModels.noticeIncludeImagesOn')
+        : t('aiModels.noticeIncludeImagesOff'),
     );
   };
 
@@ -499,7 +505,10 @@ export function AiModelsSubpage({
         (m) => m.modelId.toLowerCase() === trimmedId.toLowerCase(),
       )
     ) {
-      setEditorNotice({ type: 'info', text: `模型「${trimmedId}」已在列表中。` });
+      setEditorNotice({
+        type: 'info',
+        text: t('aiModels.noticeModelExists', { id: trimmedId }),
+      });
       return;
     }
     void haptics.selection();
@@ -584,7 +593,7 @@ export function AiModelsSubpage({
       }));
       setEditorNotice({
         type: 'success',
-        text: `已添加 ${additions.length} 个模型，点击右上角「保存」生效。`,
+        text: t('aiModels.noticeModelsBatchAdded', { count: additions.length }),
       });
     }
     setFetchedModelIds(null);
@@ -624,7 +633,7 @@ export function AiModelsSubpage({
         void haptics.notifyWarning();
         setEditorNotice({
           type: 'error',
-          text: `${res.message}（未覆盖已保存配置）`,
+          text: t('aiModels.noticeTestFailedNotOverwritten', { message: res.message }),
         });
       }
     } catch (err) {
@@ -634,7 +643,7 @@ export function AiModelsSubpage({
       void haptics.notifyWarning();
       setEditorNotice({
         type: 'error',
-        text: err instanceof Error ? err.message : '测试连通性失败，请重试',
+        text: err instanceof Error ? err.message : t('aiModels.noticeTestErrorGeneric'),
       });
     } finally {
       if (testAbortRef.current === controller) {
@@ -654,15 +663,15 @@ export function AiModelsSubpage({
     const apiKey = profile.apiKey.trim();
 
     if (!name) {
-      setEditorNotice({ type: 'error', text: '请填写供应商名称。' });
+      setEditorNotice({ type: 'error', text: t('aiModels.noticeNameRequired') });
       return;
     }
     if (!baseUrl) {
-      setEditorNotice({ type: 'error', text: '请填写 Base URL。' });
+      setEditorNotice({ type: 'error', text: t('aiModels.noticeUrlEmpty') });
       return;
     }
     if (profile.models.length === 0) {
-      setEditorNotice({ type: 'error', text: '请至少添加一个模型 ID。' });
+      setEditorNotice({ type: 'error', text: t('aiModels.noticeModelsRequired') });
       return;
     }
 
@@ -698,7 +707,7 @@ export function AiModelsSubpage({
     onUpdateRegistry(
       nextProviders,
       nextBindings,
-      `已保存供应商「${cleaned.name}」。`,
+      t('aiModels.noticeProviderSaved', { name: cleaned.name }),
     );
     forceCloseEditor();
   };
@@ -706,7 +715,7 @@ export function AiModelsSubpage({
   const handleDeleteDraftProvider = () => {
     if (!editingDraft || editingDraft.isNew || !configLoaded || saving) return;
     const targetId = editingDraft.profile.id;
-    const targetName = editingDraft.profile.name.trim() || '未命名供应商';
+    const targetName = editingDraft.profile.name.trim() || t('aiModels.unnamedProvider');
     const nextProviders = providers.filter((p) => p.id !== targetId);
     const nextBindings = syncIncludeImagesWithEffectiveAnalysis(
       nextProviders,
@@ -716,7 +725,7 @@ export function AiModelsSubpage({
     onUpdateRegistry(
       nextProviders,
       nextBindings,
-      `已删除供应商「${targetName}」。`,
+      t('aiModels.noticeProviderDeleted', { name: targetName }),
     );
     forceCloseEditor();
   };
@@ -728,13 +737,13 @@ export function AiModelsSubpage({
     () => [
       {
         id: 'save',
-        title: '保存',
+        title: t('common.save'),
         role: 'primary',
         disabled: saving,
         loading: saving,
       },
     ],
-    [saving],
+    [saving, t],
   );
 
   const handleEditorNativeRightItemPress = useCallback((itemId: string) => {
@@ -754,38 +763,40 @@ export function AiModelsSubpage({
 
   return (
     <>
-      <SubpageShell title="AI 模型" onBack={onBack}>
+      <SubpageShell title={t('aiModels.title')} onBack={onBack}>
         {/* 分组 1：使用中（1-Tap 极速切换） */}
         <section>
           <div className="lg-group-header flex items-center justify-between gap-2">
-            <h3>使用中</h3>
-            <span className="lg-meta shrink-0">密钥仅存本机</span>
+            <h3>{t('aiModels.inUseHeader')}</h3>
+            <span className="lg-meta shrink-0">{t('aiModels.keysLocalOnly')}</span>
           </div>
 
           <div className="lg-inset-group">
             {/* 拍题识图模型选择器 */}
             <div className="lg-list-row justify-between gap-3 py-3">
               <div className="min-w-0 shrink-0">
-                <div className="text-[16px] text-[var(--lg-text)]">拍题识图</div>
+                <div className="text-[16px] text-[var(--lg-text)]">
+                  {t('aiModels.captureModel')}
+                </div>
                 {activeCaptureProvider && !activeCaptureProvider.apiKey.trim() && (
                   <p className="mt-0.5 text-[12px] text-[var(--lg-orange)]">
-                    未填写 API Key
+                    {t('aiModels.noApiKeyWarning')}
                   </p>
                 )}
               </div>
 
               {visionProviders.length === 0 ? (
-                <span className="lg-row-value">请先添加视觉模型</span>
+                <span className="lg-row-value">{t('aiModels.addVisionFirst')}</span>
               ) : (
                 <select
-                  aria-label="选择拍题识图模型"
+                  aria-label={t('aiModels.captureModelAria')}
                   disabled={!configLoaded || saving}
                   value={captureSelectValue}
                   onChange={(e) => handleSelectCaptureModel(e.target.value)}
                   className="max-w-[205px] truncate rounded-lg bg-transparent py-1 pr-1 text-right text-[15px] font-medium text-[var(--lg-accent)] focus:outline-none disabled:opacity-45"
                 >
                   <option value="" disabled>
-                    请选择拍题识图模型
+                    {t('aiModels.selectCapturePlaceholder')}
                   </option>
                   {visionProviders.map((provider) => (
                     <optgroup key={provider.id} label={provider.name}>
@@ -806,17 +817,17 @@ export function AiModelsSubpage({
             {/* 错题详解模型选择器 */}
             <div className="lg-list-row justify-between gap-3 py-3">
               <span className="shrink-0 text-[16px] text-[var(--lg-text)]">
-                错题详解
+                {t('aiModels.analysisModel')}
               </span>
 
               <select
-                aria-label="选择错题详解模型"
+                aria-label={t('aiModels.analysisModelAria')}
                 disabled={!configLoaded || saving}
                 value={analysisSelectValue}
                 onChange={(e) => handleSelectAnalysisModel(e.target.value)}
                 className="max-w-[205px] truncate rounded-lg bg-transparent py-1 pr-1 text-right text-[15px] font-medium text-[var(--lg-accent)] focus:outline-none disabled:opacity-45"
               >
-                <option value={FOLLOW_CAPTURE_VALUE}>跟随拍题识图</option>
+                <option value={FOLLOW_CAPTURE_VALUE}>{t('aiModels.followCapture')}</option>
                 {allProvidersWithModels.map((provider) => (
                   <optgroup key={provider.id} label={provider.name}>
                     {provider.models.map((m) => (
@@ -825,7 +836,7 @@ export function AiModelsSubpage({
                         value={encodeRef(provider.id, m.id)}
                       >
                         {formatModelDisplay(m)}
-                        {!m.supportsVision ? ' · 纯文本' : ''}
+                        {!m.supportsVision ? t('aiModels.textOnlySuffix') : ''}
                       </option>
                     ))}
                   </optgroup>
@@ -835,13 +846,13 @@ export function AiModelsSubpage({
 
             {/* 附带题目图片开关 */}
             <div className="lg-list-row justify-between gap-3 py-3">
-              <span className="lg-row-title">详解附带题目图片</span>
+              <span className="lg-row-title">{t('aiModels.includeImages')}</span>
               <button
                 type="button"
                 role="switch"
                 disabled={!configLoaded || saving}
                 aria-checked={bindings.analysisIncludeImages}
-                aria-label="详解附带题目图片"
+                aria-label={t('aiModels.includeImages')}
                 onClick={() =>
                   handleToggleIncludeImages(!bindings.analysisIncludeImages)
                 }
@@ -864,8 +875,8 @@ export function AiModelsSubpage({
 
           <p className="lg-group-footer">
             {activeAnalysisModel && !activeAnalysisModel.model.supportsVision
-              ? '当前详解模型为纯文本推理模型，建议保持关闭附带图片。'
-              : '附带插图或裁剪图便于解析几何与图表题。'}
+              ? t('aiModels.includeImagesFooterTextOnly')
+              : t('aiModels.includeImagesFooterVision')}
           </p>
 
           {notice && (
@@ -878,9 +889,9 @@ export function AiModelsSubpage({
         {/* 分组 2：供应商列表 + 快速新增 */}
         <section>
           <div className="lg-group-header flex items-center justify-between gap-2">
-            <h3>供应商</h3>
+            <h3>{t('aiModels.providersHeader')}</h3>
             <span className="lg-meta shrink-0 tabular-nums">
-              {providers.length} 个已保存
+              {t('aiModels.providersCount', { count: providers.length })}
             </span>
           </div>
 
@@ -888,10 +899,10 @@ export function AiModelsSubpage({
             {providers.length === 0 ? (
               <div className="px-4 py-6 text-center">
                 <p className="text-[15px] font-medium text-[var(--lg-text)]">
-                  尚未添加模型供应商
+                  {t('aiModels.providersEmptyTitle')}
                 </p>
                 <p className="mt-1 text-[13px] text-[var(--lg-text-secondary)]">
-                  可同时保存多个供应商，随时一键切换
+                  {t('aiModels.providersEmptyDesc')}
                 </p>
               </div>
             ) : (
@@ -917,18 +928,21 @@ export function AiModelsSubpage({
                         </span>
                         {usedForCapture && (
                           <span className="lg-tag" data-tone="accent">
-                            识图
+                            {t('aiModels.tagVision')}
                           </span>
                         )}
                         {usedForAnalysis && (
                           <span className="lg-tag" data-tone="green">
-                            详解
+                            {t('aiModels.tagAnalysis')}
                           </span>
                         )}
                       </div>
                       <div className="lg-meta mt-0.5 truncate">
-                        {provider.models.length} 个模型 ·{' '}
-                        {provider.protocol === 'gemini' ? 'Gemini' : 'OpenAI'} ·{' '}
+                        {t('aiModels.providerMeta', {
+                          count: provider.models.length,
+                          protocol: provider.protocol === 'gemini' ? 'Gemini' : 'OpenAI',
+                        })}{' '}
+                        ·{' '}
                         <span
                           className={
                             hasKey
@@ -936,7 +950,7 @@ export function AiModelsSubpage({
                               : 'text-[var(--lg-orange)]'
                           }
                         >
-                          {hasKey ? '已配密钥' : '未填密钥'}
+                          {hasKey ? t('aiModels.keyConfigured') : t('aiModels.keyMissing')}
                         </span>
                       </div>
                     </div>
@@ -961,7 +975,11 @@ export function AiModelsSubpage({
               className="lg-list-row justify-center text-[16px] font-medium text-[var(--lg-accent)]"
             >
               <Plus className="h-4 w-4" strokeWidth={2.4} />
-              <span>{presetPickerOpen ? '收起供应商模板' : '新增供应商'}</span>
+              <span>
+                {presetPickerOpen
+                  ? t('aiModels.collapsePresets')
+                  : t('aiModels.addProvider')}
+              </span>
             </button>
           </div>
 
@@ -970,12 +988,12 @@ export function AiModelsSubpage({
             <div className="lg-inset-group mt-3 space-y-3 p-4">
               <div className="flex items-center justify-between">
                 <span className="text-[13px] font-medium text-[var(--lg-text-secondary)]">
-                  选择预置模板
+                  {t('aiModels.choosePreset')}
                 </span>
                 <button
                   type="button"
                   onClick={() => setPresetPickerOpen(false)}
-                  aria-label="关闭模板选择"
+                  aria-label={t('aiModels.closePresetsAria')}
                   className="lg-icon-btn h-7 w-7"
                 >
                   <X className="h-3.5 w-3.5" />
@@ -990,10 +1008,10 @@ export function AiModelsSubpage({
                     className="flex min-h-[56px] flex-col justify-center rounded-[12px] bg-[var(--lg-surface-secondary)] px-3 py-2.5 text-left transition-transform active:scale-[0.98]"
                   >
                     <span className="truncate text-[14px] font-semibold text-[var(--lg-text)]">
-                      {preset.name}
+                      {t(preset.nameKey)}
                     </span>
                     <span className="mt-0.5 truncate text-[12px] text-[var(--lg-text-secondary)]">
-                      {preset.subtitle}
+                      {t(preset.subtitleKey)}
                     </span>
                   </button>
                 ))}
@@ -1008,10 +1026,10 @@ export function AiModelsSubpage({
         <SubpageShell
           title={
             editingDraft.isNew
-              ? '新增供应商'
-              : editingDraft.profile.name.trim() || '编辑供应商'
+              ? t('aiModels.editorNewTitle')
+              : editingDraft.profile.name.trim() || t('aiModels.editorEditTitle')
           }
-          backLabel="AI 模型"
+          backLabel={t('aiModels.title')}
           zIndexClass="z-[32]"
           nativeTopBarPriority={30}
           allowNativeTopBarWhileTabBarHidden={!confirmDiscardOpen}
@@ -1025,20 +1043,20 @@ export function AiModelsSubpage({
               onClick={handleSaveDraftProvider}
               className="inline-flex min-h-[44px] items-center rounded-full px-2 text-[16px] font-semibold text-[var(--lg-accent)] active:opacity-60 disabled:opacity-40"
             >
-              保存
+              {t('common.save')}
             </button>
           }
         >
           {/* 供应商基本信息 */}
           <section>
-            <h3 className="lg-group-header">连接信息</h3>
+            <h3 className="lg-group-header">{t('aiModels.connectionHeader')}</h3>
             <div className="lg-inset-group">
               <div className="lg-list-row flex-col items-stretch gap-1.5 py-3">
                 <label
                   htmlFor="provider-name"
                   className="text-[13px] font-medium text-[var(--lg-text-secondary)]"
                 >
-                  供应商名称
+                  {t('aiModels.providerName')}
                 </label>
                 <input
                   id="provider-name"
@@ -1051,17 +1069,17 @@ export function AiModelsSubpage({
                       name: e.target.value,
                     }))
                   }
-                  placeholder="例如：阿里云百炼、DeepSeek"
+                  placeholder={t('aiModels.providerNamePlaceholder')}
                   className="lg-input h-10 px-3 text-[15px]"
                 />
               </div>
 
               <div className="lg-list-row flex-col items-stretch gap-2 py-3">
                 <span className="text-[13px] font-medium text-[var(--lg-text-secondary)]">
-                  接口协议
+                  {t('aiModels.protocol')}
                 </span>
                 <LiquidSegmented<'openai' | 'gemini'>
-                  ariaLabel="接口协议"
+                  ariaLabel={t('aiModels.protocol')}
                   size="sm"
                   value={editingDraft.profile.protocol}
                   onChange={handleDraftProtocolChange}
@@ -1077,7 +1095,7 @@ export function AiModelsSubpage({
                   htmlFor="provider-base-url"
                   className="text-[13px] font-medium text-[var(--lg-text-secondary)]"
                 >
-                  Base URL
+                  {t('aiModels.baseUrl')}
                 </label>
                 <input
                   id="provider-base-url"
@@ -1106,7 +1124,7 @@ export function AiModelsSubpage({
                   htmlFor="provider-api-key"
                   className="text-[13px] font-medium text-[var(--lg-text-secondary)]"
                 >
-                  API Key
+                  {t('aiModels.apiKey')}
                 </label>
                 <div className="relative">
                   <input
@@ -1130,7 +1148,9 @@ export function AiModelsSubpage({
                   />
                   <button
                     type="button"
-                    aria-label={showDraftKey ? '隐藏 API Key' : '显示 API Key'}
+                    aria-label={
+                      showDraftKey ? t('aiModels.hideApiKey') : t('aiModels.showApiKey')
+                    }
                     onClick={() => {
                       void haptics.selection();
                       setShowDraftKey((v) => !v);
@@ -1152,7 +1172,9 @@ export function AiModelsSubpage({
           <section>
             <div className="lg-group-header flex items-center justify-between gap-2">
               <h3 className="tabular-nums">
-                模型列表（{editingDraft.profile.models.length}）
+                {t('aiModels.modelsHeader', {
+                  count: editingDraft.profile.models.length,
+                })}
               </h3>
               <button
                 type="button"
@@ -1165,14 +1187,14 @@ export function AiModelsSubpage({
                 ) : (
                   <Download className="h-3.5 w-3.5" />
                 )}
-                <span>拉取模型</span>
+                <span>{t('aiModels.fetchModels')}</span>
               </button>
             </div>
 
             <div className="lg-inset-group">
               {editingDraft.profile.models.length === 0 ? (
                 <div className="px-4 py-5 text-center text-[13px] text-[var(--lg-text-secondary)]">
-                  暂未添加模型，请在下方填写 Model ID 或拉取模型
+                  {t('aiModels.modelsEmpty')}
                 </div>
               ) : (
                 editingDraft.profile.models.map((model) => {
@@ -1194,7 +1216,7 @@ export function AiModelsSubpage({
                       <div className="flex shrink-0 items-center gap-1.5">
                         <button
                           type="button"
-                          title="切换是否支持图片输入（拍题识图仅列出支持识图的模型）"
+                          title={t('aiModels.visionToggleTitle')}
                           onClick={() => {
                             void haptics.selection();
                             updateDraftProfile((prev) => ({
@@ -1209,7 +1231,9 @@ export function AiModelsSubpage({
                           data-tone={model.supportsVision ? 'accent' : undefined}
                           className="lg-tag h-7 rounded-full px-2.5 text-[11px] active:scale-95"
                         >
-                          {model.supportsVision ? '识图' : '纯文本'}
+                          {model.supportsVision
+                            ? t('aiModels.tagVision')
+                            : t('aiModels.tagTextOnly')}
                         </button>
 
                         <button
@@ -1223,23 +1247,29 @@ export function AiModelsSubpage({
                           ) : (
                             <PlugZap className="h-3 w-3 text-[var(--lg-accent)]" />
                           )}
-                          <span>测试</span>
+                          <span>{t('aiModels.testBtn')}</span>
                         </button>
 
                         <button
                           type="button"
                           disabled={isTestingThis}
-                          aria-label={`移除模型 ${model.modelId}`}
+                          aria-label={t('aiModels.removeModelAria', { id: model.modelId })}
                           onClick={() => {
                             if (isTestingThis) return;
                             void haptics.impactLight();
                             if (isNativeIOSPlatform()) {
                               void presentNativeAlert({
-                                title: '移除模型',
-                                message: `确定从当前供应商移除模型「${model.modelId}」吗？`,
+                                title: t('aiModels.removeModelTitle'),
+                                message: t('aiModels.removeModelMessage', {
+                                  id: model.modelId,
+                                }),
                                 actions: [
-                                  { id: 'cancel', title: '取消', style: 'cancel' },
-                                  { id: 'delete', title: '移除', style: 'destructive' },
+                                  { id: 'cancel', title: t('common.cancel'), style: 'cancel' },
+                                  {
+                                    id: 'delete',
+                                    title: t('aiModels.removeBtn'),
+                                    style: 'destructive',
+                                  },
                                 ],
                               }).then((actionId) => {
                                 if (actionId === 'delete') {
@@ -1280,7 +1310,7 @@ export function AiModelsSubpage({
                       handleAddManualModel();
                     }
                   }}
-                  placeholder="Model ID，如 qwen3.8-flash"
+                  placeholder={t('aiModels.modelIdPlaceholder')}
                   className="lg-input h-9 px-3 text-[14px]"
                 />
                 <div className="flex items-center gap-2">
@@ -1289,7 +1319,7 @@ export function AiModelsSubpage({
                     autoComplete="off"
                     value={newModelLabel}
                     onChange={(e) => setNewModelLabel(e.target.value)}
-                    placeholder="备注别名（可选）"
+                    placeholder={t('aiModels.modelAliasPlaceholder')}
                     className="lg-input h-9 min-w-0 flex-1 px-3 text-[14px]"
                   />
                   <button
@@ -1304,7 +1334,9 @@ export function AiModelsSubpage({
                         : 'bg-[var(--lg-surface-secondary)] text-[var(--lg-text-secondary)]'
                     }`}
                   >
-                    {newModelVision ? '支持识图' : '纯文本'}
+                    {newModelVision
+                      ? t('aiModels.supportsVision')
+                      : t('aiModels.tagTextOnly')}
                   </button>
                   <button
                     type="button"
@@ -1313,7 +1345,7 @@ export function AiModelsSubpage({
                     className="lg-pill-btn h-9 shrink-0 px-3 text-[13px] font-medium text-[var(--lg-accent)]"
                   >
                     <Plus className="h-3.5 w-3.5" />
-                    <span>添加</span>
+                    <span>{t('common.add')}</span>
                   </button>
                 </div>
               </div>
@@ -1324,13 +1356,13 @@ export function AiModelsSubpage({
               <div className="lg-inset-group mt-3 space-y-3 p-4">
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-[13px] font-semibold tabular-nums text-[var(--lg-text)]">
-                    勾选模型（共 {fetchedModelIds.length} 个）
+                    {t('aiModels.fetchedHeader', { count: fetchedModelIds.length })}
                   </span>
                   <button
                     type="button"
                     onClick={() => setFetchedModelIds(null)}
                     className="lg-icon-btn h-7 w-7"
-                    aria-label="关闭模型勾选列表"
+                    aria-label={t('aiModels.closeFetchedAria')}
                   >
                     <X className="h-3.5 w-3.5" />
                   </button>
@@ -1342,7 +1374,7 @@ export function AiModelsSubpage({
                     type="text"
                     value={fetchedFilter}
                     onChange={(e) => setFetchedFilter(e.target.value)}
-                    placeholder="筛选模型名称…"
+                    placeholder={t('aiModels.filterModelsPlaceholder')}
                   />
                 </div>
 
@@ -1370,7 +1402,9 @@ export function AiModelsSubpage({
                           {id}
                         </span>
                         {alreadyAdded ? (
-                          <span className="lg-meta shrink-0">已添加</span>
+                          <span className="lg-meta shrink-0">
+                            {t('aiModels.alreadyAdded')}
+                          </span>
                         ) : (
                           <span
                             data-checked={checked}
@@ -1390,7 +1424,7 @@ export function AiModelsSubpage({
                   onClick={handleAddSelectedFetchedModels}
                   className="lg-primary-pill min-h-[44px] w-full text-[14px] font-semibold tabular-nums"
                 >
-                  添加所选模型（{selectedFetchedIds.length}）
+                  {t('aiModels.addSelectedModels', { count: selectedFetchedIds.length })}
                 </button>
               </div>
             )}
@@ -1415,7 +1449,7 @@ export function AiModelsSubpage({
               ) : (
                 <Save className="h-4 w-4" />
               )}
-              <span>保存供应商</span>
+              <span>{t('aiModels.saveProvider')}</span>
             </button>
 
             {!editingDraft.isNew && (
@@ -1424,7 +1458,9 @@ export function AiModelsSubpage({
                   <div className="space-y-3 p-4">
                     <div className="lg-banner" data-tone="error" role="alert">
                       <span className="min-w-0 flex-1 leading-relaxed">
-                        确定删除供应商「{editingDraft.profile.name}」及其全部模型吗？使用中的绑定将自动回退。
+                        {t('aiModels.deleteProviderConfirm', {
+                          name: editingDraft.profile.name,
+                        })}
                       </span>
                     </div>
                     <div className="grid grid-cols-2 gap-2.5">
@@ -1434,7 +1470,7 @@ export function AiModelsSubpage({
                         onClick={() => setConfirmDeleteOpen(false)}
                         className="lg-pill-btn min-h-[42px] text-[14px] font-medium"
                       >
-                        取消
+                        {t('common.cancel')}
                       </button>
                       <button
                         type="button"
@@ -1442,7 +1478,7 @@ export function AiModelsSubpage({
                         onClick={handleDeleteDraftProvider}
                         className="inline-flex min-h-[42px] items-center justify-center rounded-full bg-[var(--lg-red-fill)] text-[14px] font-semibold text-white active:opacity-85 disabled:opacity-45"
                       >
-                        确认删除
+                        {t('common.confirmDelete')}
                       </button>
                     </div>
                   </div>
@@ -1454,11 +1490,13 @@ export function AiModelsSubpage({
                       void haptics.impactLight();
                       if (isNativeIOSPlatform()) {
                         void presentNativeAlert({
-                          title: '删除供应商',
-                          message: `确定删除供应商「${editingDraft.profile.name}」及其全部模型吗？若当前正在使用，将自动回退到其余可用模型。`,
+                          title: t('aiModels.deleteProviderTitle'),
+                          message: t('aiModels.deleteProviderConfirmIOS', {
+                            name: editingDraft.profile.name,
+                          }),
                           actions: [
-                            { id: 'cancel', title: '取消', style: 'cancel' },
-                            { id: 'delete', title: '删除', style: 'destructive' },
+                            { id: 'cancel', title: t('common.cancel'), style: 'cancel' },
+                            { id: 'delete', title: t('common.delete'), style: 'destructive' },
                           ],
                         }).then((actionId) => {
                           if (actionId === 'delete') {
@@ -1472,7 +1510,7 @@ export function AiModelsSubpage({
                     className="lg-list-row justify-center text-[16px] font-medium text-[var(--lg-red)] active:bg-[var(--lg-red-soft)]"
                   >
                     <Trash2 className="h-4 w-4" />
-                    <span>删除此供应商</span>
+                    <span>{t('aiModels.deleteProviderBtn')}</span>
                   </button>
                 )}
               </div>
@@ -1501,10 +1539,10 @@ export function AiModelsSubpage({
                   id="provider-discard-dialog-title"
                   className="text-[17px] font-semibold text-[var(--lg-text)]"
                 >
-                  放弃未保存的更改？
+                  {t('aiModels.discardTitle')}
                 </h3>
                 <p className="text-[13px] leading-relaxed text-[var(--lg-text-secondary)]">
-                  当前供应商配置尚未保存，直接返回将丢失本次修改。
+                  {t('aiModels.discardDesc')}
                 </p>
               </div>
               <div className="grid grid-cols-2 border-t border-[var(--lg-separator)]">
@@ -1516,7 +1554,7 @@ export function AiModelsSubpage({
                   }}
                   className="min-h-[48px] border-r border-[var(--lg-separator)] text-[16px] font-medium text-[var(--lg-accent)] active:bg-[var(--lg-surface-secondary)]"
                 >
-                  继续编辑
+                  {t('common.continueEdit')}
                 </button>
                 <button
                   type="button"
@@ -1526,7 +1564,7 @@ export function AiModelsSubpage({
                   }}
                   className="min-h-[48px] text-[16px] font-semibold text-[var(--lg-red)] active:bg-[var(--lg-red-soft)]"
                 >
-                  放弃
+                  {t('common.discard')}
                 </button>
               </div>
             </div>

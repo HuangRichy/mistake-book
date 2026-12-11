@@ -16,6 +16,7 @@ import {
   softDeleteFolder,
   updateFolder,
 } from '../../db';
+import { useI18n } from '../../i18n';
 import type { FolderItem } from '../../types/schema';
 import { useBackHandler } from '../../utils/androidBack';
 import { useBodyScrollLock } from '../../utils/bodyScrollLock';
@@ -38,6 +39,7 @@ export function FolderManageSheet({
   onClose,
   onDeletedFolder,
 }: FolderManageSheetProps) {
+  const { t } = useI18n();
   useHideNativeTabBar(true);
   useBodyScrollLock(true);
   const [newName, setNewName] = useState('');
@@ -71,7 +73,7 @@ export function FolderManageSheet({
     if (busy) return;
     const trimmed = newName.trim();
     if (!trimmed) {
-      setError('请输入来源文件夹名称');
+      setError(t('folderSheet.nameEmpty'));
       return;
     }
     setBusy(true);
@@ -82,7 +84,7 @@ export function FolderManageSheet({
       void haptics.notifySuccess();
     } catch (err) {
       void haptics.notifyWarning();
-      setError(err instanceof Error ? err.message : '新建文件夹失败');
+      setError(err instanceof Error ? err.message : t('folderSheet.opFailed'));
     } finally {
       setBusy(false);
     }
@@ -102,7 +104,7 @@ export function FolderManageSheet({
     if (busy) return;
     const trimmed = editName.trim();
     if (!trimmed) {
-      setError('文件夹名称不能为空');
+      setError(t('folderSheet.nameEmpty'));
       return;
     }
     setBusy(true);
@@ -113,7 +115,7 @@ export function FolderManageSheet({
       void haptics.notifySuccess();
     } catch (err) {
       void haptics.notifyWarning();
-      setError(err instanceof Error ? err.message : '保存修改失败');
+      setError(err instanceof Error ? err.message : t('folderSheet.opFailed'));
     } finally {
       setBusy(false);
     }
@@ -131,7 +133,7 @@ export function FolderManageSheet({
       onDeletedFolder?.(id);
     } catch (err) {
       void haptics.notifyWarning();
-      setError(err instanceof Error ? err.message : '删除文件夹失败');
+      setError(err instanceof Error ? err.message : t('folderSheet.opFailed'));
     } finally {
       setBusy(false);
     }
@@ -142,7 +144,7 @@ export function FolderManageSheet({
       className="no-print lg-animate-backdrop fixed inset-0 z-50 flex items-end justify-center bg-black/45 p-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] backdrop-blur-[3px]"
       role="dialog"
       aria-modal="true"
-      aria-label="管理来源文件夹"
+      aria-label={t('folderSheet.manageTitle')}
       onClick={(e) => {
         if (e.target === e.currentTarget && !busy) {
           void haptics.impactLight();
@@ -154,7 +156,7 @@ export function FolderManageSheet({
         <div className="shrink-0 border-b border-[var(--lg-separator)] px-4 pb-3 pt-2.5">
           <span className="lg-sheet-grabber mb-2.5" aria-hidden="true" />
           <div className="flex items-center justify-between gap-2">
-            <h3 className="lg-nav-title">管理文件夹</h3>
+            <h3 className="lg-nav-title">{t('folderSheet.manageTitle')}</h3>
             <button
               type="button"
               disabled={busy}
@@ -162,7 +164,7 @@ export function FolderManageSheet({
                 void haptics.impactLight();
                 onClose();
               }}
-              aria-label="关闭"
+              aria-label={t('common.close')}
               className="lg-icon-btn"
             >
               <X className="h-4 w-4" />
@@ -181,7 +183,7 @@ export function FolderManageSheet({
           <section>
             <div className="lg-group-header flex items-center gap-1.5">
               <FolderPlus className="h-3.5 w-3.5 text-[var(--lg-accent)]" />
-              <span>新建文件夹</span>
+              <span>{t('folderSheet.newSectionTitle')}</span>
             </div>
             <div className="lg-card space-y-3 p-4">
               <div className="flex items-center gap-2">
@@ -199,7 +201,7 @@ export function FolderManageSheet({
                       void handleCreate();
                     }
                   }}
-                  placeholder="如：高三一模、解三角形讲义"
+                  placeholder={t('folderSheet.newPlaceholder')}
                   maxLength={32}
                   className="lg-input h-10 min-w-0 flex-1 px-3 text-[15px] disabled:opacity-55"
                 />
@@ -209,18 +211,18 @@ export function FolderManageSheet({
                   onClick={() => void handleCreate()}
                   className="lg-primary-pill h-10 shrink-0 whitespace-nowrap px-4 text-[14px] font-semibold"
                 >
-                  创建
+                  {t('folderSheet.createBtn')}
                 </button>
               </div>
               <div className="flex items-center gap-2.5 pt-0.5">
-                <span className="text-[12px] text-[var(--lg-text-secondary)]">颜色</span>
+                <span className="text-[12px] text-[var(--lg-text-secondary)]">{t('folderSheet.colorLabel')}</span>
                 <div className="flex items-center gap-2.5">
                   {FOLDER_COLOR_PRESETS.map((color) => (
                     <button
                       key={color}
                       type="button"
                       disabled={busy}
-                      aria-label={`颜色 ${color}`}
+                      aria-label={`${t('folderSheet.colorAria')} ${color}`}
                       onClick={() => {
                         void haptics.selection();
                         setNewColor(color);
@@ -240,10 +242,12 @@ export function FolderManageSheet({
 
           {/* 已有文件夹列表 */}
           <section>
-            <div className="lg-group-header tabular-nums">已有文件夹（{folders.length}）</div>
+            <div className="lg-group-header tabular-nums">
+              {t('folderSheet.existingHeader', { count: folders.length })}
+            </div>
             {folders.length === 0 ? (
               <div className="lg-card px-4 py-8 text-center text-[14px] text-[var(--lg-text-secondary)]">
-                还没有文件夹
+                {t('folderSheet.empty')}
               </div>
             ) : (
               <div className="lg-inset-group">
@@ -284,7 +288,7 @@ export function FolderManageSheet({
                               className="lg-primary-pill h-9 shrink-0 px-3.5 text-[13px] font-semibold"
                             >
                               <Check className="h-3.5 w-3.5" />
-                              保存
+                              {t('common.save')}
                             </button>
                             <button
                               type="button"
@@ -292,7 +296,7 @@ export function FolderManageSheet({
                               onClick={() => setEditingId(null)}
                               className="lg-pill-btn h-9 shrink-0 px-3 text-[13px]"
                             >
-                              取消
+                              {t('common.cancel')}
                             </button>
                           </div>
                           <div className="flex items-center gap-2.5">
@@ -301,7 +305,7 @@ export function FolderManageSheet({
                                 key={color}
                                 type="button"
                                 disabled={busy}
-                                aria-label={`选择颜色 ${color}`}
+                                aria-label={`${t('folderSheet.colorAria')} ${color}`}
                                 onClick={() => {
                                   void haptics.selection();
                                   setEditColor(color);
@@ -331,7 +335,7 @@ export function FolderManageSheet({
                               <p className="truncate text-[15px] font-medium text-[var(--lg-text)]">
                                 {folder.name}
                               </p>
-                              <p className="lg-meta">{count} 道错题</p>
+                              <p className="lg-meta">{t('folderSheet.countMeta', { count })}</p>
                             </div>
                           </div>
 
@@ -340,7 +344,7 @@ export function FolderManageSheet({
                               type="button"
                               disabled={busy}
                               onClick={() => handleStartEdit(folder)}
-                              aria-label={`重命名 ${folder.name}`}
+                              aria-label={t('folderSheet.renameAria', { name: folder.name })}
                               className="lg-icon-btn h-8 w-8"
                             >
                               <Pencil className="h-3.5 w-3.5" />
@@ -355,7 +359,7 @@ export function FolderManageSheet({
                                   curr === folder.id ? null : folder.id,
                                 );
                               }}
-                              aria-label={`删除 ${folder.name}`}
+                              aria-label={t('folderSheet.deleteAria', { name: folder.name })}
                               className="inline-flex h-8 w-8 items-center justify-center rounded-full bg-[var(--lg-red-soft)] text-[var(--lg-red)] transition active:scale-90 disabled:opacity-40"
                             >
                               <Trash2 className="h-3.5 w-3.5" />
@@ -367,7 +371,7 @@ export function FolderManageSheet({
                       {isConfirmingDelete && (
                         <div className="lg-banner items-center" data-tone="error" role="alert">
                           <span className="min-w-0 flex-1 text-[12px] leading-snug">
-                            仅删除文件夹，{count} 道错题将归入「未分类」。
+                            {t('folderSheet.deleteConfirmInline', { count })}
                           </span>
                           <button
                             type="button"
@@ -375,7 +379,7 @@ export function FolderManageSheet({
                             onClick={() => void handleConfirmDelete(folder.id)}
                             className="h-8 shrink-0 whitespace-nowrap rounded-full bg-[var(--lg-red-fill)] px-3 text-[12px] font-semibold text-white active:opacity-85 disabled:opacity-45"
                           >
-                            确认删除
+                            {t('common.confirmDelete')}
                           </button>
                         </div>
                       )}
@@ -385,7 +389,7 @@ export function FolderManageSheet({
               </div>
             )}
             <p className="lg-group-footer">
-              删除文件夹不会删除错题，原题目将归入「未分类」。
+              {t('folderSheet.footerHint')}
             </p>
           </section>
         </div>
@@ -410,6 +414,7 @@ export function BatchMoveFolderSheet({
   onClose,
   onMoved,
 }: BatchMoveFolderSheetProps) {
+  const { t } = useI18n();
   useHideNativeTabBar(true);
   useBodyScrollLock(true);
   const [newName, setNewName] = useState('');
@@ -442,7 +447,7 @@ export function BatchMoveFolderSheet({
       onClose();
     } catch (err) {
       void haptics.notifyWarning();
-      setError(err instanceof Error ? err.message : '移动失败，请重试');
+      setError(err instanceof Error ? err.message : t('folderSheet.opFailed'));
     } finally {
       setBusy(false);
     }
@@ -452,7 +457,7 @@ export function BatchMoveFolderSheet({
     if (busy || selectedIds.length === 0) return;
     const trimmed = newName.trim();
     if (!trimmed) {
-      setError('请输入新文件夹名称');
+      setError(t('folderSheet.nameEmpty'));
       return;
     }
     setBusy(true);
@@ -468,7 +473,7 @@ export function BatchMoveFolderSheet({
       onClose();
     } catch (err) {
       void haptics.notifyWarning();
-      setError(err instanceof Error ? err.message : '新建并移动失败');
+      setError(err instanceof Error ? err.message : t('folderSheet.opFailed'));
     } finally {
       setBusy(false);
     }
@@ -479,7 +484,7 @@ export function BatchMoveFolderSheet({
       className="no-print lg-animate-backdrop fixed inset-0 z-50 flex items-end justify-center bg-black/45 p-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] backdrop-blur-[3px]"
       role="dialog"
       aria-modal="true"
-      aria-label="批量移至来源文件夹"
+      aria-label={t('folderSheet.batchMoveTitle', { count: selectedIds.length })}
       onClick={(e) => {
         if (e.target === e.currentTarget && !busy) {
           void haptics.impactLight();
@@ -494,7 +499,7 @@ export function BatchMoveFolderSheet({
             <div className="flex min-w-0 items-center gap-2">
               <FolderInput className="h-4 w-4 shrink-0 text-[var(--lg-accent)]" />
               <h3 className="lg-nav-title truncate tabular-nums">
-                移至文件夹（{selectedIds.length} 题）
+                {t('folderSheet.batchMoveTitle', { count: selectedIds.length })}
               </h3>
             </div>
             <button
@@ -504,7 +509,7 @@ export function BatchMoveFolderSheet({
                 void haptics.impactLight();
                 onClose();
               }}
-              aria-label="关闭"
+              aria-label={t('common.close')}
               className="lg-icon-btn"
             >
               <X className="h-4 w-4" />
@@ -535,7 +540,7 @@ export function BatchMoveFolderSheet({
                   void handleCreateAndMove();
                 }
               }}
-              placeholder="新建文件夹并移入…"
+              placeholder={t('folderSheet.createAndMovePlaceholder')}
               maxLength={32}
               className="lg-input h-10 min-w-0 flex-1 px-3 text-[15px] disabled:opacity-55"
             />
@@ -545,7 +550,7 @@ export function BatchMoveFolderSheet({
               onClick={() => void handleCreateAndMove()}
               className="lg-primary-pill h-10 shrink-0 whitespace-nowrap px-4 text-[13px] font-semibold"
             >
-              新建并移入
+              {t('folderSheet.createAndMoveBtn')}
             </button>
           </div>
 
@@ -553,15 +558,15 @@ export function BatchMoveFolderSheet({
             <button
               type="button"
               disabled={busy}
-              onClick={() => void handleMove(undefined, '未分类')}
+              onClick={() => void handleMove(undefined, t('common.uncategorized'))}
               data-has-icon="true"
               className="lg-list-row"
             >
               <span className="lg-row-icon" style={{ background: 'var(--lg-icon-gray)' }}>
                 <Folder className="h-4 w-4" />
               </span>
-              <span className="lg-row-title truncate">未分类</span>
-              <span className="lg-row-value text-[13px]">移出</span>
+              <span className="lg-row-title truncate">{t('common.uncategorized')}</span>
+              <span className="lg-row-value text-[13px]">{t('folderSheet.moveOut')}</span>
             </button>
 
             {folders.map((folder) => (
@@ -581,7 +586,7 @@ export function BatchMoveFolderSheet({
                 </span>
                 <span className="lg-row-title truncate">{folder.name}</span>
                 <span className="shrink-0 text-[14px] font-medium text-[var(--lg-accent)]">
-                  移入
+                  {t('folderSheet.moveIn')}
                 </span>
               </button>
             ))}

@@ -9,6 +9,7 @@ import {
 } from 'lucide-react';
 import { isNativeIOSPlatform } from 'native-ios-kit';
 import { LiquidSegmented } from '../../../components/LiquidSegmented';
+import { useI18n } from '../../../i18n';
 import type {
   AdvancedCaptureConfig,
   CapturePipelineMode,
@@ -52,16 +53,17 @@ export function AdvancedDiagSubpage({
   onClearLogs,
   onBack,
 }: AdvancedDiagSubpageProps) {
+  const { t } = useI18n();
   const [logPreviewOpen, setLogPreviewOpen] = useState(false);
 
   const handleRequestClearLogs = async () => {
     if (isNativeIOSPlatform()) {
       const actionId = await presentNativeAlert({
-        title: '清空诊断日志',
-        message: `确定清空本地全部 ${logEntries.length} 条诊断日志记录吗？此操作无法撤销。`,
+        title: t('advanced.clearLogsConfirmTitle'),
+        message: t('advanced.clearLogsConfirmMsg', { count: logEntries.length }),
         actions: [
-          { id: 'cancel', title: '取消', style: 'cancel' },
-          { id: 'clear', title: '清空', style: 'destructive' },
+          { id: 'cancel', title: t('common.cancel'), style: 'cancel' },
+          { id: 'clear', title: t('common.clear'), style: 'destructive' },
         ],
       });
       if (actionId === 'clear') {
@@ -73,28 +75,28 @@ export function AdvancedDiagSubpage({
   };
 
   return (
-    <SubpageShell title="高级与诊断" onBack={onBack}>
+    <SubpageShell title={t('advanced.title')} onBack={onBack}>
       <section>
-        <h3 className="lg-group-header">识图性能</h3>
+        <h3 className="lg-group-header">{t('advanced.perfHeader')}</h3>
         <div className="lg-inset-group">
           {/* 1. 识图思考模式 */}
           <div className="lg-list-row flex-col items-stretch gap-2.5 py-3.5">
             <div className="flex items-center justify-between gap-2">
               <span className="text-[15px] font-medium text-[var(--lg-text)]">
-                模型思考能力
+                {t('advanced.thinkingLabel')}
               </span>
               <span className="lg-meta truncate">{detectedDialectLabel}</span>
             </div>
             <LiquidSegmented<ThinkingPreference>
-              ariaLabel="识图模型思考能力"
+              ariaLabel={t('advanced.thinkingAria')}
               size="sm"
               value={advancedConfig.vlmThinkingMode}
               onChange={(mode) => onUpdateAdvancedConfig({ vlmThinkingMode: mode })}
               options={[
-                { value: 'off', label: '关闭', disabled: !configLoaded },
-                { value: 'low', label: '轻思考', disabled: !configLoaded },
-                { value: 'default', label: '默认', disabled: !configLoaded },
-                { value: 'on', label: '开启', disabled: !configLoaded },
+                { value: 'off', label: t('advanced.thinkingOpt.off'), disabled: !configLoaded },
+                { value: 'low', label: t('advanced.thinkingOpt.low'), disabled: !configLoaded },
+                { value: 'default', label: t('advanced.thinkingOpt.default'), disabled: !configLoaded },
+                { value: 'on', label: t('advanced.thinkingOpt.on'), disabled: !configLoaded },
               ]}
             />
           </div>
@@ -102,18 +104,18 @@ export function AdvancedDiagSubpage({
           {/* 2. 拍题流水线 */}
           <div className="lg-list-row flex-col items-stretch gap-2.5 py-3.5">
             <span className="text-[15px] font-medium text-[var(--lg-text)]">
-              拍题识图流水线
+              {t('advanced.pipelineLabel')}
             </span>
             <LiquidSegmented<CapturePipelineMode>
-              ariaLabel="拍题识图流水线"
+              ariaLabel={t('advanced.pipelineAria')}
               size="sm"
               value={advancedConfig.capturePipelineMode}
               onChange={(mode) =>
                 onUpdateAdvancedConfig({ capturePipelineMode: mode })
               }
               options={[
-                { value: 'two_stage', label: '两段极速', disabled: !configLoaded },
-                { value: 'single_pass', label: '单次整页', disabled: !configLoaded },
+                { value: 'two_stage', label: t('advanced.pipeline.twoStage'), disabled: !configLoaded },
+                { value: 'single_pass', label: t('advanced.pipeline.singlePass'), disabled: !configLoaded },
               ]}
             />
           </div>
@@ -121,39 +123,37 @@ export function AdvancedDiagSubpage({
           {/* 3. 识图送图清晰度 */}
           <div className="lg-list-row flex-col items-stretch gap-2.5 py-3.5">
             <span className="text-[15px] font-medium text-[var(--lg-text)]">
-              送图清晰度
+              {t('advanced.qualityLabel')}
             </span>
             <LiquidSegmented<VlmImageQuality>
-              ariaLabel="识图送图清晰度"
+              ariaLabel={t('advanced.qualityAria')}
               size="sm"
               value={advancedConfig.vlmImageQuality}
               onChange={(quality) =>
                 onUpdateAdvancedConfig({ vlmImageQuality: quality })
               }
               options={[
-                { value: 'fast', label: '极速 1280', disabled: !configLoaded },
-                { value: 'balanced', label: '均衡 1440', disabled: !configLoaded },
-                { value: 'hd', label: '高清 1920', disabled: !configLoaded },
+                { value: 'fast', label: t('advanced.quality.fast'), disabled: !configLoaded },
+                { value: 'balanced', label: t('advanced.quality.balanced'), disabled: !configLoaded },
+                { value: 'hd', label: t('advanced.quality.hd'), disabled: !configLoaded },
               ]}
             />
           </div>
         </div>
-        <p className="lg-group-footer">
-          轻思考可提升小字圈画召回；送图清晰度不影响本地高清原图与打印裁剪。
-        </p>
+        <p className="lg-group-footer">{t('advanced.perfFooter')}</p>
       </section>
 
       <section>
-        <h3 className="lg-group-header">诊断日志</h3>
+        <h3 className="lg-group-header">{t('advanced.diagSectionHeader')}</h3>
         <div className="lg-inset-group">
           <div className="lg-list-row justify-between gap-3 py-3">
-            <span className="lg-row-title">记录详细诊断日志</span>
+            <span className="lg-row-title">{t('advanced.verboseLogLabel')}</span>
             <button
               type="button"
               role="switch"
               disabled={!configLoaded}
               aria-checked={advancedConfig.enableVerboseLog}
-              aria-label="切换详细诊断日志开关"
+              aria-label={t('advanced.verboseLogAria')}
               onClick={() => {
                 void haptics.selection();
                 onUpdateAdvancedConfig({
@@ -177,9 +177,9 @@ export function AdvancedDiagSubpage({
           </div>
 
           <div className="lg-list-row justify-between">
-            <span className="lg-row-title">本地日志缓存</span>
+            <span className="lg-row-title">{t('advanced.localLogCacheLabel')}</span>
             <span className="lg-row-value font-mono tabular-nums">
-              {logEntries.length} / 150 条
+              {t('advanced.localLogCacheVal', { count: logEntries.length })}
             </span>
           </div>
 
@@ -196,7 +196,9 @@ export function AdvancedDiagSubpage({
                 ) : (
                   <Download className="h-4 w-4" />
                 )}
-                <span>{exportingLogs ? '导出中…' : '导出日志'}</span>
+                <span>
+                  {exportingLogs ? t('advanced.exportingLogs') : t('advanced.exportLogs')}
+                </span>
               </button>
 
               <button
@@ -205,7 +207,7 @@ export function AdvancedDiagSubpage({
                 className="lg-pill-btn min-h-[44px] px-3 text-[14px] font-medium"
               >
                 <Copy className="h-4 w-4 text-[var(--lg-accent)]" />
-                <span>复制日志</span>
+                <span>{t('advanced.copyLogs')}</span>
               </button>
             </div>
           </div>
@@ -221,7 +223,9 @@ export function AdvancedDiagSubpage({
                   className="flex min-h-[32px] min-w-0 flex-1 items-center gap-1.5 text-left text-[14px] font-medium text-[var(--lg-text)]"
                 >
                   <span className="truncate tabular-nums">
-                    最近日志（最新 {Math.min(logEntries.length, 20)} 条）
+                    {t('advanced.recentLogsHeader', {
+                      count: Math.min(logEntries.length, 20),
+                    })}
                   </span>
                   {logPreviewOpen ? (
                     <ChevronUp className="h-4 w-4 shrink-0 text-[var(--lg-text-tertiary)]" />
@@ -235,7 +239,7 @@ export function AdvancedDiagSubpage({
                   className="ml-2 inline-flex h-8 shrink-0 items-center gap-1 rounded-full px-2.5 text-[12px] font-medium text-[var(--lg-red)] active:bg-[var(--lg-red-soft)]"
                 >
                   <Trash2 className="h-3.5 w-3.5" />
-                  <span>清空</span>
+                  <span>{t('common.clear')}</span>
                 </button>
               </div>
 
@@ -276,9 +280,7 @@ export function AdvancedDiagSubpage({
           )}
         </div>
 
-        <p className="lg-group-footer">
-          记录耗时与模型响应状态，所有 API 密钥与访问令牌自动脱敏。
-        </p>
+        <p className="lg-group-footer">{t('advanced.diagFooter')}</p>
 
         {advancedNotice && (
           <div className="mt-3">

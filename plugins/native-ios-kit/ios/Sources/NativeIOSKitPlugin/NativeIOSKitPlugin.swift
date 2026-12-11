@@ -1,6 +1,7 @@
 import Foundation
 import Combine
 import UIKit
+import QuartzCore
 import SwiftUI
 import WebKit
 import Capacitor
@@ -43,7 +44,8 @@ public class NativeIOSKitPlugin: CAPPlugin, CAPBridgedPlugin {
         CAPPluginMethod(name: "stopBackgroundKeepAlive", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "startCaptureLiveActivity", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "updateCaptureLiveActivity", returnType: CAPPluginReturnPromise),
-        CAPPluginMethod(name: "endCaptureLiveActivity", returnType: CAPPluginReturnPromise)
+        CAPPluginMethod(name: "endCaptureLiveActivity", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "setLocaleConfig", returnType: CAPPluginReturnPromise)
     ]
 
     private var tabBarCoordinator: NativeTabBarCoordinator?
@@ -51,6 +53,8 @@ public class NativeIOSKitPlugin: CAPPlugin, CAPBridgedPlugin {
     @MainActor private var lastReportedReduceTransparency: Bool?
     @MainActor private var lastReportedIncreaseContrast: Bool?
     @MainActor private var activePopoverDelegate: AlertPopoverDismissDelegate?
+    @MainActor private var defaultAlertOkTitle: String = "确定"
+    @MainActor private var defaultSaveButtonTitle: String = "存入错题本"
 
     public override func load() {
         super.load()
@@ -191,6 +195,98 @@ public class NativeIOSKitPlugin: CAPPlugin, CAPBridgedPlugin {
         call.resolve()
     }
 
+    // MARK: - Native Locale Sync (TabBar / TopBar Cache / Alert / Live Activity / Expiry Reminders)
+
+    @objc public func setLocaleConfig(_ call: CAPPluginCall) {
+        let rawTabTitles = (call.getArray("tabTitles") ?? []).compactMap { $0 as? String }
+        let rawAlertOk = call.getString("defaultAlertOkTitle")
+        let rawSaveBtn = call.getString("defaultSaveButtonTitle")
+        let rawLiveActivity = call.getObject("liveActivity")
+        let rawReminders = call.getObject("expiryReminders")
+        let rawTabCaches = call.getObject("tabTopBarCaches")
+
+        let parsedLiveActivity: NativeLiveActivityLocaleStrings? = rawLiveActivity.map { dict in
+            var strings = NativeLiveActivityLocaleStrings()
+            if let v = dict["defaultSingleTitle"] as? String, !v.isEmpty { strings.defaultSingleTitle = v }
+            if let v = dict["defaultBatchTitle"] as? String, !v.isEmpty { strings.defaultBatchTitle = v }
+            if let v = dict["runningSingleSummary"] as? String, !v.isEmpty { strings.runningSingleSummary = v }
+            if let v = dict["runningBatchSummary"] as? String, !v.isEmpty { strings.runningBatchSummary = v }
+            if let v = dict["progressSummary"] as? String, !v.isEmpty { strings.progressSummary = v }
+            if let v = dict["completedSummary"] as? String, !v.isEmpty { strings.completedSummary = v }
+            if let v = dict["failedSummary"] as? String, !v.isEmpty { strings.failedSummary = v }
+            if let v = dict["endedSummary"] as? String, !v.isEmpty { strings.endedSummary = v }
+            if let v = dict["badgeCompleted"] as? String, !v.isEmpty { strings.badgeCompleted = v }
+            if let v = dict["badgeFailed"] as? String, !v.isEmpty { strings.badgeFailed = v }
+            if let v = dict["badgePages"] as? String, !v.isEmpty { strings.badgePages = v }
+            if let v = dict["compactCount"] as? String, !v.isEmpty { strings.compactCount = v }
+            if let v = dict["lockScreenCount"] as? String, !v.isEmpty { strings.lockScreenCount = v }
+            if let v = dict["expandedCount"] as? String, !v.isEmpty { strings.expandedCount = v }
+            return strings
+        }
+
+        let reminderTitle48h = rawReminders?["title48h"] as? String
+        let reminderBody48h = rawReminders?["body48h"] as? String
+        let reminderTitle12h = rawReminders?["title12h"] as? String
+        let reminderBody12h = rawReminders?["body12h"] as? String
+
+        let parsedCaches: [Int: NativeTopBarCacheDirective]? = rawTabCaches.map { dict in
+            var map: [Int: NativeTopBarCacheDirective] = [:]
+            for (key, value) in dict {
+                guard let tabIndex = Int(key),
+                      tabIndex >= 0 && tabIndex < nativeTabDescriptors.count else {
+                    continue
+                }
+                if value is NSNull {
+                    map[tabIndex] = .clear
+                } else if let obj = value as? JSObject {
+                    let left = Self.parseTopBarItems(obj["leftItems"] as? JSArray)
+                    let right = Self.parseTopBarItems(obj["rightItems"] as? JSArray)
+                    let centerTitle = obj["centerTitle"] as? String ?? ""
+                    let centerBadge = obj["centerBadge"] as? String ?? ""
+                    let snapshot = NativeTopBarSnapshot(
+                        leftItems: left,
+                        centerTitle: centerTitle,
+                        centerBadge: centerBadge,
+                        rightItems: right
+                    )
+                    map[tabIndex] = snapshot.isEmpty ? .clear : .set(snapshot)
+                }
+            }
+            return map
+        }
+
+        DispatchQueue.main.async { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self = self else {
+                    call.resolve()
+                    return
+                }
+                if let v = rawAlertOk?.trimmingCharacters(in: .whitespacesAndNewlines), !v.isEmpty {
+                    self.defaultAlertOkTitle = v
+                }
+                if let v = rawSaveBtn?.trimmingCharacters(in: .whitespacesAndNewlines), !v.isEmpty {
+                    self.defaultSaveButtonTitle = v
+                }
+                if let liveStrings = parsedLiveActivity {
+                    CaptureLiveActivityController.shared.applyLocaleStrings(liveStrings)
+                }
+                ExpiryReminderScheduler.applyLocaleStrings(
+                    title48h: reminderTitle48h,
+                    body48h: reminderBody48h,
+                    title12h: reminderTitle12h,
+                    body12h: reminderBody12h
+                )
+                let coordinator = self.ensureTabBarCoordinator()
+                coordinator.applyLocaleConfig(
+                    tabTitles: rawTabTitles.isEmpty ? nil : rawTabTitles,
+                    tabTopBarCaches: parsedCaches,
+                    defaultSaveButtonTitle: self.defaultSaveButtonTitle
+                )
+                call.resolve()
+            }
+        }
+    }
+
     // MARK: - Native Floating Liquid Glass Top Bar
 
     @objc public func setTopBar(_ call: CAPPluginCall) {
@@ -198,6 +294,8 @@ public class NativeIOSKitPlugin: CAPPlugin, CAPBridgedPlugin {
         let rightItems = Self.parseTopBarItems(call.getArray("rightItems"))
         let centerTitle = call.getString("centerTitle") ?? ""
         let centerBadge = call.getString("centerBadge") ?? ""
+        let tabIndex = call.getInt("tabIndex")
+        let animated = call.getBool("animated")
 
         DispatchQueue.main.async { [weak self] in
             MainActor.assumeIsolated {
@@ -213,7 +311,9 @@ public class NativeIOSKitPlugin: CAPPlugin, CAPBridgedPlugin {
                     leftItems: leftItems,
                     centerTitle: centerTitle,
                     centerBadge: centerBadge,
-                    rightItems: rightItems
+                    rightItems: rightItems,
+                    tabIndex: tabIndex,
+                    animated: animated
                 )
                 call.resolve()
             }
@@ -221,9 +321,15 @@ public class NativeIOSKitPlugin: CAPPlugin, CAPBridgedPlugin {
     }
 
     @objc public func hideTopBar(_ call: CAPPluginCall) {
+        let clearTabIndex = call.getInt("clearTabIndex")
+        let animated = call.getBool("animated")
+
         DispatchQueue.main.async { [weak self] in
             MainActor.assumeIsolated {
-                self?.tabBarCoordinator?.hideTopBar()
+                self?.tabBarCoordinator?.hideTopBar(
+                    clearTabIndex: clearTabIndex,
+                    animated: animated
+                )
                 call.resolve()
             }
         }
@@ -237,7 +343,7 @@ public class NativeIOSKitPlugin: CAPPlugin, CAPBridgedPlugin {
         let title = call.getString("title") ?? ""
         let subtitle = call.getString("subtitle") ?? ""
         let subtitleMenu = Self.parseMenuOptions(call.getArray("subtitleMenu"))
-        let buttonTitle = call.getString("buttonTitle") ?? "存入错题本"
+        let rawButtonTitle = call.getString("buttonTitle")
         let disabled = call.getBool("disabled") ?? false
         let loading = call.getBool("loading") ?? false
         let actions = Self.parseFloatingActions(call.getArray("actions"))
@@ -250,6 +356,9 @@ public class NativeIOSKitPlugin: CAPPlugin, CAPBridgedPlugin {
                     return
                 }
 
+                let buttonTitle = (rawButtonTitle?.isEmpty == false)
+                    ? (rawButtonTitle ?? self.defaultSaveButtonTitle)
+                    : self.defaultSaveButtonTitle
                 let coordinator = self.ensureTabBarCoordinator()
                 coordinator.showFloatingActionBar(
                     in: parentVC,
@@ -268,9 +377,10 @@ public class NativeIOSKitPlugin: CAPPlugin, CAPBridgedPlugin {
     }
 
     @objc public func hideFloatingActionBar(_ call: CAPPluginCall) {
+        let animated = call.getBool("animated") ?? true
         DispatchQueue.main.async { [weak self] in
             MainActor.assumeIsolated {
-                self?.tabBarCoordinator?.hideFloatingActionBar()
+                self?.tabBarCoordinator?.hideFloatingActionBar(animated: animated)
                 call.resolve()
             }
         }
@@ -334,7 +444,7 @@ public class NativeIOSKitPlugin: CAPPlugin, CAPBridgedPlugin {
                 }
 
                 let effectiveActions = actions.isEmpty
-                    ? [NativeAlertActionSpec(id: "ok", title: "确定", style: .default)]
+                    ? [NativeAlertActionSpec(id: "ok", title: self.defaultAlertOkTitle, style: .default)]
                     : actions
 
                 // UIAlertController 严禁存在多个 .cancel 动作，第 2 个起自动降级为 .default 防止 ObjC 异常闪退
@@ -771,6 +881,22 @@ private struct NativeTopBarItemSpec: Sendable, Equatable, Identifiable {
     }
 }
 
+private struct NativeTopBarSnapshot: Sendable, Equatable {
+    let leftItems: [NativeTopBarItemSpec]
+    let centerTitle: String
+    let centerBadge: String
+    let rightItems: [NativeTopBarItemSpec]
+
+    var isEmpty: Bool {
+        leftItems.isEmpty && centerTitle.isEmpty && centerBadge.isEmpty && rightItems.isEmpty
+    }
+}
+
+private enum NativeTopBarCacheDirective: Sendable {
+    case set(NativeTopBarSnapshot)
+    case clear
+}
+
 private struct NativeFloatingActionSpec: Sendable, Equatable, Identifiable {
     let id: String
     let title: String
@@ -936,6 +1062,9 @@ private struct TopBarClusterView: View {
             }
         }
         .fixedSize(horizontal: true, vertical: true)
+        .transaction { transaction in
+            transaction.animation = nil
+        }
     }
 
     @ViewBuilder
@@ -1076,6 +1205,9 @@ private struct TopBarCenterView: View {
                 fallbackRegular: false
             )
         )
+        .transaction { transaction in
+            transaction.animation = nil
+        }
     }
 }
 
@@ -1264,6 +1396,7 @@ private final class NativeTabBarCoordinator: NSObject, UITabBarControllerDelegat
     private let onTopBarItemPress: (String) -> Void
     private let onTopBarMenuSelect: (String, String) -> Void
 
+    private weak var hostParentVC: UIViewController?
     private var tabBarOverlayView: PassThroughTabOverlayView?
     private var tabBarController: UITabBarController?
     private var floatingBarHostController: UIHostingController<FloatingActionBarView>?
@@ -1277,6 +1410,11 @@ private final class NativeTabBarCoordinator: NSObject, UITabBarControllerDelegat
     private let topRightModel = TopBarClusterModel()
 
     private var isProgrammaticSelection = false
+    private var activeTabIndex: Int = 0
+    private var tabTitles: [String] = nativeTabDescriptors.map { $0.title }
+    private var cachedTopBarByTab: [Int: NativeTopBarSnapshot] = [:]
+    private var currentTopBarSnapshot: NativeTopBarSnapshot?
+    private var suppressTopBarAnimationUntil: TimeInterval = 0
     private var isTabBarVisible = false
     private var visibilityTransitionToken = 0
     private var isFloatingBarVisible = false
@@ -1332,6 +1470,61 @@ private final class NativeTabBarCoordinator: NSObject, UITabBarControllerDelegat
         setupKeyboardObservers()
     }
 
+    private func performWithoutImplicitAnimation(_ block: () -> Void) {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        UIView.performWithoutAnimation {
+            block()
+        }
+        CATransaction.commit()
+    }
+
+    func applyLocaleConfig(
+        tabTitles newTitles: [String]?,
+        tabTopBarCaches: [Int: NativeTopBarCacheDirective]?,
+        defaultSaveButtonTitle: String
+    ) {
+        if let newTitles, !newTitles.isEmpty {
+            var resolved = self.tabTitles
+            for idx in 0..<min(resolved.count, newTitles.count) {
+                let trimmed = newTitles[idx].trimmingCharacters(in: .whitespacesAndNewlines)
+                if !trimmed.isEmpty {
+                    resolved[idx] = trimmed
+                }
+            }
+            self.tabTitles = resolved
+            if let controllers = tabBarController?.viewControllers {
+                performWithoutImplicitAnimation {
+                    for idx in 0..<min(controllers.count, resolved.count) {
+                        controllers[idx].tabBarItem.title = resolved[idx]
+                    }
+                    tabBarController?.tabBar.setNeedsLayout()
+                    tabBarController?.tabBar.layoutIfNeeded()
+                }
+            }
+        }
+
+        if floatingBarModel.buttonTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            floatingBarModel.buttonTitle = defaultSaveButtonTitle
+        }
+
+        if let caches = tabTopBarCaches {
+            for (tabIndex, directive) in caches {
+                guard tabIndex >= 0 && tabIndex < nativeTabDescriptors.count else { continue }
+                switch directive {
+                case .set(let snapshot):
+                    if !snapshot.isEmpty {
+                        cachedTopBarByTab[tabIndex] = snapshot
+                    } else {
+                        cachedTopBarByTab.removeValue(forKey: tabIndex)
+                    }
+                case .clear:
+                    cachedTopBarByTab.removeValue(forKey: tabIndex)
+                }
+            }
+        }
+    }
+
     func teardown() {
         let center = NotificationCenter.default
         for observer in keyboardObservers {
@@ -1370,10 +1563,13 @@ private final class NativeTabBarCoordinator: NSObject, UITabBarControllerDelegat
         tabBarOverlayView?.targetTopRightView = nil
         tabBarOverlayView?.removeFromSuperview()
         tabBarOverlayView = nil
+        hostParentVC = nil
 
         isTabBarVisible = false
         isFloatingBarVisible = false
         isTopBarVisible = false
+        currentTopBarSnapshot = nil
+        suppressTopBarAnimationUntil = 0
         currentKeyboardEndFrame = .zero
     }
 
@@ -1472,34 +1668,82 @@ private final class NativeTabBarCoordinator: NSObject, UITabBarControllerDelegat
         guard let tabVC = tabBarController else {
             return
         }
-        applySelectedIndex(index, on: tabVC)
+        let clampedIndex = max(0, min(nativeTabDescriptors.count - 1, index))
+        let didChange = tabVC.selectedIndex != clampedIndex || activeTabIndex != clampedIndex
+        applySelectedIndex(clampedIndex, on: tabVC)
+        if didChange && isTabBarVisible {
+            applyCachedTopBarForTabSwitch(to: clampedIndex)
+        }
     }
 
     // MARK: - Top Bar
+
+    /// 切 Tab 瞬间在同一主线程周期内同步隐藏前一个 Tab 的顶栏或直切至目标 Tab 缓存态，
+    /// 彻底消除跨 WebKit 桥往返延迟与淡入淡出重影。
+    private func applyCachedTopBarForTabSwitch(to targetIndex: Int) {
+        suppressTopBarAnimationUntil = ProcessInfo.processInfo.systemUptime + 0.35
+        hideFloatingActionBar(animated: false)
+
+        if let cached = cachedTopBarByTab[targetIndex],
+           !cached.isEmpty,
+           let parentVC = hostParentVC {
+            setTopBar(
+                in: parentVC,
+                leftItems: cached.leftItems,
+                centerTitle: cached.centerTitle,
+                centerBadge: cached.centerBadge,
+                rightItems: cached.rightItems,
+                tabIndex: nil,
+                animated: false
+            )
+        } else {
+            hideTopBar(clearTabIndex: nil, animated: false)
+        }
+    }
 
     func setTopBar(
         in parentVC: UIViewController,
         leftItems: [NativeTopBarItemSpec],
         centerTitle: String,
         centerBadge: String,
-        rightItems: [NativeTopBarItemSpec]
+        rightItems: [NativeTopBarItemSpec],
+        tabIndex: Int? = nil,
+        animated: Bool? = nil
     ) {
+        let snapshot = NativeTopBarSnapshot(
+            leftItems: leftItems,
+            centerTitle: centerTitle,
+            centerBadge: centerBadge,
+            rightItems: rightItems
+        )
+
+        if let tabIdx = tabIndex, tabIdx >= 0 && tabIdx < nativeTabDescriptors.count {
+            if snapshot.isEmpty {
+                cachedTopBarByTab.removeValue(forKey: tabIdx)
+            } else {
+                cachedTopBarByTab[tabIdx] = snapshot
+            }
+        }
+
         let hasLeft = !leftItems.isEmpty
         let hasCenter = !centerTitle.isEmpty || !centerBadge.isEmpty
         let hasRight = !rightItems.isEmpty
 
-        if !hasLeft && !hasCenter && !hasRight {
-            hideTopBar()
+        if snapshot.isEmpty {
+            hideTopBar(clearTabIndex: nil, animated: animated)
             return
         }
 
         ensureMounted(in: parentVC)
         ensureTopBarMounted(in: parentVC)
 
-        topLeftModel.items = leftItems
-        topCenterModel.title = centerTitle
-        topCenterModel.badge = centerBadge
-        topRightModel.items = rightItems
+        // 若切 Tab 时原生已同步展示完全相同的缓存态，跳过冗余重排，防止无谓闪烁
+        if isTopBarVisible && currentTopBarSnapshot == snapshot {
+            if let overlay = tabBarOverlayView, let superview = overlay.superview {
+                superview.bringSubviewToFront(overlay)
+            }
+            return
+        }
 
         guard let overlay = tabBarOverlayView,
               let leftView = topLeftHostController?.view,
@@ -1508,29 +1752,67 @@ private final class NativeTabBarCoordinator: NSObject, UITabBarControllerDelegat
             return
         }
 
-        activateTopBarConstraints(overlay: overlay, hasLeft: hasLeft, hasRight: hasRight)
+        let now = ProcessInfo.processInfo.systemUptime
+        let shouldAnimate = (animated ?? true) && (now >= suppressTopBarAnimationUntil)
 
-        if #unavailable(iOS 16.0) {
-            leftView.sizeToFit()
-            centerView.sizeToFit()
-            rightView.sizeToFit()
-        }
-        leftView.invalidateIntrinsicContentSize()
-        centerView.invalidateIntrinsicContentSize()
-        rightView.invalidateIntrinsicContentSize()
-        overlay.setNeedsLayout()
+        let updateModelsAndLayout = {
+            self.topLeftModel.items = leftItems
+            self.topCenterModel.title = centerTitle
+            self.topCenterModel.badge = centerBadge
+            self.topRightModel.items = rightItems
+            self.currentTopBarSnapshot = snapshot
 
-        overlay.bringSubviewToFront(centerView)
-        overlay.bringSubviewToFront(leftView)
-        overlay.bringSubviewToFront(rightView)
-        if let superview = overlay.superview {
-            superview.bringSubviewToFront(overlay)
+            self.activateTopBarConstraints(overlay: overlay, hasLeft: hasLeft, hasRight: hasRight)
+
+            if #unavailable(iOS 16.0) {
+                leftView.sizeToFit()
+                centerView.sizeToFit()
+                rightView.sizeToFit()
+            }
+            leftView.invalidateIntrinsicContentSize()
+            centerView.invalidateIntrinsicContentSize()
+            rightView.invalidateIntrinsicContentSize()
+            overlay.setNeedsLayout()
+
+            overlay.bringSubviewToFront(centerView)
+            overlay.bringSubviewToFront(leftView)
+            overlay.bringSubviewToFront(rightView)
+            if let superview = overlay.superview {
+                superview.bringSubviewToFront(overlay)
+            }
         }
 
         topBarTransitionToken += 1
         let wasHidden = !isTopBarVisible
         isTopBarVisible = true
         syncOverlayVisibility()
+
+        if !shouldAnimate {
+            performWithoutImplicitAnimation {
+                updateModelsAndLayout()
+                let applyInstant: (UIView, Bool, Bool) -> Void = { view, visible, interactive in
+                    view.layer.removeAllAnimations()
+                    if visible {
+                        view.isHidden = false
+                        view.isUserInteractionEnabled = interactive
+                        view.alpha = 1
+                        view.transform = .identity
+                    } else {
+                        view.isUserInteractionEnabled = false
+                        view.alpha = 0
+                        view.isHidden = true
+                        view.transform = .identity
+                    }
+                }
+                applyInstant(leftView, hasLeft, true)
+                applyInstant(centerView, hasCenter, false)
+                applyInstant(rightView, hasRight, true)
+                overlay.layoutIfNeeded()
+            }
+            return
+        }
+
+        updateModelsAndLayout()
 
         let applySlot: (UIView, Bool, Bool) -> Void = { view, visible, interactive in
             if visible {
@@ -1564,7 +1846,13 @@ private final class NativeTabBarCoordinator: NSObject, UITabBarControllerDelegat
         applySlot(rightView, hasRight, true)
     }
 
-    func hideTopBar() {
+    func hideTopBar(clearTabIndex: Int? = nil, animated: Bool? = nil) {
+        if let tabIdx = clearTabIndex, tabIdx >= 0 && tabIdx < nativeTabDescriptors.count {
+            cachedTopBarByTab.removeValue(forKey: tabIdx)
+        }
+
+        currentTopBarSnapshot = nil
+
         let views = [
             topLeftHostController?.view,
             topCenterHostController?.view,
@@ -1580,6 +1868,26 @@ private final class NativeTabBarCoordinator: NSObject, UITabBarControllerDelegat
         topBarTransitionToken += 1
         let token = topBarTransitionToken
         isTopBarVisible = false
+
+        let now = ProcessInfo.processInfo.systemUptime
+        let shouldAnimate = (animated ?? true) && (now >= suppressTopBarAnimationUntil)
+
+        if !shouldAnimate {
+            performWithoutImplicitAnimation {
+                for view in views {
+                    view.layer.removeAllAnimations()
+                    view.isUserInteractionEnabled = false
+                    view.alpha = 0
+                    view.transform = .identity
+                    view.isHidden = true
+                }
+                if !isTabBarVisible && !isFloatingBarVisible {
+                    tabBarOverlayView?.isUserInteractionEnabled = false
+                }
+                syncOverlayVisibility()
+            }
+            return
+        }
 
         for view in views {
             view.isUserInteractionEnabled = false
@@ -1810,7 +2118,7 @@ private final class NativeTabBarCoordinator: NSObject, UITabBarControllerDelegat
         }
     }
 
-    func hideFloatingActionBar() {
+    func hideFloatingActionBar(animated: Bool = true) {
         guard let barView = floatingBarHostController?.view else {
             isFloatingBarVisible = false
             syncOverlayVisibility()
@@ -1824,6 +2132,17 @@ private final class NativeTabBarCoordinator: NSObject, UITabBarControllerDelegat
 
         if !isTabBarVisible && !isTopBarVisible {
             tabBarOverlayView?.isUserInteractionEnabled = false
+        }
+
+        if !animated {
+            performWithoutImplicitAnimation {
+                barView.layer.removeAllAnimations()
+                barView.alpha = 0
+                barView.transform = .identity
+                barView.isHidden = true
+                syncOverlayVisibility()
+            }
+            return
         }
 
         UIView.animate(
@@ -2025,6 +2344,11 @@ private final class NativeTabBarCoordinator: NSObject, UITabBarControllerDelegat
         guard selectedIndex >= 0 && selectedIndex < nativeTabDescriptors.count else {
             return
         }
+        if selectedIndex != activeTabIndex {
+            activeTabIndex = selectedIndex
+            // 在同一主线程周期内先同步收起旧顶栏或切换至目标 Tab 缓存顶栏，再通知前端切换视图
+            applyCachedTopBarForTabSwitch(to: selectedIndex)
+        }
         onSelect(selectedIndex)
     }
 
@@ -2032,6 +2356,7 @@ private final class NativeTabBarCoordinator: NSObject, UITabBarControllerDelegat
 
     private func applySelectedIndex(_ requestedIndex: Int, on tabVC: UITabBarController) {
         let clampedIndex = max(0, min(nativeTabDescriptors.count - 1, requestedIndex))
+        activeTabIndex = clampedIndex
         guard tabVC.selectedIndex != clampedIndex else {
             return
         }
@@ -2044,6 +2369,7 @@ private final class NativeTabBarCoordinator: NSObject, UITabBarControllerDelegat
         guard let parentView = parentVC.view else {
             return
         }
+        self.hostParentVC = parentVC
 
         if let existingOverlay = tabBarOverlayView, let existingTabVC = tabBarController {
             if existingTabVC.parent !== parentVC {
@@ -2082,8 +2408,9 @@ private final class NativeTabBarCoordinator: NSObject, UITabBarControllerDelegat
 
         let placeholders: [UIViewController] = nativeTabDescriptors.map { item in
             let placeholderVC = TransparentTabPlaceholderViewController()
+            let resolvedTitle = item.index < tabTitles.count ? tabTitles[item.index] : item.title
             placeholderVC.tabBarItem = UITabBarItem(
-                title: item.title,
+                title: resolvedTitle,
                 image: UIImage(systemName: item.systemImage),
                 tag: item.index
             )

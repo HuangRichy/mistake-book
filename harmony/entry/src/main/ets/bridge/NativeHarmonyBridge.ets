@@ -131,6 +131,7 @@ function resolveHttpMethod(rawMethod?: string): http.RequestMethod {
 export class NativeHarmonyBridge {
   private readonly controller: webview.WebviewController;
   private readonly base64Helper: util.Base64Helper = new util.Base64Helper();
+  private currentLocale: string = 'zh-CN';
 
   constructor(controller: webview.WebviewController) {
     this.controller = controller;
@@ -153,6 +154,26 @@ export class NativeHarmonyBridge {
       osFullName: deviceInfo.osFullName,
     };
     return JSON.stringify(payload);
+  }
+
+  setLocale(locale: string): void {
+    const trimmed = (locale ?? '').trim();
+    if (trimmed.length > 0) {
+      this.currentLocale = trimmed;
+    }
+  }
+
+  private getDefaultPdfName(): string {
+    if (this.currentLocale.toLowerCase().startsWith('en')) {
+      return 'MistakeBook-Worksheet';
+    }
+    if (
+      this.currentLocale === 'zh-HK' ||
+      this.currentLocale === 'zh-TW'
+    ) {
+      return '錯題鞏固練習卷';
+    }
+    return '错题巩固练习卷';
   }
 
   vibrate(style: string): void {
@@ -244,7 +265,8 @@ export class NativeHarmonyBridge {
       req = {};
     }
 
-    const baseName = sanitizeFileName(req.filename ?? '错题巩固练习卷', '错题巩固练习卷');
+    const fallbackName = this.getDefaultPdfName();
+    const baseName = sanitizeFileName(req.filename ?? fallbackName, fallbackName);
     const fileName = baseName.toLowerCase().endsWith('.pdf') ? baseName : `${baseName}.pdf`;
     const dims = resolvePaperInches(req.paperSize, req.contentHeightMm);
 

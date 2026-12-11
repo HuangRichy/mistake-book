@@ -8,6 +8,7 @@ import {
   Star,
   X,
 } from 'lucide-react';
+import { useI18n, type TranslationKey } from '../../i18n';
 import type { BBox } from '../../types/schema';
 import { haptics } from '../../utils/haptics';
 import type { DraftQuestion } from './types';
@@ -80,15 +81,15 @@ const MIN_BBOX_SIZE = 18;
 const LENS_SIZE = 136;
 const LENS_ZOOM = 2;
 
-const HANDLE_LABELS: Record<HandleKey, string> = {
-  nw: '左上角',
-  ne: '右上角',
-  sw: '左下角',
-  se: '右下角',
-  n: '上边',
-  s: '下边',
-  w: '左边',
-  e: '右边',
+const HANDLE_LABEL_KEYS: Record<HandleKey, TranslationKey> = {
+  nw: 'bbox.handle.nw',
+  ne: 'bbox.handle.ne',
+  sw: 'bbox.handle.sw',
+  se: 'bbox.handle.se',
+  n: 'bbox.handle.n',
+  s: 'bbox.handle.s',
+  w: 'bbox.handle.w',
+  e: 'bbox.handle.e',
 };
 
 const CORNERS: Array<{
@@ -196,6 +197,7 @@ export function BBoxEditor({
   onUpdateFigureBBox,
   onDeleteFigure,
 }: BBoxEditorProps) {
+  const { t } = useI18n();
   const overlayRef = useRef<HTMLDivElement | null>(null);
   const boxDomRefs = useRef<Map<string, HTMLDivElement>>(new Map());
   const drawPreviewRef = useRef<HTMLDivElement | null>(null);
@@ -617,7 +619,10 @@ export function BBoxEditor({
       normY: anchorY,
       bbox: originBBox,
       kind,
-      label: `${labelPrefix} · ${HANDLE_LABELS[handle]}`,
+      label: t('bbox.resizeLabel', {
+        prefix: labelPrefix,
+        handle: t(HANDLE_LABEL_KEYS[handle]),
+      }),
       clientX: e.clientX,
       clientY: e.clientY,
     });
@@ -680,7 +685,8 @@ export function BBoxEditor({
     const { nx, ny } = clientToNorm(e.clientX, e.clientY);
     const kind = drawMode === 'figure' ? 'figure' : 'question';
     const initialBBox: BBox = [ny, nx, ny, nx];
-    const labelPrefix = kind === 'question' ? '补画题框' : '补画插图框';
+    const labelPrefix =
+      kind === 'question' ? t('bbox.drawQuestionPrefix') : t('bbox.drawFigurePrefix');
 
     dragRef.current = {
       pointerId: e.pointerId,
@@ -705,7 +711,7 @@ export function BBoxEditor({
       normY: ny,
       bbox: initialBBox,
       kind,
-      label: `${labelPrefix} · 起点`,
+      label: t('bbox.drawStart', { prefix: labelPrefix }),
       clientX: e.clientX,
       clientY: e.clientY,
     });
@@ -787,7 +793,10 @@ export function BBoxEditor({
           normY: lensY,
           bbox: nextBBox,
           kind: session.kind,
-          label: `${session.labelPrefix} · ${HANDLE_LABELS[session.handle]}`,
+          label: t('bbox.resizeLabel', {
+            prefix: session.labelPrefix,
+            handle: t(HANDLE_LABEL_KEYS[session.handle]),
+          }),
           clientX: e.clientX,
           clientY: e.clientY,
         },
@@ -849,7 +858,7 @@ export function BBoxEditor({
           normY: ny,
           bbox: nextBBox,
           kind: session.kind,
-          label: `${session.labelPrefix} · 拖拉框选`,
+          label: t('bbox.drawDragging', { prefix: session.labelPrefix }),
           clientX: e.clientX,
           clientY: e.clientY,
         },
@@ -941,7 +950,7 @@ export function BBoxEditor({
       : undefined;
 
   return (
-    <section aria-label="原图选框编辑器" className="w-full space-y-2.5 px-4 pt-2">
+    <section aria-label={t('bbox.editorAria')} className="w-full space-y-2.5 px-4 pt-2">
       {/* 跟随手指自动避让的 2 倍局部放大镜（DOM 直绘、零全屏暗化闪烁） */}
       <div
         ref={lensWrapRef}
@@ -977,15 +986,15 @@ export function BBoxEditor({
         <div className="flex flex-wrap items-center gap-3 text-[12px] text-[var(--lg-text-secondary)]">
           <span className="inline-flex items-center gap-1.5">
             <span className="inline-block h-2.5 w-3.5 rounded-[3px] border-[1.5px] border-[#007AFF] bg-[#007AFF]/15" />
-            已选
+            {t('bbox.legendSelected')}
           </span>
           <span className="inline-flex items-center gap-1.5">
             <span className="inline-block h-2.5 w-3.5 rounded-[3px] border-[1.5px] border-dashed border-slate-400 bg-slate-400/10" />
-            未选
+            {t('bbox.legendUnselected')}
           </span>
           <span className="inline-flex items-center gap-1.5">
             <span className="inline-block h-2.5 w-3.5 rounded-[3px] border-[1.5px] border-dashed border-[#FF9500] bg-[#FF9500]/15" />
-            插图
+            {t('bbox.legendFigure')}
           </span>
         </div>
 
@@ -1004,7 +1013,7 @@ export function BBoxEditor({
             }`}
           >
             <PlusSquare className="h-3.5 w-3.5" />
-            {drawMode === 'question' ? '取消补画' : '+ 题框'}
+            {drawMode === 'question' ? t('bbox.cancelDrawQuestion') : t('bbox.addQuestionBox')}
           </button>
 
           <button
@@ -1021,7 +1030,7 @@ export function BBoxEditor({
             }`}
           >
             <ImagePlus className="h-3.5 w-3.5" />
-            {drawMode === 'figure' ? '取消插图' : '+ 插图框'}
+            {drawMode === 'figure' ? t('bbox.cancelDrawFigure') : t('bbox.addFigureBox')}
           </button>
         </div>
       </div>
@@ -1035,13 +1044,13 @@ export function BBoxEditor({
         >
           <span className="min-w-0 flex-1 font-medium">
             {drawMode === 'question'
-              ? '在下方试卷上拖动，框出新的错题'
-              : `在下方试卷上拖动，为「题 ${selectedQuestionIndex + 1}」补画插图框`}
+              ? t('bbox.drawingQuestionHint')
+              : t('bbox.drawingFigureHint', { index: selectedQuestionIndex + 1 })}
           </span>
           <button
             type="button"
             onClick={() => setDrawMode('none')}
-            aria-label="退出补画模式"
+            aria-label={t('bbox.exitDrawAria')}
             className="shrink-0 rounded-full p-1 text-[var(--lg-text-secondary)] active:opacity-65"
           >
             <X className="h-4 w-4" />
@@ -1064,7 +1073,7 @@ export function BBoxEditor({
         >
           <img
             src={imageUrl}
-            alt="拍摄的归一化原图"
+            alt={t('bbox.imageAlt')}
             draggable={false}
             onLoad={(e) => {
               const el = e.currentTarget;
@@ -1101,6 +1110,7 @@ export function BBoxEditor({
             const nearTop = displayBBox[0] < 65;
             const nearRight = displayBBox[3] > 940;
             const qKey = questionBoxKey(q.tempId);
+            const qShortLabel = t('bbox.questionShort', { index: qIdx + 1 });
 
             return (
               <div
@@ -1114,7 +1124,7 @@ export function BBoxEditor({
                 }}
                 style={bboxToPercentStyle(displayBBox)}
                 onPointerDown={(e) =>
-                  handleBoxPointerDown(e, 'question', q.tempId, q.questionBBox, `题 ${qIdx + 1}`)
+                  handleBoxPointerDown(e, 'question', q.tempId, q.questionBBox, qShortLabel)
                 }
                 onPointerMove={handlePointerMove}
                 onPointerUp={handlePointerEnd}
@@ -1137,7 +1147,11 @@ export function BBoxEditor({
                 <button
                   type="button"
                   disabled={disabled || streamingLayout}
-                  aria-label={`${isChecked ? '取消勾选' : '勾选'}第 ${qIdx + 1} 题`}
+                  aria-label={
+                    isChecked
+                      ? t('bbox.uncheckQuestionAria', { index: qIdx + 1 })
+                      : t('bbox.checkQuestionAria', { index: qIdx + 1 })
+                  }
                   onPointerDown={(e) => e.stopPropagation()}
                   onClick={(e) => {
                     e.stopPropagation();
@@ -1157,22 +1171,22 @@ export function BBoxEditor({
                   >
                     <Check className="h-2.5 w-2.5" strokeWidth={3} />
                   </span>
-                  <span className="tabular-nums">题 {qIdx + 1}</span>
+                  <span className="tabular-nums">{qShortLabel}</span>
                   {q.recognizing && (
                     <Loader2
-                      aria-label="正在识字"
+                      aria-label={t('bbox.recognizingAria')}
                       className="h-2.5 w-2.5 animate-spin text-white/95"
                     />
                   )}
                   {q.isMarked && (
                     <Star
-                      aria-label="已检测圈画标记"
+                      aria-label={t('bbox.markedAria')}
                       className="h-2.5 w-2.5 fill-amber-300 text-amber-300"
                     />
                   )}
                   {q.renderMode === 'crop_only' && (
                     <span className="rounded bg-white/20 px-1 py-0.5 text-[10px] font-medium">
-                      裁剪
+                      {t('bbox.cropBadge')}
                     </span>
                   )}
                 </button>
@@ -1181,7 +1195,7 @@ export function BBoxEditor({
                 {showControls && (
                   <button
                     type="button"
-                    aria-label={`删除第 ${qIdx + 1} 题选框`}
+                    aria-label={t('bbox.deleteQuestionBoxAria', { index: qIdx + 1 })}
                     onPointerDown={(e) => e.stopPropagation()}
                     onClick={(e) => {
                       e.stopPropagation();
@@ -1202,7 +1216,10 @@ export function BBoxEditor({
                     <button
                       key={key}
                       type="button"
-                      aria-label={`拖动题 ${qIdx + 1} ${HANDLE_LABELS[key]}`}
+                      aria-label={t('bbox.dragQuestionAria', {
+                        index: qIdx + 1,
+                        handle: t(HANDLE_LABEL_KEYS[key]),
+                      })}
                       onPointerDown={(e) =>
                         handleResizePointerDown(
                           e,
@@ -1210,7 +1227,7 @@ export function BBoxEditor({
                           q.tempId,
                           key,
                           q.questionBBox,
-                          `题 ${qIdx + 1}`,
+                          qShortLabel,
                         )
                       }
                       onPointerMove={handlePointerMove}
@@ -1232,7 +1249,10 @@ export function BBoxEditor({
                     <button
                       key={key}
                       type="button"
-                      aria-label={`拖动题 ${qIdx + 1} ${HANDLE_LABELS[key]}`}
+                      aria-label={t('bbox.dragQuestionAria', {
+                        index: qIdx + 1,
+                        handle: t(HANDLE_LABEL_KEYS[key]),
+                      })}
                       onPointerDown={(e) =>
                         handleResizePointerDown(
                           e,
@@ -1240,7 +1260,7 @@ export function BBoxEditor({
                           q.tempId,
                           key,
                           q.questionBBox,
-                          `题 ${qIdx + 1}`,
+                          qShortLabel,
                         )
                       }
                       onPointerMove={handlePointerMove}
@@ -1274,6 +1294,7 @@ export function BBoxEditor({
               const zIndexClass = isFocusedFig ? 'z-40' : 'z-[25]';
               const figNearTop = displayBBox[0] < 65;
               const fKey = figureBoxKey(q.tempId, fig.id);
+              const figLabelPrefix = t('bbox.figureLabel', { index: qIdx + 1, figId: fig.id });
 
               return (
                 <div
@@ -1292,7 +1313,7 @@ export function BBoxEditor({
                       'figure',
                       q.tempId,
                       fig.bbox,
-                      `题${qIdx + 1} ${fig.id}`,
+                      figLabelPrefix,
                       fig.id,
                     )
                   }
@@ -1312,7 +1333,7 @@ export function BBoxEditor({
                     {showFigControls && (
                       <button
                         type="button"
-                        aria-label={`删除插图 ${fig.id}`}
+                        aria-label={t('bbox.deleteFigureAria', { figId: fig.id })}
                         onPointerDown={(e) => e.stopPropagation()}
                         onClick={(e) => {
                           e.stopPropagation();
@@ -1331,7 +1352,10 @@ export function BBoxEditor({
                       <button
                         key={key}
                         type="button"
-                        aria-label={`拖动插图 ${fig.id} ${HANDLE_LABELS[key]}`}
+                        aria-label={t('bbox.dragFigureAria', {
+                          figId: fig.id,
+                          handle: t(HANDLE_LABEL_KEYS[key]),
+                        })}
                         onPointerDown={(e) =>
                           handleResizePointerDown(
                             e,
@@ -1339,7 +1363,7 @@ export function BBoxEditor({
                             q.tempId,
                             key,
                             fig.bbox,
-                            `题${qIdx + 1} ${fig.id}`,
+                            figLabelPrefix,
                             fig.id,
                           )
                         }
@@ -1357,7 +1381,10 @@ export function BBoxEditor({
                       <button
                         key={key}
                         type="button"
-                        aria-label={`拖动插图 ${fig.id} ${HANDLE_LABELS[key]}`}
+                        aria-label={t('bbox.dragFigureAria', {
+                          figId: fig.id,
+                          handle: t(HANDLE_LABEL_KEYS[key]),
+                        })}
                         onPointerDown={(e) =>
                           handleResizePointerDown(
                             e,
@@ -1365,7 +1392,7 @@ export function BBoxEditor({
                             q.tempId,
                             key,
                             fig.bbox,
-                            `题${qIdx + 1} ${fig.id}`,
+                            figLabelPrefix,
                             fig.id,
                           )
                         }

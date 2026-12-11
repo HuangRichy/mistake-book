@@ -64,6 +64,64 @@ export interface SetTopBarOptions {
   centerTitle?: string;
   centerBadge?: string;
   rightItems?: NativeTopBarItem[];
+  /**
+   * 若指定主 Tab 索引（0/1/2），原生侧会同步缓存该 Tab 的顶栏配置，
+   * 以便下次切回该 Tab 时在同一主线程周期内零延迟直切展示。
+   */
+  tabIndex?: number;
+  /**
+   * 显式控制本次显隐/替换是否执行过渡动画（切 Tab 同步时传 false 避免重影）
+   */
+  animated?: boolean;
+}
+
+export interface HideTopBarOptions {
+  /**
+   * 若指定主 Tab 索引（0/1/2），同步清空该 Tab 的原生顶栏缓存
+   */
+  clearTabIndex?: number;
+  animated?: boolean;
+}
+
+export interface HideFloatingActionBarOptions {
+  animated?: boolean;
+}
+
+export interface NativeLiveActivityLocaleStrings {
+  defaultSingleTitle?: string;
+  defaultBatchTitle?: string;
+  runningSingleSummary?: string;
+  runningBatchSummary?: string;
+  progressSummary?: string;
+  completedSummary?: string;
+  failedSummary?: string;
+  endedSummary?: string;
+  badgeCompleted?: string;
+  badgeFailed?: string;
+  badgePages?: string;
+  compactCount?: string;
+  lockScreenCount?: string;
+  expandedCount?: string;
+}
+
+export interface NativeExpiryReminderLocaleStrings {
+  title48h?: string;
+  body48h?: string;
+  title12h?: string;
+  body12h?: string;
+}
+
+export interface NativeLocaleConfigOptions {
+  locale: string;
+  tabTitles?: string[];
+  defaultAlertOkTitle?: string;
+  defaultSaveButtonTitle?: string;
+  liveActivity?: NativeLiveActivityLocaleStrings;
+  expiryReminders?: NativeExpiryReminderLocaleStrings;
+  /**
+   * 按主 Tab 索引（"0" / "1" / "2"）预置或清理原生顶栏基础缓存，null 表示该 Tab 无原生顶栏
+   */
+  tabTopBarCaches?: Record<string, SetTopBarOptions | null>;
 }
 
 export interface TopBarItemPressedEvent {
@@ -390,9 +448,10 @@ export interface NativeIOSKitPlugin {
   getSystemGlassPreferences(): Promise<SystemGlassPreferences>;
   exportPdf(options: ExportPdfOptions): Promise<ExportPdfResult>;
   setTopBar(options: SetTopBarOptions): Promise<void>;
-  hideTopBar(): Promise<void>;
+  hideTopBar(options?: HideTopBarOptions): Promise<void>;
   showFloatingActionBar(options: ShowFloatingActionBarOptions): Promise<void>;
-  hideFloatingActionBar(): Promise<void>;
+  hideFloatingActionBar(options?: HideFloatingActionBarOptions): Promise<void>;
+  setLocaleConfig(options: NativeLocaleConfigOptions): Promise<void>;
   presentAlert(options: PresentAlertOptions): Promise<PresentAlertResult>;
   presentActionSheet(options: PresentAlertOptions): Promise<PresentAlertResult>;
   getSigningStatus(): Promise<SigningStatusResult>;

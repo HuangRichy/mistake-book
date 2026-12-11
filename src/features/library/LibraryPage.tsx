@@ -41,6 +41,7 @@ import {
   type NativeTopBarMenuOption,
 } from '../../utils/nativeIOSKit';
 import { useHideNativeTabBar } from '../../utils/nativeTabBar';
+import { useI18n } from '../../i18n';
 import { BatchMoveFolderSheet, FolderManageSheet } from './FolderManageSheet';
 import { QuestionCard } from './QuestionCard';
 import { QuestionEditSheet, SUBJECT_OPTIONS } from './QuestionEditSheet';
@@ -55,6 +56,10 @@ type FolderFilter = typeof FOLDER_FILTER_ALL | typeof FOLDER_FILTER_UNCATEGORIZE
 const PAGE_SIZE = 25;
 const EMPTY_QUESTIONS: MistakeQuestion[] = [];
 const EMPTY_FOLDERS: FolderItem[] = [];
+
+// 跨 Tab 切换轻量内存快照：切回「错题本」首帧即渲染已有列表，消除骨架闪屏与顶部内容跳动
+let cachedLibraryQuestions: MistakeQuestion[] | undefined;
+let cachedLibraryFolders: FolderItem[] | undefined;
 
 export interface LibraryPageProps {
   selectedIds: string[];
@@ -71,6 +76,7 @@ export function LibraryPage({
   onSetSelectedIds,
   onGoPrint,
 }: LibraryPageProps) {
+  const { t, getSubjectLabel } = useI18n();
   const [activeFolder, setActiveFolder] = useState<FolderFilter>(FOLDER_FILTER_ALL);
   const [activeSubject, setActiveSubject] = useState<SubjectFilter>('全部');
   const [searchKeyword, setSearchKeyword] = useState('');
@@ -202,24 +208,28 @@ export function LibraryPage({
     [closeFolderMenu],
   );
 
-  // 使用 useLiveQuery 响应式读取未删除错题，按 createdAt 倒序排列
+  // 使用 useLiveQuery 响应式读取未删除错题，按 createdAt 倒序排列（以模块快照为初始值避免切 Tab 跳动）
   const questions = useLiveQuery(
     async () => {
       const list = await db.questions.orderBy('createdAt').reverse().toArray();
-      return list.filter((q) => q.deleted !== true);
+      const active = list.filter((q) => q.deleted !== true);
+      cachedLibraryQuestions = active;
+      return active;
     },
     [],
-    undefined as MistakeQuestion[] | undefined,
+    cachedLibraryQuestions,
   );
 
   // 响应式读取未删除来源文件夹，按创建时间正序排列
   const folders = useLiveQuery(
     async () => {
       const list = await db.folders.orderBy('createdAt').toArray();
-      return list.filter((f) => f.deleted !== true);
+      const active = list.filter((f) => f.deleted !== true);
+      cachedLibraryFolders = active;
+      return active;
     },
     [],
-    undefined as FolderItem[] | undefined,
+    cachedLibraryFolders,
   );
 
   const allQuestions = questions ?? EMPTY_QUESTIONS;
@@ -314,6 +324,7 @@ export function LibraryPage({
       const folderName = fid ? folderMap.get(fid)?.name ?? '' : '';
       const haystack = [
         q.subject,
+        getSubjectLabel(q.subject),
         folderName,
         q.markdownContent,
         q.userNote ?? '',
@@ -325,7 +336,7 @@ export function LibraryPage({
 
       return haystack.includes(keyword);
     });
-  }, [folderFilteredQuestions, activeSubject, deferredSearchKeyword, folderMap]);
+  }, [folderFilteredQuestions, activeSubject, deferredSearchKeyword, folderMap, getSubjectLabel]);
 
   // 切换文件夹、学科或搜索词时重置分页数量，控制首屏 DOM 与图片解码峰值
   useEffect(() => {
@@ -409,17 +420,21 @@ export function LibraryPage({
       setBatchDeleteError(null);
       void haptics.notifySuccess();
       setArchiveNotice(
-        deletedCount > 0 ? `已删除 ${deletedCount} 道错题` : '所选错题已删除',
+        deletedCount > 0
+          ? t('library.deletedNotice', { count: deletedCount })
+          : t('library.deletedNoticeFallback'),
       );
     } catch (err) {
       void haptics.notifyWarning();
       const errMsg =
-        err instanceof Error ? `批量删除失败：${err.message}` : '批量删除失败，请重试';
+        err instanceof Error
+          ? t('library.batchDeleteFailed', { error: err.message })
+          : t('library.batchDeleteFailedGeneric');
       if (isNativeIOSPlatform()) {
         void presentNativeAlert({
-          title: '批量删除失败',
+          title: t('library.batchDeleteFailedTitle'),
           message: errMsg,
-          actions: [{ id: 'ok', title: '知道了', style: 'default' }],
+          actions: [{ id: 'ok', title: t('common.gotIt'), style: 'default' }],
         });
       } else {
         setBatchDeleteError(errMsg);
@@ -471,16 +486,16 @@ export function LibraryPage({
     localDeletedIdRef.current = null;
     setEditingId(null);
     if (!wasLocalDelete) {
-      setArchiveNotice('当前编辑的错题已在其他设备同步删除，已自动退出编辑');
+      setArchiveNotice(t('library.remoteDeletedNotice'));
     }
-  }, [isLoading, editingId, editingQuestion]);
+  }, [isLoading, editingId, editingQuestion, t]);
 
   const activeFolderTitle =
     activeFolder === FOLDER_FILTER_ALL
-      ? '全部错题'
+      ? t('library.allQuestions')
       : activeFolder === FOLDER_FILTER_UNCATEGORIZED
-        ? '未分类'
-        : folderMap.get(activeFolder)?.name ?? '全部错题';
+        ? t('common.uncategorized')
+        : folderMap.get(activeFolder)?.name ?? t('library.allQuestions');
 
   const activeFolderDotColor =
     activeFolder !== FOLDER_FILTER_ALL && activeFolder !== FOLDER_FILTER_UNCATEGORIZED
@@ -494,11 +509,11 @@ export function LibraryPage({
     if (batchDeleting || validSelectedIds.length === 0) return;
     if (isNativeIOS) {
       void presentNativeAlert({
-        title: '删除已选错题',
-        message: `确定删除已选的 ${validSelectedIds.length} 道错题吗？此操作将同步移除云端记录，无法撤销。`,
+        title: t('library.batchDeleteConfirmTitle'),
+        message: t('library.batchDeleteConfirmMessage', { count: validSelectedIds.length }),
         actions: [
-          { id: 'cancel', title: '取消', style: 'cancel' },
-          { id: 'delete', title: '删除', style: 'destructive' },
+          { id: 'cancel', title: t('common.cancel'), style: 'cancel' },
+          { id: 'delete', title: t('common.delete'), style: 'destructive' },
         ],
       }).then((actionId) => {
         if (actionId === 'delete') {
@@ -510,45 +525,54 @@ export function LibraryPage({
     void haptics.impactLight();
     setBatchDeleteError(null);
     setBatchDeleteOpen(true);
-  }, [batchDeleting, validSelectedIds.length, isNativeIOS]);
+  }, [batchDeleting, validSelectedIds.length, isNativeIOS, t]);
 
-  // iOS 原生液态玻璃顶栏：左侧原生文件夹 Menu + 右侧选择/取消/打印
+  // iOS 原生液态玻璃顶栏：左侧原生文件夹 Menu + 右侧选择/取消/打印（传入 tabIndex: 1 供原生切 Tab 零延迟复用）
   const nativeLibraryTopBar = useMemo(() => {
     if (!isNativeIOS) return null;
 
     const folderMenuOptions: NativeTopBarMenuOption[] = [
       {
         id: FOLDER_FILTER_ALL,
-        title: `全部错题 (${allQuestions.length})`,
+        title: t('library.folderCount', {
+          name: t('library.allQuestions'),
+          count: allQuestions.length,
+        }),
         icon: 'folder',
         checked: activeFolder === FOLDER_FILTER_ALL,
       },
       {
         id: FOLDER_FILTER_UNCATEGORIZED,
-        title: `未分类 (${uncategorizedCount})`,
+        title: t('library.folderCount', {
+          name: t('common.uncategorized'),
+          count: uncategorizedCount,
+        }),
         icon: 'folder',
         checked: activeFolder === FOLDER_FILTER_UNCATEGORIZED,
       },
       ...activeFolders.map((folder) => ({
         id: folder.id,
-        title: `${folder.name} (${folderCounts[folder.id] ?? 0})`,
+        title: t('library.folderCount', {
+          name: folder.name,
+          count: folderCounts[folder.id] ?? 0,
+        }),
         icon: 'folder',
         checked: activeFolder === folder.id,
       })),
       {
         id: '__manage_folders__',
-        title: '管理文件夹',
+        title: t('library.manageFolders'),
         icon: 'slider.horizontal.3',
         dividerBefore: true,
       },
     ];
 
     const rightItems: NativeTopBarItem[] = hasFloatingBar
-      ? [{ id: 'clear_selection', title: '取消' }]
+      ? [{ id: 'clear_selection', title: t('common.cancel') }]
       : [
           {
             id: 'select_toggle',
-            title: '选择',
+            title: t('common.select'),
             disabled: filteredQuestions.length === 0,
           },
           { id: 'print', icon: 'printer' },
@@ -556,6 +580,7 @@ export function LibraryPage({
 
     return {
       priority: 15,
+      tabIndex: 1,
       leftItems: [
         {
           id: 'folder_menu',
@@ -584,6 +609,7 @@ export function LibraryPage({
     };
   }, [
     isNativeIOS,
+    t,
     activeFolder,
     activeFolderTitle,
     allQuestions.length,
@@ -604,10 +630,10 @@ export function LibraryPage({
       priority: 15,
       title: '',
       actions: [
-        { id: 'move', title: '移动', icon: 'folder', disabled: batchDeleting },
+        { id: 'move', title: t('common.move'), icon: 'folder', disabled: batchDeleting },
         {
           id: 'delete',
-          title: `删除 (${validSelectedIds.length})`,
+          title: t('library.deleteCount', { count: validSelectedIds.length }),
           icon: 'trash',
           role: 'destructive' as const,
           disabled: batchDeleting,
@@ -615,7 +641,7 @@ export function LibraryPage({
         },
         {
           id: 'print',
-          title: `打印 (${validSelectedIds.length})`,
+          title: t('library.printCount', { count: validSelectedIds.length }),
           icon: 'printer',
           role: 'primary' as const,
           disabled: batchDeleting,
@@ -634,6 +660,7 @@ export function LibraryPage({
   }, [
     isNativeIOS,
     hasFloatingBar,
+    t,
     validSelectedIds,
     batchDeleting,
     handleRequestBatchDelete,
@@ -700,7 +727,7 @@ export function LibraryPage({
                     <div
                       ref={folderPopoverRef}
                       role="menu"
-                      aria-label="切换来源文件夹"
+                      aria-label={t('library.switchFolderAria')}
                       onKeyDown={handleFolderMenuKeyDown}
                       style={{
                         position: 'fixed',
@@ -721,7 +748,7 @@ export function LibraryPage({
                           }}
                           className="flex min-h-[40px] w-full items-center justify-between gap-2 rounded-[12px] px-3 py-2 text-left text-[14px] font-medium text-[var(--lg-text)] hover:bg-[var(--lg-surface-secondary)] focus-visible:bg-[var(--lg-surface-secondary)] focus-visible:outline-none active:bg-[var(--lg-surface-secondary)]"
                         >
-                          <span className="truncate">全部错题</span>
+                          <span className="truncate">{t('library.allQuestions')}</span>
                           <span className="flex shrink-0 items-center gap-1.5 text-[13px] tabular-nums text-[var(--lg-text-secondary)]">
                             <span>{allQuestions.length}</span>
                             {activeFolder === FOLDER_FILTER_ALL && (
@@ -743,7 +770,7 @@ export function LibraryPage({
                         >
                           <span className="inline-flex min-w-0 items-center gap-2">
                             <Folder className="h-4 w-4 shrink-0 text-[var(--lg-text-secondary)]" />
-                            <span className="truncate">未分类</span>
+                            <span className="truncate">{t('common.uncategorized')}</span>
                           </span>
                           <span className="flex shrink-0 items-center gap-1.5 text-[13px] tabular-nums text-[var(--lg-text-secondary)]">
                             <span>{uncategorizedCount}</span>
@@ -801,7 +828,7 @@ export function LibraryPage({
                           className="flex min-h-[40px] w-full items-center gap-2 rounded-[12px] px-3 py-2 text-left text-[14px] font-medium text-[var(--lg-accent)] hover:bg-[var(--lg-surface-secondary)] focus-visible:bg-[var(--lg-surface-secondary)] focus-visible:outline-none active:bg-[var(--lg-surface-secondary)]"
                         >
                           <FolderCog className="h-4 w-4 shrink-0" />
-                          <span>管理文件夹</span>
+                          <span>{t('library.manageFolders')}</span>
                         </button>
                       </div>
                     </div>
@@ -815,8 +842,8 @@ export function LibraryPage({
               <button
                 type="button"
                 onClick={() => onGoPrint([])}
-                title="排版打印"
-                aria-label="排版打印"
+                title={t('library.printLayout')}
+                aria-label={t('library.printLayout')}
                 className="lg-pill-btn flex h-9 w-9 shrink-0 items-center justify-center text-[var(--lg-accent)]"
               >
                 <Printer className="h-[18px] w-[18px]" />
@@ -826,12 +853,12 @@ export function LibraryPage({
         </div>
       )}
 
-      {/* 克制搜索栏 + 单排柔和学科筛选 */}
+      {/* 克制搜索栏 + 单排柔和学科筛选（iOS 顶部与 .ios-scroll-edge-top / SubpageShell 统一 60px，首帧稳态零跳动） */}
       <div
         className="space-y-2.5 px-4"
         style={
           isNativeIOS
-            ? { paddingTop: 'calc(env(safe-area-inset-top) + 58px)' }
+            ? { paddingTop: 'calc(env(safe-area-inset-top) + 60px)' }
             : undefined
         }
       >
@@ -841,8 +868,8 @@ export function LibraryPage({
             type="search"
             value={searchKeyword}
             onChange={(e) => setSearchKeyword(e.target.value)}
-            placeholder="搜索错题、公式、标签"
-            aria-label="搜索错题"
+            placeholder={t('library.searchPlaceholder')}
+            aria-label={t('library.searchAria')}
           />
           {searchKeyword && (
             <button
@@ -851,7 +878,7 @@ export function LibraryPage({
                 void haptics.impactLight();
                 setSearchKeyword('');
               }}
-              aria-label="清空搜索词"
+              aria-label={t('library.clearSearchAria')}
               className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-[var(--lg-surface-tertiary)] text-[var(--lg-text-secondary)] active:scale-90"
             >
               <X className="h-3.5 w-3.5" />
@@ -862,7 +889,7 @@ export function LibraryPage({
         {/* 单排横向滚动柔和学科筛选 */}
         <div
           role="tablist"
-          aria-label="按学科筛选"
+          aria-label={t('library.subjectFilterAria')}
           className="no-scrollbar -mx-4 flex flex-nowrap gap-2 overflow-x-auto px-4 py-0.5"
         >
           {FILTER_SUBJECTS.map((subj) => {
@@ -883,7 +910,7 @@ export function LibraryPage({
                 }}
                 className="lg-chip h-8 shrink-0 px-3 text-[13px] font-medium"
               >
-                <span>{subj}</span>
+                <span>{getSubjectLabel(subj)}</span>
                 {count > 0 && (
                   <span
                     className={`text-[11px] tabular-nums ${
@@ -904,7 +931,7 @@ export function LibraryPage({
             <button
               type="button"
               onClick={() => setArchiveNotice(null)}
-              aria-label="关闭提示"
+              aria-label={t('common.closeNotice')}
               className="shrink-0 rounded-full p-1 text-[var(--lg-text-secondary)] active:opacity-65"
             >
               <X className="h-3.5 w-3.5" />
@@ -912,30 +939,34 @@ export function LibraryPage({
           </div>
         )}
 
-        {/* 统计与批量勾选栏 */}
-        {!isLoading && allQuestions.length > 0 && (
-          <div className="flex items-center justify-between px-1 pt-0.5">
-            <span className="lg-meta min-w-0 truncate">
-              {filteredQuestions.length} 道错题
-            </span>
-            {filteredQuestions.length > 0 && (
-              <button
-                type="button"
-                onClick={handleToggleSelectFiltered}
-                className="inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-1 text-[13px] font-medium text-[var(--lg-accent)] active:opacity-65"
-              >
-                {allFilteredSelected ? (
-                  <>
-                    <CheckSquare className="h-3.5 w-3.5" />
-                    取消全选
-                  </>
-                ) : (
-                  <>
-                    <Square className="h-3.5 w-3.5" />
-                    全选
-                  </>
+        {/* 统计与批量勾选栏（首次加载中预留稳定高度防止上下跳动） */}
+        {(isLoading || allQuestions.length > 0) && (
+          <div className="flex min-h-[28px] items-center justify-between px-1 pt-0.5">
+            {!isLoading && (
+              <>
+                <span className="lg-meta min-w-0 truncate">
+                  {t('library.questionCount', { count: filteredQuestions.length })}
+                </span>
+                {filteredQuestions.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={handleToggleSelectFiltered}
+                    className="inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-1 text-[13px] font-medium text-[var(--lg-accent)] active:opacity-65"
+                  >
+                    {allFilteredSelected ? (
+                      <>
+                        <CheckSquare className="h-3.5 w-3.5" />
+                        {t('common.deselectAll')}
+                      </>
+                    ) : (
+                      <>
+                        <Square className="h-3.5 w-3.5" />
+                        {t('common.selectAll')}
+                      </>
+                    )}
+                  </button>
                 )}
-              </button>
+              </>
             )}
           </div>
         )}
@@ -966,19 +997,19 @@ export function LibraryPage({
               aria-hidden="true"
             />
             <h3 className="text-[18px] font-semibold tracking-[-0.015em] text-[var(--lg-text)]">
-              还没有错题
+              {t('library.emptyAllTitle')}
             </h3>
             <p className="mt-1.5 text-[14px] text-[var(--lg-text-secondary)]">
-              前往「拍题」拍下试卷即可自动收录
+              {t('library.emptyAllDesc')}
             </p>
           </div>
         ) : filteredQuestions.length === 0 ? (
           <div className="flex flex-col items-center justify-center px-6 py-16 text-center">
             <p className="text-[17px] font-semibold text-[var(--lg-text)]">
-              没有匹配的错题
+              {t('library.emptyFilteredTitle')}
             </p>
             <p className="mt-1 text-[13px] text-[var(--lg-text-secondary)]">
-              试试调整搜索词或筛选条件
+              {t('library.emptyFilteredDesc')}
             </p>
             <button
               type="button"
@@ -991,7 +1022,7 @@ export function LibraryPage({
               className="lg-pill-btn mt-4 h-10 px-4 text-[14px] font-medium text-[var(--lg-accent)]"
             >
               <RotateCcw className="h-4 w-4" />
-              重置筛选
+              {t('library.resetFilters')}
             </button>
           </div>
         ) : (
@@ -1021,7 +1052,7 @@ export function LibraryPage({
                   className="lg-pill-btn h-10 px-5 text-[14px] font-medium tabular-nums text-[var(--lg-accent)]"
                 >
                   <ChevronDown className="h-4 w-4" />
-                  <span>加载更多（剩余 {remainingCount} 题）</span>
+                  <span>{t('library.loadMore', { count: remainingCount })}</span>
                 </button>
               </div>
             )}
@@ -1039,8 +1070,8 @@ export function LibraryPage({
             <button
               type="button"
               onClick={handleClearSelection}
-              aria-label="清空已选"
-              title="清空已选"
+              aria-label={t('library.clearSelection')}
+              title={t('library.clearSelection')}
               className="lg-icon-btn h-10 w-10"
             >
               <X className="h-4 w-4" />
@@ -1055,7 +1086,7 @@ export function LibraryPage({
               className="lg-pill-btn h-10 shrink-0 whitespace-nowrap px-3 text-[13px] font-medium text-[var(--lg-text)]"
             >
               <FolderInput className="h-4 w-4 text-[var(--lg-accent)]" />
-              <span>移动</span>
+              <span>{t('common.move')}</span>
             </button>
 
             <button
@@ -1064,7 +1095,7 @@ export function LibraryPage({
               className="inline-flex h-10 shrink-0 items-center gap-1 whitespace-nowrap rounded-full bg-[var(--lg-red-soft)] px-3 text-[13px] font-semibold tabular-nums text-[var(--lg-red)] transition active:scale-95"
             >
               <Trash2 className="h-4 w-4 shrink-0" />
-              <span>删除 ({validSelectedIds.length})</span>
+              <span>{t('library.deleteCount', { count: validSelectedIds.length })}</span>
             </button>
 
             <button
@@ -1073,7 +1104,7 @@ export function LibraryPage({
               className="lg-primary-pill h-10 min-w-0 flex-1 whitespace-nowrap px-3.5 text-[13px] font-semibold tabular-nums"
             >
               <Printer className="h-4 w-4 shrink-0" />
-              <span className="truncate">打印 ({validSelectedIds.length})</span>
+              <span className="truncate">{t('library.printCount', { count: validSelectedIds.length })}</span>
             </button>
           </div>
         </div>
@@ -1104,10 +1135,10 @@ export function LibraryPage({
                   id="batch-delete-dialog-title"
                   className="text-[17px] font-semibold text-[var(--lg-text)]"
                 >
-                  删除已选错题
+                  {t('library.batchDeleteConfirmTitle')}
                 </h3>
                 <p className="text-[13px] leading-relaxed text-[var(--lg-text-secondary)]">
-                  确定删除已选的 {validSelectedIds.length} 道错题吗？此操作将同步移除云端记录，无法撤销。
+                  {t('library.batchDeleteConfirmMessage', { count: validSelectedIds.length })}
                 </p>
                 {batchDeleteError && (
                   <div className="lg-banner text-left" data-tone="error" role="alert">
@@ -1126,7 +1157,7 @@ export function LibraryPage({
                   }}
                   className="min-h-[48px] border-r border-[var(--lg-separator)] text-[16px] font-medium text-[var(--lg-accent)] active:bg-[var(--lg-surface-secondary)] disabled:opacity-45"
                 >
-                  取消
+                  {t('common.cancel')}
                 </button>
                 <button
                   type="button"
@@ -1135,7 +1166,7 @@ export function LibraryPage({
                   className="inline-flex min-h-[48px] items-center justify-center gap-1.5 text-[16px] font-semibold text-[var(--lg-red)] active:bg-[var(--lg-red-soft)] disabled:opacity-45"
                 >
                   {batchDeleting && <Loader2 className="h-4 w-4 animate-spin" />}
-                  <span>删除</span>
+                  <span>{t('common.delete')}</span>
                 </button>
               </div>
             </div>
@@ -1167,8 +1198,8 @@ export function LibraryPage({
             onSetSelectedIds([]);
             setArchiveNotice(
               movedCount > 0
-                ? `已将 ${movedCount} 道错题移至「${targetName}」`
-                : `所选错题已在「${targetName}」中`,
+                ? t('library.movedNotice', { count: movedCount, folder: targetName })
+                : t('folderSheet.alreadyInFolder', { folder: targetName }),
             );
           }}
         />

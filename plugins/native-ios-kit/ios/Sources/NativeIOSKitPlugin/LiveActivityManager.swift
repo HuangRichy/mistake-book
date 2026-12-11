@@ -74,6 +74,31 @@ private final class CaptureNotificationDelegate: NSObject, UNUserNotificationCen
     }
 }
 
+/// 原生实时活动多语言默认文案与模板（支持 `{completed}` / `{total}` / `{count}` 占位符）。
+struct NativeLiveActivityLocaleStrings: Sendable {
+    var defaultSingleTitle: String = "错题识图"
+    var defaultBatchTitle: String = "批量错题识图"
+    var runningSingleSummary: String = "正在识别题目…"
+    var runningBatchSummary: String = "正在后台识别 {completed}/{total} 页…"
+    var progressSummary: String = "已处理 {completed}/{total} 页"
+    var completedSummary: String = "已完成 {completed}/{total} 页，共 {count} 道错题"
+    var failedSummary: String = "识别未完成，点按返回查看"
+    var endedSummary: String = "已结束识图"
+    var badgeCompleted: String = "已完成"
+    var badgeFailed: String = "需处理"
+    var badgePages: String = "{completed}/{total} 页"
+    var compactCount: String = "{count}题"
+    var lockScreenCount: String = "已识别 {count} 题"
+    var expandedCount: String = "已识别 {count} 道错题"
+
+    func format(_ template: String, completed: Int = 0, total: Int = 0, count: Int = 0) -> String {
+        template
+            .replacingOccurrences(of: "{completed}", with: String(completed))
+            .replacingOccurrences(of: "{total}", with: String(total))
+            .replacingOccurrences(of: "{count}", with: String(count))
+    }
+}
+
 /// iOS 拍题识图实时活动管理器：
 /// - iOS 16.2+ 且已开启实时活动时，驱动灵动岛与刘海屏锁屏实时卡片；
 /// - 识图完成且 App 在后台时，通过 `AlertConfiguration` 触发灵动岛展开大弹窗 / 刘海屏顶部系统横幅；
@@ -89,17 +114,62 @@ final class CaptureLiveActivityController {
     private let notificationDelegate = CaptureNotificationDelegate()
     private var activeActivityBox: Any?
     private var notificationFallbackActive = false
+    private var localeStrings = NativeLiveActivityLocaleStrings()
 
     private init() {}
+
+    func applyLocaleStrings(_ strings: NativeLiveActivityLocaleStrings) {
+        self.localeStrings = strings
+    }
 
     func bindDeepLinkHandler(_ handler: @escaping @Sendable (String) -> Void) {
         notificationDelegate.installIfNeeded(onOpenCapture: handler)
     }
 
+    #if canImport(ActivityKit)
+    @available(iOS 16.1, *)
+    private func makeContentState(
+        completedPages: Int,
+        totalPages: Int,
+        recognizedCount: Int,
+        status: String,
+        summaryText: String
+    ) -> CaptureActivityAttributes.ContentState {
+        let badge: String
+        let compact: String
+        if status == "completed" {
+            badge = localeStrings.badgeCompleted
+            compact = localeStrings.format(localeStrings.compactCount, count: recognizedCount)
+        } else if status == "failed" {
+            badge = localeStrings.badgeFailed
+            compact = "\(completedPages)/\(totalPages)"
+        } else {
+            badge = localeStrings.format(
+                localeStrings.badgePages,
+                completed: completedPages,
+                total: totalPages
+            )
+            compact = "\(completedPages)/\(totalPages)"
+        }
+
+        return CaptureActivityAttributes.ContentState(
+            completedPages: completedPages,
+            totalPages: totalPages,
+            recognizedCount: recognizedCount,
+            status: status,
+            summaryText: summaryText,
+            statusBadgeText: badge,
+            compactProgressText: compact,
+            lockScreenCountText: localeStrings.format(localeStrings.lockScreenCount, count: recognizedCount),
+            expandedCountText: localeStrings.format(localeStrings.expandedCount, count: recognizedCount)
+        )
+    }
+    #endif
+
     func start(totalPages: Int, title: String) async -> [String: Any] {
         let safeTotal = max(1, totalPages)
         let resolvedTitle = title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            ? (safeTotal > 1 ? "批量错题识图" : "错题识图")
+            ? (safeTotal > 1 ? localeStrings.defaultBatchTitle : localeStrings.defaultSingleTitle)
             : title.trimmingCharacters(in: .whitespacesAndNewlines)
 
         #if canImport(ActivityKit)
@@ -110,12 +180,15 @@ final class CaptureLiveActivityController {
             let authInfo = ActivityAuthorizationInfo()
             if authInfo.areActivitiesEnabled {
                 let attributes = CaptureActivityAttributes(title: resolvedTitle, startedAt: Date())
-                let initialState = CaptureActivityAttributes.ContentState(
+                let initialSummary = safeTotal > 1
+                    ? localeStrings.format(localeStrings.runningBatchSummary, completed: 0, total: safeTotal)
+                    : localeStrings.runningSingleSummary
+                let initialState = makeContentState(
                     completedPages: 0,
                     totalPages: safeTotal,
                     recognizedCount: 0,
                     status: "running",
-                    summaryText: safeTotal > 1 ? "正在后台识别 0/\(safeTotal) 页…" : "正在识别题目…"
+                    summaryText: initialSummary
                 )
                 let content = ActivityContent(
                     state: initialState,
@@ -163,11 +236,16 @@ final class CaptureLiveActivityController {
             let safeRecognized = max(0, recognizedCount)
             let safeStatus = normalizeStatus(status)
             let safeSummary = summaryText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                ? "已处理 \(safeCompleted)/\(safeTotal) 页"
+                ? localeStrings.format(
+                    localeStrings.progressSummary,
+                    completed: safeCompleted,
+                    total: safeTotal,
+                    count: safeRecognized
+                )
                 : summaryText.trimmingCharacters(in: .whitespacesAndNewlines)
 
             if let activity = resolveCurrentActivity() {
-                let nextState = CaptureActivityAttributes.ContentState(
+                let nextState = makeContentState(
                     completedPages: safeCompleted,
                     totalPages: safeTotal,
                     recognizedCount: safeRecognized,
@@ -210,11 +288,16 @@ final class CaptureLiveActivityController {
         if !trimmedAlertBody.isEmpty {
             finalSummary = trimmedAlertBody
         } else if safeStatus == "completed" {
-            finalSummary = "已完成 \(safeCompleted)/\(safeTotal) 页，共 \(safeRecognized) 道错题"
+            finalSummary = localeStrings.format(
+                localeStrings.completedSummary,
+                completed: safeCompleted,
+                total: safeTotal,
+                count: safeRecognized
+            )
         } else if safeStatus == "failed" {
-            finalSummary = "识别未完成，点按返回查看"
+            finalSummary = localeStrings.failedSummary
         } else {
-            finalSummary = "已结束识图"
+            finalSummary = localeStrings.endedSummary
         }
 
         var endedLiveActivity = false
@@ -223,7 +306,7 @@ final class CaptureLiveActivityController {
         if #available(iOS 16.2, *) {
             if let activity = resolveCurrentActivity() {
                 endedActivityId = activity.id
-                let finalState = CaptureActivityAttributes.ContentState(
+                let finalState = makeContentState(
                     completedPages: safeCompleted,
                     totalPages: safeTotal,
                     recognizedCount: safeRecognized,

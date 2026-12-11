@@ -6,6 +6,7 @@ import {
   getVlmConfig,
   saveBlob,
 } from '../../db';
+import { t } from '../../i18n';
 import type {
   AdvancedCaptureConfig,
   BBox,
@@ -15,6 +16,7 @@ import type {
 } from '../../types/schema';
 import { haptics } from '../../utils/haptics';
 import {
+  clearNativeTabTopBarCache,
   endNativeCaptureLiveActivity,
   startNativeBackgroundKeepAlive,
   startNativeCaptureLiveActivity,
@@ -217,16 +219,23 @@ function computeNativeCaptureProgress(): {
   let summaryText: string;
   if (totalPages > 1) {
     if (completedPages >= totalPages) {
-      summaryText = `共识别 ${recognizedCount} 道错题`;
+      summaryText = t('captureStore.liveActivity.multiCompleted', { count: recognizedCount });
     } else if (recognizedCount > 0) {
-      summaryText = `已识别 ${recognizedCount} 道错题 · 进度 ${completedPages}/${totalPages} 页`;
+      summaryText = t('captureStore.liveActivity.multiProgressCount', {
+        count: recognizedCount,
+        completed: completedPages,
+        total: totalPages,
+      });
     } else {
-      summaryText = `正在后台识别第 ${Math.min(completedPages + 1, totalPages)}/${totalPages} 页…`;
+      summaryText = t('captureStore.liveActivity.multiProgressPage', {
+        page: Math.min(completedPages + 1, totalPages),
+        total: totalPages,
+      });
     }
   } else if (recognizedCount > 0) {
-    summaryText = `已定位 ${recognizedCount} 道错题，正在识别内容…`;
+    summaryText = t('captureStore.liveActivity.singleLocated', { count: recognizedCount });
   } else {
-    summaryText = '正在识别题目内容…';
+    summaryText = t('captureStore.liveActivity.runningSingle');
   }
 
   return {
@@ -312,21 +321,37 @@ function endNativeCaptureSessionNow(options?: { suppressAlert?: boolean }): void
         totalPages: progress.totalPages,
         recognizedCount: progress.recognizedCount,
         status: 'failed',
-        alertTitle: '错题识图未完成',
+        alertTitle: t('captureStore.liveActivity.failedAlertTitle'),
         alertBody:
           progress.totalPages > 1
-            ? `${progress.errorPages}/${progress.totalPages} 页识别失败，点按返回查看重试`
-            : '题目识别失败，点按返回查看或重试',
+            ? t('captureStore.liveActivity.failedAlertBodyMulti', {
+                failed: progress.errorPages,
+                total: progress.totalPages,
+              })
+            : t('captureStore.liveActivity.failedAlertBodySingle'),
       });
     } else {
       const successPages = Math.max(0, trackedPages.length - progress.errorPages);
-      const alertTitle = progress.totalPages > 1 ? '批量错题识图已完成' : '错题识图已完成';
+      const alertTitle =
+        progress.totalPages > 1
+          ? t('captureStore.liveActivity.doneAlertTitleMulti')
+          : t('captureStore.liveActivity.doneAlertTitle');
       const alertBody =
         progress.errorPages > 0
-          ? `已完成 ${successPages}/${progress.totalPages} 页，识别 ${progress.recognizedCount} 道错题（${progress.errorPages} 页待重试）`
+          ? t('captureStore.liveActivity.doneAlertBodyPartial', {
+              success: successPages,
+              total: progress.totalPages,
+              count: progress.recognizedCount,
+              failed: progress.errorPages,
+            })
           : progress.totalPages > 1
-            ? `共完成 ${progress.totalPages} 页，识别 ${progress.recognizedCount} 道错题，点按核对入库`
-            : `已识别 ${progress.recognizedCount} 道错题，点按核对入库`;
+            ? t('captureStore.liveActivity.doneAlertBodyMulti', {
+                total: progress.totalPages,
+                count: progress.recognizedCount,
+              })
+            : t('captureStore.liveActivity.doneAlertBodySingle', {
+                count: progress.recognizedCount,
+              });
       void endNativeCaptureLiveActivity({
         completedPages: progress.totalPages,
         totalPages: progress.totalPages,
@@ -377,7 +402,10 @@ function syncCaptureNativeSession(options?: {
       });
       void startNativeCaptureLiveActivity({
         totalPages,
-        title: totalPages > 1 ? '批量错题识图' : '错题识图',
+        title:
+          totalPages > 1
+            ? t('captureStore.liveActivity.batchTitle')
+            : t('captureStore.liveActivity.singleTitle'),
       });
       return;
     }
@@ -893,9 +921,12 @@ async function executePageTask(pageId: string): Promise<void> {
           const rawMsg = err.message.trim();
           msg = rawMsg.includes('文件「')
             ? rawMsg
-            : `图片解码失败（${fileDesc}）：${rawMsg}`;
+            : t('captureStore.decodeFailed', { file: fileDesc, error: rawMsg });
         } else {
-          msg = `图片解码失败（${fileDesc}）：${err ? String(err) : '未知异常，请重试或更换图片'}`;
+          msg = t('captureStore.decodeFailed', {
+            file: fileDesc,
+            error: err ? String(err) : t('captureStore.decodeUnknownError'),
+          });
         }
 
         updatePageById(pageId, (page) => ({
@@ -1165,7 +1196,7 @@ async function executePageTask(pageId: string): Promise<void> {
       abortSingleRecForPage(pageId);
     }
     const message =
-      err instanceof Error ? err.message : '识别请求失败，请检查网络或模型配置';
+      err instanceof Error ? err.message : t('captureStore.recognizeFailed');
     updatePageById(pageId, (page) => ({
       ...page,
       status: 'error',
@@ -1211,7 +1242,7 @@ export function enqueueCaptureFiles(incomingFiles: File[]): void {
   const createdTasks: PageTask[] = incomingFiles.map((file) => ({
     id: generateLocalId('page'),
     file,
-    fileName: file.name || '剪贴板图片',
+    fileName: file.name || t('captureStore.clipboardImage'),
     thumbnailUrl: isHeicFilenameOrMime(file) ? '' : URL.createObjectURL(file),
     status: 'queued',
     normalizedImage: null,
@@ -1327,7 +1358,7 @@ export function cancelCapturePageRecognition(pageId: string): void {
       status: page.normalizedImage ? 'ready' : 'error',
       streamingLayout: false,
       errorStage: page.normalizedImage ? null : 'normalize',
-      errorMessage: page.normalizedImage ? null : '已取消预处理，可点击重试',
+      errorMessage: page.normalizedImage ? null : t('captureStore.cancelledNormalize'),
       selectedQuestionId:
         page.selectedQuestionId ?? nextQuestions[0]?.tempId ?? null,
       questions: nextQuestions,
@@ -1367,6 +1398,7 @@ export function removeCapturePage(pageId: string): void {
 
   if (nextPages.length === 0) {
     apiKeyPromptedOnce = false;
+    clearNativeTabTopBarCache(0);
   }
 
   setState({
@@ -1393,6 +1425,7 @@ export function resetAllCapturePages(): void {
   state.pages.forEach((page) => safeRevokeUrl(page.thumbnailUrl));
   evictDecodedSource();
   apiKeyPromptedOnce = false;
+  clearNativeTabTopBarCache(0);
 
   setState({
     pages: [],
@@ -1456,7 +1489,7 @@ export function addManualQuestionToPage(pageId: string, bbox: BBox): void {
     figures: [],
     answerSpaceMm: DEFAULT_ANSWER_SPACE_MM,
     isMarked: true,
-    markReason: '手动框选',
+    markReason: t('captureStore.manualSelection'),
     selected: true,
     isManual: true,
     recognizing: false,
@@ -2027,7 +2060,7 @@ async function runSingleQuestionOcr(
     if (!isStage2Batch) {
       void haptics.notifyWarning();
     }
-    const msg = err instanceof Error ? err.message : '单题识别失败，请稍后重试';
+    const msg = err instanceof Error ? err.message : t('captureStore.ocrFailed');
     applyQuestionPatch(pageId, tempId, (q) => ({
       ...q,
       ocrStatus: 'error',
@@ -2111,7 +2144,9 @@ async function persistSinglePage(
       }
     }
 
-    setState({ saveProgress: `${pageLabelPrefix}正在保存归一化原图...` });
+    setState({
+      saveProgress: t('captureStore.savingSourceImage', { prefix: pageLabelPrefix }),
+    });
     await saveBlob(sourceBlobKey, page.normalizedImage.blob);
     writtenBlobKeys.push(sourceBlobKey);
 
@@ -2122,7 +2157,11 @@ async function persistSinglePage(
       const draft = selectedQuestions[i];
       const questionId = generateLocalId('q');
       setState({
-        saveProgress: `${pageLabelPrefix}正在处理第 ${i + 1} / ${selectedQuestions.length} 题...`,
+        saveProgress: t('captureStore.savingQuestionStep', {
+          prefix: pageLabelPrefix,
+          current: i + 1,
+          total: selectedQuestions.length,
+        }),
       });
 
       const croppedQuestionBlob =
@@ -2177,7 +2216,9 @@ async function persistSinglePage(
       savedIds.push(questionId);
     }
 
-    setState({ saveProgress: `${pageLabelPrefix}正在写入错题本数据库...` });
+    setState({
+      saveProgress: t('captureStore.savingDatabase', { prefix: pageLabelPrefix }),
+    });
     await db.questions.bulkPut(questionsToSave);
     return savedIds;
   } catch (err) {
@@ -2237,7 +2278,7 @@ export async function saveCapturePages(
   if (busyHybridCount > 0) {
     void haptics.notifyWarning();
     setState({
-      saveError: `仍有 ${busyHybridCount} 道已选图文题正在并发识字，请等待 2–4 秒完成后存入，或切为「仅裁剪」立即入库。`,
+      saveError: t('captureStore.saveBusyHybridError', { count: busyHybridCount }),
     });
     return;
   }
@@ -2258,7 +2299,7 @@ export async function saveCapturePages(
   if (emptyHybridCount > 0) {
     void haptics.notifyWarning();
     setState({
-      saveError: `有 ${emptyHybridCount} 道已选图文题题干为空，请点击「单题重识」或切换为「仅裁剪」后再存入。`,
+      saveError: t('captureStore.saveEmptyHybridError', { count: emptyHybridCount }),
     });
     return;
   }
@@ -2272,7 +2313,12 @@ export async function saveCapturePages(
     for (let idx = 0; idx < candidates.length; idx++) {
       const page = candidates[idx];
       const prefix =
-        candidates.length > 1 ? `[第 ${idx + 1}/${candidates.length} 页] ` : '';
+        candidates.length > 1
+          ? t('captureStore.savingPagePrefix', {
+              current: idx + 1,
+              total: candidates.length,
+            })
+          : '';
       const ids = await persistSinglePage(page, prefix);
       newlySavedIds.push(...ids);
 
@@ -2307,8 +2353,8 @@ export async function saveCapturePages(
       setState({
         saveNotice:
           mode === 'all'
-            ? `已保存 ${newlySavedIds.length} 道错题；队列中仍有处理中或失败页面已保留，请继续查看或重试`
-            : `当前页已保存 ${newlySavedIds.length} 道错题，可切换顶部缩略图继续核对或一键保存全部`,
+            ? t('captureStore.saveAllPartialNotice', { count: newlySavedIds.length })
+            : t('captureStore.saveCurrentPartialNotice', { count: newlySavedIds.length }),
       });
     }
   } catch (err) {
@@ -2317,7 +2363,9 @@ export async function saveCapturePages(
       saving: false,
       saveProgress: '',
       saveError:
-        err instanceof Error ? `保存失败：${err.message}` : '保存到错题本失败，请重试',
+        err instanceof Error
+          ? t('captureStore.saveFailed', { error: err.message })
+          : t('captureStore.saveFailedGeneric'),
     });
   }
 }
