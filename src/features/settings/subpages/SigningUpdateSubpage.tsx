@@ -21,6 +21,7 @@ import {
 } from 'lucide-react';
 import { isNativeIOSPlatform } from 'native-ios-kit';
 import { DEFAULT_SELF_SIGNING_CONFIG } from '../../../db';
+import { t as i18nT, useI18n } from '../../../i18n';
 import type {
   InstalledThirdPartyAppRecord,
   SelfSigningConfig,
@@ -59,7 +60,7 @@ export interface SigningUpdateSubpageProps {
 }
 
 function formatExpiryDate(unixSec: number | null): string {
-  if (!unixSec || unixSec <= 0) return '未检测到签名描述文件';
+  if (!unixSec || unixSec <= 0) return i18nT('signing.noProfileDetected');
   const d = new Date(unixSec * 1000);
   const pad = (n: number) => String(n).padStart(2, '0');
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
@@ -67,20 +68,21 @@ function formatExpiryDate(unixSec: number | null): string {
 
 function formatCountdown(remainingSec: number | null): string {
   if (remainingSec === null) return '';
-  if (remainingSec <= 0) return '已过期';
+  if (remainingSec <= 0) return i18nT('signing.expired');
   const days = Math.floor(remainingSec / 86400);
   const hours = Math.floor((remainingSec % 86400) / 3600);
   const minutes = Math.floor((remainingSec % 3600) / 60);
   if (days > 0) {
-    return `剩余 ${days} 天 ${hours} 小时 ${minutes} 分`;
+    return i18nT('signing.countdownDaysHoursMin', { days, hours, minutes });
   }
   if (hours > 0) {
-    return `剩余 ${hours} 小时 ${minutes} 分`;
+    return i18nT('signing.countdownHours', { hours, minutes });
   }
-  return `剩余 ${Math.max(1, minutes)} 分钟`;
+  return i18nT('signing.countdownMinutes', { minutes: Math.max(1, minutes) });
 }
 
 export function SigningUpdateSubpage({ onBack }: SigningUpdateSubpageProps) {
+  const { t } = useI18n();
   const isNativeIOS = isNativeIOSPlatform();
   const mountedRef = useRef(true);
 
@@ -150,7 +152,7 @@ export function SigningUpdateSubpage({ onBack }: SigningUpdateSubpageProps) {
       if (mountedRef.current) {
         setNotice({
           type: 'error',
-          text: err instanceof Error ? err.message : '读取签名状态失败',
+          text: err instanceof Error ? err.message : i18nT('signing.notice.statusLoadFailed'),
         });
       }
       return null;
@@ -175,7 +177,9 @@ export function SigningUpdateSubpage({ onBack }: SigningUpdateSubpageProps) {
         return rel;
       } catch (err) {
         if (mountedRef.current) {
-          setReleaseError(err instanceof Error ? err.message : '检查最新版本失败');
+          setReleaseError(
+            err instanceof Error ? err.message : i18nT('signing.notice.releaseCheckFailed'),
+          );
         }
         return null;
       } finally {
@@ -298,8 +302,8 @@ export function SigningUpdateSubpage({ onBack }: SigningUpdateSubpageProps) {
         setNotice({
           type: res.authorized ? 'success' : 'info',
           text: res.authorized
-            ? `已排程 ${res.scheduledCount} 条签名到期本地提醒（48 小时 / 12 小时前）。`
-            : '未获得系统通知权限，请在 iOS「设置 → 通知」允许错题本发送提醒。',
+            ? i18nT('signing.notice.reminderScheduled', { count: res.scheduledCount })
+            : i18nT('signing.notice.reminderDenied'),
         });
       }
     } catch (err) {
@@ -307,7 +311,10 @@ export function SigningUpdateSubpage({ onBack }: SigningUpdateSubpageProps) {
       setConfig(prev);
       setNotice({
         type: 'error',
-        text: err instanceof Error ? `保存设置失败：${err.message}` : '保存设置失败，已恢复原状态。',
+        text:
+          err instanceof Error
+            ? i18nT('signing.notice.flagSaveFailed', { error: err.message })
+            : i18nT('signing.notice.flagSaveFailedGeneric'),
       });
     }
   };
@@ -320,7 +327,7 @@ export function SigningUpdateSubpage({ onBack }: SigningUpdateSubpageProps) {
       setAppleIdInput(trimmedEmail);
     }
     if (!trimmedEmail || !passwordInput) {
-      setNotice({ type: 'error', text: '请输入完整的 Apple ID 邮箱与密码。' });
+      setNotice({ type: 'error', text: i18nT('signing.notice.needAppleIdPass') });
       return;
     }
     setAuthBusy(true);
@@ -336,14 +343,16 @@ export function SigningUpdateSubpage({ onBack }: SigningUpdateSubpageProps) {
       setPasswordInput('');
       setNotice({
         type: 'success',
-        text: `已登录 ${res.appleId ?? trimmedEmail}，凭据已加密保存至本机 iOS 钥匙串。`,
+        text: i18nT('signing.notice.signedInKeychain', {
+          appleId: res.appleId ?? trimmedEmail,
+        }),
       });
       await refreshStatus();
     } catch (err) {
       if (mountedRef.current) {
         setNotice({
           type: 'error',
-          text: err instanceof Error ? err.message : 'Apple 账号登录失败',
+          text: err instanceof Error ? err.message : i18nT('signing.notice.signInFailed'),
         });
       }
     } finally {
@@ -357,11 +366,11 @@ export function SigningUpdateSubpage({ onBack }: SigningUpdateSubpageProps) {
   const handleSignOut = async () => {
     if (!isNativeIOS || isBusy) return;
     const actionId = await presentNativeAlert({
-      title: '退出 Apple 账号',
-      message: '退出后将清除本机 iOS 钥匙串中的签名凭据与证书私钥，暂停自动续签准备。',
+      title: i18nT('signing.notice.signOutConfirmTitle'),
+      message: i18nT('signing.notice.signOutConfirmMsg'),
       actions: [
-        { id: 'cancel', title: '取消', style: 'cancel' },
-        { id: 'signout', title: '退出登录', style: 'destructive' },
+        { id: 'cancel', title: i18nT('common.cancel'), style: 'cancel' },
+        { id: 'signout', title: i18nT('signing.notice.signOutBtn'), style: 'destructive' },
       ],
     });
     if (actionId !== 'signout' || !mountedRef.current) return;
@@ -371,13 +380,13 @@ export function SigningUpdateSubpage({ onBack }: SigningUpdateSubpageProps) {
     try {
       await selfSigningService.signOut();
       if (!mountedRef.current) return;
-      setNotice({ type: 'info', text: '已退出 Apple 账号并清理本机钥匙串凭据。' });
+      setNotice({ type: 'info', text: i18nT('signing.notice.signedOut') });
       await refreshStatus();
     } catch (err) {
       if (mountedRef.current) {
         setNotice({
           type: 'error',
-          text: err instanceof Error ? err.message : '退出登录失败',
+          text: err instanceof Error ? err.message : i18nT('signing.notice.signOutFailed'),
         });
       }
     } finally {
@@ -390,11 +399,14 @@ export function SigningUpdateSubpage({ onBack }: SigningUpdateSubpageProps) {
   const confirmAndInstallPrepared = async (versionLabel?: string) => {
     if (!isNativeIOS || isBusy) return;
     const actionId = await presentNativeAlert({
-      title: '安装已准备的签名包',
-      message: `即将通过本机回环（${config.loopbackIp}）覆盖安装${versionLabel ? ` ${versionLabel}` : ''}。安装过程中应用会短暂重启，所有错题与本地数据均会完整保留。请确认 LocalDevVPN / Karing 回环已开启。`,
+      title: i18nT('signing.notice.installAlertTitle'),
+      message: i18nT('signing.notice.installAlertMsg', {
+        ip: config.loopbackIp,
+        versionPart: versionLabel ? ` ${versionLabel}` : '',
+      }),
       actions: [
-        { id: 'cancel', title: '暂不安装', style: 'cancel' },
-        { id: 'install', title: '立即安装', style: 'default' },
+        { id: 'cancel', title: i18nT('signing.notice.installLater'), style: 'cancel' },
+        { id: 'install', title: i18nT('signing.notice.installNow'), style: 'default' },
       ],
     });
     if (actionId !== 'install') return;
@@ -404,7 +416,7 @@ export function SigningUpdateSubpage({ onBack }: SigningUpdateSubpageProps) {
       progress: {
         phase: 'install',
         stage: 'connect',
-        message: '正在连接本机回环安装通道…',
+        message: i18nT('signing.progress.connectingLoopback'),
         percent: 4,
       },
     });
@@ -414,7 +426,7 @@ export function SigningUpdateSubpage({ onBack }: SigningUpdateSubpageProps) {
       if (mountedRef.current) {
         setNotice({
           type: 'success',
-          text: '安装指令已提交至系统，应用刷新签名后将自动生效。',
+          text: i18nT('signing.notice.installSubmitted'),
         });
       }
       await refreshStatus();
@@ -422,7 +434,7 @@ export function SigningUpdateSubpage({ onBack }: SigningUpdateSubpageProps) {
       if (mountedRef.current) {
         setNotice({
           type: 'error',
-          text: err instanceof Error ? err.message : '本机安装失败',
+          text: err instanceof Error ? err.message : i18nT('signing.notice.installFailed'),
         });
       }
     } finally {
@@ -442,7 +454,7 @@ export function SigningUpdateSubpage({ onBack }: SigningUpdateSubpageProps) {
       progress: {
         phase: 'prepare',
         stage: 'download',
-        message: `正在拉取官方 ${latestRelease.tag} 安装包…`,
+        message: i18nT('signing.progress.fetchingRelease', { tag: latestRelease.tag }),
         percent: 3,
         targetVersion: latestRelease.tag,
       },
@@ -454,14 +466,14 @@ export function SigningUpdateSubpage({ onBack }: SigningUpdateSubpageProps) {
       if (mountedRef.current) {
         setNotice({
           type: 'success',
-          text: `版本 ${prepared.version} 已完成官方校验与离线重签名，请点按「安装」生效。`,
+          text: i18nT('signing.notice.updateVerifiedReady', { version: prepared.version }),
         });
       }
     } catch (err) {
       if (mountedRef.current) {
         setNotice({
           type: 'error',
-          text: err instanceof Error ? err.message : '下载或离线重签名更新失败',
+          text: err instanceof Error ? err.message : i18nT('signing.notice.updateFailed'),
         });
       }
     } finally {
@@ -476,7 +488,7 @@ export function SigningUpdateSubpage({ onBack }: SigningUpdateSubpageProps) {
       progress: {
         phase: 'prepare',
         stage: 'bundle',
-        message: '正在准备离线续签包…',
+        message: i18nT('signing.progress.preparingRenew'),
         percent: 5,
         targetVersion: status?.appVersion ?? null,
       },
@@ -491,14 +503,14 @@ export function SigningUpdateSubpage({ onBack }: SigningUpdateSubpageProps) {
       if (mountedRef.current) {
         setNotice({
           type: 'success',
-          text: `续签包（${prepared.version}）已离线重签名就绪，点按下方「安装已准备的续签」即可刷新有效期。`,
+          text: i18nT('signing.notice.renewPrepared', { version: prepared.version }),
         });
       }
     } catch (err) {
       if (mountedRef.current) {
         setNotice({
           type: 'error',
-          text: err instanceof Error ? err.message : '准备续签包失败',
+          text: err instanceof Error ? err.message : i18nT('signing.notice.renewFailed'),
         });
       }
     } finally {
@@ -512,13 +524,13 @@ export function SigningUpdateSubpage({ onBack }: SigningUpdateSubpageProps) {
       await selfSigningService.clearPrepared();
       await refreshStatus();
       if (mountedRef.current) {
-        setNotice({ type: 'info', text: '已清理暂存的预签安装包缓存。' });
+        setNotice({ type: 'info', text: i18nT('signing.notice.preparedCleared') });
       }
     } catch (err) {
       if (mountedRef.current) {
         setNotice({
           type: 'error',
-          text: err instanceof Error ? err.message : '清理缓存失败',
+          text: err instanceof Error ? err.message : i18nT('signing.notice.clearPreparedFailed'),
         });
       }
     }
@@ -537,7 +549,7 @@ export function SigningUpdateSubpage({ onBack }: SigningUpdateSubpageProps) {
       if (mountedRef.current) {
         setNotice({
           type: 'error',
-          text: err instanceof Error ? err.message : '回环通道检测失败',
+          text: err instanceof Error ? err.message : i18nT('signing.notice.loopbackCheckFailed'),
         });
       }
     } finally {
@@ -557,7 +569,9 @@ export function SigningUpdateSubpage({ onBack }: SigningUpdateSubpageProps) {
       if (res.imported) {
         setNotice({
           type: 'success',
-          text: `已导入配对文件至 ${res.path ?? 'Documents/Pairing/pairingFile.plist'}。`,
+          text: i18nT('signing.notice.pairingImportedPath', {
+            path: res.path ?? 'Documents/Pairing/pairingFile.plist',
+          }),
         });
         await refreshStatus();
       }
@@ -565,7 +579,7 @@ export function SigningUpdateSubpage({ onBack }: SigningUpdateSubpageProps) {
       if (mountedRef.current) {
         setNotice({
           type: 'error',
-          text: err instanceof Error ? err.message : '导入配对文件失败',
+          text: err instanceof Error ? err.message : i18nT('signingOverlay.pairingImportFailed'),
         });
       }
     } finally {
@@ -579,7 +593,7 @@ export function SigningUpdateSubpage({ onBack }: SigningUpdateSubpageProps) {
     if (!isNativeIOS || pairingImporting) return;
     const raw = pairingSchemeInput.trim();
     if (!raw) {
-      setNotice({ type: 'error', text: '请先粘贴 mistakebook://pairing?data=... 链接。' });
+      setNotice({ type: 'error', text: i18nT('signing.notice.pairingSchemeEmpty') });
       return;
     }
     setPairingImporting(true);
@@ -589,14 +603,14 @@ export function SigningUpdateSubpage({ onBack }: SigningUpdateSubpageProps) {
       if (!mountedRef.current) return;
       if (res.imported) {
         setPairingSchemeInput('');
-        setNotice({ type: 'success', text: '已通过 URL Scheme 成功导入设备配对文件。' });
+        setNotice({ type: 'success', text: i18nT('signing.notice.pairingImportedScheme') });
         await refreshStatus();
       }
     } catch (err) {
       if (mountedRef.current) {
         setNotice({
           type: 'error',
-          text: err instanceof Error ? err.message : '解析配对链接失败',
+          text: err instanceof Error ? err.message : i18nT('signing.notice.pairingSchemeFailed'),
         });
       }
     } finally {
@@ -638,13 +652,13 @@ export function SigningUpdateSubpage({ onBack }: SigningUpdateSubpageProps) {
       setAnisetteDraft(next.anisetteUrl);
       setMirrorDraft(next.githubMirror);
       setLoopbackIpDraft(next.loopbackIp);
-      setNotice({ type: 'success', text: '已保存高级签名与网络配置。' });
+      setNotice({ type: 'success', text: i18nT('signing.notice.advancedSaved') });
       void refreshLatestRelease(next.githubMirror, true);
     } catch (err) {
       if (mountedRef.current) {
         setNotice({
           type: 'error',
-          text: err instanceof Error ? err.message : '保存高级配置失败',
+          text: err instanceof Error ? err.message : i18nT('signing.notice.advancedSaveFailed'),
         });
       }
     } finally {
@@ -679,7 +693,7 @@ export function SigningUpdateSubpage({ onBack }: SigningUpdateSubpageProps) {
       if (mountedRef.current) {
         setNotice({
           type: 'error',
-          text: err instanceof Error ? err.message : '读取所选 IPA 文件失败',
+          text: err instanceof Error ? err.message : i18nT('signing.notice.pickLocalFailed'),
         });
       }
     } finally {
@@ -708,8 +722,8 @@ export function SigningUpdateSubpage({ onBack }: SigningUpdateSubpageProps) {
         phase: 'local_install',
         stage: 'inspect',
         message: target.isSelfUpdate
-          ? `正在离线重签名「${target.appName}」更新包…`
-          : `正在签名并安装「${target.appName}」…`,
+          ? i18nT('signing.progress.resigningLocalSelf', { name: target.appName })
+          : i18nT('signing.progress.signingLocalOther', { name: target.appName }),
         percent: 4,
         targetVersion: target.version,
       },
@@ -731,22 +745,29 @@ export function SigningUpdateSubpage({ onBack }: SigningUpdateSubpageProps) {
         if (mountedRef.current) {
           setNotice({
             type: 'success',
-            text: `本地更新包（v${outcome.preparedInfo.version}）已离线重签名就绪，请点按上方「安装已准备的续签」开始安装。`,
+            text: i18nT('signing.notice.localSelfPrepared', {
+              version: `v${outcome.preparedInfo.version}`,
+            }),
           });
         }
       } else {
         setNotice({
           type: 'success',
           text: outcome.cachedIpaPath
-            ? `「${outcome.appName}」已安装到 iPhone，并已缓存原 IPA（${formatBytes(outcome.cachedSizeBytes)}）供 7 天后一键续签。`
-            : `「${outcome.appName}」已签名并安装到你的 iPhone！`,
+            ? i18nT('signing.notice.localOtherInstalledCached', {
+                name: outcome.appName,
+                size: formatBytes(outcome.cachedSizeBytes),
+              })
+            : i18nT('signing.notice.localOtherInstalledPlain', {
+                name: outcome.appName,
+              }),
         });
       }
     } catch (err) {
       if (mountedRef.current) {
         setNotice({
           type: 'error',
-          text: err instanceof Error ? err.message : '本地 IPA 处理失败',
+          text: err instanceof Error ? err.message : i18nT('signing.notice.localIpaFailed'),
         });
       }
     } finally {
@@ -758,11 +779,11 @@ export function SigningUpdateSubpage({ onBack }: SigningUpdateSubpageProps) {
     if (!isNativeIOS || isBusy) return;
     if (!record.cachedIpaPath) {
       const actionId = await presentNativeAlert({
-        title: '未缓存原 IPA 文件',
-        message: `「${record.appName}」此前未开启缓存或缓存已被清理。请重新从「文件」选择该应用的 .ipa 安装包，使用同一 Apple ID 安装即可保留全部数据。`,
+        title: i18nT('signing.notice.noCachedAlertTitle'),
+        message: i18nT('signing.notice.noCachedAlertMsg', { name: record.appName }),
         actions: [
-          { id: 'cancel', title: '取消', style: 'cancel' },
-          { id: 'pick', title: '选择 IPA 文件', style: 'default' },
+          { id: 'cancel', title: i18nT('common.cancel'), style: 'cancel' },
+          { id: 'pick', title: i18nT('signing.notice.pickIpaFileBtn'), style: 'default' },
         ],
       });
       if (actionId === 'pick' && mountedRef.current) {
@@ -777,7 +798,7 @@ export function SigningUpdateSubpage({ onBack }: SigningUpdateSubpageProps) {
       progress: {
         phase: 'local_renew',
         stage: 'sign',
-        message: `正在原地重签并续期「${record.appName}」…`,
+        message: i18nT('signing.progress.renewingThirdParty', { name: record.appName }),
         percent: 5,
         targetVersion: record.version,
       },
@@ -792,13 +813,19 @@ export function SigningUpdateSubpage({ onBack }: SigningUpdateSubpageProps) {
       setInstalledThirdPartyApps(installedApps);
       setNotice({
         type: 'success',
-        text: `「${outcome.appName}」已原地续签完成，有效期已刷新至 ${formatExpiryDate(outcome.expiresAt)}。`,
+        text: i18nT('signing.notice.renewThirdPartyExpiry', {
+          name: outcome.appName,
+          date: formatExpiryDate(outcome.expiresAt),
+        }),
       });
     } catch (err) {
       if (mountedRef.current) {
         setNotice({
           type: 'error',
-          text: err instanceof Error ? err.message : `续签「${record.appName}」失败`,
+          text:
+            err instanceof Error
+              ? err.message
+              : i18nT('signing.notice.renewThirdPartyFailed', { name: record.appName }),
         });
       }
     } finally {
@@ -814,23 +841,33 @@ export function SigningUpdateSubpage({ onBack }: SigningUpdateSubpageProps) {
     if (isNativeIOS) {
       const actions = hasCache
         ? [
-            { id: 'cancel', title: '取消', style: 'cancel' as const },
+            { id: 'cancel', title: i18nT('common.cancel'), style: 'cancel' as const },
             {
               id: 'clear_cache',
-              title: `仅清理缓存 (${formatBytes(record.cachedSizeBytes)})`,
+              title: i18nT('signing.notice.clearCacheOnly', {
+                size: formatBytes(record.cachedSizeBytes),
+              }),
               style: 'default' as const,
             },
-            { id: 'remove_record', title: '清理缓存并移除记录', style: 'destructive' as const },
+            {
+              id: 'remove_record',
+              title: i18nT('signing.notice.clearCacheAndRemove'),
+              style: 'destructive' as const,
+            },
           ]
         : [
-            { id: 'cancel', title: '取消', style: 'cancel' as const },
-            { id: 'remove_record', title: '移除记录', style: 'destructive' as const },
+            { id: 'cancel', title: i18nT('common.cancel'), style: 'cancel' as const },
+            {
+              id: 'remove_record',
+              title: i18nT('signing.notice.removeRecordOnly'),
+              style: 'destructive' as const,
+            },
           ];
       choice = await presentNativeAlert({
-        title: `管理「${record.appName}」`,
+        title: i18nT('signing.notice.manageAppTitle', { name: record.appName }),
         message: hasCache
-          ? '清理缓存可释放手机存储空间（不影响已安装的应用），但下次续签需重新选择原 IPA；移除记录不会卸载桌面上的应用。'
-          : '仅从本列表移除该应用的续签记录，不会卸载手机桌面上的应用。',
+          ? i18nT('signing.notice.manageAppMsgWithCache')
+          : i18nT('signing.notice.manageAppMsgNoCache'),
         actions,
       });
     } else {
@@ -846,19 +883,25 @@ export function SigningUpdateSubpage({ onBack }: SigningUpdateSubpageProps) {
         setInstalledThirdPartyApps(updated);
         setNotice({
           type: 'info',
-          text: `已清理「${record.appName}」的本地缓存（释放 ${formatBytes(record.cachedSizeBytes)}）。`,
+          text: i18nT('signing.notice.cacheCleared', {
+            name: record.appName,
+            size: formatBytes(record.cachedSizeBytes),
+          }),
         });
       } else if (choice === 'remove_record') {
         const updated = await selfSigningService.removeThirdPartyAppRecord(record);
         if (!mountedRef.current) return;
         setInstalledThirdPartyApps(updated);
-        setNotice({ type: 'info', text: `已移除「${record.appName}」记录。` });
+        setNotice({
+          type: 'info',
+          text: i18nT('signing.notice.recordRemoved', { name: record.appName }),
+        });
       }
     } catch (err) {
       if (mountedRef.current) {
         setNotice({
           type: 'error',
-          text: err instanceof Error ? err.message : '操作失败',
+          text: err instanceof Error ? err.message : i18nT('common.failed'),
         });
       }
     }
@@ -891,7 +934,7 @@ export function SigningUpdateSubpage({ onBack }: SigningUpdateSubpageProps) {
 
   return (
     <SubpageShell
-      title="安装签名与更新"
+      title={t('signing.title')}
       onBack={onBack}
       rightAction={
         <button
@@ -899,7 +942,7 @@ export function SigningUpdateSubpage({ onBack }: SigningUpdateSubpageProps) {
           onClick={handleRefreshAll}
           disabled={checkingRelease || statusLoading}
           className="inline-flex h-8 w-8 items-center justify-center rounded-full text-[var(--lg-accent)] active:opacity-65 disabled:opacity-40"
-          aria-label="刷新签名与版本状态"
+          aria-label={t('signing.refreshAria')}
         >
           <RefreshCw className={`h-4 w-4 ${checkingRelease || statusLoading ? 'animate-spin' : ''}`} />
         </button>
@@ -911,7 +954,7 @@ export function SigningUpdateSubpage({ onBack }: SigningUpdateSubpageProps) {
         <div role="status" data-tone="info" className="lg-banner">
           <ShieldCheck className="lg-banner-icon h-4 w-4" />
           <span className="min-w-0 flex-1 break-words">
-            当前为非 iOS 原生环境，页面仅展示版本检测与预览状态；端内离线重签名与 10.7.0.1 回环安装需在 iPhone 端运行。
+            {t('signing.nonIosBanner')}
           </span>
         </div>
       )}
@@ -920,20 +963,24 @@ export function SigningUpdateSubpage({ onBack }: SigningUpdateSubpageProps) {
 
       {/* 组 1：版本与签名状态 */}
       <section>
-        <h3 className="lg-group-header">版本与签名状态</h3>
+        <h3 className="lg-group-header">{t('signing.section.status')}</h3>
         <div className="lg-inset-group">
           {/* 当前版本 */}
           <div className="lg-list-row justify-between py-3">
-            <span className="lg-row-title">版本</span>
+            <span className="lg-row-title">{t('signing.row.version')}</span>
             <div className="text-right">
               <span className="font-mono text-[14px] font-medium text-[var(--lg-text)]">
-                {status ? `v${normalizeVersionTag(status.appVersion) || status.appVersion}` : '读取中…'}
+                {status
+                  ? `v${normalizeVersionTag(status.appVersion) || status.appVersion}`
+                  : t('signing.reading')}
               </span>
               {status?.buildNumber && status.buildNumber !== '0' && (
                 <span className="lg-meta ml-1.5">({status.buildNumber})</span>
               )}
               {status?.teamName && (
-                <div className="lg-meta mt-0.5">签名团队：{status.teamName}</div>
+                <div className="lg-meta mt-0.5">
+                  {t('signing.teamName', { team: status.teamName })}
+                </div>
               )}
             </div>
           </div>
@@ -941,11 +988,11 @@ export function SigningUpdateSubpage({ onBack }: SigningUpdateSubpageProps) {
           {/* 最新版本 */}
           <div className="lg-list-row justify-between py-3">
             <div className="flex min-w-0 items-center gap-2">
-              <span className="lg-row-title flex-none">最新版本</span>
+              <span className="lg-row-title flex-none">{t('signing.row.latest')}</span>
               {hasUpdate && latestRelease && (
                 <span className="lg-tag" data-tone="accent">
                   <Sparkles className="h-3 w-3" />
-                  新版本
+                  {t('signing.tagNew')}
                 </span>
               )}
             </div>
@@ -953,7 +1000,7 @@ export function SigningUpdateSubpage({ onBack }: SigningUpdateSubpageProps) {
               {checkingRelease ? (
                 <span className="lg-meta inline-flex items-center gap-1">
                   <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                  检测中…
+                  {t('signing.checking')}
                 </span>
               ) : latestRelease ? (
                 <div>
@@ -962,8 +1009,8 @@ export function SigningUpdateSubpage({ onBack }: SigningUpdateSubpageProps) {
                   </span>
                   <div className="lg-meta mt-0.5">
                     {latestRelease.sha256Official
-                      ? '官方 SHA-256 已就绪'
-                      : '未获取到官方 SHA-256（将直连 GitHub）'}
+                      ? t('signing.shaReady')
+                      : t('signing.shaFallback')}
                   </div>
                 </div>
               ) : (
@@ -973,11 +1020,11 @@ export function SigningUpdateSubpage({ onBack }: SigningUpdateSubpageProps) {
                     onClick={() => void refreshLatestRelease(config.githubMirror, true)}
                     className="text-[13px] font-medium text-[var(--lg-accent)] active:opacity-65"
                   >
-                    {releaseError ? '检测失败，点此重试' : '点此检查'}
+                    {releaseError ? t('signing.checkFailedRetry') : t('signing.checkNow')}
                   </button>
                   {releaseError && (
                     <div className="lg-meta mt-0.5 max-w-[200px] truncate text-[var(--lg-red)]">
-                      {releaseError.split('：')[0] || releaseError}
+                      {releaseError.split(/[：:]/)[0] || releaseError}
                     </div>
                   )}
                 </div>
@@ -987,7 +1034,7 @@ export function SigningUpdateSubpage({ onBack }: SigningUpdateSubpageProps) {
 
           {/* 安装签名有效期至 */}
           <div className="lg-list-row justify-between py-3">
-            <span className="lg-row-title">安装签名有效期至</span>
+            <span className="lg-row-title">{t('signing.row.expiry')}</span>
             <div className="text-right">
               {status?.isProvisioned && status.expiresAtUnix ? (
                 <>
@@ -1011,7 +1058,7 @@ export function SigningUpdateSubpage({ onBack }: SigningUpdateSubpageProps) {
                 </>
               ) : (
                 <span className="lg-meta">
-                  {statusLoading ? '解析中…' : '未嵌入签名描述文件'}
+                  {statusLoading ? t('signing.parsing') : t('signing.notProvisioned')}
                 </span>
               )}
             </div>
@@ -1021,7 +1068,7 @@ export function SigningUpdateSubpage({ onBack }: SigningUpdateSubpageProps) {
 
       {/* 组 2：更新与续签 */}
       <section>
-        <h3 className="lg-group-header">更新与续签</h3>
+        <h3 className="lg-group-header">{t('signing.section.actions')}</h3>
         <div className="lg-inset-group">
           <div className="lg-list-row flex-col items-stretch gap-3 py-3.5">
             {/* 下载并安装更新 */}
@@ -1032,16 +1079,16 @@ export function SigningUpdateSubpage({ onBack }: SigningUpdateSubpageProps) {
               className="lg-primary-pill min-h-[44px] w-full px-4 text-[15px] font-semibold"
             >
               {activeTask === 'prepare_update' ? (
-                <Loader2 className="h-4 w-4 animate-spin" />
+                <Loader2 className="h-4 w-4 shrink-0 animate-spin" />
               ) : (
-                <Download className="h-4 w-4" />
+                <Download className="h-4 w-4 shrink-0" />
               )}
-              <span>
+              <span className="truncate">
                 {!hasUpdate
-                  ? '当前已是最新版本'
+                  ? t('signing.alreadyLatest')
                   : preparedMatchesUpdate
-                    ? `安装已准备的更新 (${latestRelease?.tag})`
-                    : `下载并准备更新 (${latestRelease?.tag})`}
+                    ? t('signing.installPreparedUpdate', { tag: latestRelease?.tag ?? '' })
+                    : t('signing.downloadPrepareUpdate', { tag: latestRelease?.tag ?? '' })}
               </span>
             </button>
 
@@ -1052,11 +1099,17 @@ export function SigningUpdateSubpage({ onBack }: SigningUpdateSubpageProps) {
                   <div className="min-w-0">
                     <div className="flex items-center gap-1.5 text-[14px] font-semibold text-[var(--lg-green)]">
                       <CheckCircle2 className="h-4 w-4 shrink-0" />
-                      <span>已准备就绪（{status.preparedPackage.version}）</span>
+                      <span>
+                        {t('signing.preparedReady', {
+                          version: status.preparedPackage.version,
+                        })}
+                      </span>
                     </div>
                     {status.preparedPackage.expiresAt && (
                       <p className="lg-meta mt-0.5">
-                        新签名有效期至：{formatExpiryDate(status.preparedPackage.expiresAt)}
+                        {t('signing.newExpiry', {
+                          date: formatExpiryDate(status.preparedPackage.expiresAt),
+                        })}
                       </p>
                     )}
                   </div>
@@ -1065,7 +1118,7 @@ export function SigningUpdateSubpage({ onBack }: SigningUpdateSubpageProps) {
                     onClick={() => void handleClearPrepared()}
                     disabled={isBusy}
                     className="lg-icon-btn"
-                    aria-label="清除已准备的暂存包"
+                    aria-label={t('signing.clearPreparedAria')}
                   >
                     <Trash2 className="h-3.5 w-3.5" />
                   </button>
@@ -1076,27 +1129,27 @@ export function SigningUpdateSubpage({ onBack }: SigningUpdateSubpageProps) {
                     type="button"
                     disabled={!isNativeIOS || isBusy}
                     onClick={() => void confirmAndInstallPrepared(status.preparedPackage?.version)}
-                    className="inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-full bg-[var(--lg-icon-green)] px-3 text-[13px] font-semibold text-white transition-transform active:scale-[0.96] disabled:opacity-45"
+                    className="inline-flex min-h-[40px] min-w-0 items-center justify-center gap-1.5 rounded-full bg-[var(--lg-icon-green)] px-3 text-[13px] font-semibold text-white transition-transform active:scale-[0.96] disabled:opacity-45"
                   >
                     {activeTask === 'install' ? (
-                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" />
                     ) : (
-                      <ShieldCheck className="h-3.5 w-3.5" />
+                      <ShieldCheck className="h-3.5 w-3.5 shrink-0" />
                     )}
-                    <span>安装已准备的续签</span>
+                    <span className="truncate">{t('signing.installPreparedRenew')}</span>
                   </button>
                   <button
                     type="button"
                     disabled={!isNativeIOS || isBusy}
                     onClick={() => void handlePrepareRenewal()}
-                    className="lg-pill-btn min-h-[40px] px-3 text-[13px] font-medium"
+                    className="lg-pill-btn min-h-[40px] min-w-0 px-3 text-[13px] font-medium"
                   >
                     {activeTask === 'prepare_renew' ? (
-                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" />
                     ) : (
-                      <RefreshCw className="h-3.5 w-3.5" />
+                      <RefreshCw className="h-3.5 w-3.5 shrink-0" />
                     )}
-                    <span>重新准备</span>
+                    <span className="truncate">{t('signing.reprepare')}</span>
                   </button>
                 </div>
               </div>
@@ -1108,11 +1161,11 @@ export function SigningUpdateSubpage({ onBack }: SigningUpdateSubpageProps) {
                 className="lg-pill-btn min-h-[44px] w-full px-4 text-[15px] font-semibold text-[var(--lg-accent)] disabled:text-[var(--lg-text-secondary)]"
               >
                 {activeTask === 'prepare_renew' ? (
-                  <Loader2 className="h-4 w-4 animate-spin" />
+                  <Loader2 className="h-4 w-4 shrink-0 animate-spin" />
                 ) : (
-                  <RefreshCw className="h-4 w-4" />
+                  <RefreshCw className="h-4 w-4 shrink-0" />
                 )}
-                <span>立即准备续期</span>
+                <span className="truncate">{t('signing.prepareRenewNow')}</span>
               </button>
             )}
           </div>
@@ -1136,11 +1189,11 @@ export function SigningUpdateSubpage({ onBack }: SigningUpdateSubpageProps) {
               )}
             </span>
             <div className="min-w-0 flex-1">
-              <div className="lg-row-title truncate">从文件选择 IPA 更新 / 安装</div>
+              <div className="lg-row-title truncate">{t('signing.pickLocalTitle')}</div>
               <div className="lg-meta mt-0.5 truncate">
                 {pickingLocalIpa
-                  ? '正在流式读取并解析安装包信息…'
-                  : '支持离线更新错题本或签名安装其他 .ipa 应用'}
+                  ? t('signing.pickLocalReading')
+                  : t('signing.pickLocalDesc')}
               </div>
             </div>
             <ChevronRight
@@ -1163,19 +1216,26 @@ export function SigningUpdateSubpage({ onBack }: SigningUpdateSubpageProps) {
                       className="lg-tag"
                       data-tone={pickedIpa.isSelfUpdate ? 'green' : 'accent'}
                     >
-                      {pickedIpa.isSelfUpdate ? '更新错题本' : '安装其他应用'}
+                      {pickedIpa.isSelfUpdate
+                        ? t('signing.pickedSelfTag')
+                        : t('signing.pickedOtherTag')}
                     </span>
                   </div>
                   <div className="lg-meta mt-1 space-y-0.5">
                     <div className="font-mono">
-                      版本：v{normalizeVersionTag(pickedIpa.version) || pickedIpa.version}
+                      {t('signing.pickedVersion', {
+                        version:
+                          normalizeVersionTag(pickedIpa.version) || pickedIpa.version,
+                      })}
                       {pickedIpa.buildNumber && pickedIpa.buildNumber !== '0'
                         ? ` (${pickedIpa.buildNumber})`
                         : ''}
                       {' · '}
                       {formatBytes(pickedIpa.fileSizeBytes)}
                     </div>
-                    <div className="truncate font-mono">Bundle ID：{pickedIpa.bundleId}</div>
+                    <div className="truncate font-mono">
+                      {t('signing.pickedBundleId', { bundleId: pickedIpa.bundleId })}
+                    </div>
                   </div>
                 </div>
 
@@ -1185,12 +1245,14 @@ export function SigningUpdateSubpage({ onBack }: SigningUpdateSubpageProps) {
                     <div className="flex items-center justify-between gap-3">
                       <div className="min-w-0 flex-1">
                         <p className="text-[14px] font-medium text-[var(--lg-text)]">
-                          移除应用扩展（推荐）
+                          {t('signing.removeExtTitle')}
                         </p>
                         <p className="lg-meta mt-0.5">
                           {pickedIpa.extensions.length > 0
-                            ? `检测到 ${pickedIpa.extensions.length} 个扩展，移除可节省免费 Apple ID 每周 10 个 App ID 额度。`
-                            : '未检测到 PlugIns 应用扩展。'}
+                            ? t('signing.removeExtDetected', {
+                                count: pickedIpa.extensions.length,
+                              })
+                            : t('signing.removeExtNone')}
                         </p>
                       </div>
                       <button
@@ -1198,7 +1260,7 @@ export function SigningUpdateSubpage({ onBack }: SigningUpdateSubpageProps) {
                         role="switch"
                         disabled={isBusy}
                         aria-checked={removeExtensionsOpt}
-                        aria-label="切换移除应用扩展开关"
+                        aria-label={t('signing.removeExtAria')}
                         onClick={() => {
                           void haptics.selection();
                           setRemoveExtensionsOpt((v) => !v);
@@ -1221,10 +1283,12 @@ export function SigningUpdateSubpage({ onBack }: SigningUpdateSubpageProps) {
                     <div className="flex items-center justify-between gap-3">
                       <div className="min-w-0 flex-1">
                         <p className="text-[14px] font-medium text-[var(--lg-text)]">
-                          缓存 IPA 以便 7 天后一键续签
+                          {t('signing.cacheIpaTitle')}
                         </p>
                         <p className="lg-meta mt-0.5">
-                          将保留原包副本（约占用 {formatBytes(pickedIpa.fileSizeBytes)}），后续可一键原地续签保数据。
+                          {t('signing.cacheIpaDesc', {
+                            size: formatBytes(pickedIpa.fileSizeBytes),
+                          })}
                         </p>
                       </div>
                       <button
@@ -1232,7 +1296,7 @@ export function SigningUpdateSubpage({ onBack }: SigningUpdateSubpageProps) {
                         role="switch"
                         disabled={isBusy}
                         aria-checked={cacheForRenewalOpt}
-                        aria-label="切换缓存 IPA 以便续签开关"
+                        aria-label={t('signing.cacheIpaAria')}
                         onClick={() => {
                           void haptics.selection();
                           setCacheForRenewalOpt((v) => !v);
@@ -1254,7 +1318,7 @@ export function SigningUpdateSubpage({ onBack }: SigningUpdateSubpageProps) {
                 )}
 
                 <p className="lg-meta leading-relaxed">
-                  免费 Apple ID 最多同时激活 3 个自签应用（含错题本），安装与续签需开启 10.7.0.1 本机回环通道。
+                  {t('signing.freeAccountLimit')}
                 </p>
 
                 <div className="grid grid-cols-2 gap-2 pt-0.5">
@@ -1262,35 +1326,37 @@ export function SigningUpdateSubpage({ onBack }: SigningUpdateSubpageProps) {
                     type="button"
                     disabled={isBusy}
                     onClick={() => void handleCancelPickedIpa()}
-                    className="lg-pill-btn min-h-[40px] px-3 text-[14px] font-medium"
+                    className="lg-pill-btn min-h-[40px] min-w-0 px-3 text-[14px] font-medium"
                   >
-                    取消
+                    <span className="truncate">{t('common.cancel')}</span>
                   </button>
                   <button
                     type="button"
                     disabled={isBusy}
                     onClick={() => void handleConfirmLocalIpa()}
-                    className="lg-primary-pill min-h-[40px] px-3 text-[14px] font-semibold"
+                    className="lg-primary-pill min-h-[40px] min-w-0 px-3 text-[14px] font-semibold"
                   >
                     {activeTask === 'local_ipa' && (
-                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" />
                     )}
-                    <span>{pickedIpa.isSelfUpdate ? '准备更新' : '签名并安装'}</span>
+                    <span className="truncate">
+                      {pickedIpa.isSelfUpdate
+                        ? t('signing.prepareUpdateBtn')
+                        : t('signing.signAndInstallBtn')}
+                    </span>
                   </button>
                 </div>
               </div>
             </div>
           )}
         </div>
-        <p className="lg-group-footer">
-          应用会在安装签名到期前 3 天自动准备续期，或在有可用更新时提前准备。点一下「安装」后才会开始安装。
-        </p>
+        <p className="lg-group-footer">{t('signing.actionsFooter')}</p>
       </section>
 
       {/* 已安装的其他自签应用列表（仅在本地有记录时展示） */}
       {installedThirdPartyApps.length > 0 && (
         <section>
-          <h3 className="lg-group-header">已安装的其他应用</h3>
+          <h3 className="lg-group-header">{t('signing.section.otherApps')}</h3>
           <div className="lg-inset-group">
             {installedThirdPartyApps.map((app) => {
               const appRemainingSec =
@@ -1327,13 +1393,15 @@ export function SigningUpdateSubpage({ onBack }: SigningUpdateSubpageProps) {
                         <span>
                           {appRemainingSec !== null
                             ? formatCountdown(appRemainingSec)
-                            : '有效期未知'}
+                            : t('signing.expiryUnknown')}
                         </span>
                       </span>
                       <span className="lg-meta">
                         {hasCachedIpa
-                          ? `已缓存 ${formatBytes(app.cachedSizeBytes)}`
-                          : '未缓存原包'}
+                          ? t('signing.cachedSize', {
+                              size: formatBytes(app.cachedSizeBytes),
+                            })
+                          : t('signing.notCached')}
                       </span>
                     </div>
                   </div>
@@ -1350,14 +1418,16 @@ export function SigningUpdateSubpage({ onBack }: SigningUpdateSubpageProps) {
                       ) : (
                         <RefreshCw className="h-3.5 w-3.5" />
                       )}
-                      <span>{isRenewingThis ? '续签中' : '续签'}</span>
+                      <span>
+                        {isRenewingThis ? t('signing.renewing') : t('signing.renew')}
+                      </span>
                     </button>
                     <button
                       type="button"
                       disabled={isBusy}
                       onClick={() => void handleManageThirdPartyApp(app)}
                       className="lg-icon-btn"
-                      aria-label={`清理缓存或移除 ${app.appName}`}
+                      aria-label={t('signing.manageAppAria', { name: app.appName })}
                     >
                       <Trash2 className="h-3.5 w-3.5" />
                     </button>
@@ -1371,14 +1441,16 @@ export function SigningUpdateSubpage({ onBack }: SigningUpdateSubpageProps) {
 
       {/* 组 3：账号与高级 */}
       <section>
-        <h3 className="lg-group-header">账号与高级</h3>
+        <h3 className="lg-group-header">{t('signing.section.account')}</h3>
         <div className="lg-inset-group">
           {/* Apple 账号 */}
           <div className="lg-list-row flex-col items-stretch gap-3 py-3.5">
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2">
                 <KeyRound className="h-4 w-4 text-[var(--lg-accent)]" />
-                <span className="text-[15px] font-medium text-[var(--lg-text)]">Apple 账号</span>
+                <span className="text-[15px] font-medium text-[var(--lg-text)]">
+                  {t('signing.appleAccount')}
+                </span>
               </div>
               {status?.signedIn && (
                 <button
@@ -1388,7 +1460,7 @@ export function SigningUpdateSubpage({ onBack }: SigningUpdateSubpageProps) {
                   className="inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[13px] font-medium text-[var(--lg-red)] active:opacity-70 disabled:opacity-40"
                 >
                   <LogOut className="h-3.5 w-3.5" />
-                  <span>退出</span>
+                  <span>{t('signing.signOut')}</span>
                 </button>
               )}
             </div>
@@ -1397,10 +1469,10 @@ export function SigningUpdateSubpage({ onBack }: SigningUpdateSubpageProps) {
               <div role="status" data-tone="success" className="lg-banner">
                 <CheckCircle2 className="lg-banner-icon h-4 w-4" />
                 <div className="min-w-0 flex-1">
-                  <div className="font-medium break-all">{status.appleId ?? '已登录 Apple 账号'}</div>
-                  <p className="lg-meta mt-0.5">
-                    凭据仅加密存放在本机 iOS 钥匙串中，无需连线电脑即可自动准备续签。
-                  </p>
+                  <div className="font-medium break-all">
+                    {status.appleId ?? t('signing.signedInFallback')}
+                  </div>
+                  <p className="lg-meta mt-0.5">{t('signing.keychainSafeDesc')}</p>
                 </div>
               </div>
             ) : (
@@ -1414,7 +1486,7 @@ export function SigningUpdateSubpage({ onBack }: SigningUpdateSubpageProps) {
                   spellCheck={false}
                   value={appleIdInput}
                   onChange={(e) => setAppleIdInput(e.target.value)}
-                  placeholder="Apple ID 邮箱（如 name@icloud.com）"
+                  placeholder={t('signing.appleIdPlaceholder')}
                   className="lg-input h-10 px-3 text-[15px]"
                   disabled={!isNativeIOS || isBusy}
                 />
@@ -1426,7 +1498,7 @@ export function SigningUpdateSubpage({ onBack }: SigningUpdateSubpageProps) {
                   spellCheck={false}
                   value={passwordInput}
                   onChange={(e) => setPasswordInput(e.target.value)}
-                  placeholder="Apple ID 密码"
+                  placeholder={t('signing.passwordPlaceholder')}
                   className="lg-input h-10 px-3 text-[15px]"
                   disabled={!isNativeIOS || isBusy}
                 />
@@ -1436,11 +1508,11 @@ export function SigningUpdateSubpage({ onBack }: SigningUpdateSubpageProps) {
                   className="lg-primary-pill min-h-[42px] w-full px-4 text-[14px] font-semibold"
                 >
                   {authBusy && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-                  <span>{authBusy ? '正在验证 Apple 账号…' : '登录 Apple 账号'}</span>
+                  <span>
+                    {authBusy ? t('signing.verifyingApple') : t('signing.signInApple')}
+                  </span>
                 </button>
-                <p className="lg-meta leading-relaxed">
-                  账号密码直连苹果官方 GSA 接口，仅存本机 iOS 钥匙串，严禁上传任何第三方服务器；登录后无需连线电脑即可在手机端直接续签。
-                </p>
+                <p className="lg-meta leading-relaxed">{t('signing.gsaPrivacyNote')}</p>
               </form>
             )}
           </div>
@@ -1455,9 +1527,9 @@ export function SigningUpdateSubpage({ onBack }: SigningUpdateSubpageProps) {
             className="lg-list-row justify-between py-3"
           >
             <div className="min-w-0 flex-1">
-              <div className="lg-row-title">高级</div>
+              <div className="lg-row-title">{t('signing.advancedTitle')}</div>
               <div className="lg-meta mt-0.5 truncate">
-                配对文件 · {config.loopbackIp} 回环通道 · Anisette 与镜像设置
+                {t('signing.advancedSummary', { ip: config.loopbackIp })}
               </div>
             </div>
             {advancedOpen ? (
@@ -1474,18 +1546,16 @@ export function SigningUpdateSubpage({ onBack }: SigningUpdateSubpageProps) {
                 <div className="flex items-center justify-between gap-3">
                   <div className="min-w-0 flex-1">
                     <p className="text-[14px] font-medium text-[var(--lg-text)]">
-                      到期前 3 天自动准备续签
+                      {t('signing.autoPrepareTitle')}
                     </p>
-                    <p className="lg-meta mt-0.5">
-                      回到前台时自动完成离线重签名，绝不静默强杀安装。
-                    </p>
+                    <p className="lg-meta mt-0.5">{t('signing.autoPrepareDesc')}</p>
                   </div>
                   <button
                     type="button"
                     role="switch"
                     disabled={!configLoaded}
                     aria-checked={config.autoPrepareEnabled}
-                    aria-label="切换自动准备续签开关"
+                    aria-label={t('signing.autoPrepareAria')}
                     onClick={() =>
                       void handleToggleConfigFlag({
                         autoPrepareEnabled: !config.autoPrepareEnabled,
@@ -1508,18 +1578,16 @@ export function SigningUpdateSubpage({ onBack }: SigningUpdateSubpageProps) {
                 <div className="flex items-center justify-between gap-3">
                   <div className="min-w-0 flex-1">
                     <p className="text-[14px] font-medium text-[var(--lg-text)]">
-                      签名到期本地通知提醒
+                      {t('signing.reminderTitle')}
                     </p>
-                    <p className="lg-meta mt-0.5">
-                      在到期前 48 小时与 12 小时各发送一条去重本地提醒。
-                    </p>
+                    <p className="lg-meta mt-0.5">{t('signing.reminderDesc')}</p>
                   </div>
                   <button
                     type="button"
                     role="switch"
                     disabled={!configLoaded}
                     aria-checked={config.expiryReminderEnabled}
-                    aria-label="切换签名到期提醒开关"
+                    aria-label={t('signing.reminderAria')}
                     onClick={() =>
                       void handleToggleConfigFlag({
                         expiryReminderEnabled: !config.expiryReminderEnabled,
@@ -1545,19 +1613,23 @@ export function SigningUpdateSubpage({ onBack }: SigningUpdateSubpageProps) {
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-1.5 text-[14px] font-medium text-[var(--lg-text)]">
                     <FileKey2 className="h-4 w-4 text-[var(--lg-accent)]" />
-                    <span>设备配对文件（Pairing File）</span>
+                    <span>{t('signing.pairingTitle')}</span>
                   </div>
                   <span
                     className="lg-tag"
                     data-tone={status?.hasPairingFile ? 'green' : 'red'}
                   >
-                    {status?.hasPairingFile ? '已就绪' : '未导入'}
+                    {status?.hasPairingFile
+                      ? t('signing.pairingReady')
+                      : t('signing.pairingMissing')}
                   </span>
                 </div>
                 <p className="lg-meta leading-relaxed">
                   {status?.hasPairingFile
-                    ? `已保存在沙盒：${status.pairingFilePath ?? 'Documents/Pairing/pairingFile.plist'}`
-                    : '桌面安装助手首次 USB 安装时会自动写入；也可通过下方文件选择器或 URL Scheme 兜底导入。'}
+                    ? t('signing.pairingPath', {
+                        path: status.pairingFilePath ?? 'Documents/Pairing/pairingFile.plist',
+                      })
+                    : t('signing.pairingHint')}
                 </p>
                 <button
                   type="button"
@@ -1566,14 +1638,18 @@ export function SigningUpdateSubpage({ onBack }: SigningUpdateSubpageProps) {
                   className="lg-pill-btn min-h-[40px] w-full px-3 text-[13px] font-medium"
                 >
                   <FileKey2 className="h-3.5 w-3.5" />
-                  <span>{pairingImporting ? '正在导入…' : '从「文件」选择导入 .plist 配对文件'}</span>
+                  <span>
+                    {pairingImporting
+                      ? t('signing.pairingImporting')
+                      : t('signing.pairingPickBtn')}
+                  </span>
                 </button>
                 <div className="flex gap-2">
                   <input
                     type="text"
                     value={pairingSchemeInput}
                     onChange={(e) => setPairingSchemeInput(e.target.value)}
-                    placeholder="粘贴 mistakebook://pairing?data=... 链接"
+                    placeholder={t('signing.pairingSchemePlaceholder')}
                     className="lg-input h-10 min-w-0 flex-1 px-3 text-[14px]"
                     disabled={!isNativeIOS || pairingImporting}
                   />
@@ -1584,7 +1660,7 @@ export function SigningUpdateSubpage({ onBack }: SigningUpdateSubpageProps) {
                     className="lg-primary-pill min-h-[40px] shrink-0 px-3.5 text-[13px] font-semibold"
                   >
                     <Link2 className="h-3.5 w-3.5" />
-                    <span>导入</span>
+                    <span>{t('common.import')}</span>
                   </button>
                 </div>
               </div>
@@ -1594,7 +1670,7 @@ export function SigningUpdateSubpage({ onBack }: SigningUpdateSubpageProps) {
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-1.5 text-[14px] font-medium text-[var(--lg-text)]">
                     <Wifi className="h-4 w-4 text-[var(--lg-accent)]" />
-                    <span>本机回环通道（{config.loopbackIp}）</span>
+                    <span>{t('signing.loopbackTitle', { ip: config.loopbackIp })}</span>
                   </div>
                   <button
                     type="button"
@@ -1607,7 +1683,7 @@ export function SigningUpdateSubpage({ onBack }: SigningUpdateSubpageProps) {
                     ) : (
                       <RefreshCw className="h-3.5 w-3.5" />
                     )}
-                    <span>检测连通性</span>
+                    <span>{t('signing.loopbackCheckBtn')}</span>
                   </button>
                 </div>
 
@@ -1623,22 +1699,46 @@ export function SigningUpdateSubpage({ onBack }: SigningUpdateSubpageProps) {
                   >
                     <p className="font-medium">{loopbackResult.message}</p>
                     <div className="lg-meta flex flex-wrap gap-x-3 gap-y-1">
-                      <span>配对文件：{loopbackResult.pairingValid ? '有效' : '异常'}</span>
-                      <span>Lockdown：{loopbackResult.lockdownSessionOk ? '已连通' : '未连通'}</span>
-                      <span>Misagent：{loopbackResult.misagentReachable ? '正常' : '不可达'}</span>
-                      <span>安装代理：{loopbackResult.installationProxyReachable ? '就绪' : '不可达'}</span>
+                      <span>
+                        {t('signing.loopbackPairing', {
+                          state: loopbackResult.pairingValid
+                            ? t('signing.loopbackValid')
+                            : t('signing.loopbackInvalid'),
+                        })}
+                      </span>
+                      <span>
+                        {t('signing.loopbackLockdown', {
+                          state: loopbackResult.lockdownSessionOk
+                            ? t('signing.loopbackConnected')
+                            : t('signing.loopbackDisconnected'),
+                        })}
+                      </span>
+                      <span>
+                        {t('signing.loopbackMisagent', {
+                          state: loopbackResult.misagentReachable
+                            ? t('signing.loopbackOk')
+                            : t('signing.loopbackUnreachable'),
+                        })}
+                      </span>
+                      <span>
+                        {t('signing.loopbackInstallProxy', {
+                          state: loopbackResult.installationProxyReachable
+                            ? t('signing.loopbackReady')
+                            : t('signing.loopbackUnreachable'),
+                        })}
+                      </span>
                     </div>
                   </div>
                 )}
 
                 <div className="rounded-[var(--lg-radius-inner)] bg-[var(--lg-surface-secondary)] p-3 text-[12px] leading-relaxed text-[var(--lg-text-secondary)]">
                   <p className="font-semibold text-[var(--lg-text)]">
-                    LocalDevVPN / Karing / Shadowrocket 回环指引
+                    {t('signing.vpnGuideTitle')}
                   </p>
                   <ul className="mt-1 list-disc space-y-0.5 pl-4">
-                    <li>推荐直接开启 <strong>LocalDevVPN</strong>（零配置自动提供 10.7.0.1 回环，无需常驻，仅点按「安装」时开启即可）。</li>
-                    <li>若使用 <strong>Karing</strong> 或 <strong>Shadowrocket</strong>，请将 10.7.0.1/32（TCP 62078）配置为直连/本机回环路由并开启本地 VPN 开关。</li>
-                    <li>离线重签名准备阶段可无需开启回环 VPN；仅最终点按「安装」覆盖本机时需要回环通道。</li>
+                    <li>{t('signing.vpnGuide1')}</li>
+                    <li>{t('signing.vpnGuide2')}</li>
+                    <li>{t('signing.vpnGuide3')}</li>
                   </ul>
                 </div>
               </div>
@@ -1647,7 +1747,7 @@ export function SigningUpdateSubpage({ onBack }: SigningUpdateSubpageProps) {
               <div className="space-y-3 border-t border-[var(--lg-separator)] pt-3.5">
                 <div className="space-y-1.5">
                   <label className="block text-[13px] font-medium text-[var(--lg-text-secondary)]">
-                    Anisette v3 认证服务器
+                    {t('signing.anisetteLabel')}
                   </label>
                   <input
                     type="url"
@@ -1659,19 +1759,19 @@ export function SigningUpdateSubpage({ onBack }: SigningUpdateSubpageProps) {
                 </div>
                 <div className="space-y-1.5">
                   <label className="block text-[13px] font-medium text-[var(--lg-text-secondary)]">
-                    GitHub 下载加速镜像（仅支持 https://，留空直连）
+                    {t('signing.mirrorLabel')}
                   </label>
                   <input
                     type="url"
                     value={mirrorDraft}
                     onChange={(e) => setMirrorDraft(e.target.value)}
-                    placeholder="例如 https://gh-proxy.com/"
+                    placeholder={t('signing.mirrorPlaceholder')}
                     className="lg-input h-10 px-3 text-[15px]"
                   />
                 </div>
                 <div className="space-y-1.5">
                   <label className="block text-[13px] font-medium text-[var(--lg-text-secondary)]">
-                    本机回环 IP 地址
+                    {t('signing.loopbackIpLabel')}
                   </label>
                   <input
                     type="text"
@@ -1688,7 +1788,7 @@ export function SigningUpdateSubpage({ onBack }: SigningUpdateSubpageProps) {
                   className="lg-primary-pill min-h-[42px] w-full px-4 text-[14px] font-semibold"
                 >
                   {savingAdvanced && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-                  <span>保存高级配置</span>
+                  <span>{t('signing.saveAdvancedBtn')}</span>
                 </button>
               </div>
             </div>

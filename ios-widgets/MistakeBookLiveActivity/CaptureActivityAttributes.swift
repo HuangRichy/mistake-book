@@ -12,19 +12,31 @@ public struct CaptureActivityAttributes: ActivityAttributes, Sendable {
         /// "running" | "completed" | "failed"
         public var status: String
         public var summaryText: String
+        public var statusBadgeText: String?
+        public var compactProgressText: String?
+        public var lockScreenCountText: String?
+        public var expandedCountText: String?
 
         public init(
             completedPages: Int,
             totalPages: Int,
             recognizedCount: Int,
             status: String,
-            summaryText: String
+            summaryText: String,
+            statusBadgeText: String? = nil,
+            compactProgressText: String? = nil,
+            lockScreenCountText: String? = nil,
+            expandedCountText: String? = nil
         ) {
             self.completedPages = completedPages
             self.totalPages = totalPages
             self.recognizedCount = recognizedCount
             self.status = status
             self.summaryText = summaryText
+            self.statusBadgeText = statusBadgeText
+            self.compactProgressText = compactProgressText
+            self.lockScreenCountText = lockScreenCountText
+            self.expandedCountText = expandedCountText
         }
     }
 

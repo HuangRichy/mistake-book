@@ -14,6 +14,8 @@ private struct CaptureStatusPresentation {
     let statusSymbol: String
     let statusBadgeText: String
     let compactProgressText: String
+    let lockScreenCountText: String
+    let expandedCountText: String
 
     init(state: CaptureActivityAttributes.ContentState) {
         let completed = state.status == "completed"
@@ -27,22 +29,37 @@ private struct CaptureStatusPresentation {
         self.safeCompleted = done
         self.progressValue = completed ? 1.0 : Double(done) / Double(total)
 
+        let fallbackBadge: String
+        let fallbackCompact: String
         if completed {
             self.tintColor = .green
             self.statusSymbol = "checkmark.circle.fill"
-            self.statusBadgeText = "已完成"
-            self.compactProgressText = "\(state.recognizedCount)题"
+            fallbackBadge = "已完成"
+            fallbackCompact = "\(state.recognizedCount)题"
         } else if failed {
             self.tintColor = .orange
             self.statusSymbol = "exclamationmark.triangle.fill"
-            self.statusBadgeText = "需处理"
-            self.compactProgressText = "\(done)/\(total)"
+            fallbackBadge = "需处理"
+            fallbackCompact = "\(done)/\(total)"
         } else {
             self.tintColor = .blue
             self.statusSymbol = "doc.text.viewfinder"
-            self.statusBadgeText = "\(done)/\(total) 页"
-            self.compactProgressText = "\(done)/\(total)"
+            fallbackBadge = "\(done)/\(total) 页"
+            fallbackCompact = "\(done)/\(total)"
         }
+
+        self.statusBadgeText = Self.nonEmpty(state.statusBadgeText) ?? fallbackBadge
+        self.compactProgressText = Self.nonEmpty(state.compactProgressText) ?? fallbackCompact
+        self.lockScreenCountText = Self.nonEmpty(state.lockScreenCountText) ?? "已识别 \(state.recognizedCount) 题"
+        self.expandedCountText = Self.nonEmpty(state.expandedCountText) ?? "已识别 \(state.recognizedCount) 道错题"
+    }
+
+    private static func nonEmpty(_ value: String?) -> String? {
+        guard let trimmed = value?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !trimmed.isEmpty else {
+            return nil
+        }
+        return trimmed
     }
 }
 
@@ -87,7 +104,7 @@ private struct CaptureLockScreenLiveActivityView: View {
 
                 Spacer(minLength: 8)
 
-                Text("已识别 \(context.state.recognizedCount) 题")
+                Text(model.lockScreenCountText)
                     .font(.caption.weight(.medium).monospacedDigit())
                     .foregroundStyle(.primary)
                     .lineLimit(1)
@@ -146,7 +163,7 @@ struct MistakeBookLiveActivityWidget: Widget {
 
                             Spacer(minLength: 6)
 
-                            Text("已识别 \(context.state.recognizedCount) 道错题")
+                            Text(model.expandedCountText)
                                 .font(.caption.weight(.semibold).monospacedDigit())
                                 .foregroundStyle(.primary)
                                 .lineLimit(1)

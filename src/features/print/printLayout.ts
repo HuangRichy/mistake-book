@@ -124,7 +124,7 @@ const DEFAULT_PRINT_SETTINGS: PersistedPrintSettings = {
   globalSpaceMm: 30,
   analysisPosition: 'end',
   showUserNote: true,
-  docTitle: '错题巩固练习卷',
+  docTitle: '',
 };
 
 /**
@@ -187,10 +187,11 @@ export function loadPrintSettings(): PersistedPrintSettings {
       typeof parsed.showUserNote === 'boolean'
         ? parsed.showUserNote
         : DEFAULT_PRINT_SETTINGS.showUserNote;
-    const docTitle =
+    const rawTitle =
       typeof parsed.docTitle === 'string'
         ? parsed.docTitle
         : DEFAULT_PRINT_SETTINGS.docTitle;
+    const docTitle = rawTitle === '错题巩固练习卷' ? '' : rawTitle;
 
     return {
       paperType,

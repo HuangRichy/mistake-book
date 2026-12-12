@@ -262,6 +262,7 @@ struct Index {
           name: 'NativeHarmonyKit',
           methodList: [
             'getPlatformInfo',
+            'setLocale',
             'vibrate',
             'setSystemBarStyle',
             'exitApp',

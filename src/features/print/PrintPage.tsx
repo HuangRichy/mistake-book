@@ -24,6 +24,7 @@ import {
 import { isNativeIOSPlatform } from 'native-ios-kit';
 import { LiquidSegmented } from '../../components/LiquidSegmented';
 import { db, resolveEffectiveAnalysisConfig } from '../../db';
+import { getSubjectLabel, t as translate, useI18n } from '../../i18n';
 import type { MistakeQuestion } from '../../types/schema';
 import { useBlobUrls } from '../../utils/blobUrlPool';
 import { useBackHandler } from '../../utils/androidBack';
@@ -56,13 +57,6 @@ import {
   type SpaceStyle,
 } from './printLayout';
 import './print.css';
-
-const PAPER_OPTIONS = [
-  { value: 'a4' as const, label: 'A4', subLabel: '210mm' },
-  { value: 'b5' as const, label: 'B5', subLabel: '176mm' },
-  { value: 'thermal80' as const, label: '热敏80', subLabel: '80mm' },
-  { value: 'thermal58' as const, label: '热敏58', subLabel: '58mm' },
-];
 
 const DOTTED_LINE_PITCH_MM = 8.5;
 const PREVIEW_STAGE_HORIZONTAL_PADDING_PX = 28; // 左右各留 14px 呼吸边距（12px–16px）
@@ -110,10 +104,12 @@ function getTodayDateString(): string {
  * 提取题干首行纯文本作为题序管理列表中的简略预览
  */
 function summarizeQuestionText(q: MistakeQuestion): string {
+  const figureToken = translate('print.summary.figureToken');
+  const formulaToken = translate('print.summary.formulaToken');
   const cleaned = (q.markdownContent || '')
-    .replace(/\{\{[A-Za-z0-9_-]+\}\}/g, '[插图]')
-    .replace(/\$\$[\s\S]*?\$\$/g, '[公式]')
-    .replace(/\$[^$\n]+\$/g, '[公式]')
+    .replace(/\{\{[A-Za-z0-9_-]+\}\}/g, figureToken)
+    .replace(/\$\$[\s\S]*?\$\$/g, formulaToken)
+    .replace(/\$[^$\n]+\$/g, formulaToken)
     .replace(/[#*_>`~-]/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
@@ -121,7 +117,9 @@ function summarizeQuestionText(q: MistakeQuestion): string {
   if (cleaned) {
     return cleaned.length > 28 ? `${cleaned.slice(0, 28)}…` : cleaned;
   }
-  return q.renderMode === 'crop_only' ? '整题原图裁剪题' : '未命名错题';
+  return q.renderMode === 'crop_only'
+    ? translate('print.summary.cropOnly')
+    : translate('print.summary.untitled');
 }
 
 function measureElementOuterHeightPx(el: HTMLElement | null): number {
@@ -139,6 +137,7 @@ export interface PrintPageProps {
 }
 
 export function PrintPage({ questionIds, onBack }: PrintPageProps) {
+  const { t, locale } = useI18n();
   // 从 localStorage 恢复上次排版与打印参数，切回错题本补勾题目再回来不再清零
   const [initialSettings] = useState(loadPrintSettings);
   const [paperType, setPaperType] = useState<PaperType>(initialSettings.paperType);
@@ -159,6 +158,33 @@ export function PrintPage({ questionIds, onBack }: PrintPageProps) {
   const [showUserNote, setShowUserNote] = useState<boolean>(initialSettings.showUserNote);
   const [docTitle, setDocTitle] = useState<string>(initialSettings.docTitle);
   const [docDate, setDocDate] = useState<string>(getTodayDateString);
+  const effectiveDocTitle = docTitle.trim() || t('print.defaultDocTitle');
+
+  const paperOptions = useMemo(
+    () => [
+      { value: 'a4' as const, label: 'A4', subLabel: '210mm' },
+      { value: 'b5' as const, label: 'B5', subLabel: '176mm' },
+      { value: 'thermal80' as const, label: t('print.paper.thermal80Short'), subLabel: '80mm' },
+      { value: 'thermal58' as const, label: t('print.paper.thermal58Short'), subLabel: '58mm' },
+    ],
+    [t],
+  );
+
+  const fontSizeOptions = useMemo(
+    () =>
+      FONT_SIZE_OPTIONS.map((opt) => ({
+        ...opt,
+        label:
+          opt.value === 'small'
+            ? t('print.fontSize.small')
+            : opt.value === 'normal'
+              ? t('print.fontSize.normal')
+              : opt.value === 'large'
+                ? t('print.fontSize.large')
+                : opt.label,
+      })),
+    [t],
+  );
 
   // AI 详解批量生成状态、同步重入锁、卸载守卫与取消控制器
   const [analysisBatch, setAnalysisBatch] =
@@ -318,6 +344,12 @@ export function PrintPage({ questionIds, onBack }: PrintPageProps) {
 
   // 纸张规格与有效分栏（热敏纸强制单栏）
   const paperSpec = PAPER_SPECS[paperType];
+  const localizedPaperLabel =
+    paperType === 'thermal80'
+      ? t('print.paper.thermal80Short')
+      : paperType === 'thermal58'
+        ? t('print.paper.thermal58Short')
+        : paperSpec.label;
   const effectiveColumns: ColumnLayout = paperSpec.isThermal ? 'single' : columnLayout;
   const numericColumnCount: 1 | 2 = effectiveColumns === 'double' ? 2 : 1;
 
@@ -430,7 +462,8 @@ export function PrintPage({ questionIds, onBack }: PrintPageProps) {
           void haptics.notifyWarning();
           setAnalysisBatch({
             ...INITIAL_ANALYSIS_BATCH,
-            configError: err instanceof Error ? err.message : '读取 AI 详解模型配置失败',
+            configError:
+              err instanceof Error ? err.message : t('print.aiBatchConfigErrorRead'),
           });
           return;
         }
@@ -443,8 +476,8 @@ export function PrintPage({ questionIds, onBack }: PrintPageProps) {
             ...INITIAL_ANALYSIS_BATCH,
             configError:
               effectiveConfig.mode === 'custom'
-                ? '尚未配置专用 AI 详解模型的 API Key，请前往「设置」页填写后再生成。'
-                : '尚未配置 AI 视觉模型的 API Key，请前往「设置」页填写后再生成。',
+                ? t('print.aiBatchMissingKeyCustom')
+                : t('print.aiBatchMissingKeyVision'),
           });
           return;
         }
@@ -455,8 +488,8 @@ export function PrintPage({ questionIds, onBack }: PrintPageProps) {
             ...INITIAL_ANALYSIS_BATCH,
             configError:
               effectiveConfig.mode === 'custom'
-                ? '尚未填写专用 AI 详解模型的 Model Name，请前往「设置」页补充。'
-                : '尚未填写 AI 视觉模型的 Model Name，请前往「设置」页补充。',
+                ? t('print.aiBatchMissingModelCustom')
+                : t('print.aiBatchMissingModelVision'),
           });
           return;
         }
@@ -511,7 +544,7 @@ export function PrintPage({ questionIds, onBack }: PrintPageProps) {
                 break;
               }
               failedCount += 1;
-              const message = err instanceof Error ? err.message : '生成详解失败';
+              const message = err instanceof Error ? err.message : t('print.aiBatchGenFailed');
               setAnalysisBatch((prev) => ({
                 ...prev,
                 completed: prev.completed + 1,
@@ -548,7 +581,7 @@ export function PrintPage({ questionIds, onBack }: PrintPageProps) {
         analysisRunningRef.current = false;
       }
     },
-    [analysisBatch.running, missingAnalysisEntries, printQuestions],
+    [analysisBatch.running, missingAnalysisEntries, printQuestions, t],
   );
 
   const handleCancelBatchAnalysis = useCallback(() => {
@@ -560,10 +593,10 @@ export function PrintPage({ questionIds, onBack }: PrintPageProps) {
   const subjectSummary = useMemo(() => {
     const set = new Set<string>();
     for (const q of printQuestions) {
-      if (q.subject) set.add(q.subject);
+      if (q.subject) set.add(getSubjectLabel(q.subject, locale));
     }
     return Array.from(set).join(' / ');
-  }, [printQuestions]);
+  }, [printQuestions, locale]);
 
   // ===== 显式双栏分页测量与装箱（仅 A4 / B5，热敏纸走连续卷纸流） =====
   const measureRef = useRef<HTMLDivElement | null>(null);
@@ -915,12 +948,12 @@ export function PrintPage({ questionIds, onBack }: PrintPageProps) {
     try {
       await waitForBlobsMounted();
       await executePrint({
-        title: docTitle,
+        title: effectiveDocTitle,
         onBeforeCapture: () => fitOverflowingKatex(previewStackRef.current),
       });
     } catch (err) {
       void haptics.notifyWarning();
-      setPrintError(err instanceof Error ? err.message : '唤起打印服务失败，请重试');
+      setPrintError(err instanceof Error ? err.message : t('print.errPrintService'));
     } finally {
       setIsPrinting(false);
     }
@@ -932,14 +965,12 @@ export function PrintPage({ questionIds, onBack }: PrintPageProps) {
     void haptics.impactMedium();
     setControlsOpen(false);
     setPrintError(null);
-    setPdfNotice(
-      isNativeAndroidPlatform() ? '请在系统打印面板顶部选择“另存为 PDF”' : null,
-    );
+    setPdfNotice(isNativeAndroidPlatform() ? t('print.adapter.androidHint') : null);
     setIsExportingPdf(true);
     try {
       await waitForBlobsMounted();
       const res = await exportMistakePdf({
-        title: docTitle,
+        title: effectiveDocTitle,
         paperSize: paperType,
         onBeforeCapture: () => fitOverflowingKatex(previewStackRef.current),
         measureContentHeightMm: paperSpec.isThermal
@@ -954,17 +985,17 @@ export function PrintPage({ questionIds, onBack }: PrintPageProps) {
       }
     } catch (err) {
       void haptics.notifyWarning();
-      setPrintError(err instanceof Error ? err.message : '导出矢量 PDF 失败，请重试');
+      setPrintError(err instanceof Error ? err.message : t('print.errExportPdf'));
     } finally {
       setIsExportingPdf(false);
     }
   };
 
   // iOS 原生液态玻璃顶栏：返回 | 纸张·页数 | 排版 + 导出 PDF + 打印（参数抽屉打开时自动隐藏）
-  const printCenterLabel = `${paperSpec.label} · ${
+  const printCenterLabel = `${localizedPaperLabel} · ${
     !paperSpec.isThermal && effectiveSheets.length > 0
-      ? `${effectiveSheets.length} 页`
-      : `${printQuestions.length} 题`
+      ? t('print.pagesUnit', { count: effectiveSheets.length })
+      : t('print.questionsUnit', { count: printQuestions.length })
   }`;
 
   const printTopBarHandlersRef = useRef({
@@ -1063,7 +1094,11 @@ export function PrintPage({ questionIds, onBack }: PrintPageProps) {
             <span className="print-question-index">
               {paperSpec.isThermal ? `${index + 1}.` : index + 1}
             </span>
-            {q.subject && <span className="print-question-subject">{q.subject}</span>}
+            {q.subject && (
+              <span className="print-question-subject">
+                {getSubjectLabel(q.subject, locale)}
+              </span>
+            )}
             {!paperSpec.isThermal &&
               q.tags &&
               q.tags.slice(0, 2).map((tag) => (
@@ -1079,8 +1114,8 @@ export function PrintPage({ questionIds, onBack }: PrintPageProps) {
                 type="button"
                 disabled={index === 0}
                 onClick={() => handleMoveUp(index)}
-                title="上移一题"
-                aria-label={`上移第 ${index + 1} 题`}
+                title={t('print.quickMoveUpTitle')}
+                aria-label={t('print.orderMoveUp', { index: index + 1 })}
                 className="rounded border border-slate-200 bg-white px-1.5 py-0.5 text-[11px] text-slate-600 hover:bg-slate-100 disabled:opacity-30"
               >
                 ↑
@@ -1089,8 +1124,8 @@ export function PrintPage({ questionIds, onBack }: PrintPageProps) {
                 type="button"
                 disabled={index === printQuestions.length - 1}
                 onClick={() => handleMoveDown(index)}
-                title="下移一题"
-                aria-label={`下移第 ${index + 1} 题`}
+                title={t('print.quickMoveDownTitle')}
+                aria-label={t('print.orderMoveDown', { index: index + 1 })}
                 className="rounded border border-slate-200 bg-white px-1.5 py-0.5 text-[11px] text-slate-600 hover:bg-slate-100 disabled:opacity-30"
               >
                 ↓
@@ -1098,8 +1133,8 @@ export function PrintPage({ questionIds, onBack }: PrintPageProps) {
               <button
                 type="button"
                 onClick={() => handleRemoveQuestion(q.id)}
-                title="移出本次组卷"
-                aria-label={`移出第 ${index + 1} 题`}
+                title={t('print.quickRemoveTitle')}
+                aria-label={t('print.orderRemove', { index: index + 1 })}
                 className="rounded border border-rose-200 bg-rose-50 px-1.5 py-0.5 text-[11px] text-rose-600 hover:bg-rose-100"
               >
                 ×
@@ -1113,12 +1148,12 @@ export function PrintPage({ questionIds, onBack }: PrintPageProps) {
             {cropUrl ? (
               <img
                 src={cropUrl}
-                alt={`第 ${index + 1} 题整题图片`}
+                alt={t('print.cropImageAlt', { index: index + 1 })}
                 onLoad={options.isMeasuring ? bumpMeasureVersion : undefined}
                 className="print-crop-image"
               />
             ) : (
-              <p style={{ color: '#64748b' }}>（整题图片暂缺）</p>
+              <p style={{ color: '#64748b' }}>{t('print.cropImageMissing')}</p>
             )}
           </div>
         ) : (
@@ -1128,7 +1163,7 @@ export function PrintPage({ questionIds, onBack }: PrintPageProps) {
             dangerouslySetInnerHTML={{
               __html:
                 rendered?.bodyHtml ||
-                '<p style="color:#64748b;">（暂无题干内容）</p>',
+                `<p style="color:#64748b;">${t('print.emptyStemPrint')}</p>`,
             }}
           />
         )}
@@ -1153,7 +1188,7 @@ export function PrintPage({ questionIds, onBack }: PrintPageProps) {
           <div className="print-inline-analysis">
             {q.aiAnalysis && q.aiAnalysis.trim() && (
               <div>
-                <div className="print-analysis-label">参考解析：</div>
+                <div className="print-analysis-label">{t('print.inlineAnalysisLabel')}</div>
                 <div
                   className="print-question-body"
                   onLoadCapture={options.isMeasuring ? bumpMeasureVersion : undefined}
@@ -1165,7 +1200,7 @@ export function PrintPage({ questionIds, onBack }: PrintPageProps) {
             )}
             {showUserNote && q.userNote && q.userNote.trim() && (
               <div className="print-note-box">
-                <strong>错因笔记：</strong>
+                <strong>{t('print.inlineNoteLabel')}</strong>
                 {q.userNote}
               </div>
             )}
@@ -1190,7 +1225,12 @@ export function PrintPage({ questionIds, onBack }: PrintPageProps) {
         className="print-answer-item"
       >
         <div className="print-analysis-label">
-          第 {index} 题{q.subject ? `（${q.subject}）` : ''}
+          {q.subject
+            ? t('print.answerItemHeaderWithSubject', {
+                index,
+                subject: getSubjectLabel(q.subject, locale),
+              })
+            : t('print.answerItemHeader', { index })}
         </div>
         {q.aiAnalysis && q.aiAnalysis.trim() && (
           <div
@@ -1203,7 +1243,7 @@ export function PrintPage({ questionIds, onBack }: PrintPageProps) {
         )}
         {showUserNote && q.userNote && q.userNote.trim() && (
           <div className="print-note-box">
-            <strong>错因笔记：</strong>
+            <strong>{t('print.inlineNoteLabel')}</strong>
             {q.userNote}
           </div>
         )}
@@ -1216,12 +1256,14 @@ export function PrintPage({ questionIds, onBack }: PrintPageProps) {
       data-measure-doc-header={isMeasuring ? 'true' : undefined}
       className="print-doc-header"
     >
-      <h1 className="print-doc-title">{docTitle.trim() || '错题巩固练习卷'}</h1>
+      <h1 className="print-doc-title">{effectiveDocTitle}</h1>
       <div className="print-doc-meta">
-        {docDate && <span>日期：{docDate}</span>}
-        {subjectSummary && <span>学科：{subjectSummary}</span>}
-        <span>共 {printQuestions.length} 题</span>
-        {!paperSpec.isThermal && <span>姓名：__________</span>}
+        {docDate && <span>{t('print.docMetaDate', { date: docDate })}</span>}
+        {subjectSummary && (
+          <span>{t('print.docMetaSubject', { subject: subjectSummary })}</span>
+        )}
+        <span>{t('print.docMetaCount', { count: printQuestions.length })}</span>
+        {!paperSpec.isThermal && <span>{t('print.docMetaName')}</span>}
       </div>
     </div>
   );
@@ -1232,7 +1274,8 @@ export function PrintPage({ questionIds, onBack }: PrintPageProps) {
       className="print-answers-header"
     >
       <h2 className="print-answers-title">
-        {docTitle.trim() || '错题巩固练习卷'} · 参考答案与解析
+        {effectiveDocTitle}
+        {t('print.docAnswersSuffix')}
       </h2>
     </div>
   );
@@ -1267,8 +1310,8 @@ export function PrintPage({ questionIds, onBack }: PrintPageProps) {
               )}
           </div>
           <footer data-measure-footer="true" className="print-page-footer">
-            <span>{docTitle.trim() || '错题巩固练习卷'}</span>
-            <span>第 1 页 / 共 1 页</span>
+            <span>{effectiveDocTitle}</span>
+            <span>{t('print.docPageFooterFull', { page: 1, total: 1 })}</span>
           </footer>
         </div>
       )}
@@ -1279,26 +1322,26 @@ export function PrintPage({ questionIds, onBack }: PrintPageProps) {
       ) : (
         <header
           className="no-print pointer-events-none fixed inset-x-0 top-0 z-30 flex justify-center px-3"
-          style={{ paddingTop: 'calc(env(safe-area-inset-top) + 10px)' }}
+          style={{ paddingTop: 'calc(var(--safe-top) + 10px)' }}
         >
           <div className="lg-bar pointer-events-auto flex w-full max-w-2xl items-center justify-between gap-2 rounded-full px-2 py-1.5">
             <button
               type="button"
               onClick={onBack}
-              aria-label="返回"
+              aria-label={t('common.back')}
               className="lg-pill-btn h-9 shrink-0 px-3 text-[13px] font-medium"
             >
               <ArrowLeft className="h-4 w-4" />
-              <span className="inline">返回</span>
+              <span className="inline">{t('common.back')}</span>
             </button>
 
             <div className="flex min-w-0 items-center gap-1.5 px-1 text-[13px] text-[var(--lg-text)]">
-              <span className="truncate font-semibold">{paperSpec.label}</span>
+              <span className="truncate font-semibold">{localizedPaperLabel}</span>
               <span className="text-[var(--lg-text-tertiary)]" aria-hidden="true">·</span>
               <span className="shrink-0 tabular-nums text-[var(--lg-text-secondary)]">
                 {!paperSpec.isThermal && effectiveSheets.length > 0
-                  ? `${effectiveSheets.length} 页`
-                  : `${printQuestions.length} 题`}
+                  ? t('print.pagesUnit', { count: effectiveSheets.length })
+                  : t('print.questionsUnit', { count: printQuestions.length })}
               </span>
             </div>
 
@@ -1317,7 +1360,7 @@ export function PrintPage({ questionIds, onBack }: PrintPageProps) {
                 }`}
               >
                 <SlidersHorizontal className="h-3.5 w-3.5 shrink-0" />
-                <span>排版</span>
+                <span>{t('print.layoutBtnShort')}</span>
               </button>
 
               <button
@@ -1326,10 +1369,10 @@ export function PrintPage({ questionIds, onBack }: PrintPageProps) {
                 onClick={handleExportPdf}
                 title={
                   isNativeAndroidPlatform()
-                    ? '请在系统打印面板顶部选择“另存为 PDF”'
-                    : '导出 PDF'
+                    ? t('print.adapter.androidHint')
+                    : t('print.exportPdf')
                 }
-                aria-label="导出 PDF"
+                aria-label={t('print.exportPdf')}
                 className="lg-pill-btn h-9 whitespace-nowrap px-2.5 text-[13px] font-medium text-[var(--lg-accent)] sm:px-3"
               >
                 {isExportingPdf ? (
@@ -1338,7 +1381,7 @@ export function PrintPage({ questionIds, onBack }: PrintPageProps) {
                   <FileDown className="h-3.5 w-3.5 shrink-0" />
                 )}
                 <span className="hidden sm:inline">
-                  {isExportingPdf ? '生成中' : 'PDF'}
+                  {isExportingPdf ? t('print.exportingShort') : 'PDF'}
                 </span>
               </button>
 
@@ -1353,7 +1396,7 @@ export function PrintPage({ questionIds, onBack }: PrintPageProps) {
                 ) : (
                   <Printer className="h-3.5 w-3.5 shrink-0" />
                 )}
-                <span>打印</span>
+                <span>{t('common.print')}</span>
               </button>
             </div>
           </div>
@@ -1366,7 +1409,7 @@ export function PrintPage({ questionIds, onBack }: PrintPageProps) {
           className="no-print print-params-backdrop lg-animate-backdrop fixed inset-0 z-40 bg-black/35 backdrop-blur-[2px]"
           role="dialog"
           aria-modal="true"
-          aria-label="排版设置"
+          aria-label={t('print.settingsBtn')}
           onClick={(e) => {
             if (e.target === e.currentTarget) {
               void haptics.impactLight();
@@ -1375,35 +1418,35 @@ export function PrintPage({ questionIds, onBack }: PrintPageProps) {
           }}
         >
           <div
-            className="lg-sheet print-params-sheet lg-animate-sheet fixed inset-x-3 bottom-[max(0.75rem,env(safe-area-inset-bottom))] mx-auto flex max-h-[82dvh] w-auto max-w-md flex-col overflow-hidden sm:bottom-auto sm:top-[calc(env(safe-area-inset-top)+66px)]"
+            className="lg-sheet print-params-sheet lg-animate-sheet fixed inset-x-3 bottom-[max(0.75rem,var(--safe-bottom))] mx-auto flex max-h-[82dvh] w-auto max-w-md flex-col overflow-hidden sm:bottom-auto sm:top-[calc(var(--safe-top)+66px)]"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="shrink-0 space-y-3 border-b border-[var(--lg-separator)] px-4 pb-3 pt-2.5">
               <span className="lg-sheet-grabber" aria-hidden="true" />
               <div className="flex min-w-0 items-center justify-between gap-2">
-                <h3 className="lg-nav-title truncate">排版设置</h3>
+                <h3 className="lg-nav-title truncate">{t('print.settingsBtn')}</h3>
                 <button
                   type="button"
                   onClick={() => {
                     void haptics.impactLight();
                     setControlsOpen(false);
                   }}
-                  aria-label="关闭排版设置"
+                  aria-label={t('print.closeSettingsAria')}
                   className="inline-flex h-8 shrink-0 items-center rounded-full bg-[var(--lg-accent-soft)] px-3.5 text-[13px] font-semibold text-[var(--lg-accent)] active:opacity-70"
                 >
-                  完成
+                  {t('common.done')}
                 </button>
               </div>
 
               <LiquidSegmented<'layout' | 'content'>
-                ariaLabel="排版设置分类"
+                ariaLabel={t('print.settingsTabAria')}
                 size="sm"
                 className="w-full min-w-0 max-w-full"
                 value={drawerTab}
                 onChange={setDrawerTab}
                 options={[
-                  { value: 'layout', label: '版式' },
-                  { value: 'content', label: '内容' },
+                  { value: 'layout', label: t('print.tabLayout') },
+                  { value: 'content', label: t('print.tabContent') },
                 ]}
               />
             </div>
@@ -1413,17 +1456,17 @@ export function PrintPage({ questionIds, onBack }: PrintPageProps) {
                 <>
                   {/* 分组 1：纸张、分栏与字号 */}
                   <section>
-                    <div className="lg-group-header">页面与字体</div>
+                    <div className="lg-group-header">{t('print.groupPageAndFont')}</div>
                     <div className="lg-inset-group">
                       <div className="lg-list-row flex-col items-stretch gap-2 py-3">
                         <span className="text-[13px] font-medium text-[var(--lg-text-secondary)]">
-                          纸张
+                          {t('print.paperLabel')}
                         </span>
                         <LiquidSegmented
-                          ariaLabel="纸张规格"
+                          ariaLabel={t('print.paperAria')}
                           size="sm"
                           className="w-full min-w-0 max-w-full"
-                          options={PAPER_OPTIONS}
+                          options={paperOptions}
                           value={paperType}
                           onChange={handleSelectPaper}
                         />
@@ -1432,14 +1475,16 @@ export function PrintPage({ questionIds, onBack }: PrintPageProps) {
                       <div className="lg-list-row flex-col items-stretch gap-2 py-3">
                         <div className="flex min-w-0 items-center justify-between gap-2">
                           <span className="text-[13px] font-medium text-[var(--lg-text-secondary)]">
-                            分栏
+                            {t('print.columnsLabel')}
                           </span>
                           {paperSpec.isThermal && (
-                            <span className="lg-meta shrink-0">热敏仅支持单栏</span>
+                            <span className="lg-meta shrink-0">
+                              {t('print.thermalSingleOnly')}
+                            </span>
                           )}
                         </div>
                         <LiquidSegmented
-                          ariaLabel="版式栏数"
+                          ariaLabel={t('print.columnsAria')}
                           size="sm"
                           className="w-full min-w-0 max-w-full"
                           value={effectiveColumns}
@@ -1447,12 +1492,12 @@ export function PrintPage({ questionIds, onBack }: PrintPageProps) {
                           options={[
                             {
                               value: 'single',
-                              label: '单栏',
+                              label: t('print.columns.single'),
                               icon: <FileText className="h-3.5 w-3.5" />,
                             },
                             {
                               value: 'double',
-                              label: '双栏',
+                              label: t('print.columnsDoubleShort'),
                               icon: <Columns2 className="h-3.5 w-3.5" />,
                               disabled: paperSpec.isThermal,
                             },
@@ -1462,15 +1507,15 @@ export function PrintPage({ questionIds, onBack }: PrintPageProps) {
 
                       <div className="lg-list-row flex-col items-stretch gap-2 py-3">
                         <span className="text-[13px] font-medium text-[var(--lg-text-secondary)]">
-                          字号
+                          {t('print.fontSizeLabel')}
                         </span>
                         <LiquidSegmented<FontSizeLevel>
-                          ariaLabel="字号大小"
+                          ariaLabel={t('print.fontSizeAria')}
                           size="xs"
                           className="w-full min-w-0 max-w-full"
                           value={fontSize}
                           onChange={setFontSize}
-                          options={FONT_SIZE_OPTIONS}
+                          options={fontSizeOptions}
                         />
                       </div>
                     </div>
@@ -1478,21 +1523,23 @@ export function PrintPage({ questionIds, onBack }: PrintPageProps) {
 
                   {/* 分组 2：作答留白 */}
                   <section>
-                    <div className="lg-group-header">作答留白</div>
+                    <div className="lg-group-header">{t('print.spaceSection')}</div>
                     <div className="lg-inset-group">
                       <div className="lg-list-row flex-col items-stretch gap-2.5 py-3">
                         <div className="flex min-w-0 items-center justify-between gap-3">
-                          <span className="text-[15px] text-[var(--lg-text)]">留白方式</span>
+                          <span className="text-[15px] text-[var(--lg-text)]">
+                            {t('print.spaceModeLabel')}
+                          </span>
                           <div className="w-[172px] shrink-0">
                             <LiquidSegmented
-                              ariaLabel="作答留白模式"
+                              ariaLabel={t('print.spaceModeAria')}
                               size="xs"
                               className="w-full min-w-0 max-w-full"
                               value={spaceMode}
                               onChange={setSpaceMode}
                               options={[
-                                { value: 'per_question', label: '按单题' },
-                                { value: 'global', label: '全局统一' },
+                                { value: 'per_question', label: t('print.spaceModePerQuestion') },
+                                { value: 'global', label: t('print.spaceModeGlobal') },
                               ]}
                             />
                           </div>
@@ -1507,7 +1554,7 @@ export function PrintPage({ questionIds, onBack }: PrintPageProps) {
                               step={5}
                               value={globalSpaceMm}
                               onChange={(e) => setGlobalSpaceMm(Number(e.target.value))}
-                              aria-label="全局作答留白高度"
+                              aria-label={t('print.globalSpaceAria')}
                               className="h-1.5 min-w-0 flex-1 cursor-pointer accent-[var(--lg-accent)]"
                             />
                             <span className="w-12 shrink-0 text-right font-mono text-[13px] font-semibold tabular-nums text-[var(--lg-accent)]">
@@ -1519,17 +1566,19 @@ export function PrintPage({ questionIds, onBack }: PrintPageProps) {
 
                       {!paperSpec.isThermal && (
                         <div className="lg-list-row justify-between gap-3 py-3">
-                          <span className="text-[15px] text-[var(--lg-text)]">留白样式</span>
+                          <span className="text-[15px] text-[var(--lg-text)]">
+                            {t('print.spaceStyleLabel')}
+                          </span>
                           <div className="w-[164px] shrink-0">
                             <LiquidSegmented
-                              ariaLabel="留白辅助线样式"
+                              ariaLabel={t('print.spaceStyleAria')}
                               size="xs"
                               className="w-full min-w-0 max-w-full"
                               value={spaceStyle}
                               onChange={setSpaceStyle}
                               options={[
-                                { value: 'dotted', label: '点状横线' },
-                                { value: 'blank', label: '空白' },
+                                { value: 'dotted', label: t('print.spaceStyleDotted') },
+                                { value: 'blank', label: t('print.spaceStyleBlankShort') },
                               ]}
                             />
                           </div>
@@ -1542,29 +1591,34 @@ export function PrintPage({ questionIds, onBack }: PrintPageProps) {
                 <>
                   {/* 分组 1：AI 错题详解与排布位置 */}
                   <section>
-                    <div className="lg-group-header">参考解析</div>
+                    <div className="lg-group-header">{t('print.groupAnalysis')}</div>
                     <div className="lg-inset-group">
                       <div className="lg-list-row justify-between gap-3 py-3">
                         <div className="min-w-0 flex-1">
                           <span className="flex items-center gap-1.5 text-[15px] font-medium text-[var(--lg-text)]">
                             <Sparkles className="h-4 w-4 shrink-0 text-[var(--lg-accent)]" />
-                            <span className="truncate">包含 AI 详解</span>
+                            <span className="truncate">{t('print.includeAiAnalysis')}</span>
                           </span>
                           <p className="mt-0.5 text-[12px] tabular-nums text-[var(--lg-text-secondary)]">
                             {includeAnalysis
                               ? missingAnalysisEntries.length > 0
-                                ? `${missingAnalysisEntries.length} / ${printQuestions.length} 题暂无详解`
+                                ? t('print.analysisStatusMissing', {
+                                    missing: missingAnalysisEntries.length,
+                                    total: printQuestions.length,
+                                  })
                                 : printQuestions.length > 0
-                                  ? `全部 ${printQuestions.length} 题已有详解`
-                                  : '已开启参考解析'
-                              : '仅打印题目与留白'}
+                                  ? t('print.analysisStatusAllReady', {
+                                      total: printQuestions.length,
+                                    })
+                                  : t('print.analysisStatusEnabled')
+                              : t('print.analysisStatusDisabled')}
                           </p>
                         </div>
                         <button
                           type="button"
                           role="switch"
                           aria-checked={includeAnalysis}
-                          aria-label="打印时包含 AI 详解"
+                          aria-label={t('print.includeAiAnalysisAria')}
                           onClick={() => handleToggleIncludeAnalysis(!includeAnalysis)}
                           className={`relative inline-flex h-[28px] w-[48px] shrink-0 items-center rounded-full transition-colors duration-200 ${
                             includeAnalysis
@@ -1584,28 +1638,30 @@ export function PrintPage({ questionIds, onBack }: PrintPageProps) {
                         <>
                           <div className="lg-list-row flex-col items-stretch gap-2 py-3">
                             <span className="text-[13px] font-medium text-[var(--lg-text-secondary)]">
-                              详解位置
+                              {t('print.analysisPosLabel')}
                             </span>
                             <LiquidSegmented<'inline' | 'end'>
-                              ariaLabel="AI 详解排布位置"
+                              ariaLabel={t('print.analysisPosAria')}
                               size="sm"
                               className="w-full min-w-0 max-w-full"
                               value={preferredAnalysisPos}
                               onChange={handleSelectAnalysisPosition}
                               options={[
-                                { value: 'inline', label: '紧跟题下' },
-                                { value: 'end', label: '卷尾答案页' },
+                                { value: 'inline', label: t('print.analysisPosInlineShort') },
+                                { value: 'end', label: t('print.analysisPosEndShort') },
                               ]}
                             />
                           </div>
 
                           <div className="lg-list-row justify-between gap-3 py-3">
-                            <span className="text-[15px] text-[var(--lg-text)]">附带错因笔记</span>
+                            <span className="text-[15px] text-[var(--lg-text)]">
+                              {t('print.showUserNote')}
+                            </span>
                             <button
                               type="button"
                               role="switch"
                               aria-checked={showUserNote}
-                              aria-label="附带错因笔记"
+                              aria-label={t('print.showUserNote')}
                               onClick={() => {
                                 void haptics.selection();
                                 setShowUserNote((v) => !v);
@@ -1632,12 +1688,13 @@ export function PrintPage({ questionIds, onBack }: PrintPageProps) {
                                     <div className="flex min-w-0 items-center gap-2 text-[13px] font-medium tabular-nums text-[var(--lg-text)]">
                                       <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-[var(--lg-accent)]" />
                                       <span className="truncate">
-                                        正在生成详解{' '}
-                                        {Math.min(
-                                          analysisBatch.completed + 1,
-                                          analysisBatch.total,
-                                        )}
-                                        /{analysisBatch.total}
+                                        {t('print.generatingProgress', {
+                                          current: Math.min(
+                                            analysisBatch.completed + 1,
+                                            analysisBatch.total,
+                                          ),
+                                          total: analysisBatch.total,
+                                        })}
                                       </span>
                                     </div>
                                     <button
@@ -1646,7 +1703,7 @@ export function PrintPage({ questionIds, onBack }: PrintPageProps) {
                                       className="inline-flex h-7 shrink-0 items-center gap-1 rounded-full bg-[var(--lg-red-soft)] px-2.5 text-[12px] font-semibold text-[var(--lg-red)] active:opacity-70"
                                     >
                                       <Square className="h-2.5 w-2.5 fill-current" />
-                                      <span>取消</span>
+                                      <span>{t('common.cancel')}</span>
                                     </button>
                                   </div>
                                   <div className="lg-progress">
@@ -1678,7 +1735,9 @@ export function PrintPage({ questionIds, onBack }: PrintPageProps) {
                                 >
                                   <Sparkles className="h-4 w-4 shrink-0" />
                                   <span className="truncate">
-                                    生成缺失详解（{missingAnalysisEntries.length} 题）
+                                    {t('print.genMissingBtn', {
+                                      count: missingAnalysisEntries.length,
+                                    })}
                                   </span>
                                 </button>
                               ) : (
@@ -1688,13 +1747,15 @@ export function PrintPage({ questionIds, onBack }: PrintPageProps) {
                                   className="lg-pill-btn min-h-[40px] w-full max-w-full px-4 text-[13px] font-medium text-[var(--lg-text-secondary)]"
                                 >
                                   <RefreshCw className="h-3.5 w-3.5 shrink-0" />
-                                  <span className="truncate">重新生成全部详解</span>
+                                  <span className="truncate">{t('print.regenAllBtn')}</span>
                                 </button>
                               )}
 
                               {analysisBatch.cancelled && !analysisBatch.running && (
                                 <p className="lg-meta text-[var(--lg-orange)]">
-                                  已取消（已缓存 {analysisBatch.succeeded} 题）
+                                  {t('print.cancelledWithCached', {
+                                    count: analysisBatch.succeeded,
+                                  })}
                                 </p>
                               )}
 
@@ -1709,11 +1770,17 @@ export function PrintPage({ questionIds, onBack }: PrintPageProps) {
                               {analysisBatch.errors.length > 0 && (
                                 <div className="lg-banner flex-col gap-1" data-tone="warning" role="status">
                                   <div className="font-semibold">
-                                    部分题目生成失败（{analysisBatch.errors.length} 题）
+                                    {t('print.partialFailedHeader', {
+                                      count: analysisBatch.errors.length,
+                                    })}
                                   </div>
                                   {analysisBatch.errors.map((errItem, idx) => (
                                     <div key={`${errItem.questionIndex}-${idx}`} className="break-words text-[12px] text-[var(--lg-text-secondary)]">
-                                      · 第 {errItem.questionIndex} 题：{errItem.message}
+                                      ·{' '}
+                                      {t('print.aiBatchFailedItem', {
+                                        index: errItem.questionIndex,
+                                        message: errItem.message,
+                                      })}
                                     </div>
                                   ))}
                                 </div>
@@ -1727,21 +1794,21 @@ export function PrintPage({ questionIds, onBack }: PrintPageProps) {
 
                   {/* 分组 2：试卷抬头与日期 */}
                   <section>
-                    <div className="lg-group-header">试卷信息</div>
+                    <div className="lg-group-header">{t('print.groupDocInfo')}</div>
                     <div className="lg-inset-group">
                       <div className="lg-list-row flex-col items-stretch gap-1.5 py-3">
                         <label
                           htmlFor="print-doc-title"
                           className="text-[13px] font-medium text-[var(--lg-text-secondary)]"
                         >
-                          试卷抬头
+                          {t('print.docHeaderLabel')}
                         </label>
                         <input
                           id="print-doc-title"
                           type="text"
                           value={docTitle}
                           onChange={(e) => setDocTitle(e.target.value)}
-                          placeholder="错题巩固练习卷"
+                          placeholder={t('print.docTitlePlaceholder')}
                           className="lg-input block h-10 w-full min-w-0 max-w-full px-3 text-[15px]"
                         />
                       </div>
@@ -1750,7 +1817,7 @@ export function PrintPage({ questionIds, onBack }: PrintPageProps) {
                           htmlFor="print-doc-date"
                           className="shrink-0 text-[15px] text-[var(--lg-text)]"
                         >
-                          日期
+                          {t('print.docDateShort')}
                         </label>
                         <input
                           id="print-doc-date"
@@ -1776,7 +1843,7 @@ export function PrintPage({ questionIds, onBack }: PrintPageProps) {
                       >
                         <ListOrdered className="h-4 w-4 shrink-0 text-[var(--lg-text-secondary)]" />
                         <span className="lg-row-title truncate tabular-nums">
-                          题序调整（{printQuestions.length} 题）
+                          {t('print.orderRowTitle', { count: printQuestions.length })}
                         </span>
                         {orderPanelOpen ? (
                           <ChevronUp className="h-4 w-4 shrink-0 text-[var(--lg-text-tertiary)]" />
@@ -1789,7 +1856,7 @@ export function PrintPage({ questionIds, onBack }: PrintPageProps) {
                         <div className="min-w-0 max-w-full border-t border-[var(--lg-separator)] p-3">
                           {printQuestions.length === 0 ? (
                             <div className="flex min-w-0 items-center justify-between gap-2 px-1 py-1 text-[13px] text-[var(--lg-text-secondary)]">
-                              <span className="truncate">当前列表为空</span>
+                              <span className="truncate">{t('print.orderEmpty')}</span>
                               {defaultIds.length > 0 && (
                                 <button
                                   type="button"
@@ -1797,7 +1864,7 @@ export function PrintPage({ questionIds, onBack }: PrintPageProps) {
                                   className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[var(--lg-accent-soft)] px-3 py-1 text-[12px] font-semibold text-[var(--lg-accent)]"
                                 >
                                   <RotateCcw className="h-3.5 w-3.5" />
-                                  重新载入
+                                  {t('print.reloadOrder')}
                                 </button>
                               )}
                             </div>
@@ -1821,7 +1888,7 @@ export function PrintPage({ questionIds, onBack }: PrintPageProps) {
                                       type="button"
                                       disabled={index === 0}
                                       onClick={() => handleMoveUp(index)}
-                                      aria-label={`将第 ${index + 1} 题上移`}
+                                      aria-label={t('print.orderMoveUp', { index: index + 1 })}
                                       className="flex h-8 w-8 items-center justify-center rounded-full text-[var(--lg-text-secondary)] active:bg-[var(--lg-surface-tertiary)] disabled:opacity-30"
                                     >
                                       <ArrowUp className="h-3.5 w-3.5" />
@@ -1830,7 +1897,7 @@ export function PrintPage({ questionIds, onBack }: PrintPageProps) {
                                       type="button"
                                       disabled={index === printQuestions.length - 1}
                                       onClick={() => handleMoveDown(index)}
-                                      aria-label={`将第 ${index + 1} 题下移`}
+                                      aria-label={t('print.orderMoveDown', { index: index + 1 })}
                                       className="flex h-8 w-8 items-center justify-center rounded-full text-[var(--lg-text-secondary)] active:bg-[var(--lg-surface-tertiary)] disabled:opacity-30"
                                     >
                                       <ArrowDown className="h-3.5 w-3.5" />
@@ -1838,7 +1905,7 @@ export function PrintPage({ questionIds, onBack }: PrintPageProps) {
                                     <button
                                       type="button"
                                       onClick={() => handleRemoveQuestion(q.id)}
-                                      aria-label={`将第 ${index + 1} 题移出`}
+                                      aria-label={t('print.orderRemove', { index: index + 1 })}
                                       className="flex h-8 w-8 items-center justify-center rounded-full text-[var(--lg-red)] active:bg-[var(--lg-red-soft)]"
                                     >
                                       <Trash2 className="h-3.5 w-3.5" />
@@ -1855,7 +1922,7 @@ export function PrintPage({ questionIds, onBack }: PrintPageProps) {
                                     className="inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[12px] font-medium text-[var(--lg-accent)] active:bg-[var(--lg-accent-soft)]"
                                   >
                                     <RotateCcw className="h-3.5 w-3.5" />
-                                    恢复初始顺序
+                                    {t('print.resetOrder')}
                                   </button>
                                 </div>
                               )}
@@ -1877,14 +1944,14 @@ export function PrintPage({ questionIds, onBack }: PrintPageProps) {
         {!isLoading && isFallbackMode && activeQuestions.length > 0 && (
           <div className="no-print lg-bar mb-3 flex w-full max-w-md items-center justify-between gap-2 rounded-full py-1.5 pl-4 pr-2 text-[12px] text-[var(--lg-text-secondary)]">
             <span className="truncate tabular-nums">
-              已载入最近 {Math.min(10, activeQuestions.length)} 题
+              {t('print.fallbackLoaded', { count: Math.min(10, activeQuestions.length) })}
             </span>
             <button
               type="button"
               onClick={onBack}
               className="shrink-0 rounded-full bg-[var(--lg-accent-soft)] px-3 py-1 text-[12px] font-semibold text-[var(--lg-accent)] active:opacity-70"
             >
-              去勾选
+              {t('print.goSelect')}
             </button>
           </div>
         )}
@@ -1896,7 +1963,7 @@ export function PrintPage({ questionIds, onBack }: PrintPageProps) {
             <button
               type="button"
               onClick={() => setPrintError(null)}
-              aria-label="关闭错误提示"
+              aria-label={t('reviewCard.closeErrorAria')}
               className="shrink-0 rounded-full p-1 text-[var(--lg-text-secondary)] active:opacity-65"
             >
               <X className="h-3.5 w-3.5" />
@@ -1910,7 +1977,7 @@ export function PrintPage({ questionIds, onBack }: PrintPageProps) {
             <button
               type="button"
               onClick={() => setPdfNotice(null)}
-              aria-label="关闭导出提示"
+              aria-label={t('print.closeExportNoticeAria')}
               className="shrink-0 rounded-full p-1 text-[var(--lg-text-secondary)] active:opacity-65"
             >
               <X className="h-3.5 w-3.5" />
@@ -1922,13 +1989,14 @@ export function PrintPage({ questionIds, onBack }: PrintPageProps) {
           <div className="no-print lg-banner mb-3 w-full max-w-md" data-tone="warning" role="status">
             <AlertTriangle className="lg-banner-icon h-4 w-4" />
             <span className="min-w-0 flex-1 leading-relaxed">
-              有 {oversizedPageCount} 页含超高题目，已放宽页高；可调小留白
-              {effectiveColumns === 'double' ? '或切换单栏' : ''}。
+              {effectiveColumns === 'double'
+                ? t('print.oversizedNoticeDouble', { count: oversizedPageCount })
+                : t('print.oversizedNotice', { count: oversizedPageCount })}
             </span>
             <button
               type="button"
               onClick={() => setOversizedTipDismissed(true)}
-              aria-label="关闭提示"
+              aria-label={t('common.closeNotice')}
               className="shrink-0 rounded-full p-1 text-[var(--lg-text-secondary)] active:opacity-65"
             >
               <X className="h-3.5 w-3.5" />
@@ -1943,9 +2011,10 @@ export function PrintPage({ questionIds, onBack }: PrintPageProps) {
               <div className="flex min-w-0 items-center gap-2 text-[12px] font-medium tabular-nums text-[var(--lg-text)]">
                 <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-[var(--lg-accent)]" />
                 <span className="truncate">
-                  正在生成详解{' '}
-                  {Math.min(analysisBatch.completed + 1, analysisBatch.total)}/
-                  {analysisBatch.total}
+                  {t('print.generatingProgress', {
+                    current: Math.min(analysisBatch.completed + 1, analysisBatch.total),
+                    total: analysisBatch.total,
+                  })}
                 </span>
               </div>
               <button
@@ -1953,7 +2022,7 @@ export function PrintPage({ questionIds, onBack }: PrintPageProps) {
                 onClick={handleCancelBatchAnalysis}
                 className="shrink-0 rounded-full bg-[var(--lg-red-soft)] px-2.5 py-0.5 text-[12px] font-medium text-[var(--lg-red)] active:opacity-70"
               >
-                取消
+                {t('common.cancel')}
               </button>
             </div>
             <div className="lg-progress">
@@ -1986,11 +2055,12 @@ export function PrintPage({ questionIds, onBack }: PrintPageProps) {
               <span className="min-w-0 flex-1 truncate">
                 {analysisBatch.configError
                   ? analysisBatch.configError
-                  : `AI 详解失败 ${analysisBatch.failed} 题${
-                      analysisBatch.errors[0]?.message
-                        ? `：${analysisBatch.errors[0].message}`
-                        : ''
-                    }`}
+                  : analysisBatch.errors[0]?.message
+                    ? t('print.analysisFailedBannerWithMsg', {
+                        count: analysisBatch.failed,
+                        message: analysisBatch.errors[0].message,
+                      })
+                    : t('print.analysisFailedBanner', { count: analysisBatch.failed })}
               </span>
               <div className="flex shrink-0 items-center gap-1">
                 <button
@@ -2002,12 +2072,12 @@ export function PrintPage({ questionIds, onBack }: PrintPageProps) {
                   }}
                   className="rounded-full bg-[var(--lg-surface-secondary)] px-2.5 py-1 text-[12px] font-semibold text-[var(--lg-accent)] active:opacity-70"
                 >
-                  查看
+                  {t('print.viewBtn')}
                 </button>
                 <button
                   type="button"
                   onClick={() => setAnalysisFailureDismissed(true)}
-                  aria-label="关闭详解失败提示"
+                  aria-label={t('print.closeAnalysisFailAria')}
                   className="rounded-full p-1 text-[var(--lg-text-secondary)] active:opacity-65"
                 >
                   <X className="h-3.5 w-3.5" />
@@ -2019,15 +2089,17 @@ export function PrintPage({ questionIds, onBack }: PrintPageProps) {
         {isLoading ? (
           <div className="no-print mt-12 flex items-center gap-2 text-[14px] text-[var(--lg-text-secondary)]">
             <Loader2 className="h-4 w-4 animate-spin text-[var(--lg-accent)]" />
-            正在载入错题数据…
+            {t('print.loadingQuestions')}
           </div>
         ) : printQuestions.length === 0 ? (
           <div className="no-print lg-card mt-10 w-full max-w-sm px-6 py-10 text-center">
-            <p className="text-[16px] font-semibold text-[var(--lg-text)]">暂无可排版的错题</p>
+            <p className="text-[16px] font-semibold text-[var(--lg-text)]">
+              {t('print.emptyTitle')}
+            </p>
             <p className="mt-1.5 text-[13px] leading-relaxed text-[var(--lg-text-secondary)]">
               {activeQuestions.length > 0
-                ? '已移出本次组卷的全部题目，可重新载入或返回错题本勾选。'
-                : '错题本暂无收录错题，请先拍照收录后再来排版打印。'}
+                ? t('print.emptyRemovedDesc')
+                : t('print.emptyNoDataDesc')}
             </p>
             <div className="mt-5 flex items-center justify-center gap-2.5">
               {defaultIds.length > 0 && (
@@ -2037,7 +2109,7 @@ export function PrintPage({ questionIds, onBack }: PrintPageProps) {
                   className="lg-pill-btn h-10 px-4 text-[13px] font-medium"
                 >
                   <RotateCcw className="h-3.5 w-3.5" />
-                  重新载入
+                  {t('print.reloadOrder')}
                 </button>
               )}
               <button
@@ -2045,7 +2117,7 @@ export function PrintPage({ questionIds, onBack }: PrintPageProps) {
                 onClick={onBack}
                 className="lg-primary-pill h-10 px-4 text-[13px] font-semibold"
               >
-                返回错题本
+                {t('print.returnLibrary')}
               </button>
             </div>
           </div>
@@ -2144,11 +2216,14 @@ export function PrintPage({ questionIds, onBack }: PrintPageProps) {
 
                       <footer className="print-page-footer">
                         <span className="truncate">
-                          {docTitle.trim() || '错题巩固练习卷'}
-                          {sheet.kind === 'answers' ? ' · 参考答案与解析' : ''}
+                          {effectiveDocTitle}
+                          {sheet.kind === 'answers' ? t('print.docAnswersSuffix') : ''}
                         </span>
                         <span className="shrink-0">
-                          第 {sheetIdx + 1} 页 / 共 {effectiveSheets.length} 页
+                          {t('print.docPageFooterFull', {
+                            page: sheetIdx + 1,
+                            total: effectiveSheets.length,
+                          })}
                         </span>
                       </footer>
                     </section>

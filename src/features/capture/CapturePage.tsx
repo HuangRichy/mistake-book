@@ -25,6 +25,7 @@ import {
 } from 'lucide-react';
 import { isNativeIOSPlatform } from 'native-ios-kit';
 import { createFolder, db, FOLDER_COLOR_PRESETS } from '../../db';
+import { useI18n } from '../../i18n';
 import type { FolderItem } from '../../types/schema';
 import { useBackHandler } from '../../utils/androidBack';
 import { useBodyScrollLock } from '../../utils/bodyScrollLock';
@@ -37,6 +38,7 @@ import {
   type NativeTopBarMenuOption,
 } from '../../utils/nativeIOSKit';
 import { useHideNativeTabBar } from '../../utils/nativeTabBar';
+import { useIsTabActive } from '../../utils/tabActive';
 import { BBoxEditor } from './BBoxEditor';
 import { CaptureEmptyState } from './CaptureEmptyState';
 import { CaptureSaveBar } from './CaptureSaveBar';
@@ -77,6 +79,8 @@ export interface CapturePageProps {
 }
 
 export function CapturePage({ onSaved, onOpenSettings }: CapturePageProps) {
+  const { t } = useI18n();
+  const isTabActive = useIsTabActive();
   const {
     pages,
     activePageId,
@@ -159,7 +163,7 @@ export function CapturePage({ onSaved, onOpenSettings }: CapturePageProps) {
     () => (targetFolderId ? activeFolders.find((f) => f.id === targetFolderId) ?? null : null),
     [activeFolders, targetFolderId],
   );
-  const targetFolderName = selectedFolder ? selectedFolder.name : '未分类';
+  const targetFolderName = selectedFolder ? selectedFolder.name : t('common.uncategorized');
 
   // 若上次记忆的文件夹已被删除，自动回退为「未分类」
   useEffect(() => {
@@ -172,7 +176,7 @@ export function CapturePage({ onSaved, onOpenSettings }: CapturePageProps) {
     if (saving) return;
     const trimmed = newFolderName.trim();
     if (!trimmed) {
-      setFolderError('请输入文件夹名称');
+      setFolderError(t('capture.folderPicker.nameEmpty'));
       return;
     }
     setFolderError(null);
@@ -185,7 +189,7 @@ export function CapturePage({ onSaved, onOpenSettings }: CapturePageProps) {
       void haptics.notifySuccess();
     } catch (err) {
       void haptics.notifyWarning();
-      setFolderError(err instanceof Error ? err.message : '新建文件夹失败');
+      setFolderError(err instanceof Error ? err.message : t('capture.folderPicker.createFailed'));
     }
   };
 
@@ -195,24 +199,25 @@ export function CapturePage({ onSaved, onOpenSettings }: CapturePageProps) {
     [pages, activePageId],
   );
 
-  // 每次进入拍题页时同步最新模型配置（保留模块级未保存队列）
+  // 每次进入/切回拍题页时同步最新模型配置（保留模块级未保存队列）
   useEffect(() => {
+    if (!isTabActive) return;
     void refreshCaptureVlmConfig();
-  }, []);
+  }, [isTabActive]);
 
-  // 同步原生 <dialog> 的打开状态与关闭回传
+  // 同步原生 <dialog> 的打开状态与关闭回传（后台保活态不弹出覆盖其他 Tab）
   useEffect(() => {
     const dialog = apiKeyDialogRef.current;
     if (!dialog) return;
 
-    if (apiKeyDialog.open) {
+    if (isTabActive && apiKeyDialog.open) {
       if (!dialog.open) {
         dialog.showModal();
       }
     } else if (dialog.open) {
       dialog.close();
     }
-  }, [apiKeyDialog.open]);
+  }, [isTabActive, apiKeyDialog.open]);
 
   useEffect(() => {
     const dialog = apiKeyDialogRef.current;
@@ -233,8 +238,9 @@ export function CapturePage({ onSaved, onOpenSettings }: CapturePageProps) {
     };
   }, [onOpenSettings]);
 
-  // 桌面端 Ctrl+V 连续粘贴图片入队
+  // 桌面端 Ctrl+V 连续粘贴图片入队（仅当前台激活拍题 Tab 时监听）
   useEffect(() => {
+    if (!isTabActive) return;
     const handlePaste = (event: ClipboardEvent) => {
       if (saving) return;
       const target = event.target as HTMLElement | null;
@@ -267,7 +273,7 @@ export function CapturePage({ onSaved, onOpenSettings }: CapturePageProps) {
 
     window.addEventListener('paste', handlePaste);
     return () => window.removeEventListener('paste', handlePaste);
-  }, [saving]);
+  }, [isTabActive, saving]);
 
   const queueStats = useMemo(() => {
     let processingCount = 0;
@@ -332,20 +338,24 @@ export function CapturePage({ onSaved, onOpenSettings }: CapturePageProps) {
   // 顶栏极简进行态文案（流式逐框定位实时显示已发现题数，完成后自动消失）
   const activeTopStatusLabel = useMemo(() => {
     if (!activePage) return null;
-    if (activePage.status === 'queued') return '排队中';
-    if (activePage.status === 'normalizing') return '处理图片…';
+    if (activePage.status === 'queued') return t('capture.saveBar.queued');
+    if (activePage.status === 'normalizing') return t('capture.saveBar.normalizing');
     if (activePage.streamingLayout) {
       const count = activePage.streamedCount ?? activePage.questions.length;
-      return count > 0 ? `正在框选：已发现 ${count} 题…` : '正在定位题目…';
+      return count > 0
+        ? t('capture.saveBar.locatingFound', { count })
+        : t('capture.saveBar.locating');
     }
     if (activePage.status === 'recognizing') {
-      return activePage.pipelineMode === 'two_stage' ? '正在定位题目…' : '正在识别题目…';
+      return activePage.pipelineMode === 'two_stage'
+        ? t('capture.saveBar.locating')
+        : t('capture.saveBar.recognizing');
     }
     if (activePage.status === 'ready' && activePageOcrRunningCount > 0) {
-      return `正在识别 ${activePageOcrRunningCount} 题…`;
+      return t('capture.saveBar.ocrBusySubtitle', { count: activePageOcrRunningCount });
     }
     return null;
-  }, [activePage, activePageOcrRunningCount]);
+  }, [activePage, activePageOcrRunningCount, t]);
 
   // iOS 原生端：拍题工作台且无局部弹窗时，启用原生液态玻璃顶栏与悬浮保存栏（全屏抽屉由 Hook 自动避让）
   const shouldUseNativeWorkspaceChrome = Boolean(
@@ -360,13 +370,19 @@ export function CapturePage({ onSaved, onOpenSettings }: CapturePageProps) {
     if (isNativeIOS) {
       const isSingle = pages.length === 1;
       void presentNativeAlert({
-        title: isSingle ? '重拍当前试卷？' : '清空全部图片？',
+        title: isSingle
+          ? t('capture.resetAlert.retakeTitle')
+          : t('capture.resetAlert.titleMulti', { count: pages.length }),
         message: isSingle
-          ? '将移除当前图片及未保存的框选进度。'
-          : `将清空当前队列中的 ${pages.length} 张图片及未保存进度。`,
+          ? t('capture.resetAlert.messageSingle')
+          : t('capture.resetAlert.messageMulti', { count: pages.length }),
         actions: [
-          { id: 'cancel', title: '取消', style: 'cancel' },
-          { id: 'reset', title: isSingle ? '重拍' : '清空全部', style: 'destructive' },
+          { id: 'cancel', title: t('common.cancel'), style: 'cancel' },
+          {
+            id: 'reset',
+            title: isSingle ? t('capture.toolbar.retake') : t('capture.resetAlert.confirmAll'),
+            style: 'destructive',
+          },
         ],
       }).then((actionId) => {
         if (actionId === 'reset') {
@@ -383,7 +399,7 @@ export function CapturePage({ onSaved, onOpenSettings }: CapturePageProps) {
     const items: NativeTopBarMenuOption[] = [
       {
         id: '__uncategorized__',
-        title: '未分类',
+        title: t('common.uncategorized'),
         icon: 'folder',
         checked: !selectedFolder,
       },
@@ -395,13 +411,13 @@ export function CapturePage({ onSaved, onOpenSettings }: CapturePageProps) {
       })),
       {
         id: '__manage__',
-        title: '新建 / 管理文件夹',
+        title: t('capture.saveBar.manageFolders'),
         icon: 'slider.horizontal.3',
         dividerBefore: true,
       },
     ];
     return items;
-  }, [activeFolders, selectedFolder]);
+  }, [activeFolders, selectedFolder, t]);
 
   // 原生液态玻璃顶栏（左侧拍照/加图/重拍融合簇 + 中央实时进度胶囊 + 右侧取消/重识别）
   const nativeTopBarConfig = useMemo(() => {
@@ -412,7 +428,7 @@ export function CapturePage({ onSaved, onOpenSettings }: CapturePageProps) {
       activePageStreaming ||
       activePageOcrRunningCount > 0;
     const rightItems: NativeTopBarItem[] = isCancellable
-      ? [{ id: 'cancel', title: '取消', disabled: saving }]
+      ? [{ id: 'cancel', title: t('capture.toolbar.cancel'), disabled: saving }]
       : [
           {
             id: 'retry',
@@ -422,6 +438,7 @@ export function CapturePage({ onSaved, onOpenSettings }: CapturePageProps) {
         ];
 
     return {
+      tabIndex: 0,
       priority: 15,
       leftItems: [
         { id: 'camera', icon: 'camera', disabled: saving },
@@ -452,6 +469,7 @@ export function CapturePage({ onSaved, onOpenSettings }: CapturePageProps) {
     activeTopStatusLabel,
     saving,
     pages.length,
+    t,
   ]);
 
   useNativeTopBar(nativeTopBarConfig);
@@ -500,10 +518,12 @@ export function CapturePage({ onSaved, onOpenSettings }: CapturePageProps) {
     let disabled: boolean;
     let loading = false;
 
+    const folderSubtitle = t('capture.saveBar.saveToFolder', { folder: targetFolderName });
+
     if (saving) {
-      title = saveProgress || '正在保存…';
-      subtitle = `存入：${targetFolderName}`;
-      buttonTitle = '保存中…';
+      title = saveProgress || t('capture.saveBar.saving');
+      subtitle = folderSubtitle;
+      buttonTitle = t('capture.saveBar.savingBtn');
       disabled = true;
       loading = true;
     } else if (
@@ -514,41 +534,50 @@ export function CapturePage({ onSaved, onOpenSettings }: CapturePageProps) {
         ? activePage
         : pages.find((p) => Boolean(p.streamingLayout)) ?? activePage;
       const discovered = streamingPage.streamedCount ?? streamingPage.questions.length;
-      title = discovered > 0 ? `正在框选：已发现 ${discovered} 题…` : '正在定位题目…';
-      subtitle = `存入：${targetFolderName}`;
-      buttonTitle = '正在定位…';
+      title =
+        discovered > 0
+          ? t('capture.saveBar.locatingFound', { count: discovered })
+          : t('capture.saveBar.locating');
+      subtitle = folderSubtitle;
+      buttonTitle = t('capture.saveBar.locatingBtn');
       disabled = true;
       loading = true;
     } else if (isActivePageBusy && queueStats.unsavedQuestionCount === 0) {
       title =
         activePage.status === 'queued'
-          ? '排队中'
+          ? t('capture.saveBar.queued')
           : activePage.status === 'normalizing'
-            ? '处理图片…'
+            ? t('capture.saveBar.normalizing')
             : activePage.pipelineMode === 'two_stage'
-              ? '正在定位题目…'
-              : '正在识别题目…';
-      subtitle = `存入：${targetFolderName}`;
-      buttonTitle = '正在定位…';
+              ? t('capture.saveBar.locating')
+              : t('capture.saveBar.recognizing');
+      subtitle = folderSubtitle;
+      buttonTitle = t('capture.saveBar.locatingBtn');
       disabled = true;
       loading = true;
     } else if (activePage.status === 'error' && queueStats.unsavedQuestionCount === 0) {
-      title = '识别未完成';
-      subtitle = '可重试或手动框选';
-      buttonTitle = '存入错题本';
+      title = t('capture.saveBar.errorTitle');
+      subtitle = t('capture.saveBar.errorSubtitle');
+      buttonTitle = t('capture.saveBar.saveSelected');
       disabled = true;
     } else if (activePage.saved && queueStats.unsavedQuestionCount === 0) {
-      title = `已保存 ${activePage.savedIds.length} 题`;
-      subtitle = `存入：${targetFolderName}`;
-      buttonTitle = '已保存';
+      title = t('capture.saveBar.savedTitle', { count: activePage.savedIds.length });
+      subtitle = folderSubtitle;
+      buttonTitle = t('capture.saveBar.savedBtn');
       disabled = true;
     } else {
-      title = `已选 ${selectedForTitle} / 共 ${totalForTitle} 题`;
+      title = t('capture.saveBar.selectedTitle', {
+        selected: selectedForTitle,
+        total: totalForTitle,
+      });
       subtitle =
         ocrBusySelectedCount > 0
-          ? `正在识别 ${ocrBusySelectedCount} 题…`
-          : `存入：${targetFolderName}`;
-      buttonTitle = ocrBusySelectedCount > 0 ? '识别中…' : '存入错题本';
+          ? t('capture.saveBar.ocrBusySubtitle', { count: ocrBusySelectedCount })
+          : folderSubtitle;
+      buttonTitle =
+        ocrBusySelectedCount > 0
+          ? t('capture.saveBar.ocrBusyBtn')
+          : t('capture.saveBar.saveSelected');
       disabled = queueStats.unsavedQuestionCount === 0;
       loading = ocrBusySelectedCount > 0;
     }
@@ -586,6 +615,7 @@ export function CapturePage({ onSaved, onOpenSettings }: CapturePageProps) {
     saveProgress,
     targetFolderName,
     nativeFolderMenuOptions,
+    t,
   ]);
 
   useNativeFloatingActionBar(nativeFloatingBarConfig);
@@ -636,8 +666,8 @@ export function CapturePage({ onSaved, onOpenSettings }: CapturePageProps) {
           role="alert"
           className={`fixed left-1/2 z-50 w-[calc(100%-2rem)] max-w-md -translate-x-1/2 ${
             isNativeIOS && Boolean(activePage)
-              ? 'top-[calc(env(safe-area-inset-top)+58px)]'
-              : 'top-[calc(env(safe-area-inset-top)+0.75rem)]'
+              ? 'top-[calc(var(--safe-top)+60px)]'
+              : 'top-[calc(var(--safe-top)+0.75rem)]'
           }`}
         >
           <div className="lg-popover flex items-start gap-2.5 px-4 py-3 text-[13px] leading-snug text-[var(--lg-text)]">
@@ -648,7 +678,7 @@ export function CapturePage({ onSaved, onOpenSettings }: CapturePageProps) {
             <button
               type="button"
               onClick={clearCaptureSaveError}
-              aria-label="关闭保存错误提示"
+              aria-label={t('capture.toolbar.closeSaveError')}
               className="shrink-0 rounded-full p-1 text-[var(--lg-text-secondary)] active:opacity-65"
             >
               <X className="h-3.5 w-3.5" />
@@ -689,12 +719,12 @@ export function CapturePage({ onSaved, onOpenSettings }: CapturePageProps) {
             <KeyRound className="h-5 w-5" />
           </div>
           <h2 id={dialogTitleId} className="lg-nav-title">
-            未配置模型 API Key
+            {t('capture.apiDialog.title')}
           </h2>
           <p className="mt-1.5 text-[14px] leading-relaxed text-[var(--lg-text-secondary)]">
             {apiKeyDialog.reason === 'entry'
-              ? '前往设置填写 API Key 后可自动识别错题；也可先手动框选原图保存。'
-              : '自动识别需要配置 OpenAI 或 Gemini API Key。'}
+              ? t('capture.apiDialog.entryDesc')
+              : t('capture.apiDialog.retryDesc')}
           </p>
           <form method="dialog" className="mt-5 flex flex-col gap-2.5">
             <button
@@ -704,14 +734,14 @@ export function CapturePage({ onSaved, onOpenSettings }: CapturePageProps) {
               className="lg-primary-pill h-12 w-full text-[15px] font-semibold"
             >
               <Settings className="h-4 w-4" />
-              前往设置
+              {t('capture.apiDialog.goSettings')}
             </button>
             <button
               type="submit"
               value="manual"
               className="lg-pill-btn h-11 w-full text-[14px] font-medium"
             >
-              {pages.length > 0 ? '先手动框选' : '取消'}
+              {pages.length > 0 ? t('capture.apiDialog.manualContinue') : t('common.cancel')}
             </button>
           </form>
         </div>
@@ -729,10 +759,10 @@ export function CapturePage({ onSaved, onOpenSettings }: CapturePageProps) {
       ) : (
         /* 阶段二：多图队列工作台（底部预留充足留白，彻底避开原生悬浮保存栏与原生底栏） */
         <div
-          className="flex flex-1 flex-col pb-[calc(14rem+env(safe-area-inset-bottom))]"
+          className="flex flex-1 flex-col pb-[calc(14rem+var(--safe-bottom))]"
           style={
             isNativeIOS
-              ? { paddingTop: 'calc(env(safe-area-inset-top) + 56px)' }
+              ? { paddingTop: 'calc(var(--safe-top) + 60px)' }
               : undefined
           }
         >
@@ -740,7 +770,7 @@ export function CapturePage({ onSaved, onOpenSettings }: CapturePageProps) {
           {!isNativeIOS && (
             <div
               className="px-4 pb-2"
-              style={{ paddingTop: 'calc(env(safe-area-inset-top) + 10px)' }}
+              style={{ paddingTop: 'calc(var(--safe-top) + 10px)' }}
             >
               <div className="lg-bar flex items-center justify-between gap-2 rounded-full px-2 py-1.5">
                 <div className="flex items-center gap-1.5">
@@ -754,7 +784,7 @@ export function CapturePage({ onSaved, onOpenSettings }: CapturePageProps) {
                     className="inline-flex h-8 items-center gap-1 rounded-full bg-[var(--lg-accent-soft)] px-3 text-[13px] font-semibold text-[var(--lg-accent)] transition-transform active:scale-95 disabled:opacity-45"
                   >
                     <Camera className="h-3.5 w-3.5" />
-                    拍照
+                    {t('capture.toolbar.camera')}
                   </button>
 
                   <button
@@ -767,19 +797,21 @@ export function CapturePage({ onSaved, onOpenSettings }: CapturePageProps) {
                     className="lg-pill-btn h-8 px-2.5 text-[13px] font-medium"
                   >
                     <ImagePlus className="h-3.5 w-3.5" />
-                    加图
+                    {t('capture.toolbar.addImage')}
                   </button>
 
                   <button
                     type="button"
                     disabled={saving}
                     onClick={handleRequestResetCapturePages}
-                    title="清空全部图片"
+                    title={t('capture.toolbar.clearAllTitle')}
                     className="inline-flex h-8 items-center gap-1 rounded-full px-2.5 text-[13px] font-medium text-[var(--lg-text-secondary)] active:bg-[var(--lg-surface-tertiary)] disabled:opacity-45"
                   >
                     <RotateCcw className="h-3.5 w-3.5" />
                     <span className="hidden sm:inline">
-                      {pages.length === 1 ? '重拍' : '清空'}
+                      {pages.length === 1
+                        ? t('capture.toolbar.retake')
+                        : t('capture.toolbar.clearAll')}
                     </span>
                   </button>
                 </div>
@@ -804,7 +836,7 @@ export function CapturePage({ onSaved, onOpenSettings }: CapturePageProps) {
                           onClick={() => cancelCapturePageRecognition(activePage.id)}
                           className="inline-flex h-8 shrink-0 items-center rounded-full bg-[var(--lg-surface-secondary)] px-3 text-[12px] font-medium text-[var(--lg-text-secondary)] active:scale-95 disabled:opacity-40"
                         >
-                          取消
+                          {t('capture.toolbar.cancel')}
                         </button>
                       )}
                     </>
@@ -816,7 +848,9 @@ export function CapturePage({ onSaved, onOpenSettings }: CapturePageProps) {
                       className="lg-pill-btn h-8 shrink-0 px-3 text-[12px] font-medium"
                     >
                       <RefreshCw className="h-3.5 w-3.5 text-[var(--lg-accent)]" />
-                      {activePage.status === 'error' ? '重试' : '重识别'}
+                      {activePage.status === 'error'
+                        ? t('common.retry')
+                        : t('capture.toolbar.retry')}
                     </button>
                   )}
                 </div>
@@ -856,7 +890,7 @@ export function CapturePage({ onSaved, onOpenSettings }: CapturePageProps) {
                             {page.thumbnailUrl ? (
                               <img
                                 src={page.thumbnailUrl}
-                                alt={`第 ${idx + 1} 页缩略图`}
+                                alt={t('capture.queue.thumbAlt', { index: idx + 1 })}
                                 onError={(e) => {
                                   e.currentTarget.style.display = 'none';
                                 }}
@@ -892,25 +926,29 @@ export function CapturePage({ onSaved, onOpenSettings }: CapturePageProps) {
                                         : 'bg-[var(--lg-surface-secondary)] text-[var(--lg-text-secondary)]'
                             }`}
                           >
-                            {page.status === 'queued' && <span>排队</span>}
-                            {page.status === 'normalizing' && <span>处理</span>}
+                            {page.status === 'queued' && (
+                              <span>{t('capture.queue.badgeQueued')}</span>
+                            )}
+                            {page.status === 'normalizing' && (
+                              <span>{t('capture.queue.badgeNormalizing')}</span>
+                            )}
                             {(page.status === 'recognizing' || page.streamingLayout) && (
                               <span>
                                 {page.streamingLayout && page.questions.length > 0
-                                  ? `${page.questions.length}题`
-                                  : '识别中'}
+                                  ? t('capture.queue.badgeCount', { count: page.questions.length })
+                                  : t('capture.queue.badgeRecognizing')}
                               </span>
                             )}
                             {page.status === 'error' && (
                               <>
                                 <AlertCircle className="h-2.5 w-2.5" />
-                                <span>重试</span>
+                                <span>{t('common.retry')}</span>
                               </>
                             )}
                             {page.status === 'ready' && !page.streamingLayout && page.saved && (
                               <>
                                 <Check className="h-2.5 w-2.5" />
-                                <span>已存</span>
+                                <span>{t('capture.queue.badgeSaved')}</span>
                               </>
                             )}
                             {page.status === 'ready' && !page.streamingLayout && !page.saved && (
@@ -925,7 +963,7 @@ export function CapturePage({ onSaved, onOpenSettings }: CapturePageProps) {
                         {!saving && (
                           <button
                             type="button"
-                            aria-label={`移除第 ${idx + 1} 页`}
+                            aria-label={t('capture.queue.removePage', { index: idx + 1 })}
                             onClick={(e) => {
                               e.stopPropagation();
                               removeCapturePage(page.id);
@@ -949,7 +987,7 @@ export function CapturePage({ onSaved, onOpenSettings }: CapturePageProps) {
                     className="flex h-[5rem] w-14 shrink-0 flex-col items-center justify-center gap-1 rounded-[12px] border border-dashed border-[var(--lg-separator-opaque)] bg-[var(--lg-surface-secondary)] text-[11px] font-medium text-[var(--lg-text-secondary)] active:opacity-70 disabled:opacity-40"
                   >
                     <ImagePlus className="h-4 w-4" />
-                    <span>加图</span>
+                    <span>{t('capture.queue.addMore')}</span>
                   </button>
                 </div>
               </div>
@@ -962,11 +1000,13 @@ export function CapturePage({ onSaved, onOpenSettings }: CapturePageProps) {
               <div className="lg-banner items-center" data-tone="success" role="status">
                 <CheckCircle2 className="lg-banner-icon h-4 w-4" />
                 <span className="min-w-0 flex-1 font-medium tabular-nums">
-                  本页已保存 {activePage.savedIds.length} 题
+                  {t('capture.saveBar.pageSavedTitle', { count: activePage.savedIds.length })}
                 </span>
                 {pages.length > 1 && queueStats.unsavedReadyPageCount > 0 && (
                   <span className="shrink-0 text-[12px] text-[var(--lg-text-secondary)]">
-                    另有 {queueStats.unsavedReadyPageCount} 页待保存
+                    {t('capture.status.otherUnsavedPages', {
+                      count: queueStats.unsavedReadyPageCount,
+                    })}
                   </span>
                 )}
               </div>
@@ -982,7 +1022,7 @@ export function CapturePage({ onSaved, onOpenSettings }: CapturePageProps) {
                 <button
                   type="button"
                   onClick={clearCaptureSaveNotice}
-                  aria-label="关闭提示"
+                  aria-label={t('common.closeNotice')}
                   className="shrink-0 rounded-full p-1 text-[var(--lg-text-secondary)] active:opacity-65"
                 >
                   <X className="h-3.5 w-3.5" />
@@ -999,7 +1039,7 @@ export function CapturePage({ onSaved, onOpenSettings }: CapturePageProps) {
                   <div className="flex items-start gap-2.5">
                     <AlertCircle className="lg-banner-icon h-4 w-4" />
                     <p className="min-w-0 flex-1 whitespace-pre-line break-words text-[13px] font-medium leading-relaxed">
-                      {activePage.errorMessage || '图片处理失败'}
+                      {activePage.errorMessage || t('capture.status.imageProcessFailed')}
                     </p>
                   </div>
                   <div className="flex flex-wrap gap-2 pl-6">
@@ -1010,7 +1050,7 @@ export function CapturePage({ onSaved, onOpenSettings }: CapturePageProps) {
                       className="inline-flex h-9 items-center gap-1.5 rounded-full bg-[var(--lg-red-fill)] px-4 text-[13px] font-semibold text-white active:opacity-85 disabled:opacity-45"
                     >
                       <RefreshCw className="h-3.5 w-3.5" />
-                      重试
+                      {t('common.retry')}
                     </button>
                     <button
                       type="button"
@@ -1019,7 +1059,7 @@ export function CapturePage({ onSaved, onOpenSettings }: CapturePageProps) {
                       className="lg-pill-btn h-9 px-4 text-[13px] font-medium text-[var(--lg-red)]"
                     >
                       <Trash2 className="h-3.5 w-3.5" />
-                      移除
+                      {t('capture.status.removePageBtn')}
                     </button>
                   </div>
                 </div>
@@ -1031,7 +1071,9 @@ export function CapturePage({ onSaved, onOpenSettings }: CapturePageProps) {
                     <Loader2 className="h-6 w-6 animate-spin text-[var(--lg-accent)]" />
                   )}
                   <p className="text-[14px] font-medium text-[var(--lg-text-secondary)]">
-                    {activePage.status === 'queued' ? '排队中…' : '正在处理图片…'}
+                    {activePage.status === 'queued'
+                      ? t('capture.status.queuedShort')
+                      : t('capture.status.normalizingShort')}
                   </p>
                 </div>
               )}
@@ -1056,7 +1098,7 @@ export function CapturePage({ onSaved, onOpenSettings }: CapturePageProps) {
                             className="inline-flex h-8 items-center gap-1 rounded-full bg-[var(--lg-red-fill)] px-3.5 text-[12px] font-semibold text-white active:opacity-85 disabled:opacity-45"
                           >
                             <Sparkles className="h-3.5 w-3.5" />
-                            重试识别
+                            {t('capture.status.retryBtn')}
                           </button>
                           {!hasApiKey && (
                             <button
@@ -1065,7 +1107,7 @@ export function CapturePage({ onSaved, onOpenSettings }: CapturePageProps) {
                               className="lg-pill-btn h-8 px-3.5 text-[12px] font-medium text-[var(--lg-accent)]"
                             >
                               <Settings className="h-3.5 w-3.5" />
-                              去设置
+                              {t('capture.empty.goSettings')}
                             </button>
                           )}
                         </div>
@@ -1073,7 +1115,7 @@ export function CapturePage({ onSaved, onOpenSettings }: CapturePageProps) {
                         {activePage.rawVlmOutput && (
                           <details className="overflow-hidden rounded-[10px] bg-[var(--lg-surface)] text-[12px]">
                             <summary className="flex cursor-pointer list-none items-center justify-between px-3 py-2 font-medium text-[var(--lg-text-secondary)]">
-                              <span>查看模型原始返回</span>
+                              <span>{t('capture.status.viewRawOutput')}</span>
                               <ChevronDown className="h-3.5 w-3.5" />
                             </summary>
                             <div className="border-t border-[var(--lg-separator)] p-2.5">
@@ -1086,12 +1128,12 @@ export function CapturePage({ onSaved, onOpenSettings }: CapturePageProps) {
                                   {copiedRaw ? (
                                     <>
                                       <Check className="h-3 w-3 text-[var(--lg-green)]" />
-                                      已复制
+                                      {t('common.copied')}
                                     </>
                                   ) : (
                                     <>
                                       <Copy className="h-3 w-3" />
-                                      复制
+                                      {t('common.copy')}
                                     </>
                                   )}
                                 </button>
@@ -1113,14 +1155,16 @@ export function CapturePage({ onSaved, onOpenSettings }: CapturePageProps) {
                 !activePage.errorMessage && (
                   <div className="px-4 pb-2.5">
                     <div className="lg-banner flex-col gap-1.5 p-3.5" data-tone="warning" role="status">
-                      <p className="font-semibold text-[var(--lg-text)]">未检测到题目</p>
+                      <p className="font-semibold text-[var(--lg-text)]">
+                        {t('capture.status.emptyTitle')}
+                      </p>
                       <p className="text-[12px] text-[var(--lg-text-secondary)]">
-                        可点击「+ 题框」手动框选题目。
+                        {t('capture.status.emptyManualHint')}
                       </p>
                       {activePage.rawVlmOutput && (
                         <details className="mt-1 w-full overflow-hidden rounded-[10px] bg-[var(--lg-surface)]">
                           <summary className="cursor-pointer px-3 py-2 text-[12px] font-medium text-[var(--lg-text-secondary)]">
-                            查看模型原始返回
+                            {t('capture.status.viewRawOutput')}
                           </summary>
                           <pre className="no-scrollbar max-h-40 overflow-auto whitespace-pre-wrap break-all border-t border-[var(--lg-separator)] bg-[var(--lg-surface-secondary)] p-2.5 font-mono text-[11px] text-[var(--lg-text)]">
                             {activePage.rawVlmOutput}
@@ -1136,8 +1180,13 @@ export function CapturePage({ onSaved, onOpenSettings }: CapturePageProps) {
                 <div className="flex items-center justify-between gap-2">
                   <h3 className="text-[14px] font-semibold tabular-nums text-[var(--lg-text)]">
                     {activePageStreaming
-                      ? `已发现 ${activePage.questions.length} 题，定位中…`
-                      : `已选 ${activePageSelectedCount} / ${activePage.questions.length} 题`}
+                      ? t('capture.status.streamingFoundHeader', {
+                          count: activePage.questions.length,
+                        })
+                      : t('capture.status.selectedHeader', {
+                          selected: activePageSelectedCount,
+                          total: activePage.questions.length,
+                        })}
                   </h3>
 
                   <button
@@ -1165,9 +1214,11 @@ export function CapturePage({ onSaved, onOpenSettings }: CapturePageProps) {
                       onClick={() => {
                         const res = selectOnlyMarkedQuestionsInPage(activePage.id);
                         if (res.markedCount === 0) {
-                          showTempFilterHint('未检测到圈画标记，已保留当前勾选');
+                          showTempFilterHint(t('capture.filter.noMarkedHint'));
                         } else {
-                          showTempFilterHint(`已勾选 ${res.markedCount} 道圈画题`);
+                          showTempFilterHint(
+                            t('capture.filter.selectedMarkedHint', { count: res.markedCount }),
+                          );
                         }
                       }}
                       className={`inline-flex h-8 items-center gap-1 rounded-full px-3 text-[12px] font-medium transition-all active:scale-95 disabled:opacity-40 ${
@@ -1177,7 +1228,9 @@ export function CapturePage({ onSaved, onOpenSettings }: CapturePageProps) {
                       }`}
                     >
                       <Star className="h-3 w-3 fill-current" />
-                      <span className="tabular-nums">仅选圈画题 ({activePageMarkedCount})</span>
+                      <span className="tabular-nums">
+                        {t('capture.filter.onlyMarked', { count: activePageMarkedCount })}
+                      </span>
                     </button>
 
                     <button
@@ -1190,7 +1243,7 @@ export function CapturePage({ onSaved, onOpenSettings }: CapturePageProps) {
                       onClick={() => setAllQuestionsSelectedInPage(activePage.id, true)}
                       className="inline-flex h-8 items-center rounded-full bg-[var(--lg-surface-secondary)] px-3 text-[12px] font-medium text-[var(--lg-text-secondary)] transition-all active:scale-95 disabled:opacity-40"
                     >
-                      全选
+                      {t('common.selectAll')}
                     </button>
 
                     <button
@@ -1199,7 +1252,7 @@ export function CapturePage({ onSaved, onOpenSettings }: CapturePageProps) {
                       onClick={() => setAllQuestionsSelectedInPage(activePage.id, false)}
                       className="inline-flex h-8 items-center rounded-full bg-[var(--lg-surface-secondary)] px-3 text-[12px] font-medium text-[var(--lg-text-secondary)] transition-all active:scale-95 disabled:opacity-40"
                     >
-                      清空
+                      {t('common.clear')}
                     </button>
                   </div>
                 )}
@@ -1238,21 +1291,21 @@ export function CapturePage({ onSaved, onOpenSettings }: CapturePageProps) {
                 }
               />
 
-              <section aria-label="错题列表" className="space-y-3 px-4 pt-4">
+              <section aria-label={t('capture.list.ariaLabel')} className="space-y-3 px-4 pt-4">
                 {activePage.questions.length === 0 ? (
                   <div className="lg-card px-4 py-8 text-center">
                     <p className="text-[15px] font-medium text-[var(--lg-text)]">
                       {activePage.status === 'recognizing' ||
                       activePage.status === 'queued' ||
                       activePageStreaming
-                        ? '正在定位题目…'
-                        : '暂无题目'}
+                        ? t('capture.saveBar.locating')
+                        : t('capture.list.emptyTitle')}
                     </p>
                     {activePage.status !== 'recognizing' &&
                       activePage.status !== 'queued' &&
                       !activePageStreaming && (
                         <p className="mt-1 text-[13px] text-[var(--lg-text-secondary)]">
-                          可点击「+ 题框」手动框选
+                          {t('capture.list.emptyManualHint')}
                         </p>
                       )}
                   </div>
@@ -1314,7 +1367,7 @@ export function CapturePage({ onSaved, onOpenSettings }: CapturePageProps) {
           className="no-print lg-animate-backdrop fixed inset-0 z-50 flex items-end justify-center bg-black/45 p-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] backdrop-blur-[3px]"
           role="dialog"
           aria-modal="true"
-          aria-label="选择来源文件夹"
+          aria-label={t('capture.folderPicker.ariaLabel')}
           onClick={(e) => {
             if (e.target === e.currentTarget && !saving) {
               void haptics.impactLight();
@@ -1327,7 +1380,7 @@ export function CapturePage({ onSaved, onOpenSettings }: CapturePageProps) {
             <div className="shrink-0 border-b border-[var(--lg-separator)] px-4 pb-3 pt-2.5">
               <span className="lg-sheet-grabber mb-2.5" aria-hidden="true" />
               <div className="flex items-center justify-between">
-                <h3 className="lg-nav-title">存入文件夹</h3>
+                <h3 className="lg-nav-title">{t('capture.folderPicker.drawerTitle')}</h3>
                 <button
                   type="button"
                   onClick={() => {
@@ -1335,7 +1388,7 @@ export function CapturePage({ onSaved, onOpenSettings }: CapturePageProps) {
                     setFolderPickerOpen(false);
                     setCreatingFolder(false);
                   }}
-                  aria-label="关闭"
+                  aria-label={t('common.close')}
                   className="lg-icon-btn"
                 >
                   <X className="h-4 w-4" />
@@ -1356,7 +1409,7 @@ export function CapturePage({ onSaved, onOpenSettings }: CapturePageProps) {
                   className="lg-list-row"
                 >
                   <Folder className="h-4 w-4 shrink-0 text-[var(--lg-text-secondary)]" />
-                  <span className="lg-row-title truncate">未分类</span>
+                  <span className="lg-row-title truncate">{t('common.uncategorized')}</span>
                   {!selectedFolder && (
                     <Check className="h-4 w-4 shrink-0 text-[var(--lg-accent)]" strokeWidth={2.5} />
                   )}
@@ -1402,7 +1455,7 @@ export function CapturePage({ onSaved, onOpenSettings }: CapturePageProps) {
                     className="lg-pill-btn h-11 w-full text-[14px] font-medium text-[var(--lg-accent)]"
                   >
                     <FolderPlus className="h-4 w-4" />
-                    新建文件夹
+                    {t('capture.folderPicker.newBtn')}
                   </button>
                 ) : (
                   <div className="lg-card space-y-3 p-3.5">
@@ -1421,7 +1474,7 @@ export function CapturePage({ onSaved, onOpenSettings }: CapturePageProps) {
                             void handleQuickCreateFolder();
                           }
                         }}
-                        placeholder="文件夹名称"
+                        placeholder={t('capture.folderPicker.namePlaceholder')}
                         maxLength={32}
                         className="lg-input h-9 min-w-0 flex-1 px-3 text-[14px] disabled:opacity-55"
                       />
@@ -1431,7 +1484,7 @@ export function CapturePage({ onSaved, onOpenSettings }: CapturePageProps) {
                         onClick={() => void handleQuickCreateFolder()}
                         className="lg-primary-pill h-9 shrink-0 px-4 text-[13px] font-semibold"
                       >
-                        创建
+                        {t('common.create')}
                       </button>
                     </div>
                     <div className="flex items-center gap-2.5 pt-0.5">
@@ -1440,7 +1493,7 @@ export function CapturePage({ onSaved, onOpenSettings }: CapturePageProps) {
                           key={color}
                           type="button"
                           disabled={saving}
-                          aria-label={`颜色 ${color}`}
+                          aria-label={t('capture.folderPicker.colorAria', { color })}
                           onClick={() => {
                             void haptics.selection();
                             setNewFolderColor(color);

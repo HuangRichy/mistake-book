@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { CheckCircle2, Loader2 } from 'lucide-react';
 import { isNativeIOSPlatform } from 'native-ios-kit';
+import { t as translateCurrent, useI18n } from '../i18n';
 import { selfSigningService } from '../services/update/selfSigningService';
 import { useBodyScrollLock } from '../utils/bodyScrollLock';
 import { haptics } from '../utils/haptics';
@@ -34,6 +35,7 @@ function notifySigningStatusChanged(detail?: SigningStatusChangedDetail): void {
  * 2. 全局订阅 mistakebook://pairing DeepLink 二次确认事件（使用原生 UUID pendingToken，私钥不入 JS 队列）。
  */
 export function SelfSigningGlobalOverlays() {
+  const { t } = useI18n();
   const isNativeIOS = isNativeIOSPlatform();
   const mountedRef = useRef(true);
 
@@ -72,16 +74,29 @@ export function SelfSigningGlobalOverlays() {
         const pendingToken = ev.pendingToken;
         const hasExisting = Boolean(ev.hasExistingPairing);
         void (async () => {
+          const udidSuffix = ev.udid
+            ? `\n${translateCurrent('signingOverlay.pairingDeviceUdid', { udid: `${ev.udid.slice(0, 8)}…` })}`
+            : '';
           const choice = await presentNativeAlert({
-            title: hasExisting ? '覆盖现有配对文件？' : '导入设备配对文件？',
-            message: hasExisting
-              ? `检测到外部配对文件导入链接${ev.udid ? `（UDID: ${ev.udid.slice(0, 8)}…）` : ''}。本机已存在有效配对文件，是否确认覆盖？`
-              : `检测到外部配对文件导入链接${ev.udid ? `（UDID: ${ev.udid.slice(0, 8)}…）` : ''}。请仅导入你本人电脑生成的配对文件，是否确认保存？`,
+            title: hasExisting
+              ? translateCurrent('signingOverlay.pairingTitleReplace')
+              : translateCurrent('signingOverlay.pairingTitleImport'),
+            message: `${
+              hasExisting
+                ? translateCurrent('signingOverlay.pairingDescReplace')
+                : translateCurrent('signingOverlay.pairingDescImport')
+            }${udidSuffix}`,
             actions: [
-              { id: 'cancel', title: hasExisting ? '保留现有' : '取消', style: 'cancel' },
+              {
+                id: 'cancel',
+                title: translateCurrent('signingOverlay.pairingReject'),
+                style: 'cancel',
+              },
               {
                 id: 'confirm',
-                title: hasExisting ? '确认覆盖' : '确认导入',
+                title: hasExisting
+                  ? translateCurrent('signingOverlay.pairingConfirmReplace')
+                  : translateCurrent('signingOverlay.pairingConfirmImport'),
                 style: hasExisting ? 'destructive' : 'default',
               },
             ],
@@ -95,23 +110,24 @@ export function SelfSigningGlobalOverlays() {
           try {
             const res = await selfSigningService.importPairingFile({ pendingToken });
             if (res.imported) {
-              const msg = hasExisting
-                ? '已确认覆盖并更新本机设备配对文件。'
-                : '已确认导入本机设备配对文件。';
+              const msg = translateCurrent('signing.notice.pairingImported');
               notifySigningStatusChanged({ notice: { type: 'success', text: msg } });
               await presentNativeAlert({
-                title: '配对文件已更新',
+                title: translateCurrent('signing.pairingTitle'),
                 message: msg,
-                actions: [{ id: 'ok', title: '好的', style: 'default' }],
+                actions: [{ id: 'ok', title: translateCurrent('common.ok'), style: 'default' }],
               });
             }
           } catch (err) {
-            const msg = err instanceof Error ? err.message : '导入配对文件失败';
+            const msg =
+              err instanceof Error
+                ? err.message
+                : translateCurrent('signingOverlay.pairingImportFailed');
             notifySigningStatusChanged({ notice: { type: 'error', text: msg } });
             await presentNativeAlert({
-              title: '导入配对文件失败',
+              title: translateCurrent('signingOverlay.pairingImportFailed'),
               message: msg,
-              actions: [{ id: 'ok', title: '好的', style: 'default' }],
+              actions: [{ id: 'ok', title: translateCurrent('common.ok'), style: 'default' }],
             });
           }
         })();
@@ -120,7 +136,7 @@ export function SelfSigningGlobalOverlays() {
 
       if (ev.imported) {
         notifySigningStatusChanged({
-          notice: { type: 'success', text: '已通过链接成功导入设备配对文件。' },
+          notice: { type: 'success', text: translateCurrent('signing.notice.pairingImported') },
         });
       } else if (ev.error) {
         notifySigningStatusChanged({
@@ -168,7 +184,13 @@ export function SelfSigningGlobalOverlays() {
       }
     } catch (err) {
       if (mountedRef.current) {
-        setTwofaError(err instanceof Error ? err.message : '提交双重认证失败，请重试');
+        setTwofaError(
+          err instanceof Error
+            ? err.message
+            : isResendAction
+              ? t('signingOverlay.twofaResendFailed')
+              : t('signingOverlay.twofaSubmitFailed'),
+        );
       }
     } finally {
       if (mountedRef.current) {
@@ -188,16 +210,16 @@ export function SelfSigningGlobalOverlays() {
     <div
       role="dialog"
       aria-modal="true"
-      aria-label="Apple 双重认证验证码"
+      aria-label={t('signingOverlay.twofaTitle')}
       className="fixed inset-0 z-[95] flex items-center justify-center bg-black/50 px-5 backdrop-blur-sm"
     >
       <div className="lg-popover w-full max-w-sm space-y-3.5 p-5">
         <div className="space-y-1">
           <div className="text-[16px] font-semibold text-[var(--lg-text)]">
-            请输入 6 位双重认证验证码
+            {t('signingOverlay.twofaTitle')}
           </div>
           <p className="text-[13px] leading-relaxed text-[var(--lg-text-secondary)]">
-            {twofaEvent.hint}
+            {twofaEvent.hint || t('signingOverlay.twofaHintDefault')}
           </p>
           {twofaEvent.lastError && (
             <p className="text-[13px] font-medium text-[var(--lg-red)]">
@@ -226,13 +248,12 @@ export function SelfSigningGlobalOverlays() {
             setTwofaCode(e.target.value.replace(/\D/g, '').slice(0, 6));
             if (twofaError) setTwofaError(null);
           }}
-          placeholder="6 位数字验证码"
+          placeholder={t('signingOverlay.twofaPlaceholder')}
           className="lg-input h-12 px-3 text-center font-mono text-[20px] tracking-[0.28em]"
         />
 
         {twofaEvent.numbers && twofaEvent.numbers.length > 0 && (
           <div className="space-y-1.5">
-            <p className="lg-meta">接收短信的受信任手机号</p>
             <div className="space-y-1.5">
               {twofaEvent.numbers.map((num) => {
                 const selected = selectedSmsNumberId === num.id;
@@ -268,7 +289,7 @@ export function SelfSigningGlobalOverlays() {
             className="lg-primary-pill min-h-[44px] w-full px-4 text-[15px] font-semibold"
           >
             {twofaSubmitting && <Loader2 className="h-4 w-4 animate-spin" />}
-            <span>确认验证</span>
+            <span>{twofaSubmitting ? t('signingOverlay.twofaSubmitting') : t('signingOverlay.twofaSubmit')}</span>
           </button>
           <div className="grid grid-cols-3 gap-2">
             <button
@@ -277,7 +298,7 @@ export function SelfSigningGlobalOverlays() {
               onClick={() => void handleSubmit2FA('resend')}
               className="lg-pill-btn min-h-[38px] px-2 text-[13px] font-medium"
             >
-              {twofaResending ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : '重发'}
+              {twofaResending ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : t('signingOverlay.twofaResend')}
             </button>
             <button
               type="button"
@@ -290,7 +311,7 @@ export function SelfSigningGlobalOverlays() {
               }
               className="lg-pill-btn min-h-[38px] px-2 text-[13px] font-medium"
             >
-              短信验证
+              {t('signingOverlay.twofaSmsBtn')}
             </button>
             <button
               type="button"
@@ -298,7 +319,7 @@ export function SelfSigningGlobalOverlays() {
               onClick={() => void handleSubmit2FA('cancel')}
               className="lg-pill-btn min-h-[38px] px-2 text-[13px] font-medium text-[var(--lg-red)]"
             >
-              取消
+              {t('common.cancel')}
             </button>
           </div>
         </div>

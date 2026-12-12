@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef } from 'react';
 import {
   isNativeIOSPlatform,
   NativeIOSKit,
@@ -13,6 +13,8 @@ import {
   type DiscardStagedIpaOptions,
   type EndCaptureLiveActivityOptions,
   type EndCaptureLiveActivityResult,
+  type HideFloatingActionBarOptions,
+  type HideTopBarOptions,
   type ImportPairingFileOptions,
   type ImportPairingFileResult,
   type InstallLocalIpaOptions,
@@ -22,7 +24,10 @@ import {
   type LoopbackCheckOptions,
   type LoopbackCheckResult,
   type NativeAlertAction,
+  type NativeExpiryReminderLocaleStrings,
   type NativeFloatingBarAction,
+  type NativeLiveActivityLocaleStrings,
+  type NativeLocaleConfigOptions,
   type NativeTopBarItem,
   type NativeTopBarMenuOption,
   type PickLocalIpaResult,
@@ -46,7 +51,9 @@ import {
   type ThirdPartyInstalledOutcome,
   type UpdateCaptureLiveActivityOptions,
 } from 'native-ios-kit';
+import { harmonySetLocale, isNativeHarmonyPlatform } from './harmonyBridge';
 import { useIsNativeTabBarSuppressed } from './nativeTabBar';
+import { useIsTabActive } from './tabActive';
 
 export type {
   AppleAccountResult,
@@ -60,6 +67,8 @@ export type {
   DiscardStagedIpaOptions,
   EndCaptureLiveActivityOptions,
   EndCaptureLiveActivityResult,
+  HideFloatingActionBarOptions,
+  HideTopBarOptions,
   ImportPairingFileOptions,
   ImportPairingFileResult,
   InstallLocalIpaOptions,
@@ -69,7 +78,10 @@ export type {
   LoopbackCheckOptions,
   LoopbackCheckResult,
   NativeAlertAction,
+  NativeExpiryReminderLocaleStrings,
   NativeFloatingBarAction,
+  NativeLiveActivityLocaleStrings,
+  NativeLocaleConfigOptions,
   NativeTopBarItem,
   NativeTopBarMenuOption,
   PickLocalIpaResult,
@@ -93,6 +105,9 @@ export type {
   ThirdPartyInstalledOutcome,
   UpdateCaptureLiveActivityOptions,
 };
+
+const useIsomorphicLayoutEffect =
+  typeof window !== 'undefined' ? useLayoutEffect : useEffect;
 
 export interface NativeTopBarHookConfig extends SetTopBarOptions {
   /**
@@ -144,6 +159,7 @@ let topBarListenersBound = false;
 let windowPrintListenersBound = false;
 let isPrintingSuppressed = false;
 let isPdfExportSuppressed = false;
+let tabSwitchInstantUntil = 0;
 
 let floatingBarSeq = 0;
 const floatingBarStack = new Map<string, FloatingBarStackEntry>();
@@ -154,9 +170,49 @@ let globalOverlaySuppressed = false;
 
 let topBarFlushScheduled = false;
 let topBarForcePending = false;
+let pendingClearTabIndex: number | undefined;
 let floatingBarFlushScheduled = false;
 let floatingBarForcePending = false;
 let isAlertPresenting = false;
+
+function isInTabSwitchWindow(): boolean {
+  return Date.now() < tabSwitchInstantUntil;
+}
+
+/**
+ * 切主 Tab 时调用：
+ * - 使已下发签名失效，保证新 Tab 首帧同步完成对账；
+ * - 短窗口内强制无动画替换/隐藏顶栏与悬浮栏，配合原生侧同帧直切，彻底消除重影与延迟弹出。
+ */
+export function notifyNativeTabSwitched(_nextTabIndex?: number): void {
+  if (!isNativeIOSPlatform()) return;
+  tabSwitchInstantUntil = Date.now() + 400;
+  lastPushedTopBarSig = null;
+  lastPushedFloatingBarSig = null;
+}
+
+/**
+ * 主动清空指定主 Tab 的原生顶栏缓存（例如拍题队列清空回到大标题空态时调用）
+ */
+export function clearNativeTabTopBarCache(tabIndex: number): void {
+  if (!isNativeIOSPlatform()) return;
+  lastPushedTopBarSig = null;
+  void NativeIOSKit.hideTopBar({ clearTabIndex: tabIndex, animated: false }).catch(() => undefined);
+}
+
+/**
+ * 同步当前语言配置至原生壳（iOS TabBar / TopBar 缓存 / Alert 默认按钮 / 灵动岛模板 / 到期提醒，及鸿蒙桥接）
+ */
+export function syncNativeLocaleConfig(options: NativeLocaleConfigOptions): void {
+  if (isNativeHarmonyPlatform()) {
+    harmonySetLocale(options.locale);
+  }
+  if (!isNativeIOSPlatform()) return;
+  // 语言切换后强制让当前顶栏重新下发一次以刷新文案
+  lastPushedTopBarSig = null;
+  lastPushedFloatingBarSig = null;
+  void NativeIOSKit.setLocaleConfig(options).catch(() => undefined);
+}
 
 function pickTopEntry<T extends { priority: number; order: number }>(
   map: Map<string, T>,
@@ -251,6 +307,9 @@ function bindGlobalFloatingBarListeners(): void {
 
 function flushTopBarNow(force = false): void {
   if (!isNativeIOSPlatform()) return;
+  const clearIdx = pendingClearTabIndex;
+  pendingClearTabIndex = undefined;
+  const instant = isInTabSwitchWindow();
   const suppressedByPrint = isPrintingSuppressed || isPdfExportSuppressed;
   const winner = suppressedByPrint
     ? null
@@ -261,9 +320,12 @@ function flushTopBarNow(force = false): void {
   activeTopBarEntry = winner;
 
   if (!winner) {
-    if (force || lastPushedTopBarSig !== null) {
+    if (force || lastPushedTopBarSig !== null || clearIdx !== undefined) {
       lastPushedTopBarSig = null;
-      void NativeIOSKit.hideTopBar().catch(() => undefined);
+      const hideOpts: HideTopBarOptions = {};
+      if (clearIdx !== undefined) hideOpts.clearTabIndex = clearIdx;
+      if (instant) hideOpts.animated = false;
+      void NativeIOSKit.hideTopBar(hideOpts).catch(() => undefined);
     }
     return;
   }
@@ -272,11 +334,15 @@ function flushTopBarNow(force = false): void {
     return;
   }
   lastPushedTopBarSig = winner.signature;
-  void NativeIOSKit.setTopBar(winner.options).catch(() => undefined);
+  const payload: SetTopBarOptions = instant
+    ? { ...winner.options, animated: false }
+    : winner.options;
+  void NativeIOSKit.setTopBar(payload).catch(() => undefined);
 }
 
 function flushFloatingBarNow(force = false): void {
   if (!isNativeIOSPlatform()) return;
+  const instant = isInTabSwitchWindow();
   const suppressedByPrint = isPrintingSuppressed || isPdfExportSuppressed;
   const winner =
     globalOverlaySuppressed || suppressedByPrint ? null : pickTopEntry(floatingBarStack);
@@ -285,7 +351,9 @@ function flushFloatingBarNow(force = false): void {
   if (!winner) {
     if (force || lastPushedFloatingBarSig !== null) {
       lastPushedFloatingBarSig = null;
-      void NativeIOSKit.hideFloatingActionBar().catch(() => undefined);
+      void NativeIOSKit.hideFloatingActionBar(instant ? { animated: false } : undefined).catch(
+        () => undefined,
+      );
     }
     return;
   }
@@ -299,7 +367,7 @@ function flushFloatingBarNow(force = false): void {
 
 /**
  * 通过 queueMicrotask 合批同一 React commit 内的显隐变更（如页面卸载 + 新页面挂载），
- * 仅向 Swift 桥下发最终态，彻底消除 hideTopBar / setTopBar 乱序闪退。
+ * 在浏览器绘制前即向 Swift 桥下发最终态，彻底消除 hideTopBar / setTopBar 乱序闪退。
  */
 function scheduleTopBarSync(force = false): void {
   if (!isNativeIOSPlatform()) return;
@@ -348,19 +416,23 @@ export function setNativePdfExportSuppressed(suppressed: boolean): void {
 }
 
 /**
- * 防竞态、支持多层级栈优先级与自动清理的原生 iOS 液态玻璃顶栏 Hook：
+ * 防竞态、支持多层级栈优先级与首帧同步（useLayoutEffect）的原生 iOS 液态玻璃顶栏 Hook：
  * - 切 Tab、卸载组件或任意全屏网页抽屉/弹窗打开时自动隐藏；
+ * - 主 Tab 传入 `tabIndex` 可自动写入原生侧缓存，切 Tab 时同帧零延迟直切展示；
  * - 三级子页（priority 30）卸载后自动平滑恢复二级子页（priority 20）。
  */
 export function useNativeTopBar(config: NativeTopBarHookConfig | null): void {
   const isNativeIOS = isNativeIOSPlatform();
   const isOverlaySuppressed = useIsNativeTabBarSuppressed();
+  const isTabActive = useIsTabActive();
   const instanceId = useId();
 
   const onItemPressRef = useRef(config?.onItemPress);
   onItemPressRef.current = config?.onItemPress;
   const onMenuSelectRef = useRef(config?.onMenuSelect);
   onMenuSelectRef.current = config?.onMenuSelect;
+  const prevTabIndexRef = useRef<number | undefined>(undefined);
+  const lastCachedSigRef = useRef<string | null>(null);
 
   const optionsPayload: SetTopBarOptions | null = config
     ? {
@@ -368,29 +440,76 @@ export function useNativeTopBar(config: NativeTopBarHookConfig | null): void {
         centerTitle: config.centerTitle,
         centerBadge: config.centerBadge,
         rightItems: config.rightItems,
+        tabIndex: config.tabIndex,
+        animated: config.animated,
       }
     : null;
   const priority = config?.priority ?? 10;
   const allowWhileTabBarHidden = Boolean(config?.allowWhileTabBarHidden);
   const serialized = optionsPayload ? JSON.stringify(optionsPayload) : null;
 
-  useEffect(() => {
+  useIsomorphicLayoutEffect(() => {
     if (!isNativeIOS) return;
     bindGlobalTopBarListeners();
     setNativeOverlaysSuppressed(isOverlaySuppressed);
   }, [isNativeIOS, isOverlaySuppressed]);
 
-  useEffect(() => {
+  useIsomorphicLayoutEffect(() => {
     if (!isNativeIOS) return;
     bindGlobalTopBarListeners();
 
+    if (!isTabActive) {
+      // 当前处于后台保活主 Tab：移出活跃顶栏栈（绝不清空当前屏幕上其他 Tab 的顶栏），
+      // 若自身声明了 tabIndex，则通过 cacheOnly: true 静默预热/刷新原生侧该 Tab 的顶栏缓存
+      topBarStack.delete(instanceId);
+      scheduleTopBarSync();
+
+      if (serialized) {
+        const parsedOptions = JSON.parse(serialized) as SetTopBarOptions;
+        if (typeof parsedOptions.tabIndex === 'number') {
+          prevTabIndexRef.current = parsedOptions.tabIndex;
+          if (lastCachedSigRef.current !== serialized) {
+            lastCachedSigRef.current = serialized;
+            void NativeIOSKit.setTopBar({
+              ...parsedOptions,
+              animated: false,
+              cacheOnly: true,
+            }).catch(() => undefined);
+          }
+        }
+      } else if (prevTabIndexRef.current !== undefined) {
+        const clearIdx = prevTabIndexRef.current;
+        prevTabIndexRef.current = undefined;
+        lastCachedSigRef.current = null;
+        void NativeIOSKit.setTopBar({
+          tabIndex: clearIdx,
+          leftItems: [],
+          rightItems: [],
+          animated: false,
+          cacheOnly: true,
+        }).catch(() => undefined);
+      }
+      return;
+    }
+
     if (!serialized) {
       topBarStack.delete(instanceId);
+      lastCachedSigRef.current = null;
+      // 仅当同一挂载实例在前台显式从有顶栏转为 null 时（如拍题清空回空态），同步清掉该 Tab 缓存
+      if (prevTabIndexRef.current !== undefined) {
+        pendingClearTabIndex = prevTabIndexRef.current;
+        prevTabIndexRef.current = undefined;
+      }
       scheduleTopBarSync();
       return;
     }
 
     const parsedOptions = JSON.parse(serialized) as SetTopBarOptions;
+    prevTabIndexRef.current =
+      typeof parsedOptions.tabIndex === 'number' ? parsedOptions.tabIndex : undefined;
+    if (typeof parsedOptions.tabIndex === 'number') {
+      lastCachedSigRef.current = serialized;
+    }
     const existing = topBarStack.get(instanceId);
     topBarStack.set(instanceId, {
       id: instanceId,
@@ -403,11 +522,14 @@ export function useNativeTopBar(config: NativeTopBarHookConfig | null): void {
       onMenuSelect: (itemId, optionId) => onMenuSelectRef.current?.(itemId, optionId),
     });
     scheduleTopBarSync();
-  }, [isNativeIOS, instanceId, priority, allowWhileTabBarHidden, serialized]);
+  }, [isNativeIOS, isTabActive, instanceId, priority, allowWhileTabBarHidden, serialized]);
 
-  useEffect(() => {
+  useIsomorphicLayoutEffect(() => {
     if (!isNativeIOS) return;
     return () => {
+      // 卸载组件时保留原生侧 Tab 顶栏缓存，绝不传 clearTabIndex
+      prevTabIndexRef.current = undefined;
+      lastCachedSigRef.current = null;
       topBarStack.delete(instanceId);
       scheduleTopBarSync();
     };
@@ -415,13 +537,14 @@ export function useNativeTopBar(config: NativeTopBarHookConfig | null): void {
 }
 
 /**
- * 防竞态、支持多模式（save 保存栏 / actions 批量操作栏）与自动清理的原生 iOS 底部悬浮液态玻璃操作栏 Hook
+ * 防竞态、支持多模式（save 保存栏 / actions 批量操作栏）与首帧同步（useLayoutEffect）的原生 iOS 底部悬浮液态玻璃操作栏 Hook
  */
 export function useNativeFloatingActionBar(
   config: NativeFloatingBarHookConfig | null,
 ): void {
   const isNativeIOS = isNativeIOSPlatform();
   const isOverlaySuppressed = useIsNativeTabBarSuppressed();
+  const isTabActive = useIsTabActive();
   const instanceId = useId();
 
   const onPressRef = useRef(config?.onPress);
@@ -446,19 +569,19 @@ export function useNativeFloatingActionBar(
   const priority = config?.priority ?? 10;
   const serialized = optionsPayload ? JSON.stringify(optionsPayload) : null;
 
-  useEffect(() => {
+  useIsomorphicLayoutEffect(() => {
     if (!isNativeIOS) return;
     bindGlobalTopBarListeners();
     bindGlobalFloatingBarListeners();
     setNativeOverlaysSuppressed(isOverlaySuppressed);
   }, [isNativeIOS, isOverlaySuppressed]);
 
-  useEffect(() => {
+  useIsomorphicLayoutEffect(() => {
     if (!isNativeIOS) return;
     bindGlobalTopBarListeners();
     bindGlobalFloatingBarListeners();
 
-    if (!serialized) {
+    if (!isTabActive || !serialized) {
       floatingBarStack.delete(instanceId);
       scheduleFloatingBarSync();
       return;
@@ -477,9 +600,9 @@ export function useNativeFloatingActionBar(
       onMenuSelect: (optionId) => onMenuSelectRef.current?.(optionId),
     });
     scheduleFloatingBarSync();
-  }, [isNativeIOS, instanceId, priority, serialized]);
+  }, [isNativeIOS, isTabActive, instanceId, priority, serialized]);
 
-  useEffect(() => {
+  useIsomorphicLayoutEffect(() => {
     if (!isNativeIOS) return;
     return () => {
       floatingBarStack.delete(instanceId);

@@ -1,4 +1,5 @@
 import { useEffect, useRef } from 'react';
+import { useIsTabActive } from './tabActive';
 
 export type BackHandler = () => boolean;
 
@@ -34,11 +35,13 @@ export function dispatchBackPress(): boolean {
  * React Hook：在弹窗/抽屉处于打开态时将其关闭逻辑压入返回键栈，关闭或卸载时自动出栈
  */
 export function useBackHandler(active: boolean, handler: BackHandler): void {
+  const isTabActive = useIsTabActive();
+  const effectiveActive = active && isTabActive;
   const handlerRef = useRef(handler);
   handlerRef.current = handler;
 
   useEffect(() => {
-    if (!active) return;
+    if (!effectiveActive) return;
     return registerBackHandler(() => handlerRef.current());
-  }, [active]);
+  }, [effectiveActive]);
 }

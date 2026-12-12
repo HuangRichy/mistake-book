@@ -1783,11 +1783,41 @@ private struct ScheduleReminderSummary: Sendable {
     let reminders: [ScheduledReminderItem]
 }
 
-private enum ExpiryReminderScheduler {
+enum ExpiryReminderScheduler {
     private static let id48h = "com.local.mistakebook.signing.expiry.48h"
     private static let id12h = "com.local.mistakebook.signing.expiry.12h"
 
-    static func schedule(expiresAtUnix overrideUnix: Int64?) async -> ScheduleReminderSummary {
+    @MainActor
+    static var reminder48hTitle: String = "错题本签名将于 2 天后到期"
+    @MainActor
+    static var reminder48hBody: String = "请打开错题本检查续签准备状态并点按「安装」，防止签名过期后无法打开。"
+    @MainActor
+    static var reminder12hTitle: String = "错题本签名即将于 12 小时内到期"
+    @MainActor
+    static var reminder12hBody: String = "请尽快打开错题本进入「安装签名与更新」点按「安装」完成续期。"
+
+    @MainActor
+    static func applyLocaleStrings(
+        title48h: String?,
+        body48h: String?,
+        title12h: String?,
+        body12h: String?
+    ) {
+        if let v = title48h?.trimmingCharacters(in: .whitespacesAndNewlines), !v.isEmpty {
+            reminder48hTitle = v
+        }
+        if let v = body48h?.trimmingCharacters(in: .whitespacesAndNewlines), !v.isEmpty {
+            reminder48hBody = v
+        }
+        if let v = title12h?.trimmingCharacters(in: .whitespacesAndNewlines), !v.isEmpty {
+            reminder12hTitle = v
+        }
+        if let v = body12h?.trimmingCharacters(in: .whitespacesAndNewlines), !v.isEmpty {
+            reminder12hBody = v
+        }
+    }
+
+    fileprivate static func schedule(expiresAtUnix overrideUnix: Int64?) async -> ScheduleReminderSummary {
         let resolvedExpiry: Int64?
         if let overrideUnix, overrideUnix > 0 {
             resolvedExpiry = overrideUnix
@@ -1803,19 +1833,22 @@ private enum ExpiryReminderScheduler {
             return ScheduleReminderSummary(authorized: authorized, scheduledCount: 0, reminders: [])
         }
 
+        let localizedCopy = await MainActor.run {
+            (reminder48hTitle, reminder48hBody, reminder12hTitle, reminder12hBody)
+        }
         let now = Int64(Date().timeIntervalSince1970)
         let specs: [(id: String, leadSeconds: Int64, title: String, body: String)] = [
             (
                 id48h,
                 48 * 3600,
-                "错题本签名将于 2 天后到期",
-                "请打开错题本检查续签准备状态并点按「安装」，防止签名过期后无法打开。"
+                localizedCopy.0,
+                localizedCopy.1
             ),
             (
                 id12h,
                 12 * 3600,
-                "错题本签名即将于 12 小时内到期",
-                "请尽快打开错题本进入「安装签名与更新」点按「安装」完成续期。"
+                localizedCopy.2,
+                localizedCopy.3
             )
         ]
 

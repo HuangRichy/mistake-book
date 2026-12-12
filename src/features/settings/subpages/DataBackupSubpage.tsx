@@ -3,6 +3,7 @@ import { getRuntimePlatform } from '../../../utils/harmonyBridge';
 import { Download, Loader2, RefreshCw, Trash2, Upload } from 'lucide-react';
 import type { NativeTopBarItem } from 'native-ios-kit';
 import type { StorageStats } from '../../../db';
+import { useI18n, type TranslationKey } from '../../../i18n';
 import { haptics } from '../../../utils/haptics';
 import {
   formatBytes,
@@ -29,15 +30,15 @@ interface DataBackupSubpageProps {
   onBack: () => void;
 }
 
-function getPlatformBackupHint(): string {
+function getPlatformBackupHintKey(): TranslationKey {
   const platform = getRuntimePlatform();
   if (platform === 'ios') {
-    return '导出的 .zip 备份包可存入「文件」或 iCloud 云盘长期留档，跨设备导入按修改时间自动合并。';
+    return 'dataBackup.hintIos';
   }
   if (platform === 'android' || platform === 'harmonyos') {
-    return '导出的 .zip 备份包可通过系统分享或文件管理器保存，跨设备导入按修改时间自动合并。';
+    return 'dataBackup.hintMobile';
   }
-  return '导出的 .zip 备份包将下载到本地，跨设备导入按修改时间自动合并。';
+  return 'dataBackup.hintWeb';
 }
 
 export function DataBackupSubpage({
@@ -57,6 +58,7 @@ export function DataBackupSubpage({
   onCleanOrphanBlobs,
   onBack,
 }: DataBackupSubpageProps) {
+  const { t } = useI18n();
   const actionDisabled =
     !configLoaded || syncing || exporting || importing || cleaningBlobs;
 
@@ -83,7 +85,7 @@ export function DataBackupSubpage({
 
   return (
     <SubpageShell
-      title="数据与备份"
+      title={t('dataBackup.title')}
       onBack={onBack}
       nativeRightItems={nativeRightItems}
       onNativeRightItemPress={handleNativeRightItemPress}
@@ -95,7 +97,7 @@ export function DataBackupSubpage({
             void haptics.impactLight();
             onRefreshStats();
           }}
-          aria-label="刷新存储统计"
+          aria-label={t('dataBackup.refreshStatsAria')}
           className="inline-flex h-8 w-8 items-center justify-center rounded-full text-[var(--lg-accent)] active:opacity-65 disabled:opacity-45"
         >
           <RefreshCw className={`h-4 w-4 ${statsLoading ? 'animate-spin' : ''}`} />
@@ -103,22 +105,27 @@ export function DataBackupSubpage({
       }
     >
       <section>
-        <h3 className="lg-group-header">本机存储</h3>
+        <h3 className="lg-group-header">{t('dataBackup.localStorageHeader')}</h3>
         <div className="lg-inset-group">
           <div className="lg-list-row justify-between">
-            <span className="lg-row-title">本地错题</span>
+            <span className="lg-row-title">{t('dataBackup.localQuestionsLabel')}</span>
             <span className="lg-row-value tabular-nums">
-              {storageStats ? `${storageStats.activeCount} 题` : '—'}
+              {storageStats
+                ? t('dataBackup.localQuestionsCount', { count: storageStats.activeCount })
+                : '—'}
               {storageStats && storageStats.deletedCount > 0
-                ? ` · 含 ${storageStats.deletedCount} 已删`
+                ? t('dataBackup.deletedCountSuffix', { count: storageStats.deletedCount })
                 : ''}
             </span>
           </div>
           <div className="lg-list-row justify-between">
-            <span className="lg-row-title">图片缓存</span>
+            <span className="lg-row-title">{t('dataBackup.imageCacheLabel')}</span>
             <span className="lg-row-value tabular-nums">
               {storageStats
-                ? `${formatBytes(storageStats.totalBlobBytes)} · ${storageStats.blobCount} 份`
+                ? t('dataBackup.imageCacheVal', {
+                    size: formatBytes(storageStats.totalBlobBytes),
+                    count: storageStats.blobCount,
+                  })
                 : '—'}
             </span>
           </div>
@@ -126,13 +133,13 @@ export function DataBackupSubpage({
       </section>
 
       <section>
-        <h3 className="lg-group-header">离线备份</h3>
+        <h3 className="lg-group-header">{t('dataBackup.offlineBackupHeader')}</h3>
         <div className="lg-inset-group">
           {syncing && (
             <div className="lg-list-row py-3">
               <div className="lg-banner w-full" data-tone="warning" role="status">
                 <span className="min-w-0 flex-1">
-                  云端同步进行中，暂不可导出、导入或清理图片缓存。
+                  {t('dataBackup.syncingWarning')}
                 </span>
               </div>
             </div>
@@ -151,7 +158,9 @@ export function DataBackupSubpage({
                 ) : (
                   <Download className="h-4 w-4" />
                 )}
-                <span>{exporting ? '打包中…' : '导出 .zip'}</span>
+                <span>
+                  {exporting ? t('dataBackup.packingBtn') : t('dataBackup.exportShortBtn')}
+                </span>
               </button>
 
               <button
@@ -165,7 +174,9 @@ export function DataBackupSubpage({
                 ) : (
                   <Upload className="h-4 w-4 text-[var(--lg-accent)]" />
                 )}
-                <span>{importing ? '恢复中…' : '导入恢复'}</span>
+                <span>
+                  {importing ? t('dataBackup.restoringBtn') : t('dataBackup.importShortBtn')}
+                </span>
               </button>
             </div>
           </div>
@@ -181,11 +192,15 @@ export function DataBackupSubpage({
             ) : (
               <Trash2 className="h-4 w-4" />
             )}
-            <span>{cleaningBlobs ? '正在清理…' : '清理冗余图片缓存'}</span>
+            <span>
+              {cleaningBlobs
+                ? t('dataBackup.cleaningShortBtn')
+                : t('dataBackup.cleanRedundantBtn')}
+            </span>
           </button>
         </div>
 
-        <p className="lg-group-footer">{getPlatformBackupHint()}</p>
+        <p className="lg-group-footer">{t(getPlatformBackupHintKey())}</p>
 
         <input
           ref={fileInputRef}

@@ -11,6 +11,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import { LiquidSegmented } from '../../../components/LiquidSegmented';
+import { useI18n } from '../../../i18n';
 import type { SyncLogEntry } from '../../../services/sync';
 import type { SyncConfig } from '../../../types/schema';
 import { haptics } from '../../../utils/haptics';
@@ -79,6 +80,7 @@ export function SyncSubpage({
   onClearSyncLogs,
   onBack,
 }: SyncSubpageProps) {
+  const { t } = useI18n();
   const [showWebdavPass, setShowWebdavPass] = useState(false);
   const [showSupabaseKey, setShowSupabaseKey] = useState(false);
   const [logsExpanded, setLogsExpanded] = useState(false);
@@ -87,23 +89,23 @@ export function SyncSubpage({
   const showLogsBody = syncing || logsExpanded;
 
   return (
-    <SubpageShell title="云端同步" onBack={onBack}>
+    <SubpageShell title={t('sync.title')} onBack={onBack}>
       {/* 分组 1：同步方式与连接参数 */}
       <section>
-        <h3 className="lg-group-header">同步方式</h3>
+        <h3 className="lg-group-header">{t('sync.providerHeader')}</h3>
 
         <div className="lg-inset-group">
           <div className="lg-list-row py-3.5">
             <LiquidSegmented<SyncConfig['activeProvider']>
-              ariaLabel="云端同步引擎"
+              ariaLabel={t('sync.engineAria')}
               size="sm"
               className="w-full"
               value={activeProvider}
               onChange={onChangeProvider}
               options={[
-                { value: 'none', label: '仅本地', disabled: providerDisabled },
-                { value: 'webdav', label: '坚果云', disabled: providerDisabled },
-                { value: 'supabase', label: 'Supabase', disabled: providerDisabled },
+                { value: 'none', label: t('sync.provider.local'), disabled: providerDisabled },
+                { value: 'webdav', label: t('sync.provider.webdav'), disabled: providerDisabled },
+                { value: 'supabase', label: t('sync.provider.supabase'), disabled: providerDisabled },
               ]}
             />
           </div>
@@ -116,7 +118,7 @@ export function SyncSubpage({
                     htmlFor="webdav-url"
                     className="text-[13px] font-medium text-[var(--lg-text-secondary)]"
                   >
-                    WebDAV 地址
+                    {t('sync.webdavUrl')}
                   </label>
                   <button
                     type="button"
@@ -130,7 +132,7 @@ export function SyncSubpage({
                     }}
                     className="text-[12px] font-medium text-[var(--lg-accent)] active:opacity-65 disabled:opacity-45"
                   >
-                    填入坚果云地址
+                    {t('sync.webdavFillNutstore')}
                   </button>
                 </div>
                 <input
@@ -154,7 +156,7 @@ export function SyncSubpage({
                   htmlFor="webdav-username"
                   className="text-[13px] font-medium text-[var(--lg-text-secondary)]"
                 >
-                  账号（邮箱）
+                  {t('sync.webdavUserEmail')}
                 </label>
                 <input
                   id="webdav-username"
@@ -179,7 +181,7 @@ export function SyncSubpage({
                   htmlFor="webdav-password"
                   className="text-[13px] font-medium text-[var(--lg-text-secondary)]"
                 >
-                  应用密码
+                  {t('sync.webdavPass')}
                 </label>
                 <div className="relative">
                   <input
@@ -195,12 +197,14 @@ export function SyncSubpage({
                         password: e.target.value,
                       }))
                     }
-                    placeholder="第三方应用专用密码"
+                    placeholder={t('sync.webdavPassPlaceholderShort')}
                     className="lg-input h-10 pl-3 pr-10 text-[15px]"
                   />
                   <button
                     type="button"
-                    aria-label={showWebdavPass ? '隐藏应用密码' : '显示应用密码'}
+                    aria-label={
+                      showWebdavPass ? t('sync.hideAppPassword') : t('sync.showAppPassword')
+                    }
                     onClick={() => {
                       void haptics.selection();
                       setShowWebdavPass((v) => !v);
@@ -221,7 +225,7 @@ export function SyncSubpage({
                   htmlFor="webdav-dir"
                   className="text-[13px] font-medium text-[var(--lg-text-secondary)]"
                 >
-                  远端目录
+                  {t('sync.webdavDir')}
                 </label>
                 <input
                   id="webdav-dir"
@@ -250,7 +254,7 @@ export function SyncSubpage({
                   htmlFor="supabase-url"
                   className="text-[13px] font-medium text-[var(--lg-text-secondary)]"
                 >
-                  Project URL
+                  {t('sync.supabaseUrl')}
                 </label>
                 <input
                   id="supabase-url"
@@ -294,7 +298,7 @@ export function SyncSubpage({
                   />
                   <button
                     type="button"
-                    aria-label={showSupabaseKey ? '隐藏 Anon Key' : '显示 Anon Key'}
+                    aria-label={showSupabaseKey ? t('sync.hideAnonKey') : t('sync.showAnonKey')}
                     onClick={() => {
                       void haptics.selection();
                       setShowSupabaseKey((v) => !v);
@@ -315,7 +319,7 @@ export function SyncSubpage({
                   htmlFor="supabase-bucket"
                   className="text-[13px] font-medium text-[var(--lg-text-secondary)]"
                 >
-                  Storage Bucket 名称
+                  {t('sync.supabaseBucket')}
                 </label>
                 <input
                   id="supabase-bucket"
@@ -340,10 +344,10 @@ export function SyncSubpage({
 
         <p className="lg-group-footer">
           {activeProvider === 'none'
-            ? '错题与图片仅保存于本机，也可通过「数据与备份」导出 ZIP 归档。'
+            ? t('sync.footerLocal')
             : activeProvider === 'webdav'
-              ? '坚果云请在「账户信息 → 安全选项 → 第三方应用管理」生成应用密码。'
-              : '兼容 Supabase 与 MemFire Cloud，需创建 Storage Bucket 并开启读写权限。'}
+              ? t('sync.footerWebdav')
+              : t('sync.footerSupabase')}
         </p>
       </section>
 
@@ -351,7 +355,7 @@ export function SyncSubpage({
       <section>
         <div className="lg-inset-group">
           <div className="lg-list-row justify-between">
-            <span className="lg-row-title">上次同步</span>
+            <span className="lg-row-title">{t('sync.lastSyncLabel')}</span>
             <span className="lg-row-value font-mono text-[13px] tabular-nums">
               {formatDateTime(lastSyncAt)}
             </span>
@@ -370,7 +374,7 @@ export function SyncSubpage({
                 ) : (
                   <Save className="h-4 w-4" />
                 )}
-                <span>保存为仅本地模式</span>
+                <span>{t('sync.saveLocalModeBtn')}</span>
               </button>
             </div>
           ) : (
@@ -388,7 +392,7 @@ export function SyncSubpage({
                     ) : (
                       <PlugZap className="h-4 w-4 text-[var(--lg-accent)]" />
                     )}
-                    <span>测试连接</span>
+                    <span>{syncTesting ? t('sync.testingBtn') : t('sync.testBtn')}</span>
                   </button>
                   <button
                     type="button"
@@ -401,7 +405,7 @@ export function SyncSubpage({
                     ) : (
                       <RefreshCw className="h-4 w-4" />
                     )}
-                    <span>{syncing ? '同步中…' : '立即同步'}</span>
+                    <span>{syncing ? t('sync.syncingBtn') : t('sync.syncNowShort')}</span>
                   </button>
                 </div>
               </div>
@@ -417,7 +421,7 @@ export function SyncSubpage({
                 ) : (
                   <Save className="h-4 w-4" />
                 )}
-                <span>仅保存配置</span>
+                <span>{t('sync.saveConfigOnlyBtn')}</span>
               </button>
             </>
           )}
@@ -442,7 +446,9 @@ export function SyncSubpage({
                 }}
                 className="flex min-h-[32px] min-w-0 flex-1 items-center gap-1.5 text-left text-[14px] font-medium text-[var(--lg-text)]"
               >
-                <span className="tabular-nums">同步日志（{syncLogs.length}）</span>
+                <span className="tabular-nums">
+                  {t('sync.logsCountHeader', { count: syncLogs.length })}
+                </span>
                 {!syncing &&
                   (showLogsBody ? (
                     <ChevronUp className="h-4 w-4 text-[var(--lg-text-tertiary)]" />
@@ -457,7 +463,7 @@ export function SyncSubpage({
                   className="inline-flex h-8 items-center gap-1 rounded-full px-2.5 text-[12px] font-medium text-[var(--lg-red)] active:bg-[var(--lg-red-soft)]"
                 >
                   <Trash2 className="h-3.5 w-3.5" />
-                  <span>清空</span>
+                  <span>{t('common.clear')}</span>
                 </button>
               )}
             </div>

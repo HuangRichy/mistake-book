@@ -33,6 +33,7 @@ import {
   saveSyncConfig,
   type StorageStats,
 } from '../../db';
+import { t as i18nT, useI18n, type TranslationKey } from '../../i18n';
 import { detectThinkingDialect } from '../../services/ai/thinkingDialect';
 import {
   createSyncProvider,
@@ -59,6 +60,7 @@ import {
 } from '../../utils/appLogger';
 import { useBodyScrollLock } from '../../utils/bodyScrollLock';
 import { haptics } from '../../utils/haptics';
+import { useIsTabActive } from '../../utils/tabActive';
 import { useGlassPreferences, useThemeMode } from '../../utils/theme';
 import { refreshCaptureVlmConfig } from '../capture/captureStore';
 import { AdvancedDiagSubpage } from './subpages/AdvancedDiagSubpage';
@@ -89,6 +91,17 @@ interface SyncRuntimeState {
   logs: SyncLogEntry[];
   lastSyncAt?: number;
 }
+
+type SigningSummaryState =
+  | { kind: 'loading' }
+  | { kind: 'non_ios' }
+  | { kind: 'ready' }
+  | { kind: 'expired' }
+  | { kind: 'hours'; hours: number }
+  | { kind: 'days'; days: number }
+  | { kind: 'signed' }
+  | { kind: 'unsigned' }
+  | { kind: 'error' };
 
 let syncRuntime: SyncRuntimeState = {
   syncing: false,
@@ -121,15 +134,15 @@ const DEFAULT_ANALYSIS_STATE: AnalysisModelConfig = {
   includeImages: true,
 };
 
-function getExportSavedHint(): string {
+function getExportSavedHintKey(): TranslationKey {
   const platform = getRuntimePlatform();
   if (platform === 'ios') {
-    return '可存入「文件」或 iCloud 云盘长期留档。';
+    return 'settings.exportSavedHint.ios';
   }
   if (platform === 'android' || platform === 'harmonyos') {
-    return '可通过系统分享或文件管理器妥善保存。';
+    return 'settings.exportSavedHint.mobile';
   }
-  return '已触发本地文件下载，请妥善留档。';
+  return 'settings.exportSavedHint.web';
 }
 
 interface SettingsIndexRowProps {
@@ -143,7 +156,7 @@ interface SettingsIndexRowProps {
 
 /**
  * 原生 iOS 设置一级索引行：29pt 彩色圆角图标 + 标题 + 右侧短摘要 + 「›」。
- * 并行分支（安装签名与更新）合流时可直接复用本组件挂载新行。
+ * 优先保证左侧标题完整展示，右侧摘要单行截断，杜绝 390pt 窄屏下左右双边同时出现省略号。
  */
 function SettingsIndexRow({
   title,
@@ -157,7 +170,7 @@ function SettingsIndexRow({
       type="button"
       onClick={onClick}
       data-has-icon="true"
-      className="lg-list-row min-h-[50px] py-2.5"
+      className="lg-list-row lg-settings-index-row min-h-[50px] py-2.5"
     >
       <span
         aria-hidden="true"
@@ -166,7 +179,7 @@ function SettingsIndexRow({
       >
         <Icon className="h-[17px] w-[17px]" strokeWidth={2.1} />
       </span>
-      <span className="lg-row-title truncate">{title}</span>
+      <span className="lg-row-title lg-settings-index-title">{title}</span>
       <span className="lg-row-value">{value}</span>
       <ChevronRight
         aria-hidden="true"
@@ -178,6 +191,8 @@ function SettingsIndexRow({
 }
 
 export function SettingsPage() {
+  const { t } = useI18n();
+  const isTabActive = useIsTabActive();
   const mountedRef = useRef(true);
   useEffect(() => {
     mountedRef.current = true;
@@ -326,8 +341,8 @@ export function SettingsPage() {
             type: 'error',
             text:
               err instanceof Error
-                ? `保存高级配置失败：${err.message}`
-                : '保存高级配置失败，请重试',
+                ? i18nT('settings.saveAdvancedFailed', { error: err.message })
+                : i18nT('settings.saveAdvancedFailedGeneric'),
           });
         });
     },
@@ -376,18 +391,23 @@ export function SettingsPage() {
       void haptics.notifySuccess();
       setAdvancedNotice({
         type: 'success',
-        text: `已导出脱敏诊断日志 ${res.fileName}（共 ${res.entryCount} 条）`,
+        text: i18nT('settings.logsExported', {
+          fileName: res.fileName,
+          count: res.entryCount,
+        }),
       });
     } catch (err) {
       if (!mountedRef.current) return;
       const msg = err instanceof Error ? err.message : String(err);
       if (/cancel/i.test(msg)) {
-        setAdvancedNotice({ type: 'info', text: '已取消分享诊断日志' });
+        setAdvancedNotice({ type: 'info', text: i18nT('settings.logsExportCancelled') });
       } else {
         void haptics.notifyWarning();
         setAdvancedNotice({
           type: 'error',
-          text: `导出失败：${msg || '请稍后重试或点击「复制日志」'}`,
+          text: i18nT('settings.logsExportFailed', {
+            error: msg || i18nT('settings.logsExportFailedHint'),
+          }),
         });
       }
     } finally {
@@ -405,13 +425,13 @@ export function SettingsPage() {
       void haptics.notifySuccess();
       setAdvancedNotice({
         type: 'success',
-        text: `已复制脱敏诊断日志（共 ${logEntries.length} 条）`,
+        text: i18nT('settings.logsCopied', { count: logEntries.length }),
       });
     } else {
       void haptics.notifyWarning();
       setAdvancedNotice({
         type: 'error',
-        text: '复制失败，请使用「导出日志」',
+        text: i18nT('settings.logsCopyFailed'),
       });
     }
   };
@@ -419,7 +439,7 @@ export function SettingsPage() {
   const handleClearDiagnosticLogs = () => {
     void haptics.impactLight();
     appLogger.clearLogs();
-    setAdvancedNotice({ type: 'info', text: '已清空本地诊断日志' });
+    setAdvancedNotice({ type: 'info', text: i18nT('settings.logsCleared') });
   };
 
   const refreshStorageStats = useCallback(async () => {
@@ -492,8 +512,8 @@ export function SettingsPage() {
         setConfigLoaded(false);
         setConfigLoadError(
           err instanceof Error
-            ? `读取本地配置失败：${err.message}`
-            : '读取本地配置失败，请重试',
+            ? i18nT('settings.loadErrorWithMsg', { error: err.message })
+            : i18nT('settings.loadErrorFallback'),
         );
       }
     })();
@@ -595,8 +615,8 @@ export function SettingsPage() {
             type: 'error',
             text:
               err instanceof Error
-                ? `保存模型配置失败：${err.message}`
-                : '保存模型配置失败，请重试',
+                ? i18nT('settings.saveModelFailed', { error: err.message })
+                : i18nT('settings.saveModelFailedGeneric'),
           });
         })
         .finally(() => {
@@ -628,7 +648,7 @@ export function SettingsPage() {
       void haptics.notifySuccess();
       updateSyncRuntime((prev) => ({
         ...prev,
-        notice: { type: 'success', text: '云端同步配置已保存。' },
+        notice: { type: 'success', text: i18nT('settings.syncSaved') },
       }));
     } catch (err) {
       void haptics.notifyWarning();
@@ -636,7 +656,7 @@ export function SettingsPage() {
         ...prev,
         notice: {
           type: 'error',
-          text: err instanceof Error ? err.message : '保存同步配置失败',
+          text: err instanceof Error ? err.message : i18nT('settings.syncSaveFailed'),
         },
       }));
     } finally {
@@ -659,7 +679,7 @@ export function SettingsPage() {
           ...prev,
           notice: {
             type: 'info',
-            text: '当前为「仅本地」模式，无需连接云端。',
+            text: i18nT('settings.syncLocalInfo'),
           },
         }));
         return;
@@ -676,7 +696,7 @@ export function SettingsPage() {
           ...prev,
           notice: {
             type: 'success',
-            text: `${result.message}（已自动保存）`,
+            text: i18nT('settings.syncTestSaved', { message: result.message }),
           },
         }));
       } else {
@@ -695,7 +715,7 @@ export function SettingsPage() {
         ...prev,
         notice: {
           type: 'error',
-          text: err instanceof Error ? err.message : '连接测试出现异常',
+          text: err instanceof Error ? err.message : i18nT('settings.syncTestError'),
         },
       }));
     } finally {
@@ -735,17 +755,26 @@ export function SettingsPage() {
         lastSyncAt: result.syncedAt,
         notice: {
           type: 'success',
-          text: `同步完成：拉取 ${result.addedFromRemote + result.updatedFromRemote} 题，推送 ${result.pushedToRemote} 题，下载 ${result.downloadedBlobs} 图，上传 ${result.uploadedBlobs} 图。`,
+          text: i18nT('settings.syncDone', {
+            pulled: result.addedFromRemote + result.updatedFromRemote,
+            pushed: result.pushedToRemote,
+            downloaded: result.downloadedBlobs,
+            uploaded: result.uploadedBlobs,
+          }),
         },
       }));
     } catch (err) {
       void haptics.notifyWarning();
-      const message = err instanceof Error ? err.message : '同步失败';
+      const message = err instanceof Error ? err.message : i18nT('settings.syncFailed');
       updateSyncRuntime((prev) => ({
         ...prev,
         logs: [
           ...prev.logs,
-          { time: Date.now(), level: 'error', message: `同步中止：${message}` },
+          {
+            time: Date.now(),
+            level: 'error',
+            message: i18nT('settings.syncAborted', { message }),
+          },
         ],
         notice: { type: 'error', text: message },
       }));
@@ -763,7 +792,7 @@ export function SettingsPage() {
     backupOpLockRef.current = true;
     void haptics.impactLight();
     setCleaningBlobs(true);
-    setBackupNotice({ type: 'info', text: '正在扫描并清理冗余图片缓存…' });
+    setBackupNotice({ type: 'info', text: i18nT('settings.cleanBlobsScanning') });
     try {
       const res = await gcOrphanBlobs();
       await refreshStorageStats();
@@ -772,12 +801,15 @@ export function SettingsPage() {
       if (res.deletedCount > 0) {
         setBackupNotice({
           type: 'success',
-          text: `已清理 ${res.deletedCount} 份冗余图片缓存，释放约 ${formatBytes(res.freedBytes)}。`,
+          text: i18nT('settings.cleanBlobsDone', {
+            count: res.deletedCount,
+            size: formatBytes(res.freedBytes),
+          }),
         });
       } else {
         setBackupNotice({
           type: 'info',
-          text: '暂无可清理的冗余图片缓存。',
+          text: i18nT('settings.cleanBlobsNone'),
         });
       }
     } catch (err) {
@@ -785,7 +817,7 @@ export function SettingsPage() {
       void haptics.notifyWarning();
       setBackupNotice({
         type: 'error',
-        text: err instanceof Error ? err.message : '清理冗余图片缓存失败',
+        text: err instanceof Error ? err.message : i18nT('settings.cleanBlobsFailedGeneric'),
       });
     } finally {
       backupOpLockRef.current = false;
@@ -800,7 +832,7 @@ export function SettingsPage() {
     backupOpLockRef.current = true;
     void haptics.impactMedium();
     setExporting(true);
-    setBackupNotice({ type: 'info', text: '正在打包本地错题与图片…' });
+    setBackupNotice({ type: 'info', text: i18nT('settings.backupPacking') });
     try {
       const res = await exportBackupZip((msg) => {
         if (mountedRef.current) {
@@ -811,14 +843,20 @@ export function SettingsPage() {
       void haptics.notifySuccess();
       setBackupNotice({
         type: 'success',
-        text: `已生成 ${res.fileName}（${formatBytes(res.sizeBytes)}，${res.activeQuestions} 题 / ${res.blobCount} 图），${getExportSavedHint()}`,
+        text: i18nT('settings.backupExportedFull', {
+          fileName: res.fileName,
+          size: formatBytes(res.sizeBytes),
+          questions: res.activeQuestions,
+          blobs: res.blobCount,
+          hint: i18nT(getExportSavedHintKey()),
+        }),
       });
     } catch (err) {
       if (!mountedRef.current) return;
       void haptics.notifyWarning();
       setBackupNotice({
         type: 'error',
-        text: err instanceof Error ? err.message : '导出备份包失败',
+        text: err instanceof Error ? err.message : i18nT('settings.backupExportFailedGeneric'),
       });
     } finally {
       backupOpLockRef.current = false;
@@ -842,7 +880,10 @@ export function SettingsPage() {
 
     backupOpLockRef.current = true;
     setImporting(true);
-    setBackupNotice({ type: 'info', text: `正在解析 ${file.name}…` });
+    setBackupNotice({
+      type: 'info',
+      text: i18nT('settings.backupParsing', { fileName: file.name }),
+    });
     try {
       const res = await importBackupZip(file, (msg) => {
         if (mountedRef.current) {
@@ -854,14 +895,19 @@ export function SettingsPage() {
       void haptics.notifySuccess();
       setBackupNotice({
         type: 'success',
-        text: `恢复完成：新增 ${res.addedQuestions} 题，更新 ${res.updatedQuestions} 题，跳过 ${res.skippedQuestions} 题，导入 ${res.importedBlobs} 图。`,
+        text: i18nT('settings.backupImportedFull', {
+          added: res.addedQuestions,
+          updated: res.updatedQuestions,
+          skipped: res.skippedQuestions,
+          blobs: res.importedBlobs,
+        }),
       });
     } catch (err) {
       if (!mountedRef.current) return;
       void haptics.notifyWarning();
       setBackupNotice({
         type: 'error',
-        text: err instanceof Error ? err.message : '导入恢复失败',
+        text: err instanceof Error ? err.message : i18nT('settings.backupImportFailedGeneric'),
       });
     } finally {
       backupOpLockRef.current = false;
@@ -873,16 +919,21 @@ export function SettingsPage() {
 
   // ---------------- 5. 安装签名与更新摘要 ----------------
   const isNativeIOS = isNativeIOSPlatform();
-  const [signingSummary, setSigningSummary] = useState<string>(() =>
-    isNativeIOS ? '读取中…' : '版本检测',
+  const [signingSummaryState, setSigningSummaryState] = useState<SigningSummaryState>(
+    () => (isNativeIOS ? { kind: 'loading' } : { kind: 'non_ios' }),
   );
 
   useEffect(() => {
+    if (!isTabActive || activeSubpage !== null) return;
+    void refreshStorageStats();
+  }, [isTabActive, activeSubpage, refreshStorageStats]);
+
+  useEffect(() => {
     if (!isNativeIOS) {
-      setSigningSummary('版本检测');
+      setSigningSummaryState({ kind: 'non_ios' });
       return;
     }
-    if (activeSubpage === 'signing_update') return;
+    if (!isTabActive || activeSubpage === 'signing_update') return;
 
     let active = true;
     void selfSigningService
@@ -890,7 +941,7 @@ export function SettingsPage() {
       .then((status) => {
         if (!active) return;
         if (status.hasPreparedPackage) {
-          setSigningSummary('就绪可安装');
+          setSigningSummaryState({ kind: 'ready' });
           return;
         }
         if (status.isProvisioned && status.expiresAtUnix) {
@@ -899,55 +950,88 @@ export function SettingsPage() {
             status.expiresAtUnix - Math.floor(Date.now() / 1000),
           );
           if (remaining <= 0) {
-            setSigningSummary('已过期');
+            setSigningSummaryState({ kind: 'expired' });
           } else if (remaining < 86400) {
             const hours = Math.max(1, Math.ceil(remaining / 3600));
-            setSigningSummary(`剩 ${hours} 小时`);
+            setSigningSummaryState({ kind: 'hours', hours });
           } else {
             const days = Math.ceil(remaining / 86400);
-            setSigningSummary(`已签名 · 剩 ${days} 天`);
+            setSigningSummaryState({ kind: 'days', days });
           }
           return;
         }
-        setSigningSummary(status.isProvisioned ? '已签名' : '未签名');
+        setSigningSummaryState({ kind: status.isProvisioned ? 'signed' : 'unsigned' });
       })
       .catch(() => {
         if (active) {
-          setSigningSummary('查看状态');
+          setSigningSummaryState({ kind: 'error' });
         }
       });
 
     return () => {
       active = false;
     };
-  }, [isNativeIOS, activeSubpage]);
+  }, [isNativeIOS, isTabActive, activeSubpage]);
+
+  const signingSummary = useMemo(() => {
+    switch (signingSummaryState.kind) {
+      case 'loading':
+        return t('settings.signing.reading');
+      case 'non_ios':
+        return t('settings.signing.versionCheck');
+      case 'ready':
+        return t('settings.signing.readyToInstall');
+      case 'expired':
+        return t('settings.signing.expired');
+      case 'hours':
+        return t('settings.signing.remainingHours', { hours: signingSummaryState.hours });
+      case 'days':
+        return t('settings.signing.signedRemainingDays', { days: signingSummaryState.days });
+      case 'signed':
+        return t('settings.signing.signed');
+      case 'unsigned':
+        return t('settings.signing.unsigned');
+      case 'error':
+        return t('settings.signing.viewStatus');
+    }
+  }, [signingSummaryState, t]);
 
   // ---------------- 一级索引右侧精简摘要 ----------------
-  const appearanceSummary =
-    themeMode === 'system' ? '跟随系统' : themeMode === 'dark' ? '深色' : '浅色';
+  const themeLabel =
+    themeMode === 'system'
+      ? t('appearance.theme.system')
+      : themeMode === 'dark'
+        ? t('appearance.theme.dark')
+        : t('appearance.theme.light');
+  const appearanceSummary = `${themeLabel} · ${t('locale.short')}`;
 
   const aiSummary = !configLoaded
-    ? '读取中…'
+    ? t('settings.signing.reading')
     : persistedVlmConfig.apiKey.trim()
-      ? persistedVlmConfig.model.trim() || '已配置'
-      : '未配置';
+      ? persistedVlmConfig.model.trim() || t('common.configured')
+      : t('common.unconfigured');
 
   const syncSummary = syncing
-    ? '同步中…'
+    ? t('settings.row.syncSyncing')
     : persistedSyncProvider === 'webdav'
-      ? '坚果云'
+      ? t('settings.row.syncWebdav')
       : persistedSyncProvider === 'supabase'
-        ? 'Supabase'
-        : '仅本地';
+        ? t('settings.row.syncSupabase')
+        : t('settings.row.syncLocal');
 
   const backupSummary = storageStats
-    ? `${storageStats.activeCount} 题 · ${formatBytes(storageStats.totalBlobBytes)}`
+    ? t('settings.row.backupSummary', {
+        count: storageStats.activeCount,
+        size: formatBytes(storageStats.totalBlobBytes),
+      })
     : statsLoading
-      ? '统计中…'
+      ? t('settings.row.backupLoading')
       : '—';
 
   const advancedSummary =
-    advancedConfig.capturePipelineMode === 'two_stage' ? '两段极速' : '单次整页';
+    advancedConfig.capturePipelineMode === 'two_stage'
+      ? t('advanced.pipeline.twoStage')
+      : t('advanced.pipeline.singlePass');
 
   return (
     <div className="space-y-6 px-4 pb-8 pt-1.5">
@@ -960,16 +1044,16 @@ export function SettingsPage() {
             className="lg-pill-btn min-h-[40px] w-full px-3 text-[14px] font-medium text-[var(--lg-accent)]"
           >
             <RefreshCw className="h-4 w-4" />
-            <span>重新加载配置</span>
+            <span>{t('settings.reloadConfig')}</span>
           </button>
         </div>
       )}
 
-      {/* 分组 1：外观 */}
-      <section aria-label="外观">
+      {/* 分组 1：外观与语言 */}
+      <section aria-label={t('settings.group.appAndAppearance')}>
         <div className="lg-inset-group">
           <SettingsIndexRow
-            title="外观"
+            title={t('settings.row.appearance')}
             value={appearanceSummary}
             icon={Palette}
             iconColor="var(--lg-icon-blue)"
@@ -979,17 +1063,17 @@ export function SettingsPage() {
       </section>
 
       {/* 分组 2：AI 模型 & 云端同步 */}
-      <section aria-label="模型与同步">
+      <section aria-label={t('settings.group.aiAndSync')}>
         <div className="lg-inset-group">
           <SettingsIndexRow
-            title="AI 模型"
+            title={t('settings.row.aiModels')}
             value={aiSummary}
             icon={Sparkles}
             iconColor="var(--lg-icon-purple)"
             onClick={() => handleOpenSubpage('ai_models')}
           />
           <SettingsIndexRow
-            title="云端同步"
+            title={t('settings.row.sync')}
             value={syncSummary}
             icon={Cloud}
             iconColor="var(--lg-icon-teal)"
@@ -999,24 +1083,24 @@ export function SettingsPage() {
       </section>
 
       {/* 分组 3：数据与备份 & 高级与诊断 & 安装签名与更新 */}
-      <section aria-label="数据与系统">
+      <section aria-label={t('settings.group.dataAndSystem')}>
         <div className="lg-inset-group">
           <SettingsIndexRow
-            title="数据与备份"
+            title={t('settings.row.dataBackup')}
             value={backupSummary}
             icon={Archive}
             iconColor="var(--lg-icon-green)"
             onClick={() => handleOpenSubpage('data_backup')}
           />
           <SettingsIndexRow
-            title="高级与诊断"
+            title={t('settings.row.advanced')}
             value={advancedSummary}
             icon={Wrench}
             iconColor="var(--lg-icon-gray)"
             onClick={() => handleOpenSubpage('advanced')}
           />
           <SettingsIndexRow
-            title="安装签名与更新"
+            title={t('settings.row.signingUpdate')}
             value={signingSummary}
             icon={ShieldCheck}
             iconColor="var(--lg-icon-indigo)"

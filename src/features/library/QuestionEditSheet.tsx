@@ -26,15 +26,10 @@ import { haptics } from '../../utils/haptics';
 import { createVersionedBlobKey } from '../../utils/id';
 import { cropAndCleanBBox } from '../../utils/imageProcessor';
 import { renderMistakeHtml } from '../../utils/markdown';
+import { useI18n } from '../../i18n';
 import { useHideNativeTabBar } from '../../utils/nativeTabBar';
 
 export const SUBJECT_OPTIONS = ['数学', '物理', '化学', '英语', '语文', '其他'] as const;
-
-const CLEAN_MODE_OPTIONS: ReadonlyArray<{ value: CleanMode; label: string }> = [
-  { value: 'original', label: '原图' },
-  { value: 'remove_red_blue', label: '去红蓝' },
-  { value: 'bw_enhance', label: '黑白增强' },
-];
 
 const ANSWER_SPACE_PRESETS = [0, 20, 40, 60, 80];
 const EMPTY_FOLDERS: FolderItem[] = [];
@@ -50,6 +45,15 @@ export function QuestionEditSheet({
   onClose,
   onDeleted,
 }: QuestionEditSheetProps) {
+  const { t, getSubjectLabel } = useI18n();
+  const cleanModeOptions = useMemo<ReadonlyArray<{ value: CleanMode; label: string }>>(
+    () => [
+      { value: 'original', label: t('editSheet.cleanMode.original') },
+      { value: 'remove_red_blue', label: t('editSheet.cleanMode.removeRedBlue') },
+      { value: 'bw_enhance', label: t('editSheet.cleanMode.bwEnhance') },
+    ],
+    [t],
+  );
   useHideNativeTabBar(true);
   useBodyScrollLock(true);
   const initialAnswerSpaceMm =
@@ -384,7 +388,7 @@ export function QuestionEditSheet({
       const sourceBlob = await getBlob(question.sourceBlobKey);
       if (!mountedRef.current || seq !== cropReqSeqRef.current) return null;
       if (!sourceBlob) {
-        setStatusError('未找到原图数据，无法现场生成整题裁剪图');
+        setStatusError(t('editSheet.errNoSourceCrop'));
         return null;
       }
 
@@ -403,7 +407,7 @@ export function QuestionEditSheet({
       return nextKey;
     } catch (err) {
       if (mountedRef.current && seq === cropReqSeqRef.current) {
-        setStatusError(err instanceof Error ? err.message : '生成整题裁剪图失败');
+        setStatusError(err instanceof Error ? err.message : t('editSheet.errCropFailed'));
       }
       return null;
     } finally {
@@ -481,7 +485,7 @@ export function QuestionEditSheet({
       const sourceBlob = await getBlob(question.sourceBlobKey);
       if (!mountedRef.current || figReqSeqRef.current[fig.id] !== seq) return;
       if (!sourceBlob) {
-        setStatusError('未找到原图数据，无法重新净化插图');
+        setStatusError(t('editSheet.errNoSourceFigure'));
         return;
       }
 
@@ -504,7 +508,7 @@ export function QuestionEditSheet({
       );
     } catch (err) {
       if (mountedRef.current && figReqSeqRef.current[fig.id] === seq) {
-        setStatusError(err instanceof Error ? err.message : '插图净化处理失败');
+        setStatusError(err instanceof Error ? err.message : t('editSheet.errFigureCleanFailed'));
       }
     } finally {
       cropInFlightRef.current = false;
@@ -583,7 +587,7 @@ export function QuestionEditSheet({
       if (!mountedRef.current) return;
       if (!latest || latest.deleted === true) {
         void haptics.notifyWarning();
-        setStatusError('该题已在其他设备同步删除，无法重载。');
+        setStatusError(t('editSheet.errRemoteDeletedReload'));
         return;
       }
 
@@ -599,7 +603,7 @@ export function QuestionEditSheet({
       const nextCropCleanMode: CleanMode = latest.cropCleanMode ?? 'remove_red_blue';
       const nextFolderId = latest.folderId?.trim() || '';
       const nextTags = Array.isArray(latest.tags)
-        ? Array.from(new Set(latest.tags.map((t) => t.trim()).filter(Boolean)))
+        ? Array.from(new Set(latest.tags.map((item) => item.trim()).filter(Boolean)))
         : [];
       const nextFigures = Array.isArray(latest.figures)
         ? latest.figures.map((f) => ({ ...f }))
@@ -640,7 +644,7 @@ export function QuestionEditSheet({
     } catch (err) {
       if (!mountedRef.current) return;
       void haptics.notifyWarning();
-      setStatusError(err instanceof Error ? err.message : '重载远端最新内容失败');
+      setStatusError(err instanceof Error ? err.message : t('editSheet.errRemoteReloadFailed'));
     }
   };
 
@@ -736,16 +740,14 @@ export function QuestionEditSheet({
 
       if (missingOrDeleted) {
         void haptics.notifyWarning();
-        setStatusError('该题已在其他设备同步删除，无法保存修改。');
+        setStatusError(t('editSheet.errRemoteDeletedSave'));
         return;
       }
 
       if (detectedConflictTs !== null) {
         void haptics.notifyWarning();
         setRemoteConflictUpdatedAt(detectedConflictTs);
-        setStatusError(
-          '检测到该题在编辑期间被其他设备或后台任务更新，可重载最新内容，或再次点击「覆盖保存」。',
-        );
+        setStatusError(t('editSheet.errRemoteConflict'));
         return;
       }
 
@@ -755,7 +757,11 @@ export function QuestionEditSheet({
     } catch (err) {
       if (!mountedRef.current) return;
       void haptics.notifyWarning();
-      setStatusError(err instanceof Error ? err.message : '保存失败，请重试');
+      setStatusError(
+        err instanceof Error
+          ? t('editSheet.saveFailed', { error: err.message })
+          : t('common.failed'),
+      );
     } finally {
       if (mountedRef.current) {
         setIsSaving(false);
@@ -783,7 +789,11 @@ export function QuestionEditSheet({
     } catch (err) {
       if (!mountedRef.current) return;
       void haptics.notifyWarning();
-      setStatusError(err instanceof Error ? err.message : '删除失败，请重试');
+      setStatusError(
+        err instanceof Error
+          ? t('editSheet.deleteFailed', { error: err.message })
+          : t('common.failed'),
+      );
     } finally {
       if (mountedRef.current) {
         setIsSaving(false);
@@ -800,7 +810,7 @@ export function QuestionEditSheet({
       className="no-print lg-animate-backdrop fixed inset-0 z-50 flex items-end justify-center bg-black/45 p-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] backdrop-blur-[3px]"
       role="dialog"
       aria-modal="true"
-      aria-label="编辑错题"
+      aria-label={t('editSheet.title')}
       onClick={(e) => {
         if (e.target === e.currentTarget && !isBusy) {
           requestClose();
@@ -824,13 +834,13 @@ export function QuestionEditSheet({
         >
           <span className="lg-sheet-grabber mb-2.5" aria-hidden="true" />
           <div className="flex items-center justify-between gap-2">
-            <h3 className="lg-nav-title">编辑错题</h3>
+            <h3 className="lg-nav-title">{t('editSheet.title')}</h3>
             <button
               type="button"
               onPointerDown={(e) => e.stopPropagation()}
               onClick={requestClose}
               disabled={isBusy}
-              aria-label="关闭编辑抽屉"
+              aria-label={t('editSheet.closeAria')}
               className="lg-icon-btn"
             >
               <X className="h-4 w-4" />
@@ -850,7 +860,7 @@ export function QuestionEditSheet({
                   onClick={() => void handleReloadRemoteLatest()}
                   className="inline-flex h-8 items-center rounded-full bg-[var(--lg-red-fill)] px-3.5 text-[12px] font-semibold text-white active:opacity-85 disabled:opacity-45"
                 >
-                  重载远端最新内容
+                  {t('editSheet.reloadRemoteBtn')}
                 </button>
               )}
             </div>
@@ -860,7 +870,7 @@ export function QuestionEditSheet({
           <section>
             <div className="mb-1.5 flex items-center justify-between px-4">
               <label htmlFor="edit-markdown" className="text-[13px] text-[var(--lg-text-secondary)]">
-                题干内容
+                {t('editSheet.content')}
               </label>
               <button
                 type="button"
@@ -871,20 +881,24 @@ export function QuestionEditSheet({
                 className="inline-flex items-center gap-1 rounded-full bg-[var(--lg-accent-soft)] px-2.5 py-1 text-[12px] font-semibold text-[var(--lg-accent)] active:opacity-70"
               >
                 <Eye className="h-3.5 w-3.5" />
-                {previewMarkdown ? '编辑' : '预览'}
+                {previewMarkdown ? t('editSheet.contentEdit') : t('editSheet.contentPreview')}
               </button>
             </div>
             <div className="lg-card p-3.5">
               {previewMarkdown ? (
-                <div
-                  data-size="compact"
-                  className="lg-reading no-scrollbar min-h-[112px] overflow-x-auto"
-                  dangerouslySetInnerHTML={{
-                    __html:
-                      renderedMarkdownHtml ||
-                      '<p class="text-[13px] text-[var(--lg-text-tertiary)]">暂无题干内容</p>',
-                  }}
-                />
+                renderedMarkdownHtml ? (
+                  <div
+                    data-size="compact"
+                    className="lg-reading no-scrollbar min-h-[112px] overflow-x-auto"
+                    dangerouslySetInnerHTML={{ __html: renderedMarkdownHtml }}
+                  />
+                ) : (
+                  <div className="min-h-[112px]">
+                    <p className="text-[13px] text-[var(--lg-text-tertiary)]">
+                      {t('editSheet.contentEmpty')}
+                    </p>
+                  </div>
+                )
               ) : (
                 <textarea
                   ref={markdownTextareaRef}
@@ -892,7 +906,7 @@ export function QuestionEditSheet({
                   rows={5}
                   value={markdownContent}
                   onChange={(e) => setMarkdownContent(e.target.value)}
-                  placeholder="输入题干文本或公式…"
+                  placeholder={t('editSheet.contentPlaceholder')}
                   className="lg-input p-3 font-mono text-[13px] leading-relaxed"
                 />
               )}
@@ -901,12 +915,12 @@ export function QuestionEditSheet({
 
           {/* 2. 归属（文件夹 + 学科） */}
           <section>
-            <div className="lg-group-header">归属与学科</div>
+            <div className="lg-group-header">{t('editSheet.belongingHeader')}</div>
             <div className="lg-inset-group">
               <div className="lg-list-row flex-col items-stretch gap-2.5 py-3">
                 <div className="flex items-center gap-1.5 text-[13px] font-medium text-[var(--lg-text-secondary)]">
                   <Folder className="h-3.5 w-3.5" />
-                  <span>文件夹</span>
+                  <span>{t('editSheet.folder')}</span>
                 </div>
                 <div className="flex flex-wrap gap-1.5">
                   <button
@@ -918,7 +932,7 @@ export function QuestionEditSheet({
                     }}
                     className="lg-chip h-8 px-3 text-[13px] font-medium"
                   >
-                    未分类
+                    {t('common.uncategorized')}
                   </button>
                   {activeFolders.map((folder) => {
                     const active = folderId === folder.id;
@@ -949,7 +963,9 @@ export function QuestionEditSheet({
               </div>
 
               <div className="lg-list-row flex-col items-stretch gap-2.5 py-3">
-                <span className="text-[13px] font-medium text-[var(--lg-text-secondary)]">学科</span>
+                <span className="text-[13px] font-medium text-[var(--lg-text-secondary)]">
+                  {t('editSheet.subject')}
+                </span>
                 <div className="flex flex-wrap gap-1.5">
                   {SUBJECT_OPTIONS.map((item) => {
                     const active = subject === item;
@@ -964,7 +980,7 @@ export function QuestionEditSheet({
                         }}
                         className="lg-chip h-8 px-3 text-[13px] font-medium"
                       >
-                        {item}
+                        {getSubjectLabel(item)}
                       </button>
                     );
                   })}
@@ -975,25 +991,25 @@ export function QuestionEditSheet({
 
           {/* 3. 错因笔记与标签 */}
           <section>
-            <div className="lg-group-header">笔记与标签</div>
+            <div className="lg-group-header">{t('editSheet.notesAndTagsHeader')}</div>
             <div className="lg-inset-group">
               <div className="lg-list-row flex-col items-stretch gap-2 py-3">
                 <label htmlFor="edit-user-note" className="text-[13px] font-medium text-[var(--lg-text-secondary)]">
-                  错因笔记
+                  {t('editSheet.userNote')}
                 </label>
                 <textarea
                   id="edit-user-note"
                   rows={3}
                   value={userNote}
                   onChange={(e) => setUserNote(e.target.value)}
-                  placeholder="记录错因、关键思路或提醒…"
+                  placeholder={t('editSheet.userNotePlaceholder')}
                   className="lg-input p-3 text-[14px] leading-relaxed"
                 />
               </div>
 
               <div className="lg-list-row flex-col items-stretch gap-2.5 py-3">
                 <label htmlFor="edit-tag-input" className="text-[13px] font-medium text-[var(--lg-text-secondary)]">
-                  知识点标签
+                  {t('editSheet.tags')}
                 </label>
                 <div className="flex gap-2">
                   <input
@@ -1007,7 +1023,7 @@ export function QuestionEditSheet({
                         handleAddTags();
                       }
                     }}
-                    placeholder="输入标签后回车"
+                    placeholder={t('editSheet.tagsPlaceholder')}
                     className="lg-input h-9 min-w-0 flex-1 px-3 text-[14px]"
                   />
                   <button
@@ -1016,7 +1032,7 @@ export function QuestionEditSheet({
                     className="lg-pill-btn h-9 shrink-0 px-3.5 text-[13px] font-medium"
                   >
                     <Plus className="h-3.5 w-3.5" />
-                    添加
+                    {t('common.add')}
                   </button>
                 </div>
                 {tags.length > 0 && (
@@ -1030,7 +1046,7 @@ export function QuestionEditSheet({
                         <button
                           type="button"
                           onClick={() => handleRemoveTag(tag)}
-                          aria-label={`移除标签 ${tag}`}
+                          aria-label={t('editSheet.removeTagAria', { tag })}
                           className="rounded-full p-0.5 active:opacity-65"
                         >
                           <X className="h-3 w-3" />
@@ -1047,7 +1063,7 @@ export function QuestionEditSheet({
           <section>
             <div className="mb-1.5 flex items-center justify-between px-4">
               <label htmlFor="edit-ai-analysis" className="text-[13px] text-[var(--lg-text-secondary)]">
-                参考解析
+                {t('editSheet.aiAnalysis')}
               </label>
               <button
                 type="button"
@@ -1058,27 +1074,31 @@ export function QuestionEditSheet({
                 className="inline-flex items-center gap-1 rounded-full bg-[var(--lg-accent-soft)] px-2.5 py-1 text-[12px] font-semibold text-[var(--lg-accent)] active:opacity-70"
               >
                 <Eye className="h-3.5 w-3.5" />
-                {previewAnalysis ? '编辑' : '预览'}
+                {previewAnalysis ? t('editSheet.analysisEdit') : t('editSheet.analysisPreview')}
               </button>
             </div>
             <div className="lg-card p-3.5">
               {previewAnalysis ? (
-                <div
-                  data-size="compact"
-                  className="lg-reading no-scrollbar min-h-[96px] overflow-x-auto"
-                  dangerouslySetInnerHTML={{
-                    __html:
-                      renderedAnalysisHtml ||
-                      '<p class="text-[13px] text-[var(--lg-text-tertiary)]">暂无解析内容</p>',
-                  }}
-                />
+                renderedAnalysisHtml ? (
+                  <div
+                    data-size="compact"
+                    className="lg-reading no-scrollbar min-h-[96px] overflow-x-auto"
+                    dangerouslySetInnerHTML={{ __html: renderedAnalysisHtml }}
+                  />
+                ) : (
+                  <div className="min-h-[96px]">
+                    <p className="text-[13px] text-[var(--lg-text-tertiary)]">
+                      {t('editSheet.analysisEmpty')}
+                    </p>
+                  </div>
+                )
               ) : (
                 <textarea
                   id="edit-ai-analysis"
                   rows={4}
                   value={aiAnalysis}
                   onChange={(e) => setAiAnalysis(e.target.value)}
-                  placeholder="填写解析步骤与答案…"
+                  placeholder={t('editSheet.analysisPlaceholder')}
                   className="lg-input p-3 font-mono text-[13px] leading-relaxed"
                 />
               )}
@@ -1098,13 +1118,15 @@ export function QuestionEditSheet({
             >
               <div className="min-w-0 flex-1">
                 <span className="block text-[15px] font-medium text-[var(--lg-text)]">
-                  更多排版选项
+                  {t('editSheet.moreLayoutOptions')}
                 </span>
                 {!layoutOptionsOpen && (
                   <span className="mt-0.5 block truncate text-[12px] tabular-nums text-[var(--lg-text-secondary)]">
-                    {renderMode === 'crop_only' ? '整题裁剪图' : '图文混排'}
-                    {figures.length > 0 ? ` · ${figures.length} 张插图` : ''}
-                    {` · 留白 ${answerSpaceMm}mm`}
+                    {renderMode === 'crop_only' ? t('editSheet.modeCrop') : t('editSheet.modeHybrid')}
+                    {figures.length > 0
+                      ? ` · ${t('reviewCard.figuresCount', { count: figures.length })}`
+                      : ''}
+                    {` · ${t('editSheet.layoutSummarySpace', { mm: answerSpaceMm })}`}
                   </span>
                 )}
               </div>
@@ -1120,29 +1142,29 @@ export function QuestionEditSheet({
                 {/* 呈现模式 */}
                 <div className="space-y-2">
                   <div className="flex items-center justify-between">
-                    <label className="lg-section-label">呈现模式</label>
+                    <label className="lg-section-label">{t('editSheet.renderMode')}</label>
                     {isGeneratingCrop && (
                       <span className="inline-flex items-center gap-1 text-[12px] font-medium text-[var(--lg-accent)]">
                         <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                        正在裁剪…
+                        {t('editSheet.cropping')}
                       </span>
                     )}
                   </div>
                   <LiquidSegmented<'hybrid' | 'crop_only'>
-                    ariaLabel="排版呈现模式"
+                    ariaLabel={t('editSheet.renderMode')}
                     size="sm"
                     value={renderMode}
                     onChange={(mode) => void handleSwitchRenderMode(mode)}
                     options={[
                       {
                         value: 'hybrid',
-                        label: '图文混排',
+                        label: t('editSheet.modeHybrid'),
                         icon: <FileText className="h-3.5 w-3.5" />,
                         disabled: isGeneratingCrop,
                       },
                       {
                         value: 'crop_only',
-                        label: '整题裁剪图',
+                        label: t('editSheet.modeCrop'),
                         icon: <ImageIcon className="h-3.5 w-3.5" />,
                         disabled: isGeneratingCrop,
                       },
@@ -1153,15 +1175,15 @@ export function QuestionEditSheet({
                     <div className="space-y-2.5 pt-1">
                       <div className="flex items-center justify-between gap-2">
                         <span className="text-[13px] text-[var(--lg-text-secondary)]">
-                          原图净化
+                          {t('editSheet.cropImage')}
                         </span>
                         <div className="w-52">
                           <LiquidSegmented<CleanMode>
-                            ariaLabel="整题图净化方式"
+                            ariaLabel={t('editSheet.cropImage')}
                             size="xs"
                             value={cropCleanMode}
                             onChange={(mode) => void generateQuestionCrop(mode)}
-                            options={CLEAN_MODE_OPTIONS.map((opt) => ({
+                            options={cleanModeOptions.map((opt) => ({
                               ...opt,
                               disabled: isGeneratingCrop,
                             }))}
@@ -1172,13 +1194,13 @@ export function QuestionEditSheet({
                         <div className="overflow-hidden rounded-[12px] border border-[var(--lg-card-border)] bg-white p-2">
                           <img
                             src={cropPreviewUrl}
-                            alt="整题裁剪图预览"
+                            alt={t('questionCard.cropAlt')}
                             className="max-h-56 w-full object-contain"
                           />
                         </div>
                       ) : (
                         <div className="flex h-20 items-center justify-center rounded-[12px] border border-dashed border-[var(--lg-separator)] bg-[var(--lg-surface-secondary)] text-[13px] text-[var(--lg-text-secondary)]">
-                          {isGeneratingCrop ? '正在生成裁剪图…' : '暂无裁剪图'}
+                          {isGeneratingCrop ? t('editSheet.cropLoading') : t('editSheet.cropEmpty')}
                         </div>
                       )}
                     </div>
@@ -1191,7 +1213,7 @@ export function QuestionEditSheet({
                     <div className="flex items-center gap-1.5">
                       <Sparkles className="h-3.5 w-3.5 text-[var(--lg-text-secondary)]" />
                       <label className="lg-section-label">
-                        插图净化（{figures.length} 张）
+                        {t('editSheet.figureCleanHeader', { count: figures.length })}
                       </label>
                     </div>
                     <div className="space-y-3">
@@ -1210,7 +1232,7 @@ export function QuestionEditSheet({
                                 <span className="lg-tag font-mono">{placeholder}</span>
                                 {!isReferencedInText && (
                                   <span className="lg-tag" data-tone="orange">
-                                    未引用
+                                    {t('editSheet.figureUnreferenced')}
                                   </span>
                                 )}
                               </div>
@@ -1222,17 +1244,21 @@ export function QuestionEditSheet({
                                   className="inline-flex h-7 items-center gap-1 rounded-full bg-[var(--lg-accent-soft)] px-2.5 text-[12px] font-medium text-[var(--lg-accent)] active:opacity-70 disabled:opacity-45"
                                 >
                                   <Code2 className="h-3 w-3" />
-                                  <span>{isReferencedInText ? '再次插入' : '插入占位'}</span>
+                                  <span>
+                                    {isReferencedInText
+                                      ? t('editSheet.figureInsertAgain')
+                                      : t('editSheet.figureInsert')}
+                                  </span>
                                 </button>
                                 <button
                                   type="button"
                                   disabled={Boolean(processingFigId)}
                                   onClick={() => handleRemoveFigure(fig.id)}
-                                  aria-label={`移除插图 ${fig.id}`}
+                                  aria-label={t('editSheet.figureRemoveAria', { id: fig.id })}
                                   className="inline-flex h-7 items-center gap-1 rounded-full bg-[var(--lg-red-soft)] px-2.5 text-[12px] font-medium text-[var(--lg-red)] active:opacity-70 disabled:opacity-45"
                                 >
                                   <Trash2 className="h-3 w-3" />
-                                  <span>移除</span>
+                                  <span>{t('editSheet.figureRemove')}</span>
                                 </button>
                               </div>
                             </div>
@@ -1246,7 +1272,9 @@ export function QuestionEditSheet({
                                     className="max-h-full max-w-full object-contain"
                                   />
                                 ) : (
-                                  <span className="text-[11px] text-slate-500">暂无</span>
+                                  <span className="text-[11px] text-slate-500">
+                                    {t('editSheet.figureMissing')}
+                                  </span>
                                 )}
                                 {isBusyFig && (
                                   <div className="absolute inset-0 flex items-center justify-center bg-white/80">
@@ -1257,11 +1285,11 @@ export function QuestionEditSheet({
 
                               <div className="flex-1">
                                 <LiquidSegmented<CleanMode>
-                                  ariaLabel={`${fig.id} 净化模式`}
+                                  ariaLabel={`${fig.id} ${t('editSheet.cropImage')}`}
                                   size="xs"
                                   value={fig.cleanMode}
                                   onChange={(mode) => void handleChangeFigureCleanMode(fig, mode)}
-                                  options={CLEAN_MODE_OPTIONS.map((opt) => ({
+                                  options={cleanModeOptions.map((opt) => ({
                                     ...opt,
                                     disabled: Boolean(processingFigId),
                                   }))}
@@ -1279,7 +1307,7 @@ export function QuestionEditSheet({
                 <div className="space-y-2.5 border-t border-[var(--lg-separator)] pt-4">
                   <div className="flex items-center justify-between">
                     <label htmlFor="edit-answer-space" className="lg-section-label">
-                      打印留白高度
+                      {t('editSheet.printSpaceHeight')}
                     </label>
                     <span className="font-mono text-[13px] font-semibold tabular-nums text-[var(--lg-accent)]">
                       {answerSpaceMm} mm
@@ -1310,7 +1338,7 @@ export function QuestionEditSheet({
                             : 'bg-[var(--lg-surface-secondary)] text-[var(--lg-text-secondary)] active:opacity-70'
                         }`}
                       >
-                        {mm === 0 ? '无留白' : `${mm}mm`}
+                        {mm === 0 ? t('editSheet.noSpace') : `${mm}mm`}
                       </button>
                     ))}
                   </div>
@@ -1332,7 +1360,7 @@ export function QuestionEditSheet({
               className="lg-list-row justify-center text-[16px] font-medium text-[var(--lg-red)] active:bg-[var(--lg-red-soft)]"
             >
               <Trash2 className="h-4 w-4" />
-              <span>删除此错题</span>
+              <span>{t('editSheet.deleteBtn')}</span>
             </button>
           </section>
         </div>
@@ -1342,7 +1370,7 @@ export function QuestionEditSheet({
           {confirmDelete && (
             <div className="lg-banner items-center" data-tone="error" role="alert">
               <span className="min-w-0 flex-1 text-[13px] font-medium leading-snug">
-                确认移出该错题？同步后将一并移除。
+                {t('editSheet.deleteConfirmMessage')}
               </span>
               <div className="flex shrink-0 gap-1.5">
                 <button
@@ -1350,7 +1378,7 @@ export function QuestionEditSheet({
                   onClick={() => setConfirmDelete(false)}
                   className="lg-pill-btn h-8 px-3 text-[12px] font-medium"
                 >
-                  取消
+                  {t('common.cancel')}
                 </button>
                 <button
                   type="button"
@@ -1358,7 +1386,7 @@ export function QuestionEditSheet({
                   onClick={handleSoftDelete}
                   className="h-8 rounded-full bg-[var(--lg-red-fill)] px-3.5 text-[12px] font-semibold text-white active:opacity-85 disabled:opacity-45"
                 >
-                  确认删除
+                  {t('common.confirmDelete')}
                 </button>
               </div>
             </div>
@@ -1367,7 +1395,7 @@ export function QuestionEditSheet({
           {confirmDiscard && (
             <div className="lg-banner items-center" data-tone="warning" role="status">
               <span className="min-w-0 flex-1 text-[13px] font-medium leading-snug">
-                有未保存修改，确定放弃并关闭吗？
+                {t('editSheet.discardConfirm')}
               </span>
               <div className="flex shrink-0 gap-1.5">
                 <button
@@ -1376,7 +1404,7 @@ export function QuestionEditSheet({
                   onClick={() => setConfirmDiscard(false)}
                   className="lg-pill-btn h-8 px-3 text-[12px] font-medium"
                 >
-                  继续编辑
+                  {t('common.continueEdit')}
                 </button>
                 <button
                   type="button"
@@ -1387,7 +1415,7 @@ export function QuestionEditSheet({
                   }}
                   className="h-8 rounded-full bg-[var(--lg-icon-orange)] px-3.5 text-[12px] font-semibold text-white active:opacity-85 disabled:opacity-45"
                 >
-                  放弃
+                  {t('common.discard')}
                 </button>
               </div>
             </div>
@@ -1400,7 +1428,7 @@ export function QuestionEditSheet({
               onClick={requestClose}
               className="lg-pill-btn h-11 flex-1 text-[15px] font-medium"
             >
-              取消
+              {t('common.cancel')}
             </button>
             <button
               type="button"
@@ -1413,7 +1441,9 @@ export function QuestionEditSheet({
               ) : (
                 <Check className="h-4 w-4" />
               )}
-              {remoteConflictUpdatedAt !== null ? '覆盖保存' : '保存修改'}
+              {remoteConflictUpdatedAt !== null
+                ? t('editSheet.overwriteSaveBtn')
+                : t('editSheet.saveBtn')}
             </button>
           </div>
         </div>
