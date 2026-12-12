@@ -23,6 +23,7 @@ import {
 } from 'lucide-react';
 import { isNativeIOSPlatform } from 'native-ios-kit';
 import { LiquidSegmented } from '../../components/LiquidSegmented';
+import { PlatformSwitch } from '../../components/PlatformSwitch';
 import { db, resolveEffectiveAnalysisConfig } from '../../db';
 import { getSubjectLabel, t as translate, useI18n } from '../../i18n';
 import type { MistakeQuestion } from '../../types/schema';
@@ -33,6 +34,7 @@ import { haptics } from '../../utils/haptics';
 import { renderMistakeHtml } from '../../utils/markdown';
 import { useNativeTopBar } from '../../utils/nativeIOSKit';
 import { useHideNativeTabBar } from '../../utils/nativeTabBar';
+import { useIsAndroidM3 } from '../../utils/platform';
 import { generateQuestionAnalysis } from './analysisService';
 import {
   executePrint,
@@ -138,6 +140,7 @@ export interface PrintPageProps {
 
 export function PrintPage({ questionIds, onBack }: PrintPageProps) {
   const { t, locale } = useI18n();
+  const isAndroidM3 = useIsAndroidM3();
   // 从 localStorage 恢复上次排版与打印参数，切回错题本补勾题目再回来不再清零
   const [initialSettings] = useState(loadPrintSettings);
   const [paperType, setPaperType] = useState<PaperType>(initialSettings.paperType);
@@ -340,7 +343,7 @@ export function PrintPage({ questionIds, onBack }: PrintPageProps) {
       map.set(q.id, { bodyHtml, analysisHtml });
     }
     return map;
-  }, [printQuestions, blobUrlMap]);
+  }, [printQuestions, blobUrlMap, locale]);
 
   // 纸张规格与有效分栏（热敏纸强制单栏）
   const paperSpec = PAPER_SPECS[paperType];
@@ -1316,9 +1319,87 @@ export function PrintPage({ questionIds, onBack }: PrintPageProps) {
         </div>
       )}
 
-      {/* 顶部导航栏：iOS 原生端由真·原生液态玻璃顶栏接管并叠加顶部边缘柔化，Android/Web 采用统一克制悬浮工具条 */}
+      {/* 顶部导航栏：iOS 原生端由真·原生液态玻璃顶栏接管，Android 采用精简 M3 Top App Bar，Web 沿用悬浮工具条 */}
       {isNativeIOS ? (
         <div aria-hidden="true" className="ios-scroll-edge-top no-print" />
+      ) : isAndroidM3 ? (
+        <header
+          className="no-print m3-top-app-bar fixed inset-x-0 top-0 z-30"
+          data-scrolled="true"
+        >
+          <div className="m3-top-app-bar-row" data-has-leading="true">
+            <button
+              type="button"
+              onClick={onBack}
+              aria-label={t('common.back')}
+              className="m3-icon-btn"
+            >
+              <ArrowLeft className="h-6 w-6" />
+            </button>
+
+            <div className="min-w-0 flex-1 pr-2">
+              <div className="truncate text-[18px] font-medium leading-6 text-[var(--md-sys-color-on-surface)]">
+                {localizedPaperLabel}
+              </div>
+              <div className="truncate text-[12px] leading-4 tabular-nums text-[var(--md-sys-color-on-surface-variant)]">
+                {!paperSpec.isThermal && effectiveSheets.length > 0
+                  ? t('print.pagesUnit', { count: effectiveSheets.length })
+                  : t('print.questionsUnit', { count: printQuestions.length })}
+              </div>
+            </div>
+
+            <div className="flex shrink-0 items-center gap-0.5">
+              <button
+                type="button"
+                onClick={() => {
+                  void haptics.impactLight();
+                  setControlsOpen((v) => !v);
+                }}
+                aria-expanded={controlsOpen}
+                aria-label={t('print.settingsBtn')}
+                title={t('print.settingsBtn')}
+                data-tone={controlsOpen ? 'tonal' : undefined}
+                className="m3-icon-btn"
+              >
+                <SlidersHorizontal className="h-5 w-5" />
+              </button>
+
+              <button
+                type="button"
+                disabled={printQuestions.length === 0 || isPrinting || isExportingPdf}
+                onClick={handleExportPdf}
+                title={
+                  isNativeAndroidPlatform()
+                    ? t('print.adapter.androidHint')
+                    : t('print.exportPdf')
+                }
+                aria-label={t('print.exportPdf')}
+                className="m3-icon-btn"
+                data-tone="primary"
+              >
+                {isExportingPdf ? (
+                  <Loader2 className="h-5 w-5 animate-spin" />
+                ) : (
+                  <FileDown className="h-5 w-5" />
+                )}
+              </button>
+
+              <button
+                type="button"
+                disabled={printQuestions.length === 0 || isPrinting || isExportingPdf}
+                onClick={handlePrint}
+                className="m3-btn-filled ml-1 whitespace-nowrap px-4"
+              >
+                {isPrinting ? (
+                  <Loader2 className="h-4 w-4 shrink-0 animate-spin" />
+                ) : (
+                  <Printer className="h-4 w-4 shrink-0" />
+                )}
+                <span>{t('common.print')}</span>
+              </button>
+            </div>
+          </div>
+        </header>
       ) : (
         <header
           className="no-print pointer-events-none fixed inset-x-0 top-0 z-30 flex justify-center px-3"
@@ -1403,10 +1484,14 @@ export function PrintPage({ questionIds, onBack }: PrintPageProps) {
         </header>
       )}
 
-      {/* 双 Tab 排版参数抽屉：版式 / 内容（Inset Grouped 布局，锁死视口防横拖，打印时自动隐藏） */}
+      {/* 双 Tab 排版参数抽屉：版式 / 内容（Android 为标准 28dp M3 Modal Bottom Sheet；iOS/Web 保持悬浮圆角 Sheet） */}
       {controlsOpen && (
         <div
-          className="no-print print-params-backdrop lg-animate-backdrop fixed inset-0 z-40 bg-black/35 backdrop-blur-[2px]"
+          className={`no-print print-params-backdrop lg-animate-backdrop fixed inset-0 z-40 ${
+            isAndroidM3
+              ? 'm3-sheet-backdrop flex items-end justify-center'
+              : 'bg-black/35 backdrop-blur-[2px]'
+          }`}
           role="dialog"
           aria-modal="true"
           aria-label={t('print.settingsBtn')}
@@ -1418,7 +1503,11 @@ export function PrintPage({ questionIds, onBack }: PrintPageProps) {
           }}
         >
           <div
-            className="lg-sheet print-params-sheet lg-animate-sheet fixed inset-x-3 bottom-[max(0.75rem,var(--safe-bottom))] mx-auto flex max-h-[82dvh] w-auto max-w-md flex-col overflow-hidden sm:bottom-auto sm:top-[calc(var(--safe-top)+66px)]"
+            className={
+              isAndroidM3
+                ? 'lg-sheet print-params-sheet m3-sheet-container lg-animate-sheet flex max-h-[85dvh] w-full flex-col overflow-hidden'
+                : 'lg-sheet print-params-sheet lg-animate-sheet fixed inset-x-3 bottom-[max(0.75rem,var(--safe-bottom))] mx-auto flex max-h-[82dvh] w-auto max-w-md flex-col overflow-hidden sm:bottom-auto sm:top-[calc(var(--safe-top)+66px)]'
+            }
             onClick={(e) => e.stopPropagation()}
           >
             <div className="shrink-0 space-y-3 border-b border-[var(--lg-separator)] px-4 pb-3 pt-2.5">
@@ -1432,7 +1521,11 @@ export function PrintPage({ questionIds, onBack }: PrintPageProps) {
                     setControlsOpen(false);
                   }}
                   aria-label={t('print.closeSettingsAria')}
-                  className="inline-flex h-8 shrink-0 items-center rounded-full bg-[var(--lg-accent-soft)] px-3.5 text-[13px] font-semibold text-[var(--lg-accent)] active:opacity-70"
+                  className={
+                    isAndroidM3
+                      ? 'm3-btn-text -mr-2 shrink-0 font-semibold'
+                      : 'inline-flex h-8 shrink-0 items-center rounded-full bg-[var(--lg-accent-soft)] px-3.5 text-[13px] font-semibold text-[var(--lg-accent)] active:opacity-70'
+                  }
                 >
                   {t('common.done')}
                 </button>
@@ -1451,7 +1544,7 @@ export function PrintPage({ questionIds, onBack }: PrintPageProps) {
               />
             </div>
 
-            <div className="no-scrollbar print-params-scroll min-w-0 max-w-full flex-1 space-y-5 overflow-x-hidden overflow-y-auto overscroll-contain px-4 py-4 pb-[max(1.25rem,env(safe-area-inset-bottom))]">
+            <div className="no-scrollbar print-params-scroll min-w-0 max-w-full flex-1 space-y-5 overflow-x-hidden overflow-y-auto overscroll-contain px-4 py-4 pb-[max(1.25rem,var(--safe-bottom))]">
               {drawerTab === 'layout' ? (
                 <>
                   {/* 分组 1：纸张、分栏与字号 */}
@@ -1530,7 +1623,7 @@ export function PrintPage({ questionIds, onBack }: PrintPageProps) {
                           <span className="text-[15px] text-[var(--lg-text)]">
                             {t('print.spaceModeLabel')}
                           </span>
-                          <div className="w-[172px] shrink-0">
+                          <div className={isAndroidM3 ? 'w-[186px] shrink-0' : 'w-[172px] shrink-0'}>
                             <LiquidSegmented
                               ariaLabel={t('print.spaceModeAria')}
                               size="xs"
@@ -1569,7 +1662,7 @@ export function PrintPage({ questionIds, onBack }: PrintPageProps) {
                           <span className="text-[15px] text-[var(--lg-text)]">
                             {t('print.spaceStyleLabel')}
                           </span>
-                          <div className="w-[164px] shrink-0">
+                          <div className={isAndroidM3 ? 'w-[180px] shrink-0' : 'w-[164px] shrink-0'}>
                             <LiquidSegmented
                               ariaLabel={t('print.spaceStyleAria')}
                               size="xs"
@@ -1614,24 +1707,11 @@ export function PrintPage({ questionIds, onBack }: PrintPageProps) {
                               : t('print.analysisStatusDisabled')}
                           </p>
                         </div>
-                        <button
-                          type="button"
-                          role="switch"
-                          aria-checked={includeAnalysis}
-                          aria-label={t('print.includeAiAnalysisAria')}
-                          onClick={() => handleToggleIncludeAnalysis(!includeAnalysis)}
-                          className={`relative inline-flex h-[28px] w-[48px] shrink-0 items-center rounded-full transition-colors duration-200 ${
-                            includeAnalysis
-                              ? 'bg-[var(--lg-accent-fill)]'
-                              : 'bg-[var(--lg-surface-tertiary)]'
-                          }`}
-                        >
-                          <span
-                            className={`inline-block h-[22px] w-[22px] transform rounded-full bg-white shadow transition-transform duration-200 ${
-                              includeAnalysis ? 'translate-x-[23px]' : 'translate-x-[3px]'
-                            }`}
-                          />
-                        </button>
+                        <PlatformSwitch
+                          checked={includeAnalysis}
+                          ariaLabel={t('print.includeAiAnalysisAria')}
+                          onChange={handleToggleIncludeAnalysis}
+                        />
                       </div>
 
                       {includeAnalysis && (
@@ -1657,27 +1737,14 @@ export function PrintPage({ questionIds, onBack }: PrintPageProps) {
                             <span className="text-[15px] text-[var(--lg-text)]">
                               {t('print.showUserNote')}
                             </span>
-                            <button
-                              type="button"
-                              role="switch"
-                              aria-checked={showUserNote}
-                              aria-label={t('print.showUserNote')}
-                              onClick={() => {
+                            <PlatformSwitch
+                              checked={showUserNote}
+                              ariaLabel={t('print.showUserNote')}
+                              onChange={(next) => {
                                 void haptics.selection();
-                                setShowUserNote((v) => !v);
+                                setShowUserNote(next);
                               }}
-                              className={`relative inline-flex h-[28px] w-[48px] shrink-0 items-center rounded-full transition-colors duration-200 ${
-                                showUserNote
-                                  ? 'bg-[var(--lg-accent-fill)]'
-                                  : 'bg-[var(--lg-surface-tertiary)]'
-                              }`}
-                            >
-                              <span
-                                className={`inline-block h-[22px] w-[22px] transform rounded-full bg-white shadow transition-transform duration-200 ${
-                                  showUserNote ? 'translate-x-[23px]' : 'translate-x-[3px]'
-                                }`}
-                              />
-                            </button>
+                            />
                           </div>
 
                           {printQuestions.length > 0 && (
@@ -1700,7 +1767,12 @@ export function PrintPage({ questionIds, onBack }: PrintPageProps) {
                                     <button
                                       type="button"
                                       onClick={handleCancelBatchAnalysis}
-                                      className="inline-flex h-7 shrink-0 items-center gap-1 rounded-full bg-[var(--lg-red-soft)] px-2.5 text-[12px] font-semibold text-[var(--lg-red)] active:opacity-70"
+                                      data-tone={isAndroidM3 ? 'error' : undefined}
+                                      className={
+                                        isAndroidM3
+                                          ? 'm3-btn-tonal min-h-[40px] shrink-0 px-3.5 text-[12px]'
+                                          : 'inline-flex h-7 shrink-0 items-center gap-1 rounded-full bg-[var(--lg-red-soft)] px-2.5 text-[12px] font-semibold text-[var(--lg-red)] active:opacity-70'
+                                      }
                                     >
                                       <Square className="h-2.5 w-2.5 fill-current" />
                                       <span>{t('common.cancel')}</span>
@@ -1731,7 +1803,11 @@ export function PrintPage({ questionIds, onBack }: PrintPageProps) {
                                 <button
                                   type="button"
                                   onClick={() => void handleBatchGenerateAnalysis('missing')}
-                                  className="lg-primary-pill min-h-[42px] w-full max-w-full px-4 text-[14px] font-semibold tabular-nums"
+                                  className={
+                                    isAndroidM3
+                                      ? 'm3-btn-filled w-full max-w-full tabular-nums'
+                                      : 'lg-primary-pill min-h-[42px] w-full max-w-full px-4 text-[14px] font-semibold tabular-nums'
+                                  }
                                 >
                                   <Sparkles className="h-4 w-4 shrink-0" />
                                   <span className="truncate">
@@ -1744,7 +1820,11 @@ export function PrintPage({ questionIds, onBack }: PrintPageProps) {
                                 <button
                                   type="button"
                                   onClick={() => void handleBatchGenerateAnalysis('all')}
-                                  className="lg-pill-btn min-h-[40px] w-full max-w-full px-4 text-[13px] font-medium text-[var(--lg-text-secondary)]"
+                                  className={
+                                    isAndroidM3
+                                      ? 'm3-btn-tonal w-full max-w-full'
+                                      : 'lg-pill-btn min-h-[40px] w-full max-w-full px-4 text-[13px] font-medium text-[var(--lg-text-secondary)]'
+                                  }
                                 >
                                   <RefreshCw className="h-3.5 w-3.5 shrink-0" />
                                   <span className="truncate">{t('print.regenAllBtn')}</span>
@@ -1861,7 +1941,11 @@ export function PrintPage({ questionIds, onBack }: PrintPageProps) {
                                 <button
                                   type="button"
                                   onClick={handleResetOrder}
-                                  className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[var(--lg-accent-soft)] px-3 py-1 text-[12px] font-semibold text-[var(--lg-accent)]"
+                                  className={
+                                    isAndroidM3
+                                      ? 'm3-btn-tonal shrink-0'
+                                      : 'inline-flex shrink-0 items-center gap-1 rounded-full bg-[var(--lg-accent-soft)] px-3 py-1 text-[12px] font-semibold text-[var(--lg-accent)]'
+                                  }
                                 >
                                   <RotateCcw className="h-3.5 w-3.5" />
                                   {t('print.reloadOrder')}
@@ -1889,26 +1973,39 @@ export function PrintPage({ questionIds, onBack }: PrintPageProps) {
                                       disabled={index === 0}
                                       onClick={() => handleMoveUp(index)}
                                       aria-label={t('print.orderMoveUp', { index: index + 1 })}
-                                      className="flex h-8 w-8 items-center justify-center rounded-full text-[var(--lg-text-secondary)] active:bg-[var(--lg-surface-tertiary)] disabled:opacity-30"
+                                      className={
+                                        isAndroidM3
+                                          ? 'm3-icon-btn'
+                                          : 'flex h-8 w-8 items-center justify-center rounded-full text-[var(--lg-text-secondary)] active:bg-[var(--lg-surface-tertiary)] disabled:opacity-30'
+                                      }
                                     >
-                                      <ArrowUp className="h-3.5 w-3.5" />
+                                      <ArrowUp className={isAndroidM3 ? 'h-4 w-4' : 'h-3.5 w-3.5'} />
                                     </button>
                                     <button
                                       type="button"
                                       disabled={index === printQuestions.length - 1}
                                       onClick={() => handleMoveDown(index)}
                                       aria-label={t('print.orderMoveDown', { index: index + 1 })}
-                                      className="flex h-8 w-8 items-center justify-center rounded-full text-[var(--lg-text-secondary)] active:bg-[var(--lg-surface-tertiary)] disabled:opacity-30"
+                                      className={
+                                        isAndroidM3
+                                          ? 'm3-icon-btn'
+                                          : 'flex h-8 w-8 items-center justify-center rounded-full text-[var(--lg-text-secondary)] active:bg-[var(--lg-surface-tertiary)] disabled:opacity-30'
+                                      }
                                     >
-                                      <ArrowDown className="h-3.5 w-3.5" />
+                                      <ArrowDown className={isAndroidM3 ? 'h-4 w-4' : 'h-3.5 w-3.5'} />
                                     </button>
                                     <button
                                       type="button"
                                       onClick={() => handleRemoveQuestion(q.id)}
                                       aria-label={t('print.orderRemove', { index: index + 1 })}
-                                      className="flex h-8 w-8 items-center justify-center rounded-full text-[var(--lg-red)] active:bg-[var(--lg-red-soft)]"
+                                      data-tone={isAndroidM3 ? 'error' : undefined}
+                                      className={
+                                        isAndroidM3
+                                          ? 'm3-icon-btn'
+                                          : 'flex h-8 w-8 items-center justify-center rounded-full text-[var(--lg-red)] active:bg-[var(--lg-red-soft)]'
+                                      }
                                     >
-                                      <Trash2 className="h-3.5 w-3.5" />
+                                      <Trash2 className={isAndroidM3 ? 'h-4 w-4' : 'h-3.5 w-3.5'} />
                                     </button>
                                   </div>
                                 </div>
@@ -1919,7 +2016,11 @@ export function PrintPage({ questionIds, onBack }: PrintPageProps) {
                                   <button
                                     type="button"
                                     onClick={handleResetOrder}
-                                    className="inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[12px] font-medium text-[var(--lg-accent)] active:bg-[var(--lg-accent-soft)]"
+                                    className={
+                                      isAndroidM3
+                                        ? 'm3-btn-text'
+                                        : 'inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[12px] font-medium text-[var(--lg-accent)] active:bg-[var(--lg-accent-soft)]'
+                                    }
                                   >
                                     <RotateCcw className="h-3.5 w-3.5" />
                                     {t('print.resetOrder')}
@@ -1949,7 +2050,11 @@ export function PrintPage({ questionIds, onBack }: PrintPageProps) {
             <button
               type="button"
               onClick={onBack}
-              className="shrink-0 rounded-full bg-[var(--lg-accent-soft)] px-3 py-1 text-[12px] font-semibold text-[var(--lg-accent)] active:opacity-70"
+              className={
+                isAndroidM3
+                  ? 'm3-btn-text min-h-[40px] shrink-0'
+                  : 'shrink-0 rounded-full bg-[var(--lg-accent-soft)] px-3 py-1 text-[12px] font-semibold text-[var(--lg-accent)] active:opacity-70'
+              }
             >
               {t('print.goSelect')}
             </button>
@@ -1964,9 +2069,13 @@ export function PrintPage({ questionIds, onBack }: PrintPageProps) {
               type="button"
               onClick={() => setPrintError(null)}
               aria-label={t('reviewCard.closeErrorAria')}
-              className="shrink-0 rounded-full p-1 text-[var(--lg-text-secondary)] active:opacity-65"
+              className={
+                isAndroidM3
+                  ? 'm3-icon-btn -mr-2'
+                  : 'shrink-0 rounded-full p-1 text-[var(--lg-text-secondary)] active:opacity-65'
+              }
             >
-              <X className="h-3.5 w-3.5" />
+              <X className={isAndroidM3 ? 'h-4 w-4' : 'h-3.5 w-3.5'} />
             </button>
           </div>
         )}
@@ -1978,9 +2087,13 @@ export function PrintPage({ questionIds, onBack }: PrintPageProps) {
               type="button"
               onClick={() => setPdfNotice(null)}
               aria-label={t('print.closeExportNoticeAria')}
-              className="shrink-0 rounded-full p-1 text-[var(--lg-text-secondary)] active:opacity-65"
+              className={
+                isAndroidM3
+                  ? 'm3-icon-btn -mr-2'
+                  : 'shrink-0 rounded-full p-1 text-[var(--lg-text-secondary)] active:opacity-65'
+              }
             >
-              <X className="h-3.5 w-3.5" />
+              <X className={isAndroidM3 ? 'h-4 w-4' : 'h-3.5 w-3.5'} />
             </button>
           </div>
         )}
@@ -1997,9 +2110,13 @@ export function PrintPage({ questionIds, onBack }: PrintPageProps) {
               type="button"
               onClick={() => setOversizedTipDismissed(true)}
               aria-label={t('common.closeNotice')}
-              className="shrink-0 rounded-full p-1 text-[var(--lg-text-secondary)] active:opacity-65"
+              className={
+                isAndroidM3
+                  ? 'm3-icon-btn -mr-2'
+                  : 'shrink-0 rounded-full p-1 text-[var(--lg-text-secondary)] active:opacity-65'
+              }
             >
-              <X className="h-3.5 w-3.5" />
+              <X className={isAndroidM3 ? 'h-4 w-4' : 'h-3.5 w-3.5'} />
             </button>
           </div>
         )}
@@ -2020,7 +2137,12 @@ export function PrintPage({ questionIds, onBack }: PrintPageProps) {
               <button
                 type="button"
                 onClick={handleCancelBatchAnalysis}
-                className="shrink-0 rounded-full bg-[var(--lg-red-soft)] px-2.5 py-0.5 text-[12px] font-medium text-[var(--lg-red)] active:opacity-70"
+                data-tone={isAndroidM3 ? 'error' : undefined}
+                className={
+                  isAndroidM3
+                    ? 'm3-btn-text min-h-[40px] shrink-0'
+                    : 'shrink-0 rounded-full bg-[var(--lg-red-soft)] px-2.5 py-0.5 text-[12px] font-medium text-[var(--lg-red)] active:opacity-70'
+                }
               >
                 {t('common.cancel')}
               </button>
@@ -2070,7 +2192,11 @@ export function PrintPage({ questionIds, onBack }: PrintPageProps) {
                     setDrawerTab('content');
                     setControlsOpen(true);
                   }}
-                  className="rounded-full bg-[var(--lg-surface-secondary)] px-2.5 py-1 text-[12px] font-semibold text-[var(--lg-accent)] active:opacity-70"
+                  className={
+                    isAndroidM3
+                      ? 'm3-btn-text min-h-[40px]'
+                      : 'rounded-full bg-[var(--lg-surface-secondary)] px-2.5 py-1 text-[12px] font-semibold text-[var(--lg-accent)] active:opacity-70'
+                  }
                 >
                   {t('print.viewBtn')}
                 </button>
@@ -2078,9 +2204,13 @@ export function PrintPage({ questionIds, onBack }: PrintPageProps) {
                   type="button"
                   onClick={() => setAnalysisFailureDismissed(true)}
                   aria-label={t('print.closeAnalysisFailAria')}
-                  className="rounded-full p-1 text-[var(--lg-text-secondary)] active:opacity-65"
+                  className={
+                    isAndroidM3
+                      ? 'm3-icon-btn -mr-2'
+                      : 'rounded-full p-1 text-[var(--lg-text-secondary)] active:opacity-65'
+                  }
                 >
-                  <X className="h-3.5 w-3.5" />
+                  <X className={isAndroidM3 ? 'h-4 w-4' : 'h-3.5 w-3.5'} />
                 </button>
               </div>
             </div>
@@ -2106,7 +2236,11 @@ export function PrintPage({ questionIds, onBack }: PrintPageProps) {
                 <button
                   type="button"
                   onClick={handleResetOrder}
-                  className="lg-pill-btn h-10 px-4 text-[13px] font-medium"
+                  className={
+                    isAndroidM3
+                      ? 'm3-btn-tonal'
+                      : 'lg-pill-btn h-10 px-4 text-[13px] font-medium'
+                  }
                 >
                   <RotateCcw className="h-3.5 w-3.5" />
                   {t('print.reloadOrder')}
@@ -2115,7 +2249,11 @@ export function PrintPage({ questionIds, onBack }: PrintPageProps) {
               <button
                 type="button"
                 onClick={onBack}
-                className="lg-primary-pill h-10 px-4 text-[13px] font-semibold"
+                className={
+                  isAndroidM3
+                    ? 'm3-btn-filled'
+                    : 'lg-primary-pill h-10 px-4 text-[13px] font-semibold'
+                }
               >
                 {t('print.returnLibrary')}
               </button>

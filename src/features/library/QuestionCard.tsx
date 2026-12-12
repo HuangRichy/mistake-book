@@ -1,9 +1,10 @@
-import { memo, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { Check } from 'lucide-react';
 import { useI18n } from '../../i18n';
 import type { FolderItem, MistakeQuestion } from '../../types/schema';
 import { useBlobUrls } from '../../utils/blobUrlPool';
 import { renderMistakeHtml } from '../../utils/markdown';
+import { useIsAndroidM3 } from '../../utils/platform';
 import { useIsTabActive } from '../../utils/tabActive';
 
 function formatShortDate(ts: number): string {
@@ -28,7 +29,8 @@ export const QuestionCard = memo(function QuestionCard({
   onToggleSelect,
   onEdit,
 }: QuestionCardProps) {
-  const { t, getSubjectLabel } = useI18n();
+  const { t, locale, getSubjectLabel } = useI18n();
+  const isAndroidM3 = useIsAndroidM3();
   // 按渲染模式按需收集图片 blobKey
   const neededBlobKeys = useMemo(() => {
     if (question.renderMode === 'crop_only') {
@@ -60,7 +62,7 @@ export const QuestionCard = memo(function QuestionCard({
   const renderedHtml = useMemo(() => {
     if (question.renderMode !== 'hybrid') return '';
     return renderMistakeHtml(question.markdownContent, figureUrlMap);
-  }, [question.renderMode, question.markdownContent, figureUrlMap]);
+  }, [question.renderMode, question.markdownContent, figureUrlMap, locale]);
 
   const cropUrl =
     question.renderMode === 'crop_only'
@@ -99,6 +101,14 @@ export const QuestionCard = memo(function QuestionCard({
   }, [question.renderMode, renderedHtml, isTabActive]);
 
   const userNote = question.userNote?.trim();
+  const m3SelectedStyle: CSSProperties | undefined =
+    isAndroidM3 && selected
+      ? ({
+          '--lg-surface':
+            'color-mix(in srgb, var(--md-sys-color-primary-container) 34%, var(--md-sys-color-surface-container-low))',
+          backgroundColor: 'var(--lg-surface)',
+        } as CSSProperties)
+      : undefined;
 
   return (
     <article
@@ -112,9 +122,12 @@ export const QuestionCard = memo(function QuestionCard({
           onEdit(question);
         }
       }}
-      className={`lg-card group relative cursor-pointer p-4 transition-all duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--lg-accent)] active:scale-[0.992] ${
-        selected ? 'ring-[1.5px] ring-[var(--lg-accent)]' : ''
-      }`}
+      style={m3SelectedStyle}
+      className={`${
+        isAndroidM3
+          ? `${selected ? 'm3-card-elevated ring-2 ring-[var(--md-sys-color-primary)]' : 'lg-card'} m3-state-layer`
+          : `lg-card active:scale-[0.992] ${selected ? 'ring-[1.5px] ring-[var(--lg-accent)]' : ''}`
+      } group relative cursor-pointer p-4 transition-all duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--lg-accent)]`}
     >
       {/* 极简顶行：勾选圈 + 微字学科/来源 + 日期 */}
       <div className="mb-3 flex items-center justify-between gap-2">

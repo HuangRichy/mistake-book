@@ -24,6 +24,7 @@ import {
   syncNativeLocaleConfig,
 } from './utils/nativeIOSKit';
 import { useIsNativeTabBarSuppressed } from './utils/nativeTabBar';
+import { useIsAndroidM3 } from './utils/platform';
 import { TabActiveProvider } from './utils/tabActive';
 import { useGlassPreferences, useThemeMode } from './utils/theme';
 
@@ -32,11 +33,53 @@ type NavTabKey = Exclude<TabKey, 'print'>;
 
 const NAV_TAB_KEYS: NavTabKey[] = ['capture', 'library', 'settings'];
 
+/**
+ * Material Symbols 风格导航图标：未选中为线框，选中切换为实心填充（遵循 M3 Navigation Bar / Rail 规范）
+ */
+function M3NavIcon({ tab, active }: { tab: NavTabKey; active: boolean }) {
+  if (tab === 'capture') {
+    return active ? (
+      <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+        <circle cx="12" cy="13" r="3.2" />
+        <path d="M9 3 7.17 5H4a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-3.17L15 3H9zm3 15a5 5 0 1 1 0-10 5 5 0 0 1 0 10z" />
+      </svg>
+    ) : (
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <path d="M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3l-2.5-3z" />
+        <circle cx="12" cy="13" r="3.5" />
+      </svg>
+    );
+  }
+  if (tab === 'library') {
+    return active ? (
+      <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+        <path d="M4 6a2 2 0 0 1 2-2h5.2c1.2 0 2.3.5 2.8 1.3.5-.8 1.6-1.3 2.8-1.3H18a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-1.5c-1.4 0-2.6.5-3.5 1.3-.9-.8-2.1-1.3-3.5-1.3H6a2 2 0 0 1-2-2V6zm8 1.8V18c.9-.5 2-.8 3.2-.8H18V6h-1.2c-1.5 0-2.8.8-2.8 1.8z" />
+      </svg>
+    ) : (
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <path d="M2 5.5A2.5 2.5 0 0 1 4.5 3H9a3 3 0 0 1 3 3v14a2.5 2.5 0 0 0-2.5-2.5H4.5A2.5 2.5 0 0 1 2 15V5.5z" />
+        <path d="M22 5.5A2.5 2.5 0 0 0 19.5 3H15a3 3 0 0 0-3 3v14a2.5 2.5 0 0 1 2.5-2.5h5A2.5 2.5 0 0 0 22 15V5.5z" />
+      </svg>
+    );
+  }
+  return active ? (
+    <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+      <path d="M19.14 12.94c.04-.31.06-.63.06-.94s-.02-.63-.06-.94l2.03-1.58a.5.5 0 0 0 .12-.64l-1.92-3.32a.5.5 0 0 0-.61-.22l-2.39.96a7.1 7.1 0 0 0-1.62-.94l-.36-2.54a.5.5 0 0 0-.49-.42h-3.84a.5.5 0 0 0-.49.42l-.36 2.54c-.58.23-1.12.54-1.62.94l-2.39-.96a.5.5 0 0 0-.61.22L2.71 8.84a.5.5 0 0 0 .12.64l2.03 1.58c-.04.31-.06.63-.06.94s.02.63.06.94l-2.03 1.58a.5.5 0 0 0-.12.64l1.92 3.32a.5.5 0 0 0 .61.22l2.39-.96c.5.4 1.04.71 1.62.94l.36 2.54a.5.5 0 0 0 .49.42h3.84a.5.5 0 0 0 .49-.42l.36-2.54c.58-.23 1.12-.54 1.62-.94l2.39.96a.5.5 0 0 0 .61-.22l1.92-3.32a.5.5 0 0 0-.12-.64l-2.03-1.58zM12 15.5a3.5 3.5 0 1 1 0-7 3.5 3.5 0 0 1 0 7z" />
+    </svg>
+  ) : (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <circle cx="12" cy="12" r="3" />
+      <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.01a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
+    </svg>
+  );
+}
+
 export function App() {
   // 初始化并同步浅色/深色/跟随系统主题，以及液态玻璃质感与系统透明度无障碍状态
   useThemeMode();
   const { glassStyle } = useGlassPreferences();
   const { locale, t } = useI18n();
+  const isAndroidM3 = useIsAndroidM3();
 
   const navTabs = useMemo<
     Array<{
@@ -541,15 +584,19 @@ export function App() {
 
   return (
     <div
-      className={`app-shell lg-canvas mx-auto flex min-h-[100dvh] w-full flex-col ${
-        isPrintPreview ? 'max-w-none print-mode-shell' : 'max-w-md'
+      className={`app-shell lg-canvas flex min-h-[100dvh] w-full flex-col ${
+        isPrintPreview
+          ? 'max-w-none print-mode-shell'
+          : isAndroidM3
+            ? 'm3-app-shell'
+            : 'mx-auto max-w-md'
       }`}
     >
       {/* 独立固定环境背景层（替代 background-attachment: fixed，消除 iOS 滚动重绘掉帧） */}
       {!isPrintPreview && <div aria-hidden="true" className="lg-ambient-bg no-print" />}
 
-      {/* 非打印页：顶部与底部 ScrollEdgeEffectStyle.soft 滚动边缘柔化层 */}
-      {!isPrintPreview && (
+      {/* 非打印页：iOS / Web 保留 ScrollEdgeEffectStyle.soft 与悬浮标题胶囊；Android 使用标准 M3 Top App Bar */}
+      {!isPrintPreview && !isAndroidM3 && (
         <>
           <div
             aria-hidden="true"
@@ -595,16 +642,34 @@ export function App() {
         </>
       )}
 
-      {/* 主内容区域：Edge-to-Edge 自然文档流滚动（保证多页打印零截断，保留底部安全区留白避让原生/Web 底栏） */}
+      {/* Android M3 顶栏：空态拍题页与设置首页统一使用 M3 64dp Top App Bar（滚动时平滑切至 surfaceContainer） */}
+      {!isPrintPreview &&
+        isAndroidM3 &&
+        activeTab !== 'library' &&
+        !(activeTab === 'capture' && hasCapturePages) && (
+          <header
+            className="no-print m3-top-app-bar"
+            data-scrolled={isScrolled ? 'true' : 'false'}
+          >
+            <div className="m3-top-app-bar-row">
+              <h1 className="m3-top-app-bar-title">{currentTabMeta.pageTitle}</h1>
+            </div>
+          </header>
+        )}
+
+      {/* 主内容区域：Edge-to-Edge 自然文档流滚动（保证多页打印零截断，保留底部安全区留白避让原生/Web/M3 底栏） */}
       <main
         className={
           isPrintPreview
             ? 'flex-1'
-            : 'flex-1 pb-[calc(6.25rem+var(--safe-bottom))]'
+            : isAndroidM3
+              ? 'm3-main-content flex-1'
+              : 'flex-1 pb-[calc(6.25rem+var(--safe-bottom))]'
         }
       >
-        {/* iOS 动态收敛大标题头部（错题本由 LibraryPage 内嵌带文件夹下拉菜单的大标题接管，拍题工作台态自动隐藏） */}
+        {/* iOS / Web 动态收敛大标题头部（Android 已由上方 M3 Top App Bar 接管） */}
         {!isPrintPreview &&
+          !isAndroidM3 &&
           activeTab !== 'library' &&
           !(activeTab === 'capture' && hasCapturePages) && (
             <div
@@ -625,6 +690,7 @@ export function App() {
           <TabActiveProvider active={activeTab === 'capture'}>
             <div className={activeTab === 'capture' ? '' : 'hidden no-print'}>
               <CapturePage
+                isScrolled={activeTab === 'capture' ? isScrolled : false}
                 onSaved={handleSaved}
                 onOpenSettings={handleOpenSettings}
               />
@@ -659,8 +725,63 @@ export function App() {
         )}
       </main>
 
-      {/* 悬浮液态玻璃胶囊底栏：iOS 原生端由真·原生 Liquid Glass Tab Bar 接管，Web/其他端保留 HTML 胶囊 */}
-      {!isPrintPreview && !isNativeIOS && (
+      {/* Android Material 3 导航：手机端 80dp 不透明底部 Navigation Bar + 平板（>= 600px）左侧 Navigation Rail */}
+      {!isPrintPreview && isAndroidM3 && (
+        <>
+          <nav
+            aria-label={t('app.nav.ariaLabel')}
+            className="no-print m3-nav-bar"
+          >
+            <div className="m3-nav-bar-inner">
+              {navTabs.map(({ key, label }) => {
+                const isActive = activeTab === key;
+                return (
+                  <button
+                    key={key}
+                    type="button"
+                    onClick={() => switchTab(key)}
+                    aria-current={isActive ? 'page' : undefined}
+                    data-active={isActive ? 'true' : 'false'}
+                    className="m3-nav-item"
+                  >
+                    <span className="m3-nav-pill" aria-hidden="true">
+                      <M3NavIcon tab={key} active={isActive} />
+                    </span>
+                    <span className="m3-nav-label">{label}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </nav>
+
+          <nav
+            aria-label={t('app.nav.ariaLabel')}
+            className="no-print m3-nav-rail"
+          >
+            {navTabs.map(({ key, label }) => {
+              const isActive = activeTab === key;
+              return (
+                <button
+                  key={key}
+                  type="button"
+                  onClick={() => switchTab(key)}
+                  aria-current={isActive ? 'page' : undefined}
+                  data-active={isActive ? 'true' : 'false'}
+                  className="m3-nav-item"
+                >
+                  <span className="m3-nav-pill" aria-hidden="true">
+                    <M3NavIcon tab={key} active={isActive} />
+                  </span>
+                  <span className="m3-nav-label">{label}</span>
+                </button>
+              );
+            })}
+          </nav>
+        </>
+      )}
+
+      {/* 悬浮液态玻璃胶囊底栏：iOS 原生端由真·原生 Liquid Glass Tab Bar 接管，Web/鸿蒙保留 HTML 胶囊 */}
+      {!isPrintPreview && !isNativeIOS && !isAndroidM3 && (
         <nav
           aria-label={t('app.nav.ariaLabel')}
           className="no-print fixed left-1/2 z-30 w-[calc(100%-24px)] max-w-[424px] -translate-x-1/2"
@@ -714,11 +835,19 @@ export function App() {
           role="status"
           aria-live="polite"
           className="no-print pointer-events-none fixed left-1/2 z-50 -translate-x-1/2"
-          style={{ bottom: 'calc(84px + env(safe-area-inset-bottom))' }}
+          style={{
+            bottom: isAndroidM3
+              ? 'calc(92px + var(--safe-bottom))'
+              : 'calc(84px + var(--safe-bottom))',
+          }}
         >
-          <div className="lg-capsule px-4 py-2.5 text-[14px] font-medium text-[var(--lg-text)]">
-            {t('app.exitToast')}
-          </div>
+          {isAndroidM3 ? (
+            <div className="m3-snackbar whitespace-nowrap">{t('app.exitToast')}</div>
+          ) : (
+            <div className="lg-capsule px-4 py-2.5 text-[14px] font-medium text-[var(--lg-text)]">
+              {t('app.exitToast')}
+            </div>
+          )}
         </div>
       )}
 

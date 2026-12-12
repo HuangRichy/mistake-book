@@ -28,6 +28,7 @@ import { cropAndCleanBBox } from '../../utils/imageProcessor';
 import { renderMistakeHtml } from '../../utils/markdown';
 import { useI18n } from '../../i18n';
 import { useHideNativeTabBar } from '../../utils/nativeTabBar';
+import { useIsAndroidM3 } from '../../utils/platform';
 
 export const SUBJECT_OPTIONS = ['数学', '物理', '化学', '英语', '语文', '其他'] as const;
 
@@ -45,7 +46,8 @@ export function QuestionEditSheet({
   onClose,
   onDeleted,
 }: QuestionEditSheetProps) {
-  const { t, getSubjectLabel } = useI18n();
+  const { t, locale, getSubjectLabel } = useI18n();
+  const isAndroidM3 = useIsAndroidM3();
   const cleanModeOptions = useMemo<ReadonlyArray<{ value: CleanMode; label: string }>>(
     () => [
       { value: 'original', label: t('editSheet.cleanMode.original') },
@@ -256,12 +258,12 @@ export function QuestionEditSheet({
 
   const renderedMarkdownHtml = useMemo(
     () => (previewMarkdown ? renderMistakeHtml(markdownContent, figureUrlMap) : ''),
-    [previewMarkdown, markdownContent, figureUrlMap],
+    [previewMarkdown, markdownContent, figureUrlMap, locale],
   );
 
   const renderedAnalysisHtml = useMemo(
     () => (previewAnalysis ? renderMistakeHtml(aiAnalysis, figureUrlMap) : ''),
-    [previewAnalysis, aiAnalysis, figureUrlMap],
+    [previewAnalysis, aiAnalysis, figureUrlMap, locale],
   );
 
   // 对比当前草稿与打开抽屉时的初始快照，判断是否有未保存的改动（不受后台云同步刷新 prop 干扰）
@@ -807,7 +809,11 @@ export function QuestionEditSheet({
 
   return (
     <div
-      className="no-print lg-animate-backdrop fixed inset-0 z-50 flex items-end justify-center bg-black/45 p-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] backdrop-blur-[3px]"
+      className={`no-print lg-animate-backdrop fixed inset-0 z-50 flex items-end justify-center ${
+        isAndroidM3
+          ? 'm3-sheet-backdrop'
+          : 'bg-black/45 p-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] backdrop-blur-[3px]'
+      }`}
       role="dialog"
       aria-modal="true"
       aria-label={t('editSheet.title')}
@@ -818,7 +824,9 @@ export function QuestionEditSheet({
       }}
     >
       <div
-        className="lg-sheet lg-animate-sheet flex max-h-[90dvh] w-full max-w-md flex-col overflow-hidden"
+        className={`lg-sheet lg-animate-sheet flex max-h-[90dvh] w-full flex-col overflow-hidden ${
+          isAndroidM3 ? 'm3-sheet-container' : 'max-w-md'
+        }`}
         style={{
           transform: dragOffsetY > 0 ? `translateY(${dragOffsetY}px)` : undefined,
           transition: isDraggingSheet ? 'none' : 'transform 0.34s var(--lg-spring)',
@@ -841,9 +849,9 @@ export function QuestionEditSheet({
               onClick={requestClose}
               disabled={isBusy}
               aria-label={t('editSheet.closeAria')}
-              className="lg-icon-btn"
+              className={isAndroidM3 ? 'm3-icon-btn' : 'lg-icon-btn'}
             >
-              <X className="h-4 w-4" />
+              <X className={isAndroidM3 ? 'h-5 w-5' : 'h-4 w-4'} />
             </button>
           </div>
         </div>
@@ -858,7 +866,7 @@ export function QuestionEditSheet({
                   type="button"
                   disabled={isBusy}
                   onClick={() => void handleReloadRemoteLatest()}
-                  className="inline-flex h-8 items-center rounded-full bg-[var(--lg-red-fill)] px-3.5 text-[12px] font-semibold text-white active:opacity-85 disabled:opacity-45"
+                  className="inline-flex h-9 items-center rounded-full bg-[var(--lg-red-fill)] px-4 text-[12px] font-semibold text-white active:opacity-85 disabled:opacity-45"
                 >
                   {t('editSheet.reloadRemoteBtn')}
                 </button>
@@ -878,7 +886,11 @@ export function QuestionEditSheet({
                   void haptics.selection();
                   setPreviewMarkdown((v) => !v);
                 }}
-                className="inline-flex items-center gap-1 rounded-full bg-[var(--lg-accent-soft)] px-2.5 py-1 text-[12px] font-semibold text-[var(--lg-accent)] active:opacity-70"
+                className={
+                  isAndroidM3
+                    ? 'm3-btn-text -mr-2'
+                    : 'inline-flex items-center gap-1 rounded-full bg-[var(--lg-accent-soft)] px-2.5 py-1 text-[12px] font-semibold text-[var(--lg-accent)] active:opacity-70'
+                }
               >
                 <Eye className="h-3.5 w-3.5" />
                 {previewMarkdown ? t('editSheet.contentEdit') : t('editSheet.contentPreview')}
@@ -922,7 +934,7 @@ export function QuestionEditSheet({
                   <Folder className="h-3.5 w-3.5" />
                   <span>{t('editSheet.folder')}</span>
                 </div>
-                <div className="flex flex-wrap gap-1.5">
+                <div className="flex flex-wrap gap-2">
                   <button
                     type="button"
                     data-active={!folderId}
@@ -930,9 +942,16 @@ export function QuestionEditSheet({
                       void haptics.selection();
                       setFolderId('');
                     }}
-                    className="lg-chip h-8 px-3 text-[13px] font-medium"
+                    className={
+                      isAndroidM3
+                        ? 'm3-filter-chip'
+                        : 'lg-chip h-8 px-3 text-[13px] font-medium'
+                    }
                   >
-                    {t('common.uncategorized')}
+                    {isAndroidM3 && !folderId && (
+                      <Check className="h-3.5 w-3.5 shrink-0" strokeWidth={2.5} />
+                    )}
+                    <span>{t('common.uncategorized')}</span>
                   </button>
                   {activeFolders.map((folder) => {
                     const active = folderId === folder.id;
@@ -945,16 +964,25 @@ export function QuestionEditSheet({
                           void haptics.selection();
                           setFolderId(folder.id);
                         }}
-                        className="lg-chip h-8 px-3 text-[13px] font-medium"
+                        className={
+                          isAndroidM3
+                            ? 'm3-filter-chip'
+                            : 'lg-chip h-8 px-3 text-[13px] font-medium'
+                        }
                       >
-                        <span
-                          className="h-2 w-2 shrink-0 rounded-full"
-                          style={{
-                            backgroundColor: active
-                              ? '#ffffff'
-                              : folder.color || FOLDER_COLOR_PRESETS[0],
-                          }}
-                        />
+                        {isAndroidM3 && active ? (
+                          <Check className="h-3.5 w-3.5 shrink-0" strokeWidth={2.5} />
+                        ) : (
+                          <span
+                            className="h-2 w-2 shrink-0 rounded-full"
+                            style={{
+                              backgroundColor:
+                                active && !isAndroidM3
+                                  ? '#ffffff'
+                                  : folder.color || FOLDER_COLOR_PRESETS[0],
+                            }}
+                          />
+                        )}
                         <span className="max-w-[160px] truncate">{folder.name}</span>
                       </button>
                     );
@@ -966,7 +994,7 @@ export function QuestionEditSheet({
                 <span className="text-[13px] font-medium text-[var(--lg-text-secondary)]">
                   {t('editSheet.subject')}
                 </span>
-                <div className="flex flex-wrap gap-1.5">
+                <div className="flex flex-wrap gap-2">
                   {SUBJECT_OPTIONS.map((item) => {
                     const active = subject === item;
                     return (
@@ -978,9 +1006,16 @@ export function QuestionEditSheet({
                           void haptics.selection();
                           setSubject(item);
                         }}
-                        className="lg-chip h-8 px-3 text-[13px] font-medium"
+                        className={
+                          isAndroidM3
+                            ? 'm3-filter-chip'
+                            : 'lg-chip h-8 px-3 text-[13px] font-medium'
+                        }
                       >
-                        {getSubjectLabel(item)}
+                        {isAndroidM3 && active && (
+                          <Check className="h-3.5 w-3.5 shrink-0" strokeWidth={2.5} />
+                        )}
+                        <span>{getSubjectLabel(item)}</span>
                       </button>
                     );
                   })}
@@ -1029,7 +1064,11 @@ export function QuestionEditSheet({
                   <button
                     type="button"
                     onClick={handleAddTags}
-                    className="lg-pill-btn h-9 shrink-0 px-3.5 text-[13px] font-medium"
+                    className={
+                      isAndroidM3
+                        ? 'm3-btn-tonal shrink-0 px-4'
+                        : 'lg-pill-btn h-9 shrink-0 px-3.5 text-[13px] font-medium'
+                    }
                   >
                     <Plus className="h-3.5 w-3.5" />
                     {t('common.add')}
@@ -1071,7 +1110,11 @@ export function QuestionEditSheet({
                   void haptics.selection();
                   setPreviewAnalysis((v) => !v);
                 }}
-                className="inline-flex items-center gap-1 rounded-full bg-[var(--lg-accent-soft)] px-2.5 py-1 text-[12px] font-semibold text-[var(--lg-accent)] active:opacity-70"
+                className={
+                  isAndroidM3
+                    ? 'm3-btn-text -mr-2'
+                    : 'inline-flex items-center gap-1 rounded-full bg-[var(--lg-accent-soft)] px-2.5 py-1 text-[12px] font-semibold text-[var(--lg-accent)] active:opacity-70'
+                }
               >
                 <Eye className="h-3.5 w-3.5" />
                 {previewAnalysis ? t('editSheet.analysisEdit') : t('editSheet.analysisPreview')}
@@ -1241,7 +1284,11 @@ export function QuestionEditSheet({
                                   type="button"
                                   disabled={Boolean(processingFigId)}
                                   onClick={() => handleInsertFigurePlaceholder(fig.id)}
-                                  className="inline-flex h-7 items-center gap-1 rounded-full bg-[var(--lg-accent-soft)] px-2.5 text-[12px] font-medium text-[var(--lg-accent)] active:opacity-70 disabled:opacity-45"
+                                  className={
+                                    isAndroidM3
+                                      ? 'm3-assist-chip'
+                                      : 'inline-flex h-7 items-center gap-1 rounded-full bg-[var(--lg-accent-soft)] px-2.5 text-[12px] font-medium text-[var(--lg-accent)] active:opacity-70 disabled:opacity-45'
+                                  }
                                 >
                                   <Code2 className="h-3 w-3" />
                                   <span>
@@ -1255,7 +1302,12 @@ export function QuestionEditSheet({
                                   disabled={Boolean(processingFigId)}
                                   onClick={() => handleRemoveFigure(fig.id)}
                                   aria-label={t('editSheet.figureRemoveAria', { id: fig.id })}
-                                  className="inline-flex h-7 items-center gap-1 rounded-full bg-[var(--lg-red-soft)] px-2.5 text-[12px] font-medium text-[var(--lg-red)] active:opacity-70 disabled:opacity-45"
+                                  className={
+                                    isAndroidM3
+                                      ? 'm3-btn-text min-h-[36px] px-2.5 text-[12px]'
+                                      : 'inline-flex h-7 items-center gap-1 rounded-full bg-[var(--lg-red-soft)] px-2.5 text-[12px] font-medium text-[var(--lg-red)] active:opacity-70 disabled:opacity-45'
+                                  }
+                                  data-tone={isAndroidM3 ? 'error' : undefined}
                                 >
                                   <Trash2 className="h-3 w-3" />
                                   <span>{t('editSheet.figureRemove')}</span>
@@ -1328,15 +1380,20 @@ export function QuestionEditSheet({
                       <button
                         key={mm}
                         type="button"
+                        data-active={answerSpaceMm === mm}
                         onClick={() => {
                           void haptics.selection();
                           setAnswerSpaceMm(mm);
                         }}
-                        className={`h-8 flex-1 rounded-full text-[12px] font-medium tabular-nums transition-all ${
-                          answerSpaceMm === mm
-                            ? 'bg-[var(--lg-accent-fill)] text-white'
-                            : 'bg-[var(--lg-surface-secondary)] text-[var(--lg-text-secondary)] active:opacity-70'
-                        }`}
+                        className={
+                          isAndroidM3
+                            ? 'm3-filter-chip flex-1 px-2 tabular-nums'
+                            : `h-8 flex-1 rounded-full text-[12px] font-medium tabular-nums transition-all ${
+                                answerSpaceMm === mm
+                                  ? 'bg-[var(--lg-accent-fill)] text-white'
+                                  : 'bg-[var(--lg-surface-secondary)] text-[var(--lg-text-secondary)] active:opacity-70'
+                              }`
+                        }
                       >
                         {mm === 0 ? t('editSheet.noSpace') : `${mm}mm`}
                       </button>
@@ -1376,7 +1433,7 @@ export function QuestionEditSheet({
                 <button
                   type="button"
                   onClick={() => setConfirmDelete(false)}
-                  className="lg-pill-btn h-8 px-3 text-[12px] font-medium"
+                  className={isAndroidM3 ? 'm3-btn-text' : 'lg-pill-btn h-8 px-3 text-[12px] font-medium'}
                 >
                   {t('common.cancel')}
                 </button>
@@ -1384,7 +1441,7 @@ export function QuestionEditSheet({
                   type="button"
                   disabled={isBusy}
                   onClick={handleSoftDelete}
-                  className="h-8 rounded-full bg-[var(--lg-red-fill)] px-3.5 text-[12px] font-semibold text-white active:opacity-85 disabled:opacity-45"
+                  className="h-9 rounded-full bg-[var(--lg-red-fill)] px-3.5 text-[12px] font-semibold text-white active:opacity-85 disabled:opacity-45"
                 >
                   {t('common.confirmDelete')}
                 </button>
@@ -1402,7 +1459,7 @@ export function QuestionEditSheet({
                   type="button"
                   disabled={isBusy}
                   onClick={() => setConfirmDiscard(false)}
-                  className="lg-pill-btn h-8 px-3 text-[12px] font-medium"
+                  className={isAndroidM3 ? 'm3-btn-text' : 'lg-pill-btn h-8 px-3 text-[12px] font-medium'}
                 >
                   {t('common.continueEdit')}
                 </button>
@@ -1413,7 +1470,7 @@ export function QuestionEditSheet({
                     void haptics.impactLight();
                     onClose();
                   }}
-                  className="h-8 rounded-full bg-[var(--lg-icon-orange)] px-3.5 text-[12px] font-semibold text-white active:opacity-85 disabled:opacity-45"
+                  className="h-9 rounded-full bg-[var(--lg-icon-orange)] px-3.5 text-[12px] font-semibold text-white active:opacity-85 disabled:opacity-45"
                 >
                   {t('common.discard')}
                 </button>
@@ -1426,7 +1483,11 @@ export function QuestionEditSheet({
               type="button"
               disabled={isBusy}
               onClick={requestClose}
-              className="lg-pill-btn h-11 flex-1 text-[15px] font-medium"
+              className={
+                isAndroidM3
+                  ? 'm3-btn-outlined flex-1'
+                  : 'lg-pill-btn h-11 flex-1 text-[15px] font-medium'
+              }
             >
               {t('common.cancel')}
             </button>
@@ -1434,7 +1495,11 @@ export function QuestionEditSheet({
               type="button"
               disabled={isBusy}
               onClick={handleSave}
-              className="lg-primary-pill h-11 flex-[1.6] text-[15px] font-semibold"
+              className={
+                isAndroidM3
+                  ? 'm3-btn-filled flex-[1.6]'
+                  : 'lg-primary-pill h-11 flex-[1.6] text-[15px] font-semibold'
+              }
             >
               {isSaving ? (
                 <Loader2 className="h-4 w-4 animate-spin" />

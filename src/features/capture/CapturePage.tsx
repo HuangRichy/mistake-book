@@ -38,6 +38,7 @@ import {
   type NativeTopBarMenuOption,
 } from '../../utils/nativeIOSKit';
 import { useHideNativeTabBar } from '../../utils/nativeTabBar';
+import { useIsAndroidM3 } from '../../utils/platform';
 import { useIsTabActive } from '../../utils/tabActive';
 import { BBoxEditor } from './BBoxEditor';
 import { CaptureEmptyState } from './CaptureEmptyState';
@@ -74,13 +75,19 @@ import { QuestionReviewCard } from './QuestionReviewCard';
 const EMPTY_FOLDERS: FolderItem[] = [];
 
 export interface CapturePageProps {
+  isScrolled?: boolean;
   onSaved: (ids: string[]) => void;
   onOpenSettings: () => void;
 }
 
-export function CapturePage({ onSaved, onOpenSettings }: CapturePageProps) {
+export function CapturePage({
+  isScrolled = false,
+  onSaved,
+  onOpenSettings,
+}: CapturePageProps) {
   const { t } = useI18n();
   const isTabActive = useIsTabActive();
+  const isAndroidM3 = useIsAndroidM3();
   const {
     pages,
     activePageId,
@@ -712,9 +719,13 @@ export function CapturePage({ onSaved, onOpenSettings }: CapturePageProps) {
         {...({ closedby: 'any' } as Record<string, string>)}
         onPointerDown={handleDialogPointerDown}
         onPointerUp={handleDialogPointerUp}
-        className="lg-popover m-auto w-[calc(100%-2rem)] max-w-sm p-0 text-[var(--lg-text)] overscroll-contain backdrop:overflow-hidden backdrop:bg-black/45 backdrop:backdrop-blur-md backdrop:overscroll-contain"
+        className={`lg-popover m-auto w-[calc(100%-2rem)] max-w-sm p-0 text-[var(--lg-text)] overscroll-contain backdrop:overflow-hidden backdrop:overscroll-contain ${
+          isAndroidM3
+            ? 'backdrop:bg-black/45'
+            : 'backdrop:bg-black/45 backdrop:backdrop-blur-md'
+        }`}
       >
-        <div className="p-5">
+        <div className="p-6">
           <div className="mb-3.5 flex h-11 w-11 items-center justify-center rounded-[14px] bg-[var(--lg-orange-soft)] text-[var(--lg-orange)]">
             <KeyRound className="h-5 w-5" />
           </div>
@@ -731,7 +742,11 @@ export function CapturePage({ onSaved, onOpenSettings }: CapturePageProps) {
               type="submit"
               value="settings"
               autoFocus
-              className="lg-primary-pill h-12 w-full text-[15px] font-semibold"
+              className={
+                isAndroidM3
+                  ? 'm3-btn-filled w-full text-[15px]'
+                  : 'lg-primary-pill h-12 w-full text-[15px] font-semibold'
+              }
             >
               <Settings className="h-4 w-4" />
               {t('capture.apiDialog.goSettings')}
@@ -739,7 +754,11 @@ export function CapturePage({ onSaved, onOpenSettings }: CapturePageProps) {
             <button
               type="submit"
               value="manual"
-              className="lg-pill-btn h-11 w-full text-[14px] font-medium"
+              className={
+                isAndroidM3
+                  ? 'm3-btn-tonal w-full text-[14px]'
+                  : 'lg-pill-btn h-11 w-full text-[14px] font-medium'
+              }
             >
               {pages.length > 0 ? t('capture.apiDialog.manualContinue') : t('common.cancel')}
             </button>
@@ -766,8 +785,102 @@ export function CapturePage({ onSaved, onOpenSettings }: CapturePageProps) {
               : undefined
           }
         >
-          {/* 顶部紧凑操作栏：iOS 原生端由真·原生液态玻璃顶栏接管，仅 Web/Android 渲染 */}
-          {!isNativeIOS && (
+          {/* 顶部操作栏：iOS 原生端由 NativeIOSKit 接管；Android 使用 M3 64dp Top App Bar；Web/鸿蒙保留克制悬浮条 */}
+          {!isNativeIOS && isAndroidM3 && (
+            <header
+              className="no-print m3-top-app-bar mb-2"
+              data-scrolled={isScrolled ? 'true' : 'false'}
+            >
+              <div className="m3-top-app-bar-row justify-between gap-1" data-has-leading="true">
+                <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    disabled={saving}
+                    onClick={() => {
+                      void haptics.impactLight();
+                      cameraInputRef.current?.click();
+                    }}
+                    className="m3-btn-tonal min-h-[40px] px-3.5 text-[13px]"
+                  >
+                    <Camera className="h-4 w-4" />
+                    <span>{t('capture.toolbar.camera')}</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={saving}
+                    onClick={() => {
+                      void haptics.impactLight();
+                      albumInputRef.current?.click();
+                    }}
+                    aria-label={t('capture.toolbar.addImage')}
+                    title={t('capture.toolbar.addImage')}
+                    className="m3-icon-btn"
+                  >
+                    <ImagePlus className="h-5 w-5" />
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={saving}
+                    onClick={handleRequestResetCapturePages}
+                    aria-label={
+                      pages.length === 1
+                        ? t('capture.toolbar.retake')
+                        : t('capture.toolbar.clearAll')
+                    }
+                    title={t('capture.toolbar.clearAllTitle')}
+                    className="m3-icon-btn"
+                  >
+                    <RotateCcw className="h-5 w-5" />
+                  </button>
+                </div>
+
+                <div className="flex min-w-0 items-center gap-1">
+                  {activeTopStatusLabel ? (
+                    <>
+                      <span className="inline-flex min-w-0 items-center gap-1.5 rounded-full bg-[var(--md-sys-color-primary-container)] px-3 py-1.5 text-[12px] font-medium text-[var(--md-sys-color-on-primary-container)]">
+                        {activePage.status === 'queued' ? (
+                          <Clock className="h-3.5 w-3.5 shrink-0" />
+                        ) : (
+                          <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" />
+                        )}
+                        <span className="truncate">{activeTopStatusLabel}</span>
+                      </span>
+                      {(activePage.status === 'queued' ||
+                        activePage.status === 'recognizing' ||
+                        activePageStreaming) && (
+                        <button
+                          type="button"
+                          disabled={saving}
+                          onClick={() => cancelCapturePageRecognition(activePage.id)}
+                          className="m3-btn-text min-h-[48px] shrink-0 px-3 text-[13px]"
+                        >
+                          {t('capture.toolbar.cancel')}
+                        </button>
+                      )}
+                    </>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={saving}
+                      onClick={() => void retryCapturePage(activePage.id, true)}
+                      className="m3-btn-tonal min-h-[40px] shrink-0 px-3.5 text-[13px]"
+                    >
+                      <RefreshCw className="h-4 w-4" />
+                      <span>
+                        {activePage.status === 'error'
+                          ? t('common.retry')
+                          : t('capture.toolbar.retry')}
+                      </span>
+                    </button>
+                  )}
+                </div>
+              </div>
+            </header>
+          )}
+
+          {!isNativeIOS && !isAndroidM3 && (
             <div
               className="px-4 pb-2"
               style={{ paddingTop: 'calc(var(--safe-top) + 10px)' }}
@@ -1193,7 +1306,11 @@ export function CapturePage({ onSaved, onOpenSettings }: CapturePageProps) {
                     type="button"
                     disabled={saving}
                     onClick={openFolderPicker}
-                    className="lg-pill-btn inline-flex h-8 max-w-[180px] items-center gap-1.5 px-3 text-[12px] font-medium text-[var(--lg-text-secondary)] disabled:opacity-45"
+                    className={
+                      isAndroidM3
+                        ? 'm3-assist-chip max-w-[196px]'
+                        : 'lg-pill-btn inline-flex h-8 max-w-[180px] items-center gap-1.5 px-3 text-[12px] font-medium text-[var(--lg-text-secondary)] disabled:opacity-45'
+                    }
                   >
                     <Folder
                       className="h-3.5 w-3.5 shrink-0"
@@ -1207,10 +1324,16 @@ export function CapturePage({ onSaved, onOpenSettings }: CapturePageProps) {
                 </div>
 
                 {activePage.questions.length > 0 && !activePageStreaming && (
-                  <div className="flex flex-wrap items-center gap-1.5">
+                  <div className="flex flex-wrap items-center gap-2">
                     <button
                       type="button"
                       disabled={saving || activePage.saved}
+                      data-active={
+                        isAndroidM3
+                          ? activePageMarkedCount > 0 &&
+                            activePageSelectedCount === activePageMarkedCount
+                          : undefined
+                      }
                       onClick={() => {
                         const res = selectOnlyMarkedQuestionsInPage(activePage.id);
                         if (res.markedCount === 0) {
@@ -1221,13 +1344,17 @@ export function CapturePage({ onSaved, onOpenSettings }: CapturePageProps) {
                           );
                         }
                       }}
-                      className={`inline-flex h-8 items-center gap-1 rounded-full px-3 text-[12px] font-medium transition-all active:scale-95 disabled:opacity-40 ${
-                        activePageMarkedCount > 0
-                          ? 'bg-[var(--lg-orange-soft)] text-[var(--lg-orange)]'
-                          : 'bg-[var(--lg-surface-secondary)] text-[var(--lg-text-secondary)]'
-                      }`}
+                      className={
+                        isAndroidM3
+                          ? 'm3-filter-chip'
+                          : `inline-flex h-8 items-center gap-1 rounded-full px-3 text-[12px] font-medium transition-all active:scale-95 disabled:opacity-40 ${
+                              activePageMarkedCount > 0
+                                ? 'bg-[var(--lg-orange-soft)] text-[var(--lg-orange)]'
+                                : 'bg-[var(--lg-surface-secondary)] text-[var(--lg-text-secondary)]'
+                            }`
+                      }
                     >
-                      <Star className="h-3 w-3 fill-current" />
+                      <Star className="h-3.5 w-3.5 fill-current" />
                       <span className="tabular-nums">
                         {t('capture.filter.onlyMarked', { count: activePageMarkedCount })}
                       </span>
@@ -1241,7 +1368,11 @@ export function CapturePage({ onSaved, onOpenSettings }: CapturePageProps) {
                         activePageSelectedCount === activePage.questions.length
                       }
                       onClick={() => setAllQuestionsSelectedInPage(activePage.id, true)}
-                      className="inline-flex h-8 items-center rounded-full bg-[var(--lg-surface-secondary)] px-3 text-[12px] font-medium text-[var(--lg-text-secondary)] transition-all active:scale-95 disabled:opacity-40"
+                      className={
+                        isAndroidM3
+                          ? 'm3-assist-chip'
+                          : 'inline-flex h-8 items-center rounded-full bg-[var(--lg-surface-secondary)] px-3 text-[12px] font-medium text-[var(--lg-text-secondary)] transition-all active:scale-95 disabled:opacity-40'
+                      }
                     >
                       {t('common.selectAll')}
                     </button>
@@ -1250,7 +1381,11 @@ export function CapturePage({ onSaved, onOpenSettings }: CapturePageProps) {
                       type="button"
                       disabled={saving || activePage.saved || activePageSelectedCount === 0}
                       onClick={() => setAllQuestionsSelectedInPage(activePage.id, false)}
-                      className="inline-flex h-8 items-center rounded-full bg-[var(--lg-surface-secondary)] px-3 text-[12px] font-medium text-[var(--lg-text-secondary)] transition-all active:scale-95 disabled:opacity-40"
+                      className={
+                        isAndroidM3
+                          ? 'm3-assist-chip'
+                          : 'inline-flex h-8 items-center rounded-full bg-[var(--lg-surface-secondary)] px-3 text-[12px] font-medium text-[var(--lg-text-secondary)] transition-all active:scale-95 disabled:opacity-40'
+                      }
                     >
                       {t('common.clear')}
                     </button>
@@ -1361,10 +1496,14 @@ export function CapturePage({ onSaved, onOpenSettings }: CapturePageProps) {
         </div>
       )}
 
-      {/* 来源文件夹选择抽屉（Inset Grouped 风格） */}
+      {/* 来源文件夹选择抽屉（iOS Inset Grouped / Android M3 Modal Bottom Sheet） */}
       {folderPickerOpen && (
         <div
-          className="no-print lg-animate-backdrop fixed inset-0 z-50 flex items-end justify-center bg-black/45 p-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] backdrop-blur-[3px]"
+          className={`no-print lg-animate-backdrop fixed inset-0 z-50 flex items-end justify-center ${
+            isAndroidM3
+              ? 'm3-sheet-backdrop'
+              : 'bg-black/45 p-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] backdrop-blur-[3px]'
+          }`}
           role="dialog"
           aria-modal="true"
           aria-label={t('capture.folderPicker.ariaLabel')}
@@ -1376,7 +1515,11 @@ export function CapturePage({ onSaved, onOpenSettings }: CapturePageProps) {
             }
           }}
         >
-          <div className="lg-sheet lg-animate-sheet flex max-h-[75dvh] w-full max-w-md flex-col overflow-hidden">
+          <div
+            className={`lg-sheet lg-animate-sheet flex max-h-[75dvh] w-full flex-col overflow-hidden ${
+              isAndroidM3 ? 'm3-sheet-container' : 'max-w-md'
+            }`}
+          >
             <div className="shrink-0 border-b border-[var(--lg-separator)] px-4 pb-3 pt-2.5">
               <span className="lg-sheet-grabber mb-2.5" aria-hidden="true" />
               <div className="flex items-center justify-between">
@@ -1389,9 +1532,9 @@ export function CapturePage({ onSaved, onOpenSettings }: CapturePageProps) {
                     setCreatingFolder(false);
                   }}
                   aria-label={t('common.close')}
-                  className="lg-icon-btn"
+                  className={isAndroidM3 ? 'm3-icon-btn' : 'lg-icon-btn'}
                 >
-                  <X className="h-4 w-4" />
+                  <X className={isAndroidM3 ? 'h-5 w-5' : 'h-4 w-4'} />
                 </button>
               </div>
             </div>
@@ -1452,7 +1595,11 @@ export function CapturePage({ onSaved, onOpenSettings }: CapturePageProps) {
                       setFolderError(null);
                       setCreatingFolder(true);
                     }}
-                    className="lg-pill-btn h-11 w-full text-[14px] font-medium text-[var(--lg-accent)]"
+                    className={
+                      isAndroidM3
+                        ? 'm3-btn-tonal w-full'
+                        : 'lg-pill-btn h-11 w-full text-[14px] font-medium text-[var(--lg-accent)]'
+                    }
                   >
                     <FolderPlus className="h-4 w-4" />
                     {t('capture.folderPicker.newBtn')}
@@ -1482,7 +1629,11 @@ export function CapturePage({ onSaved, onOpenSettings }: CapturePageProps) {
                         type="button"
                         disabled={saving}
                         onClick={() => void handleQuickCreateFolder()}
-                        className="lg-primary-pill h-9 shrink-0 px-4 text-[13px] font-semibold"
+                        className={
+                          isAndroidM3
+                            ? 'm3-btn-filled shrink-0'
+                            : 'lg-primary-pill h-9 shrink-0 px-4 text-[13px] font-semibold'
+                        }
                       >
                         {t('common.create')}
                       </button>
@@ -1498,7 +1649,7 @@ export function CapturePage({ onSaved, onOpenSettings }: CapturePageProps) {
                             void haptics.selection();
                             setNewFolderColor(color);
                           }}
-                          className={`h-5 w-5 rounded-full transition-transform ${
+                          className={`h-6 w-6 rounded-full transition-transform ${
                             newFolderColor === color
                               ? 'scale-110 ring-2 ring-[var(--lg-text)]/45 ring-offset-2 ring-offset-[var(--lg-surface)]'
                               : 'opacity-80'

@@ -16,6 +16,7 @@ import {
 } from 'lucide-react';
 import { isNativeIOSPlatform, type NativeTopBarItem } from 'native-ios-kit';
 import { LiquidSegmented } from '../../../components/LiquidSegmented';
+import { PlatformSwitch } from '../../../components/PlatformSwitch';
 import { useI18n, type TranslationKey } from '../../../i18n';
 import type {
   ActiveModelBindings,
@@ -27,6 +28,7 @@ import { haptics } from '../../../utils/haptics';
 import { generateLocalId } from '../../../utils/id';
 import { presentNativeAlert } from '../../../utils/nativeIOSKit';
 import { useHideNativeTabBar } from '../../../utils/nativeTabBar';
+import { useIsAndroidM3 } from '../../../utils/platform';
 import { useIsTabActive } from '../../../utils/tabActive';
 import { fetchProviderModels, testVlmConnection } from '../vlmTester';
 import {
@@ -210,6 +212,7 @@ export function AiModelsSubpage({
   onBack,
 }: AiModelsSubpageProps) {
   const { t } = useI18n();
+  const isAndroidM3 = useIsAndroidM3();
   const isTabActive = useIsTabActive();
   const [presetPickerOpen, setPresetPickerOpen] = useState(false);
   const [editingDraft, setEditingDraft] = useState<ProviderDraft | null>(null);
@@ -849,29 +852,12 @@ export function AiModelsSubpage({
             {/* 附带题目图片开关 */}
             <div className="lg-list-row justify-between gap-3 py-3">
               <span className="lg-row-title">{t('aiModels.includeImages')}</span>
-              <button
-                type="button"
-                role="switch"
+              <PlatformSwitch
+                checked={bindings.analysisIncludeImages}
                 disabled={!configLoaded || saving}
-                aria-checked={bindings.analysisIncludeImages}
-                aria-label={t('aiModels.includeImages')}
-                onClick={() =>
-                  handleToggleIncludeImages(!bindings.analysisIncludeImages)
-                }
-                className={`relative inline-flex h-[28px] w-[48px] shrink-0 items-center rounded-full transition-colors duration-200 disabled:opacity-45 ${
-                  bindings.analysisIncludeImages
-                    ? 'bg-[var(--lg-accent-fill)]'
-                    : 'bg-[var(--lg-surface-tertiary)]'
-                }`}
-              >
-                <span
-                  className={`inline-block h-[22px] w-[22px] transform rounded-full bg-white shadow transition-transform duration-200 ${
-                    bindings.analysisIncludeImages
-                      ? 'translate-x-[23px]'
-                      : 'translate-x-[3px]'
-                  }`}
-                />
-              </button>
+                ariaLabel={t('aiModels.includeImages')}
+                onChange={handleToggleIncludeImages}
+              />
             </div>
           </div>
 
@@ -1530,47 +1516,89 @@ export function AiModelsSubpage({
             role="dialog"
             aria-modal="true"
             aria-labelledby="provider-discard-dialog-title"
-            className="lg-animate-backdrop fixed inset-0 z-[95] flex items-center justify-center bg-black/45 px-6 backdrop-blur-[3px]"
+            className={`lg-animate-backdrop fixed inset-0 z-[95] flex items-center justify-center px-6 ${
+              isAndroidM3 ? 'bg-[var(--md-sys-color-scrim)]' : 'bg-black/45 backdrop-blur-[3px]'
+            }`}
             onClick={() => setConfirmDiscardOpen(false)}
           >
-            <div
-              className="lg-popover w-full max-w-[300px] overflow-hidden"
-              onClick={(e) => e.stopPropagation()}
-            >
-              <div className="space-y-2 px-5 pb-4 pt-5 text-center">
+            {isAndroidM3 ? (
+              <div
+                className="lg-popover w-full max-w-[328px] overflow-hidden p-6"
+                onClick={(e) => e.stopPropagation()}
+              >
                 <h3
                   id="provider-discard-dialog-title"
-                  className="text-[17px] font-semibold text-[var(--lg-text)]"
+                  className="text-[22px] font-medium leading-7 text-[var(--md-sys-color-on-surface)]"
                 >
                   {t('aiModels.discardTitle')}
                 </h3>
-                <p className="text-[13px] leading-relaxed text-[var(--lg-text-secondary)]">
+                <p className="mt-3 text-[14px] leading-5 text-[var(--md-sys-color-on-surface-variant)]">
                   {t('aiModels.discardDesc')}
                 </p>
+                <div className="mt-6 flex items-center justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void haptics.impactLight();
+                      setConfirmDiscardOpen(false);
+                    }}
+                    className="m3-btn-text"
+                  >
+                    {t('common.continueEdit')}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void haptics.notifyWarning();
+                      forceCloseEditor();
+                    }}
+                    data-tone="error"
+                    className="m3-btn-text font-semibold"
+                  >
+                    {t('common.discard')}
+                  </button>
+                </div>
               </div>
-              <div className="grid grid-cols-2 border-t border-[var(--lg-separator)]">
-                <button
-                  type="button"
-                  onClick={() => {
-                    void haptics.impactLight();
-                    setConfirmDiscardOpen(false);
-                  }}
-                  className="min-h-[48px] border-r border-[var(--lg-separator)] text-[16px] font-medium text-[var(--lg-accent)] active:bg-[var(--lg-surface-secondary)]"
-                >
-                  {t('common.continueEdit')}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    void haptics.notifyWarning();
-                    forceCloseEditor();
-                  }}
-                  className="min-h-[48px] text-[16px] font-semibold text-[var(--lg-red)] active:bg-[var(--lg-red-soft)]"
-                >
-                  {t('common.discard')}
-                </button>
+            ) : (
+              <div
+                className="lg-popover w-full max-w-[300px] overflow-hidden"
+                onClick={(e) => e.stopPropagation()}
+              >
+                <div className="space-y-2 px-5 pb-4 pt-5 text-center">
+                  <h3
+                    id="provider-discard-dialog-title"
+                    className="text-[17px] font-semibold text-[var(--lg-text)]"
+                  >
+                    {t('aiModels.discardTitle')}
+                  </h3>
+                  <p className="text-[13px] leading-relaxed text-[var(--lg-text-secondary)]">
+                    {t('aiModels.discardDesc')}
+                  </p>
+                </div>
+                <div className="grid grid-cols-2 border-t border-[var(--lg-separator)]">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void haptics.impactLight();
+                      setConfirmDiscardOpen(false);
+                    }}
+                    className="min-h-[48px] border-r border-[var(--lg-separator)] text-[16px] font-medium text-[var(--lg-accent)] active:bg-[var(--lg-surface-secondary)]"
+                  >
+                    {t('common.continueEdit')}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void haptics.notifyWarning();
+                      forceCloseEditor();
+                    }}
+                    className="min-h-[48px] text-[16px] font-semibold text-[var(--lg-red)] active:bg-[var(--lg-red-soft)]"
+                  >
+                    {t('common.discard')}
+                  </button>
+                </div>
               </div>
-            </div>
+            )}
           </div>,
           document.body,
         )}

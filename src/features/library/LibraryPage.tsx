@@ -41,6 +41,7 @@ import {
   type NativeTopBarMenuOption,
 } from '../../utils/nativeIOSKit';
 import { useHideNativeTabBar } from '../../utils/nativeTabBar';
+import { useIsAndroidM3 } from '../../utils/platform';
 import { useIsTabActive } from '../../utils/tabActive';
 import { useI18n } from '../../i18n';
 import { BatchMoveFolderSheet, FolderManageSheet } from './FolderManageSheet';
@@ -78,6 +79,7 @@ export function LibraryPage({
   onGoPrint,
 }: LibraryPageProps) {
   const { t, getSubjectLabel } = useI18n();
+  const isAndroidM3 = useIsAndroidM3();
   const isTabActive = useIsTabActive();
   const [activeFolder, setActiveFolder] = useState<FolderFilter>(FOLDER_FILTER_ALL);
   const [activeSubject, setActiveSubject] = useState<SubjectFilter>('全部');
@@ -681,8 +683,105 @@ export function LibraryPage({
 
   return (
     <div className={`flex min-h-full flex-col ${hasFloatingBar ? 'pb-28' : 'pb-4'}`}>
-      {/* Web / Android：Apple Notes 风格大标题文件夹下拉栏 + 打印按钮（iOS 原生端由原生液态玻璃顶栏接管） */}
-      {!isNativeIOS && (
+      {/* 顶部栏：Android 采用 M3 Top App Bar（含多选上下文顶栏），Web/非原生沿用大标题栏，iOS 原生端由原生液态玻璃顶栏接管 */}
+      {!isNativeIOS && isAndroidM3 && (
+        <header
+          className="no-print m3-top-app-bar"
+          data-scrolled={isScrolled}
+          data-contextual={hasFloatingBar}
+        >
+          {hasFloatingBar ? (
+            <div className="m3-top-app-bar-row" data-has-leading="true">
+              <button
+                type="button"
+                onClick={handleClearSelection}
+                aria-label={t('library.clearSelection')}
+                className="m3-icon-btn"
+              >
+                <X className="h-6 w-6" />
+              </button>
+              <h1 className="m3-top-app-bar-title tabular-nums">
+                {t('library.selectedCount', { count: validSelectedIds.length })}
+              </h1>
+              {filteredQuestions.length > 0 && (
+                <button
+                  type="button"
+                  onClick={handleToggleSelectFiltered}
+                  aria-label={allFilteredSelected ? t('common.deselectAll') : t('common.selectAll')}
+                  title={allFilteredSelected ? t('common.deselectAll') : t('common.selectAll')}
+                  className="m3-icon-btn"
+                  data-tone="primary"
+                >
+                  {allFilteredSelected ? (
+                    <CheckSquare className="h-5 w-5" />
+                  ) : (
+                    <Square className="h-5 w-5" />
+                  )}
+                </button>
+              )}
+            </div>
+          ) : (
+            <div className="m3-top-app-bar-row">
+              <div className="relative min-w-0 flex-1">
+                <button
+                  ref={folderTriggerRef}
+                  type="button"
+                  aria-haspopup="menu"
+                  aria-expanded={folderMenuOpen}
+                  onClick={() => {
+                    void haptics.selection();
+                    if (folderMenuOpen) {
+                      closeFolderMenu(false);
+                    } else {
+                      openFolderMenu();
+                    }
+                  }}
+                  className="m3-state-layer inline-flex min-h-[48px] max-w-full items-center gap-2 rounded-full px-2 text-left"
+                >
+                  {activeFolderDotColor && (
+                    <span
+                      className="h-2.5 w-2.5 shrink-0 rounded-full"
+                      style={{ backgroundColor: activeFolderDotColor }}
+                    />
+                  )}
+                  <h1 className="m3-top-app-bar-title">{activeFolderTitle}</h1>
+                  <ChevronDown
+                    className={`h-5 w-5 shrink-0 text-[var(--md-sys-color-on-surface-variant)] transition-transform duration-200 ${
+                      folderMenuOpen ? 'rotate-180' : ''
+                    }`}
+                  />
+                </button>
+              </div>
+              <div className="flex shrink-0 items-center">
+                <button
+                  type="button"
+                  onClick={() => {
+                    void haptics.impactLight();
+                    setFolderManageOpen(true);
+                  }}
+                  title={t('library.manageFolders')}
+                  aria-label={t('library.manageFolders')}
+                  className="m3-icon-btn"
+                >
+                  <FolderCog className="h-5 w-5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onGoPrint([])}
+                  title={t('library.printLayout')}
+                  aria-label={t('library.printLayout')}
+                  className="m3-icon-btn"
+                  data-tone="primary"
+                >
+                  <Printer className="h-5 w-5" />
+                </button>
+              </div>
+            </div>
+          )}
+        </header>
+      )}
+
+      {!isNativeIOS && !isAndroidM3 && (
         <div
           className="no-print px-5 pb-3 transition-[opacity,transform] duration-200"
           style={{
@@ -722,130 +821,6 @@ export function LibraryPage({
                   }`}
                 />
               </button>
-
-              {/* 原生风格来源文件夹下拉菜单：通过 Portal 挂载至 document.body，彻底脱离透明下滑标题容器 */}
-              {isTabActive &&
-                folderMenuOpen &&
-                folderMenuPos &&
-                typeof document !== 'undefined' &&
-                createPortal(
-                  <>
-                    <div
-                      aria-hidden="true"
-                      onClick={() => closeFolderMenu(false)}
-                      className="no-print fixed inset-0 z-40 bg-transparent"
-                    />
-                    <div
-                      ref={folderPopoverRef}
-                      role="menu"
-                      aria-label={t('library.switchFolderAria')}
-                      onKeyDown={handleFolderMenuKeyDown}
-                      style={{
-                        position: 'fixed',
-                        top: `${folderMenuPos.top}px`,
-                        left: `${folderMenuPos.left}px`,
-                      }}
-                      className="no-print lg-popover z-50 w-60 overflow-hidden p-1.5"
-                    >
-                      <div className="no-scrollbar max-h-64 space-y-0.5 overflow-y-auto">
-                        <button
-                          type="button"
-                          role="menuitemradio"
-                          aria-checked={activeFolder === FOLDER_FILTER_ALL}
-                          onClick={() => {
-                            void haptics.selection();
-                            setActiveFolder(FOLDER_FILTER_ALL);
-                            closeFolderMenu(true);
-                          }}
-                          className="flex min-h-[40px] w-full items-center justify-between gap-2 rounded-[12px] px-3 py-2 text-left text-[14px] font-medium text-[var(--lg-text)] hover:bg-[var(--lg-surface-secondary)] focus-visible:bg-[var(--lg-surface-secondary)] focus-visible:outline-none active:bg-[var(--lg-surface-secondary)]"
-                        >
-                          <span className="truncate">{t('library.allQuestions')}</span>
-                          <span className="flex shrink-0 items-center gap-1.5 text-[13px] tabular-nums text-[var(--lg-text-secondary)]">
-                            <span>{allQuestions.length}</span>
-                            {activeFolder === FOLDER_FILTER_ALL && (
-                              <Check className="h-4 w-4 text-[var(--lg-accent)]" strokeWidth={2.5} />
-                            )}
-                          </span>
-                        </button>
-
-                        <button
-                          type="button"
-                          role="menuitemradio"
-                          aria-checked={activeFolder === FOLDER_FILTER_UNCATEGORIZED}
-                          onClick={() => {
-                            void haptics.selection();
-                            setActiveFolder(FOLDER_FILTER_UNCATEGORIZED);
-                            closeFolderMenu(true);
-                          }}
-                          className="flex min-h-[40px] w-full items-center justify-between gap-2 rounded-[12px] px-3 py-2 text-left text-[14px] font-medium text-[var(--lg-text)] hover:bg-[var(--lg-surface-secondary)] focus-visible:bg-[var(--lg-surface-secondary)] focus-visible:outline-none active:bg-[var(--lg-surface-secondary)]"
-                        >
-                          <span className="inline-flex min-w-0 items-center gap-2">
-                            <Folder className="h-4 w-4 shrink-0 text-[var(--lg-text-secondary)]" />
-                            <span className="truncate">{t('common.uncategorized')}</span>
-                          </span>
-                          <span className="flex shrink-0 items-center gap-1.5 text-[13px] tabular-nums text-[var(--lg-text-secondary)]">
-                            <span>{uncategorizedCount}</span>
-                            {activeFolder === FOLDER_FILTER_UNCATEGORIZED && (
-                              <Check className="h-4 w-4 text-[var(--lg-accent)]" strokeWidth={2.5} />
-                            )}
-                          </span>
-                        </button>
-
-                        {activeFolders.map((folder) => {
-                          const isActive = activeFolder === folder.id;
-                          const count = folderCounts[folder.id] ?? 0;
-                          return (
-                            <button
-                              key={folder.id}
-                              type="button"
-                              role="menuitemradio"
-                              aria-checked={isActive}
-                              onClick={() => {
-                                void haptics.selection();
-                                setActiveFolder(folder.id);
-                                closeFolderMenu(true);
-                              }}
-                              className="flex min-h-[40px] w-full items-center justify-between gap-2 rounded-[12px] px-3 py-2 text-left text-[14px] font-medium text-[var(--lg-text)] hover:bg-[var(--lg-surface-secondary)] focus-visible:bg-[var(--lg-surface-secondary)] focus-visible:outline-none active:bg-[var(--lg-surface-secondary)]"
-                            >
-                              <span className="inline-flex min-w-0 items-center gap-2">
-                                <span
-                                  className="h-2.5 w-2.5 shrink-0 rounded-full"
-                                  style={{
-                                    backgroundColor: folder.color || FOLDER_COLOR_PRESETS[0],
-                                  }}
-                                />
-                                <span className="truncate">{folder.name}</span>
-                              </span>
-                              <span className="flex shrink-0 items-center gap-1.5 text-[13px] tabular-nums text-[var(--lg-text-secondary)]">
-                                <span>{count}</span>
-                                {isActive && (
-                                  <Check className="h-4 w-4 text-[var(--lg-accent)]" strokeWidth={2.5} />
-                                )}
-                              </span>
-                            </button>
-                          );
-                        })}
-                      </div>
-
-                      <div className="mt-1 border-t border-[var(--lg-separator)] pt-1">
-                        <button
-                          type="button"
-                          role="menuitem"
-                          onClick={() => {
-                            void haptics.impactLight();
-                            closeFolderMenu(false);
-                            setFolderManageOpen(true);
-                          }}
-                          className="flex min-h-[40px] w-full items-center gap-2 rounded-[12px] px-3 py-2 text-left text-[14px] font-medium text-[var(--lg-accent)] hover:bg-[var(--lg-surface-secondary)] focus-visible:bg-[var(--lg-surface-secondary)] focus-visible:outline-none active:bg-[var(--lg-surface-secondary)]"
-                        >
-                          <FolderCog className="h-4 w-4 shrink-0" />
-                          <span>{t('library.manageFolders')}</span>
-                        </button>
-                      </div>
-                    </div>
-                  </>,
-                  document.body,
-                )}
             </div>
 
             {/* 唯一打印入口（未勾选题目时在顶栏显示轻量图标；勾选后交由底部悬浮条承接，杜绝重复按钮） */}
@@ -864,17 +839,159 @@ export function LibraryPage({
         </div>
       )}
 
-      {/* 克制搜索栏 + 单排柔和学科筛选（iOS 顶部与 .ios-scroll-edge-top / SubpageShell 统一 60px，首帧稳态零跳动） */}
+      {/* 来源文件夹下拉菜单：通过 Portal 挂载至 document.body，Web / Android 共用 */}
+      {!isNativeIOS &&
+        isTabActive &&
+        folderMenuOpen &&
+        folderMenuPos &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <>
+            <div
+              aria-hidden="true"
+              onClick={() => closeFolderMenu(false)}
+              className="no-print fixed inset-0 z-40 bg-transparent"
+            />
+            <div
+              ref={folderPopoverRef}
+              role="menu"
+              aria-label={t('library.switchFolderAria')}
+              onKeyDown={handleFolderMenuKeyDown}
+              style={{
+                position: 'fixed',
+                top: `${folderMenuPos.top}px`,
+                left: `${folderMenuPos.left}px`,
+              }}
+              className={`no-print lg-popover z-50 w-60 overflow-hidden p-1.5 ${
+                isAndroidM3 ? 'm3-menu-surface' : ''
+              }`}
+            >
+              <div className="no-scrollbar max-h-64 space-y-0.5 overflow-y-auto">
+                <button
+                  type="button"
+                  role="menuitemradio"
+                  aria-checked={activeFolder === FOLDER_FILTER_ALL}
+                  onClick={() => {
+                    void haptics.selection();
+                    setActiveFolder(FOLDER_FILTER_ALL);
+                    closeFolderMenu(true);
+                  }}
+                  className={`flex w-full items-center justify-between gap-2 rounded-[12px] px-3 py-2 text-left text-[14px] font-medium text-[var(--lg-text)] hover:bg-[var(--lg-surface-secondary)] focus-visible:bg-[var(--lg-surface-secondary)] focus-visible:outline-none active:bg-[var(--lg-surface-secondary)] ${
+                    isAndroidM3 ? 'min-h-[48px]' : 'min-h-[40px]'
+                  }`}
+                >
+                  <span className="truncate">{t('library.allQuestions')}</span>
+                  <span className="flex shrink-0 items-center gap-1.5 text-[13px] tabular-nums text-[var(--lg-text-secondary)]">
+                    <span>{allQuestions.length}</span>
+                    {activeFolder === FOLDER_FILTER_ALL && (
+                      <Check className="h-4 w-4 text-[var(--lg-accent)]" strokeWidth={2.5} />
+                    )}
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  role="menuitemradio"
+                  aria-checked={activeFolder === FOLDER_FILTER_UNCATEGORIZED}
+                  onClick={() => {
+                    void haptics.selection();
+                    setActiveFolder(FOLDER_FILTER_UNCATEGORIZED);
+                    closeFolderMenu(true);
+                  }}
+                  className={`flex w-full items-center justify-between gap-2 rounded-[12px] px-3 py-2 text-left text-[14px] font-medium text-[var(--lg-text)] hover:bg-[var(--lg-surface-secondary)] focus-visible:bg-[var(--lg-surface-secondary)] focus-visible:outline-none active:bg-[var(--lg-surface-secondary)] ${
+                    isAndroidM3 ? 'min-h-[48px]' : 'min-h-[40px]'
+                  }`}
+                >
+                  <span className="inline-flex min-w-0 items-center gap-2">
+                    <Folder className="h-4 w-4 shrink-0 text-[var(--lg-text-secondary)]" />
+                    <span className="truncate">{t('common.uncategorized')}</span>
+                  </span>
+                  <span className="flex shrink-0 items-center gap-1.5 text-[13px] tabular-nums text-[var(--lg-text-secondary)]">
+                    <span>{uncategorizedCount}</span>
+                    {activeFolder === FOLDER_FILTER_UNCATEGORIZED && (
+                      <Check className="h-4 w-4 text-[var(--lg-accent)]" strokeWidth={2.5} />
+                    )}
+                  </span>
+                </button>
+
+                {activeFolders.map((folder) => {
+                  const isActive = activeFolder === folder.id;
+                  const count = folderCounts[folder.id] ?? 0;
+                  return (
+                    <button
+                      key={folder.id}
+                      type="button"
+                      role="menuitemradio"
+                      aria-checked={isActive}
+                      onClick={() => {
+                        void haptics.selection();
+                        setActiveFolder(folder.id);
+                        closeFolderMenu(true);
+                      }}
+                      className={`flex w-full items-center justify-between gap-2 rounded-[12px] px-3 py-2 text-left text-[14px] font-medium text-[var(--lg-text)] hover:bg-[var(--lg-surface-secondary)] focus-visible:bg-[var(--lg-surface-secondary)] focus-visible:outline-none active:bg-[var(--lg-surface-secondary)] ${
+                        isAndroidM3 ? 'min-h-[48px]' : 'min-h-[40px]'
+                      }`}
+                    >
+                      <span className="inline-flex min-w-0 items-center gap-2">
+                        <span
+                          className="h-2.5 w-2.5 shrink-0 rounded-full"
+                          style={{
+                            backgroundColor: folder.color || FOLDER_COLOR_PRESETS[0],
+                          }}
+                        />
+                        <span className="truncate">{folder.name}</span>
+                      </span>
+                      <span className="flex shrink-0 items-center gap-1.5 text-[13px] tabular-nums text-[var(--lg-text-secondary)]">
+                        <span>{count}</span>
+                        {isActive && (
+                          <Check className="h-4 w-4 text-[var(--lg-accent)]" strokeWidth={2.5} />
+                        )}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="mt-1 border-t border-[var(--lg-separator)] pt-1">
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    void haptics.impactLight();
+                    closeFolderMenu(false);
+                    setFolderManageOpen(true);
+                  }}
+                  className={`flex w-full items-center gap-2 rounded-[12px] px-3 py-2 text-left text-[14px] font-medium text-[var(--lg-accent)] hover:bg-[var(--lg-surface-secondary)] focus-visible:bg-[var(--lg-surface-secondary)] focus-visible:outline-none active:bg-[var(--lg-surface-secondary)] ${
+                    isAndroidM3 ? 'min-h-[48px]' : 'min-h-[40px]'
+                  }`}
+                >
+                  <FolderCog className="h-4 w-4 shrink-0" />
+                  <span>{t('library.manageFolders')}</span>
+                </button>
+              </div>
+            </div>
+          </>,
+          document.body,
+        )}
+
+      {/* 搜索栏 + 筛选行（Android M3 采用 Docked Search Bar 与带勾选态的文件夹/学科 Filter Chip；iOS 保持原样） */}
       <div
-        className="space-y-2.5 px-4"
+        className={isAndroidM3 ? 'space-y-3 px-4 pt-2' : 'space-y-2.5 px-4'}
         style={
           isNativeIOS
             ? { paddingTop: 'calc(var(--safe-top) + 60px)' }
             : undefined
         }
       >
-        <div className="lg-search">
-          <Search className="h-4 w-4 shrink-0 text-[var(--lg-text-secondary)]" aria-hidden="true" />
+        <div className={isAndroidM3 ? 'm3-search-bar' : 'lg-search'}>
+          <Search
+            className={
+              isAndroidM3
+                ? 'h-5 w-5 shrink-0 text-[var(--md-sys-color-on-surface-variant)]'
+                : 'h-4 w-4 shrink-0 text-[var(--lg-text-secondary)]'
+            }
+            aria-hidden="true"
+          />
           <input
             type="search"
             value={searchKeyword}
@@ -890,18 +1007,125 @@ export function LibraryPage({
                 setSearchKeyword('');
               }}
               aria-label={t('library.clearSearchAria')}
-              className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-[var(--lg-surface-tertiary)] text-[var(--lg-text-secondary)] active:scale-90"
+              className={
+                isAndroidM3
+                  ? 'm3-icon-btn -mr-1'
+                  : 'flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-[var(--lg-surface-tertiary)] text-[var(--lg-text-secondary)] active:scale-90'
+              }
             >
-              <X className="h-3.5 w-3.5" />
+              <X className={isAndroidM3 ? 'h-5 w-5' : 'h-3.5 w-3.5'} />
             </button>
           )}
         </div>
 
-        {/* 单排横向滚动柔和学科筛选 */}
+        {/* Android M3：带勾选态的文件夹 Filter Chip 横向筛选行 */}
+        {isAndroidM3 && (
+          <div
+            role="tablist"
+            aria-label={t('library.switchFolderAria')}
+            className="no-scrollbar -mx-4 flex flex-nowrap items-center gap-2 overflow-x-auto px-4 py-1"
+          >
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeFolder === FOLDER_FILTER_ALL}
+              data-active={activeFolder === FOLDER_FILTER_ALL}
+              onClick={() => {
+                if (activeFolder !== FOLDER_FILTER_ALL) {
+                  void haptics.selection();
+                  setActiveFolder(FOLDER_FILTER_ALL);
+                }
+              }}
+              className="m3-filter-chip shrink-0"
+            >
+              {activeFolder === FOLDER_FILTER_ALL && (
+                <Check className="h-3.5 w-3.5 shrink-0" strokeWidth={2.5} />
+              )}
+              <span>{t('library.allQuestions')}</span>
+              {allQuestions.length > 0 && (
+                <span className="text-[11px] tabular-nums opacity-80">{allQuestions.length}</span>
+              )}
+            </button>
+
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeFolder === FOLDER_FILTER_UNCATEGORIZED}
+              data-active={activeFolder === FOLDER_FILTER_UNCATEGORIZED}
+              onClick={() => {
+                if (activeFolder !== FOLDER_FILTER_UNCATEGORIZED) {
+                  void haptics.selection();
+                  setActiveFolder(FOLDER_FILTER_UNCATEGORIZED);
+                }
+              }}
+              className="m3-filter-chip shrink-0"
+            >
+              {activeFolder === FOLDER_FILTER_UNCATEGORIZED ? (
+                <Check className="h-3.5 w-3.5 shrink-0" strokeWidth={2.5} />
+              ) : (
+                <Folder className="h-3.5 w-3.5 shrink-0 opacity-75" />
+              )}
+              <span>{t('common.uncategorized')}</span>
+              {uncategorizedCount > 0 && (
+                <span className="text-[11px] tabular-nums opacity-80">{uncategorizedCount}</span>
+              )}
+            </button>
+
+            {activeFolders.map((folder) => {
+              const isActive = activeFolder === folder.id;
+              const count = folderCounts[folder.id] ?? 0;
+              return (
+                <button
+                  key={folder.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={isActive}
+                  data-active={isActive}
+                  onClick={() => {
+                    if (!isActive) {
+                      void haptics.selection();
+                      setActiveFolder(folder.id);
+                    }
+                  }}
+                  className="m3-filter-chip shrink-0"
+                >
+                  {isActive ? (
+                    <Check className="h-3.5 w-3.5 shrink-0" strokeWidth={2.5} />
+                  ) : (
+                    <span
+                      className="h-2.5 w-2.5 shrink-0 rounded-full"
+                      style={{ backgroundColor: folder.color || FOLDER_COLOR_PRESETS[0] }}
+                    />
+                  )}
+                  <span className="max-w-[140px] truncate">{folder.name}</span>
+                  {count > 0 && (
+                    <span className="text-[11px] tabular-nums opacity-80">{count}</span>
+                  )}
+                </button>
+              );
+            })}
+
+            <button
+              type="button"
+              onClick={() => {
+                void haptics.impactLight();
+                setFolderManageOpen(true);
+              }}
+              className="m3-assist-chip shrink-0"
+            >
+              <FolderCog className="h-3.5 w-3.5 shrink-0 text-[var(--md-sys-color-primary)]" />
+              <span>{t('library.manageFolders')}</span>
+            </button>
+          </div>
+        )}
+
+        {/* 单排横向滚动学科筛选（Android 采用带勾选态的 M3 Filter Chip） */}
         <div
           role="tablist"
           aria-label={t('library.subjectFilterAria')}
-          className="no-scrollbar -mx-4 flex flex-nowrap gap-2 overflow-x-auto px-4 py-0.5"
+          className={`no-scrollbar -mx-4 flex flex-nowrap gap-2 overflow-x-auto px-4 ${
+            isAndroidM3 ? 'py-1' : 'py-0.5'
+          }`}
         >
           {FILTER_SUBJECTS.map((subj) => {
             const isActive = activeSubject === subj;
@@ -919,13 +1143,24 @@ export function LibraryPage({
                     setActiveSubject(subj);
                   }
                 }}
-                className="lg-chip h-8 shrink-0 px-3 text-[13px] font-medium"
+                className={
+                  isAndroidM3
+                    ? 'm3-filter-chip shrink-0'
+                    : 'lg-chip h-8 shrink-0 px-3 text-[13px] font-medium'
+                }
               >
+                {isAndroidM3 && isActive && (
+                  <Check className="h-3.5 w-3.5 shrink-0" strokeWidth={2.5} />
+                )}
                 <span>{getSubjectLabel(subj)}</span>
                 {count > 0 && (
                   <span
                     className={`text-[11px] tabular-nums ${
-                      isActive ? 'text-white/85' : 'text-[var(--lg-text-secondary)]'
+                      isAndroidM3
+                        ? 'opacity-80'
+                        : isActive
+                          ? 'text-white/85'
+                          : 'text-[var(--lg-text-secondary)]'
                     }`}
                   >
                     {count}
@@ -943,9 +1178,13 @@ export function LibraryPage({
               type="button"
               onClick={() => setArchiveNotice(null)}
               aria-label={t('common.closeNotice')}
-              className="shrink-0 rounded-full p-1 text-[var(--lg-text-secondary)] active:opacity-65"
+              className={
+                isAndroidM3
+                  ? 'm3-icon-btn -mr-2'
+                  : 'shrink-0 rounded-full p-1 text-[var(--lg-text-secondary)] active:opacity-65'
+              }
             >
-              <X className="h-3.5 w-3.5" />
+              <X className={isAndroidM3 ? 'h-4 w-4' : 'h-3.5 w-3.5'} />
             </button>
           </div>
         )}
@@ -962,16 +1201,20 @@ export function LibraryPage({
                   <button
                     type="button"
                     onClick={handleToggleSelectFiltered}
-                    className="inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-1 text-[13px] font-medium text-[var(--lg-accent)] active:opacity-65"
+                    className={
+                      isAndroidM3
+                        ? 'm3-btn-text -mr-2 shrink-0'
+                        : 'inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-1 text-[13px] font-medium text-[var(--lg-accent)] active:opacity-65'
+                    }
                   >
                     {allFilteredSelected ? (
                       <>
-                        <CheckSquare className="h-3.5 w-3.5" />
+                        <CheckSquare className="h-4 w-4" />
                         {t('common.deselectAll')}
                       </>
                     ) : (
                       <>
-                        <Square className="h-3.5 w-3.5" />
+                        <Square className="h-4 w-4" />
                         {t('common.selectAll')}
                       </>
                     )}
@@ -1030,7 +1273,11 @@ export function LibraryPage({
                 setActiveSubject('全部');
                 setSearchKeyword('');
               }}
-              className="lg-pill-btn mt-4 h-10 px-4 text-[14px] font-medium text-[var(--lg-accent)]"
+              className={
+                isAndroidM3
+                  ? 'm3-btn-tonal mt-5'
+                  : 'lg-pill-btn mt-4 h-10 px-4 text-[14px] font-medium text-[var(--lg-accent)]'
+              }
             >
               <RotateCcw className="h-4 w-4" />
               {t('library.resetFilters')}
@@ -1060,7 +1307,11 @@ export function LibraryPage({
                     void haptics.impactLight();
                     setVisibleCount((prev) => prev + PAGE_SIZE);
                   }}
-                  className="lg-pill-btn h-10 px-5 text-[14px] font-medium tabular-nums text-[var(--lg-accent)]"
+                  className={
+                    isAndroidM3
+                      ? 'm3-btn-tonal tabular-nums'
+                      : 'lg-pill-btn h-10 px-5 text-[14px] font-medium tabular-nums text-[var(--lg-accent)]'
+                  }
                 >
                   <ChevronDown className="h-4 w-4" />
                   <span>{t('library.loadMore', { count: remainingCount })}</span>
@@ -1071,57 +1322,94 @@ export function LibraryPage({
         )}
       </div>
 
-      {/* Web / Android：形态变化悬浮操作胶囊（iOS 原生端由 NativeIOSKit 多按钮液态玻璃操作栏接管） */}
+      {/* 多选操作栏：Android 采用 M3 色调上下文底部动作条；Web/非原生沿用悬浮胶囊；iOS 原生端由 NativeIOSKit 接管 */}
       {!isNativeIOS && hasFloatingBar && (
-        <div
-          className="no-print lg-animate-spring-up fixed left-3 right-3 z-30 mx-auto max-w-md"
-          style={{ bottom: 'calc(84px + env(safe-area-inset-bottom))' }}
-        >
-          <div className="lg-capsule flex items-center justify-between gap-1.5 p-1.5">
-            <button
-              type="button"
-              onClick={handleClearSelection}
-              aria-label={t('library.clearSelection')}
-              title={t('library.clearSelection')}
-              className="lg-icon-btn h-10 w-10"
-            >
-              <X className="h-4 w-4" />
-            </button>
+        isAndroidM3 ? (
+          <div className="no-print lg-animate-spring-up m3-floating-above-nav fixed left-4 right-4 z-30 mx-auto max-w-[680px]">
+            <div className="flex items-center gap-2 rounded-[20px] bg-[var(--md-sys-color-surface-container-high)] p-2 shadow-[var(--md-sys-elevation-level3)]">
+              <button
+                type="button"
+                onClick={() => {
+                  void haptics.impactLight();
+                  setBatchMoveOpen(true);
+                }}
+                className="m3-btn-tonal shrink-0 whitespace-nowrap px-4"
+              >
+                <FolderInput className="h-4 w-4" />
+                <span>{t('common.move')}</span>
+              </button>
 
-            <button
-              type="button"
-              onClick={() => {
-                void haptics.impactLight();
-                setBatchMoveOpen(true);
-              }}
-              className="lg-pill-btn h-10 shrink-0 whitespace-nowrap px-3 text-[13px] font-medium text-[var(--lg-text)]"
-            >
-              <FolderInput className="h-4 w-4 text-[var(--lg-accent)]" />
-              <span>{t('common.move')}</span>
-            </button>
+              <button
+                type="button"
+                onClick={handleRequestBatchDelete}
+                data-tone="error"
+                className="m3-btn-tonal shrink-0 whitespace-nowrap px-4 tabular-nums"
+              >
+                <Trash2 className="h-4 w-4 shrink-0" />
+                <span>{t('library.deleteCount', { count: validSelectedIds.length })}</span>
+              </button>
 
-            <button
-              type="button"
-              onClick={handleRequestBatchDelete}
-              className="inline-flex h-10 shrink-0 items-center gap-1 whitespace-nowrap rounded-full bg-[var(--lg-red-soft)] px-3 text-[13px] font-semibold tabular-nums text-[var(--lg-red)] transition active:scale-95"
-            >
-              <Trash2 className="h-4 w-4 shrink-0" />
-              <span>{t('library.deleteCount', { count: validSelectedIds.length })}</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => onGoPrint(validSelectedIds)}
-              className="lg-primary-pill h-10 min-w-0 flex-1 whitespace-nowrap px-3.5 text-[13px] font-semibold tabular-nums"
-            >
-              <Printer className="h-4 w-4 shrink-0" />
-              <span className="truncate">{t('library.printCount', { count: validSelectedIds.length })}</span>
-            </button>
+              <button
+                type="button"
+                onClick={() => onGoPrint(validSelectedIds)}
+                className="m3-btn-filled min-w-0 flex-1 whitespace-nowrap px-4 tabular-nums"
+              >
+                <Printer className="h-4 w-4 shrink-0" />
+                <span className="truncate">{t('library.printCount', { count: validSelectedIds.length })}</span>
+              </button>
+            </div>
           </div>
-        </div>
+        ) : (
+          <div
+            className="no-print lg-animate-spring-up fixed left-3 right-3 z-30 mx-auto max-w-md"
+            style={{ bottom: 'calc(84px + env(safe-area-inset-bottom))' }}
+          >
+            <div className="lg-capsule flex items-center justify-between gap-1.5 p-1.5">
+              <button
+                type="button"
+                onClick={handleClearSelection}
+                aria-label={t('library.clearSelection')}
+                title={t('library.clearSelection')}
+                className="lg-icon-btn h-10 w-10"
+              >
+                <X className="h-4 w-4" />
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  void haptics.impactLight();
+                  setBatchMoveOpen(true);
+                }}
+                className="lg-pill-btn h-10 shrink-0 whitespace-nowrap px-3 text-[13px] font-medium text-[var(--lg-text)]"
+              >
+                <FolderInput className="h-4 w-4 text-[var(--lg-accent)]" />
+                <span>{t('common.move')}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={handleRequestBatchDelete}
+                className="inline-flex h-10 shrink-0 items-center gap-1 whitespace-nowrap rounded-full bg-[var(--lg-red-soft)] px-3 text-[13px] font-semibold tabular-nums text-[var(--lg-red)] transition active:scale-95"
+              >
+                <Trash2 className="h-4 w-4 shrink-0" />
+                <span>{t('library.deleteCount', { count: validSelectedIds.length })}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => onGoPrint(validSelectedIds)}
+                className="lg-primary-pill h-10 min-w-0 flex-1 whitespace-nowrap px-3.5 text-[13px] font-semibold tabular-nums"
+              >
+                <Printer className="h-4 w-4 shrink-0" />
+                <span className="truncate">{t('library.printCount', { count: validSelectedIds.length })}</span>
+              </button>
+            </div>
+          </div>
+        )
       )}
 
-      {/* Web / Android 批量删除二次确认弹窗（iOS 端使用原生 UIAlertController） */}
+      {/* Web / Android 批量删除二次确认弹窗（Android 采用 M3 Basic Alert Dialog；iOS 端使用原生 UIAlertController） */}
       {isTabActive &&
         !isNativeIOS &&
         batchDeleteOpen &&
@@ -1130,7 +1418,9 @@ export function LibraryPage({
             role="dialog"
             aria-modal="true"
             aria-labelledby="batch-delete-dialog-title"
-            className="lg-animate-backdrop fixed inset-0 z-[90] flex items-center justify-center bg-black/45 px-6 backdrop-blur-[3px]"
+            className={`lg-animate-backdrop fixed inset-0 z-[90] flex items-center justify-center px-6 ${
+              isAndroidM3 ? 'bg-[var(--md-sys-color-scrim)]' : 'bg-black/45 backdrop-blur-[3px]'
+            }`}
             onClick={() => {
               if (!batchDeleting) {
                 setBatchDeleteOpen(false);
@@ -1138,50 +1428,96 @@ export function LibraryPage({
               }
             }}
           >
-            <div
-              className="lg-popover w-full max-w-[300px] overflow-hidden"
-              onClick={(e) => e.stopPropagation()}
-            >
-              <div className="space-y-2 px-5 pb-4 pt-5 text-center">
+            {isAndroidM3 ? (
+              <div
+                className="lg-popover w-full max-w-[328px] overflow-hidden p-6"
+                onClick={(e) => e.stopPropagation()}
+              >
                 <h3
                   id="batch-delete-dialog-title"
-                  className="text-[17px] font-semibold text-[var(--lg-text)]"
+                  className="text-[22px] font-medium leading-7 text-[var(--md-sys-color-on-surface)]"
                 >
                   {t('library.batchDeleteConfirmTitle')}
                 </h3>
-                <p className="text-[13px] leading-relaxed text-[var(--lg-text-secondary)]">
+                <p className="mt-3 text-[14px] leading-5 text-[var(--md-sys-color-on-surface-variant)]">
                   {t('library.batchDeleteConfirmMessage', { count: validSelectedIds.length })}
                 </p>
                 {batchDeleteError && (
-                  <div className="lg-banner text-left" data-tone="error" role="alert">
+                  <div className="lg-banner mt-4 text-left" data-tone="error" role="alert">
                     <span className="min-w-0 flex-1 break-words">{batchDeleteError}</span>
                   </div>
                 )}
+                <div className="mt-6 flex items-center justify-end gap-2">
+                  <button
+                    type="button"
+                    disabled={batchDeleting}
+                    onClick={() => {
+                      void haptics.impactLight();
+                      setBatchDeleteOpen(false);
+                      setBatchDeleteError(null);
+                    }}
+                    className="m3-btn-text"
+                  >
+                    {t('common.cancel')}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={batchDeleting}
+                    onClick={() => void handleConfirmBatchDelete()}
+                    data-tone="error"
+                    className="m3-btn-text font-semibold"
+                  >
+                    {batchDeleting && <Loader2 className="h-4 w-4 animate-spin" />}
+                    <span>{t('common.delete')}</span>
+                  </button>
+                </div>
               </div>
-              <div className="grid grid-cols-2 border-t border-[var(--lg-separator)]">
-                <button
-                  type="button"
-                  disabled={batchDeleting}
-                  onClick={() => {
-                    void haptics.impactLight();
-                    setBatchDeleteOpen(false);
-                    setBatchDeleteError(null);
-                  }}
-                  className="min-h-[48px] border-r border-[var(--lg-separator)] text-[16px] font-medium text-[var(--lg-accent)] active:bg-[var(--lg-surface-secondary)] disabled:opacity-45"
-                >
-                  {t('common.cancel')}
-                </button>
-                <button
-                  type="button"
-                  disabled={batchDeleting}
-                  onClick={() => void handleConfirmBatchDelete()}
-                  className="inline-flex min-h-[48px] items-center justify-center gap-1.5 text-[16px] font-semibold text-[var(--lg-red)] active:bg-[var(--lg-red-soft)] disabled:opacity-45"
-                >
-                  {batchDeleting && <Loader2 className="h-4 w-4 animate-spin" />}
-                  <span>{t('common.delete')}</span>
-                </button>
+            ) : (
+              <div
+                className="lg-popover w-full max-w-[300px] overflow-hidden"
+                onClick={(e) => e.stopPropagation()}
+              >
+                <div className="space-y-2 px-5 pb-4 pt-5 text-center">
+                  <h3
+                    id="batch-delete-dialog-title"
+                    className="text-[17px] font-semibold text-[var(--lg-text)]"
+                  >
+                    {t('library.batchDeleteConfirmTitle')}
+                  </h3>
+                  <p className="text-[13px] leading-relaxed text-[var(--lg-text-secondary)]">
+                    {t('library.batchDeleteConfirmMessage', { count: validSelectedIds.length })}
+                  </p>
+                  {batchDeleteError && (
+                    <div className="lg-banner text-left" data-tone="error" role="alert">
+                      <span className="min-w-0 flex-1 break-words">{batchDeleteError}</span>
+                    </div>
+                  )}
+                </div>
+                <div className="grid grid-cols-2 border-t border-[var(--lg-separator)]">
+                  <button
+                    type="button"
+                    disabled={batchDeleting}
+                    onClick={() => {
+                      void haptics.impactLight();
+                      setBatchDeleteOpen(false);
+                      setBatchDeleteError(null);
+                    }}
+                    className="min-h-[48px] border-r border-[var(--lg-separator)] text-[16px] font-medium text-[var(--lg-accent)] active:bg-[var(--lg-surface-secondary)] disabled:opacity-45"
+                  >
+                    {t('common.cancel')}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={batchDeleting}
+                    onClick={() => void handleConfirmBatchDelete()}
+                    className="inline-flex min-h-[48px] items-center justify-center gap-1.5 text-[16px] font-semibold text-[var(--lg-red)] active:bg-[var(--lg-red-soft)] disabled:opacity-45"
+                  >
+                    {batchDeleting && <Loader2 className="h-4 w-4 animate-spin" />}
+                    <span>{t('common.delete')}</span>
+                  </button>
+                </div>
               </div>
-            </div>
+            )}
           </div>,
           document.body,
         )}

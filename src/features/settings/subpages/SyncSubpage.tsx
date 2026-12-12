@@ -15,6 +15,7 @@ import { useI18n } from '../../../i18n';
 import type { SyncLogEntry } from '../../../services/sync';
 import type { SyncConfig } from '../../../types/schema';
 import { haptics } from '../../../utils/haptics';
+import { useIsAndroidM3 } from '../../../utils/platform';
 import {
   DEFAULT_WEBDAV_FORM,
   formatDateTime,
@@ -81,6 +82,7 @@ export function SyncSubpage({
   onBack,
 }: SyncSubpageProps) {
   const { t } = useI18n();
+  const isAndroidM3 = useIsAndroidM3();
   const [showWebdavPass, setShowWebdavPass] = useState(false);
   const [showSupabaseKey, setShowSupabaseKey] = useState(false);
   const [logsExpanded, setLogsExpanded] = useState(false);
@@ -130,7 +132,11 @@ export function SyncSubpage({
                         url: DEFAULT_WEBDAV_FORM.url,
                       }));
                     }}
-                    className="text-[12px] font-medium text-[var(--lg-accent)] active:opacity-65 disabled:opacity-45"
+                    className={
+                      isAndroidM3
+                        ? 'm3-btn-text -mr-2 min-h-[40px] text-[13px]'
+                        : 'text-[12px] font-medium text-[var(--lg-accent)] active:opacity-65 disabled:opacity-45'
+                    }
                   >
                     {t('sync.webdavFillNutstore')}
                   </button>
@@ -198,7 +204,7 @@ export function SyncSubpage({
                       }))
                     }
                     placeholder={t('sync.webdavPassPlaceholderShort')}
-                    className="lg-input h-10 pl-3 pr-10 text-[15px]"
+                    className={`lg-input h-10 pl-3 text-[15px] ${isAndroidM3 ? 'pr-12' : 'pr-10'}`}
                   />
                   <button
                     type="button"
@@ -209,7 +215,11 @@ export function SyncSubpage({
                       void haptics.selection();
                       setShowWebdavPass((v) => !v);
                     }}
-                    className="absolute right-2 top-1/2 -translate-y-1/2 rounded-full p-1.5 text-[var(--lg-text-secondary)] active:bg-[var(--lg-surface-tertiary)]"
+                    className={
+                      isAndroidM3
+                        ? 'm3-icon-btn absolute right-0 top-1/2 -translate-y-1/2'
+                        : 'absolute right-2 top-1/2 -translate-y-1/2 rounded-full p-1.5 text-[var(--lg-text-secondary)] active:bg-[var(--lg-surface-tertiary)]'
+                    }
                   >
                     {showWebdavPass ? (
                       <EyeOff className="h-4 w-4" />
@@ -294,7 +304,7 @@ export function SyncSubpage({
                       }))
                     }
                     placeholder="eyJhbGciOi..."
-                    className="lg-input h-10 pl-3 pr-10 text-[15px]"
+                    className={`lg-input h-10 pl-3 text-[15px] ${isAndroidM3 ? 'pr-12' : 'pr-10'}`}
                   />
                   <button
                     type="button"
@@ -303,7 +313,11 @@ export function SyncSubpage({
                       void haptics.selection();
                       setShowSupabaseKey((v) => !v);
                     }}
-                    className="absolute right-2 top-1/2 -translate-y-1/2 rounded-full p-1.5 text-[var(--lg-text-secondary)] active:bg-[var(--lg-surface-tertiary)]"
+                    className={
+                      isAndroidM3
+                        ? 'm3-icon-btn absolute right-0 top-1/2 -translate-y-1/2'
+                        : 'absolute right-2 top-1/2 -translate-y-1/2 rounded-full p-1.5 text-[var(--lg-text-secondary)] active:bg-[var(--lg-surface-tertiary)]'
+                    }
                   >
                     {showSupabaseKey ? (
                       <EyeOff className="h-4 w-4" />
@@ -444,7 +458,9 @@ export function SyncSubpage({
                 onClick={() => {
                   if (!syncing) setLogsExpanded((v) => !v);
                 }}
-                className="flex min-h-[32px] min-w-0 flex-1 items-center gap-1.5 text-left text-[14px] font-medium text-[var(--lg-text)]"
+                className={`flex min-w-0 flex-1 items-center gap-1.5 text-left text-[14px] font-medium text-[var(--lg-text)] ${
+                  isAndroidM3 ? 'min-h-[48px]' : 'min-h-[32px]'
+                }`}
               >
                 <span className="tabular-nums">
                   {t('sync.logsCountHeader', { count: syncLogs.length })}
@@ -460,7 +476,12 @@ export function SyncSubpage({
                 <button
                   type="button"
                   onClick={onClearSyncLogs}
-                  className="inline-flex h-8 items-center gap-1 rounded-full px-2.5 text-[12px] font-medium text-[var(--lg-red)] active:bg-[var(--lg-red-soft)]"
+                  data-tone={isAndroidM3 ? 'error' : undefined}
+                  className={
+                    isAndroidM3
+                      ? 'm3-btn-text shrink-0'
+                      : 'inline-flex h-8 items-center gap-1 rounded-full px-2.5 text-[12px] font-medium text-[var(--lg-red)] active:bg-[var(--lg-red-soft)]'
+                  }
                 >
                   <Trash2 className="h-3.5 w-3.5" />
                   <span>{t('common.clear')}</span>
