@@ -231,6 +231,215 @@ jobs:
             console.log("已更新 strings.xml、network_security_config.xml 与 AndroidManifest.xml");
           '
 
+      - name: 适配 Android 11–16（含 Android 15+ 强制 Edge-to-Edge）沉浸式状态栏与手势条
+        run: |
+          node -e '
+            const fs = require("fs");
+            const path = require("path");
+
+            // 1. 确保 MainActivity 声明 adjustResize，配合 Capacitor 8 SystemBars 精确避让输入法与手势条
+            const manifestPath = "android/app/src/main/AndroidManifest.xml";
+            let manifestXml = fs.readFileSync(manifestPath, "utf8");
+            if (!manifestXml.includes("android:windowSoftInputMode=")) {
+              manifestXml = manifestXml.replace(
+                "android:name=\".MainActivity\"",
+                "android:name=\".MainActivity\"\n            android:windowSoftInputMode=\"adjustResize\""
+              );
+              fs.writeFileSync(manifestPath, manifestXml, "utf8");
+            }
+
+            // 2. 写入浅色/深色 Material 3 表面主题（values/styles.xml + values-night/styles.xml）
+            //    确保 Android 11–16 透明状态栏/导航条、无系统强加半透明灰条/黑条、异形屏 shortEdges 与深浅冷启动零闪白
+            const lightStylesXml = [
+              "<?xml version=\"1.0\" encoding=\"utf-8\"?>",
+              "<resources xmlns:tools=\"http://schemas.android.com/tools\">",
+              "",
+              "    <style name=\"AppTheme\" parent=\"Theme.AppCompat.DayNight.NoActionBar\">",
+              "        <item name=\"colorPrimary\">@color/colorPrimary</item>",
+              "        <item name=\"colorPrimaryDark\">@color/colorPrimaryDark</item>",
+              "        <item name=\"colorAccent\">@color/colorAccent</item>",
+              "    </style>",
+              "",
+              "    <style name=\"AppTheme.NoActionBar\" parent=\"Theme.AppCompat.DayNight.NoActionBar\">",
+              "        <item name=\"windowActionBar\">false</item>",
+              "        <item name=\"windowNoTitle\">true</item>",
+              "        <item name=\"android:background\">@null</item>",
+              "        <item name=\"android:windowBackground\">#F8F9FF</item>",
+              "        <item name=\"android:statusBarColor\">@android:color/transparent</item>",
+              "        <item name=\"android:navigationBarColor\">@android:color/transparent</item>",
+              "        <item name=\"android:windowDrawsSystemBarBackgrounds\">true</item>",
+              "        <item name=\"android:windowLightStatusBar\">true</item>",
+              "        <item name=\"android:windowLightNavigationBar\" tools:targetApi=\"27\">true</item>",
+              "        <item name=\"android:enforceStatusBarContrast\" tools:targetApi=\"29\">false</item>",
+              "        <item name=\"android:enforceNavigationBarContrast\" tools:targetApi=\"29\">false</item>",
+              "        <item name=\"android:windowLayoutInDisplayCutoutMode\" tools:targetApi=\"28\">shortEdges</item>",
+              "    </style>",
+              "",
+              "    <style name=\"AppTheme.NoActionBarLaunch\" parent=\"Theme.SplashScreen\">",
+              "        <item name=\"android:background\">@drawable/splash</item>",
+              "        <item name=\"windowSplashScreenBackground\">#F8F9FF</item>",
+              "        <item name=\"postSplashScreenTheme\">@style/AppTheme.NoActionBar</item>",
+              "        <item name=\"android:statusBarColor\">@android:color/transparent</item>",
+              "        <item name=\"android:navigationBarColor\">@android:color/transparent</item>",
+              "        <item name=\"android:windowLightStatusBar\">true</item>",
+              "        <item name=\"android:windowLightNavigationBar\" tools:targetApi=\"27\">true</item>",
+              "        <item name=\"android:windowLayoutInDisplayCutoutMode\" tools:targetApi=\"28\">shortEdges</item>",
+              "    </style>",
+              "</resources>",
+              "",
+            ].join("\n");
+
+            const nightStylesXml = [
+              "<?xml version=\"1.0\" encoding=\"utf-8\"?>",
+              "<resources xmlns:tools=\"http://schemas.android.com/tools\">",
+              "",
+              "    <style name=\"AppTheme.NoActionBar\" parent=\"Theme.AppCompat.DayNight.NoActionBar\">",
+              "        <item name=\"windowActionBar\">false</item>",
+              "        <item name=\"windowNoTitle\">true</item>",
+              "        <item name=\"android:background\">@null</item>",
+              "        <item name=\"android:windowBackground\">#111318</item>",
+              "        <item name=\"android:statusBarColor\">@android:color/transparent</item>",
+              "        <item name=\"android:navigationBarColor\">@android:color/transparent</item>",
+              "        <item name=\"android:windowDrawsSystemBarBackgrounds\">true</item>",
+              "        <item name=\"android:windowLightStatusBar\">false</item>",
+              "        <item name=\"android:windowLightNavigationBar\" tools:targetApi=\"27\">false</item>",
+              "        <item name=\"android:enforceStatusBarContrast\" tools:targetApi=\"29\">false</item>",
+              "        <item name=\"android:enforceNavigationBarContrast\" tools:targetApi=\"29\">false</item>",
+              "        <item name=\"android:windowLayoutInDisplayCutoutMode\" tools:targetApi=\"28\">shortEdges</item>",
+              "    </style>",
+              "",
+              "    <style name=\"AppTheme.NoActionBarLaunch\" parent=\"Theme.SplashScreen\">",
+              "        <item name=\"android:background\">@drawable/splash</item>",
+              "        <item name=\"windowSplashScreenBackground\">#111318</item>",
+              "        <item name=\"postSplashScreenTheme\">@style/AppTheme.NoActionBar</item>",
+              "        <item name=\"android:statusBarColor\">@android:color/transparent</item>",
+              "        <item name=\"android:navigationBarColor\">@android:color/transparent</item>",
+              "        <item name=\"android:windowLightStatusBar\">false</item>",
+              "        <item name=\"android:windowLightNavigationBar\" tools:targetApi=\"27\">false</item>",
+              "        <item name=\"android:windowLayoutInDisplayCutoutMode\" tools:targetApi=\"28\">shortEdges</item>",
+              "    </style>",
+              "</resources>",
+              "",
+            ].join("\n");
+
+            const valuesDir = "android/app/src/main/res/values";
+            const valuesNightDir = "android/app/src/main/res/values-night";
+            fs.mkdirSync(valuesDir, { recursive: true });
+            fs.mkdirSync(valuesNightDir, { recursive: true });
+            const lightStylesPath = path.join(valuesDir, "styles.xml");
+            const nightStylesPath = path.join(valuesNightDir, "styles.xml");
+            fs.writeFileSync(lightStylesPath, lightStylesXml, "utf8");
+            fs.writeFileSync(nightStylesPath, nightStylesXml, "utf8");
+
+            // 3. 定位 MainActivity.java 并注入 Android 11–16 沉浸式 Edge-to-Edge 窗口配置
+            function findMainActivity(dir) {
+              for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+                const full = path.join(dir, entry.name);
+                if (entry.isDirectory()) {
+                  const found = findMainActivity(full);
+                  if (found) return found;
+                } else if (entry.isFile() && entry.name === "MainActivity.java") {
+                  return full;
+                }
+              }
+              return null;
+            }
+
+            const mainActivityPath = findMainActivity("android/app/src/main/java");
+            if (!mainActivityPath) {
+              console.error("::error::未找到 android/app/src/main/java/**/MainActivity.java");
+              process.exit(1);
+            }
+
+            const existingMain = fs.readFileSync(mainActivityPath, "utf8");
+            const pkgMatch = existingMain.match(/^\s*package\s+([^;]+);/m);
+            if (!pkgMatch) {
+              console.error("::error::无法解析 MainActivity.java 包名");
+              process.exit(1);
+            }
+            const pkgName = pkgMatch[1].trim();
+
+            const patchedMainActivity = [
+              `package ${pkgName};`,
+              "",
+              "import android.content.res.Configuration;",
+              "import android.graphics.Color;",
+              "import android.os.Build;",
+              "import android.os.Bundle;",
+              "import android.view.Window;",
+              "import android.view.WindowManager;",
+              "import androidx.core.view.WindowCompat;",
+              "import androidx.core.view.WindowInsetsControllerCompat;",
+              "import com.getcapacitor.BridgeActivity;",
+              "",
+              "public class MainActivity extends BridgeActivity {",
+              "",
+              "    @Override",
+              "    protected void onCreate(Bundle savedInstanceState) {",
+              "        super.onCreate(savedInstanceState);",
+              "        configureEdgeToEdge();",
+              "    }",
+              "",
+              "    @SuppressWarnings(\"deprecation\")",
+              "    private void configureEdgeToEdge() {",
+              "        Window window = getWindow();",
+              "        if (window == null) {",
+              "            return;",
+              "        }",
+              "        // 统一开启 Edge-to-Edge（兼容 Android 11–14 与 Android 15–16 强制全屏绘制）",
+              "        WindowCompat.setDecorFitsSystemWindows(window, false);",
+              "",
+              "        if (Build.VERSION.SDK_INT < 35) {",
+              "            window.addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS);",
+              "            window.setStatusBarColor(Color.TRANSPARENT);",
+              "            window.setNavigationBarColor(Color.TRANSPARENT);",
+              "        }",
+              "",
+              "        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {",
+              "            window.setStatusBarContrastEnforced(false);",
+              "            window.setNavigationBarContrastEnforced(false);",
+              "        }",
+              "",
+              "        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && Build.VERSION.SDK_INT < 35) {",
+              "            WindowManager.LayoutParams lp = window.getAttributes();",
+              "            lp.layoutInDisplayCutoutMode =",
+              "                WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;",
+              "            window.setAttributes(lp);",
+              "        }",
+              "",
+              "        boolean isNight =",
+              "            (getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK) ==",
+              "            Configuration.UI_MODE_NIGHT_YES;",
+              "        WindowInsetsControllerCompat controller =",
+              "            WindowCompat.getInsetsController(window, window.getDecorView());",
+              "        if (controller != null) {",
+              "            controller.setAppearanceLightStatusBars(!isNight);",
+              "            controller.setAppearanceLightNavigationBars(!isNight);",
+              "        }",
+              "    }",
+              "}",
+              "",
+            ].join("\n");
+
+            fs.writeFileSync(mainActivityPath, patchedMainActivity, "utf8");
+
+            // 4. 强断言校验 Edge-to-Edge 关键配置已完整落盘
+            const finalManifest = fs.readFileSync(manifestPath, "utf8");
+            const finalLight = fs.readFileSync(lightStylesPath, "utf8");
+            const finalNight = fs.readFileSync(nightStylesPath, "utf8");
+            const finalMain = fs.readFileSync(mainActivityPath, "utf8");
+            if (
+              !finalManifest.includes("adjustResize") ||
+              !finalLight.includes("#F8F9FF") ||
+              !finalNight.includes("#111318") ||
+              !finalMain.includes("WindowCompat.setDecorFitsSystemWindows(window, false)")
+            ) {
+              console.error("::error::Android Edge-to-Edge 适配校验失败");
+              process.exit(1);
+            }
+            console.log(`已完成 Android 11–16 Edge-to-Edge 适配：${mainActivityPath}`);
+          '
+
       - name: 校验原生插件已正确链接到 Android 工程
         run: |
           node -e '

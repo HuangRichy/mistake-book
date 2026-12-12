@@ -22,6 +22,7 @@ import { haptics } from '../../utils/haptics';
 import { cropAndCleanBBox } from '../../utils/imageProcessor';
 import { renderMistakeHtml } from '../../utils/markdown';
 import { useHideNativeTabBar } from '../../utils/nativeTabBar';
+import { useIsAndroidM3 } from '../../utils/platform';
 import { MaskEraserModal } from './MaskEraserModal';
 import {
   CLEAN_MODE_OPTIONS,
@@ -93,6 +94,7 @@ export function QuestionReviewCard({
   onReRecognize,
 }: QuestionReviewCardProps) {
   const { t, locale } = useI18n();
+  const isAndroidM3 = useIsAndroidM3();
   const [figureUrlMap, setFigureUrlMap] = useState<Record<string, string>>({});
   const [figureLoading, setFigureLoading] = useState(false);
   const [questionCropUrl, setQuestionCropUrl] = useState<string>('');
@@ -320,7 +322,7 @@ export function QuestionReviewCard({
   const renderedHtml = useMemo(() => {
     if (question.renderMode !== 'hybrid') return '';
     return renderMistakeHtml(question.markdownContent, figureUrlMap);
-  }, [question.renderMode, question.markdownContent, figureUrlMap]);
+  }, [question.renderMode, question.markdownContent, figureUrlMap, locale]);
 
   const handleSetFigureCleanMode = (figureId: string, cleanMode: CleanMode) => {
     onChange((prev) => ({
@@ -462,8 +464,14 @@ export function QuestionReviewCard({
     <>
       <article
         onClick={onSelect}
-        className={`lg-card overflow-hidden transition-all duration-200 ${
-          isSelected ? 'ring-2 ring-[var(--lg-accent)]' : ''
+        className={`${
+          isAndroidM3 && isSelected ? 'm3-card-elevated' : 'lg-card'
+        } overflow-hidden transition-all duration-200 ${
+          isSelected
+            ? isAndroidM3
+              ? 'ring-2 ring-[var(--md-sys-color-primary)]'
+              : 'ring-2 ring-[var(--lg-accent)]'
+            : ''
         } ${question.selected ? '' : 'opacity-65'}`}
       >
         {/* 单层卡片头部：勾选圈 + 题号 + 学科/标星微标 + 模式切换 + 删除 */}
@@ -509,7 +517,7 @@ export function QuestionReviewCard({
           </div>
 
           <div className="flex shrink-0 items-center gap-1.5">
-            <div className="w-[116px]" onClick={(e) => e.stopPropagation()}>
+            <div className={isAndroidM3 ? 'w-[128px]' : 'w-[116px]'} onClick={(e) => e.stopPropagation()}>
               <LiquidSegmented<'hybrid' | 'crop_only'>
                 ariaLabel={t('reviewCard.renderModeAria', { index: index + 1 })}
                 size="xs"
@@ -545,9 +553,13 @@ export function QuestionReviewCard({
                 void haptics.impactLight();
                 onDelete();
               }}
-              className="lg-icon-btn h-8 w-8 bg-transparent text-[var(--lg-text-tertiary)] active:bg-[var(--lg-red-soft)] active:text-[var(--lg-red)]"
+              className={
+                isAndroidM3
+                  ? 'm3-icon-btn -mr-2'
+                  : 'lg-icon-btn h-8 w-8 bg-transparent text-[var(--lg-text-tertiary)] active:bg-[var(--lg-red-soft)] active:text-[var(--lg-red)]'
+              }
             >
-              <Trash2 className="h-4 w-4" />
+              <Trash2 className={isAndroidM3 ? 'h-5 w-5' : 'h-4 w-4'} />
             </button>
           </div>
         </div>
@@ -581,7 +593,7 @@ export function QuestionReviewCard({
                 className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--lg-separator)] pt-3"
                 onClick={(e) => e.stopPropagation()}
               >
-                <div className="w-[168px]">
+                <div className={isAndroidM3 ? 'w-[184px]' : 'w-[168px]'}>
                   <LiquidSegmented<CleanMode>
                     ariaLabel={t('reviewCard.cleanModeAria')}
                     size="xs"
@@ -602,12 +614,16 @@ export function QuestionReviewCard({
                   />
                 </div>
 
-                <div className="flex items-center gap-1.5">
+                <div className="flex items-center gap-2">
                   <button
                     type="button"
                     disabled={disabled || preparingEraserKey !== null}
                     onClick={() => void handleOpenCropEraser()}
-                    className="lg-pill-btn h-8 px-3 text-[12px] font-medium"
+                    className={
+                      isAndroidM3
+                        ? 'm3-assist-chip'
+                        : 'lg-pill-btn h-8 px-3 text-[12px] font-medium'
+                    }
                   >
                     {preparingEraserKey === 'crop' ? (
                       <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -628,7 +644,11 @@ export function QuestionReviewCard({
                       void haptics.impactMedium();
                       onReRecognize();
                     }}
-                    className="inline-flex h-8 items-center gap-1 rounded-full bg-[var(--lg-accent-soft)] px-3 text-[12px] font-semibold text-[var(--lg-accent)] transition-transform active:scale-95 disabled:opacity-45"
+                    className={
+                      isAndroidM3
+                        ? 'm3-btn-tonal px-4'
+                        : 'inline-flex h-8 items-center gap-1 rounded-full bg-[var(--lg-accent-soft)] px-3 text-[12px] font-semibold text-[var(--lg-accent)] transition-transform active:scale-95 disabled:opacity-45'
+                    }
                   >
                     {question.recognizing ? (
                       <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -674,7 +694,11 @@ export function QuestionReviewCard({
                         void haptics.impactMedium();
                         onReRecognize();
                       }}
-                      className="inline-flex h-8 shrink-0 items-center gap-1 rounded-full bg-[var(--lg-accent-soft)] px-3 text-[12px] font-semibold text-[var(--lg-accent)] transition-transform active:scale-95 disabled:opacity-45"
+                      className={
+                        isAndroidM3
+                          ? 'm3-btn-tonal shrink-0 px-4'
+                          : 'inline-flex h-8 shrink-0 items-center gap-1 rounded-full bg-[var(--lg-accent-soft)] px-3 text-[12px] font-semibold text-[var(--lg-accent)] transition-transform active:scale-95 disabled:opacity-45'
+                      }
                     >
                       <Sparkles className="h-3.5 w-3.5" />
                       {t('reviewCard.aiRecognize')}
@@ -751,9 +775,13 @@ export function QuestionReviewCard({
                   e.stopPropagation();
                   setCropError(null);
                 }}
-                className="shrink-0 rounded-full p-1 text-[var(--lg-text-secondary)] active:opacity-65"
+                className={
+                  isAndroidM3
+                    ? 'm3-icon-btn -mr-2'
+                    : 'shrink-0 rounded-full p-1 text-[var(--lg-text-secondary)] active:opacity-65'
+                }
               >
-                <X className="h-3.5 w-3.5" />
+                <X className={isAndroidM3 ? 'h-4 w-4' : 'h-3.5 w-3.5'} />
               </button>
             </div>
           )}
@@ -783,7 +811,9 @@ export function QuestionReviewCard({
                 void haptics.selection();
                 setEditorExpanded((prev) => !prev);
               }}
-              className="flex min-h-[32px] w-full items-center justify-between text-[13px] font-medium text-[var(--lg-text-secondary)] active:text-[var(--lg-text)]"
+              className={`flex w-full items-center justify-between text-[13px] font-medium text-[var(--lg-text-secondary)] active:text-[var(--lg-text)] ${
+                isAndroidM3 ? 'min-h-[48px]' : 'min-h-[32px]'
+              }`}
             >
               <span>{t('reviewCard.expandEditor')}</span>
               {editorExpanded ? (
@@ -801,7 +831,7 @@ export function QuestionReviewCard({
                 {/* 学科选择 */}
                 <div className="space-y-2">
                   <label className="lg-section-label block">{t('editSheet.subject')}</label>
-                  <div className="flex flex-wrap gap-1.5">
+                  <div className="flex flex-wrap gap-2">
                     {COMMON_SUBJECTS.map((subj) => {
                       const active = question.subject === subj;
                       return (
@@ -814,9 +844,16 @@ export function QuestionReviewCard({
                             void haptics.selection();
                             onChange((prev) => ({ ...prev, subject: subj }));
                           }}
-                          className="lg-chip px-3 py-1.5 text-[12px] font-medium disabled:opacity-45"
+                          className={
+                            isAndroidM3
+                              ? 'm3-filter-chip'
+                              : 'lg-chip px-3 py-1.5 text-[12px] font-medium disabled:opacity-45'
+                          }
                         >
-                          {getSubjectLabel(subj, locale)}
+                          {isAndroidM3 && active && (
+                            <Check className="h-3.5 w-3.5 shrink-0" strokeWidth={2.5} />
+                          )}
+                          <span>{getSubjectLabel(subj, locale)}</span>
                         </button>
                       );
                     })}
@@ -866,7 +903,11 @@ export function QuestionReviewCard({
                       type="button"
                       disabled={disabled}
                       onClick={handleAddTag}
-                      className="lg-pill-btn h-9 shrink-0 px-3.5 text-[13px] font-medium"
+                      className={
+                        isAndroidM3
+                          ? 'm3-btn-tonal shrink-0 px-4'
+                          : 'lg-pill-btn h-9 shrink-0 px-3.5 text-[13px] font-medium'
+                      }
                     >
                       <Plus className="h-3.5 w-3.5" />
                       {t('common.add')}
@@ -891,7 +932,11 @@ export function QuestionReviewCard({
                           void haptics.impactMedium();
                           onReRecognize();
                         }}
-                        className="inline-flex items-center gap-1 text-[12px] font-semibold text-[var(--lg-accent)] active:opacity-65 disabled:opacity-45"
+                        className={
+                          isAndroidM3
+                            ? 'm3-btn-text'
+                            : 'inline-flex items-center gap-1 text-[12px] font-semibold text-[var(--lg-accent)] active:opacity-65 disabled:opacity-45'
+                        }
                       >
                         <Sparkles className="h-3.5 w-3.5" />
                         {t('reviewCard.reRecognize')}
@@ -922,7 +967,11 @@ export function QuestionReviewCard({
       {/* 插图操作 Sheet（点击缩略图弹出：净化模式 / 擦笔迹 / 插入题干 / 移除） */}
       {activeFigure && (
         <div
-          className="no-print lg-animate-backdrop fixed inset-0 z-50 flex items-end justify-center bg-black/45 p-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] backdrop-blur-[3px]"
+          className={`no-print lg-animate-backdrop fixed inset-0 z-50 flex items-end justify-center ${
+            isAndroidM3
+              ? 'm3-sheet-backdrop'
+              : 'bg-black/45 p-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] backdrop-blur-[3px]'
+          }`}
           role="dialog"
           aria-modal="true"
           aria-label={t('reviewCard.editFigureAria', { figId: activeFigure.id })}
@@ -933,7 +982,11 @@ export function QuestionReviewCard({
             }
           }}
         >
-          <div className="lg-sheet lg-animate-sheet w-full max-w-md overflow-hidden">
+          <div
+            className={`lg-sheet lg-animate-sheet w-full overflow-hidden ${
+              isAndroidM3 ? 'm3-sheet-container' : 'max-w-md'
+            }`}
+          >
             <div className="border-b border-[var(--lg-separator)] px-4 pb-3 pt-2.5">
               <span className="lg-sheet-grabber mb-2.5" aria-hidden="true" />
               <div className="flex items-center justify-between gap-2">
@@ -952,9 +1005,9 @@ export function QuestionReviewCard({
                     setActiveFigureId(null);
                   }}
                   aria-label={t('reviewCard.closeFigureSheetAria')}
-                  className="lg-icon-btn"
+                  className={isAndroidM3 ? 'm3-icon-btn' : 'lg-icon-btn'}
                 >
-                  <X className="h-4 w-4" />
+                  <X className={isAndroidM3 ? 'h-5 w-5' : 'h-4 w-4'} />
                 </button>
               </div>
             </div>
@@ -997,7 +1050,11 @@ export function QuestionReviewCard({
                   type="button"
                   disabled={disabled || preparingEraserKey !== null}
                   onClick={() => void handleOpenFigureEraser(activeFigure.id)}
-                  className="lg-primary-pill h-11 flex-1 text-[14px] font-semibold"
+                  className={
+                    isAndroidM3
+                      ? 'm3-btn-filled flex-1'
+                      : 'lg-primary-pill h-11 flex-1 text-[14px] font-semibold'
+                  }
                 >
                   {preparingEraserKey === `fig_${activeFigure.id}` ? (
                     <Loader2 className="h-4 w-4 animate-spin" />
@@ -1012,7 +1069,11 @@ export function QuestionReviewCard({
                     type="button"
                     disabled={disabled}
                     onClick={() => handleInsertPlaceholder(activeFigure.id)}
-                    className="lg-pill-btn h-11 px-4 text-[13px] font-semibold text-[var(--lg-accent)]"
+                    className={
+                      isAndroidM3
+                        ? 'm3-btn-tonal px-4'
+                        : 'lg-pill-btn h-11 px-4 text-[13px] font-semibold text-[var(--lg-accent)]'
+                    }
                   >
                     {t('reviewCard.insertIntoStem')}
                   </button>
@@ -1028,9 +1089,14 @@ export function QuestionReviewCard({
                     onDeleteFigure(targetId);
                   }}
                   aria-label={t('editSheet.figureRemoveAria', { id: activeFigure.id })}
-                  className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-[var(--lg-red-soft)] text-[var(--lg-red)] transition-transform active:scale-95 disabled:opacity-40"
+                  className={
+                    isAndroidM3
+                      ? 'm3-icon-btn'
+                      : 'inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-[var(--lg-red-soft)] text-[var(--lg-red)] transition-transform active:scale-95 disabled:opacity-40'
+                  }
+                  data-tone={isAndroidM3 ? 'error' : undefined}
                 >
-                  <Trash2 className="h-4 w-4" />
+                  <Trash2 className={isAndroidM3 ? 'h-5 w-5' : 'h-4 w-4'} />
                 </button>
               </div>
             </div>

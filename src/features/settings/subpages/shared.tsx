@@ -1,11 +1,12 @@
-import { useMemo, type ReactNode } from 'react';
-import { AlertCircle, CheckCircle2, ChevronLeft, Info } from 'lucide-react';
+import { useMemo, useState, type ReactNode } from 'react';
+import { AlertCircle, ArrowLeft, CheckCircle2, ChevronLeft, Info } from 'lucide-react';
 import { isNativeIOSPlatform } from 'native-ios-kit';
 import { t, useI18n } from '../../../i18n';
 import {
   useNativeTopBar,
   type NativeTopBarItem,
 } from '../../../utils/nativeIOSKit';
+import { useIsAndroidM3 } from '../../../utils/platform';
 
 export type SettingsSubpageId =
   | 'appearance'
@@ -102,9 +103,10 @@ interface SubpageShellProps {
 }
 
 /**
- * 原生 iOS 二级/三级设置子页容器：
+ * 多平台二级/三级设置子页容器：
  * - iOS 原生端隐藏网页顶栏，由 NativeIOSKit 真原生液态玻璃顶栏接管 + 顶部边缘柔化，彻底杜绝滚动穿模；
- * - Android / Web 保留吸顶网页导航栏。
+ * - Android 端使用 Material 3 Top App Bar（Material 返回箭头 + 滚动切换 surfaceContainer 提亮）；
+ * - Web / 鸿蒙保留吸顶网页导航栏。
  */
 export function SubpageShell({
   title,
@@ -119,6 +121,8 @@ export function SubpageShell({
   children,
 }: SubpageShellProps) {
   const isNativeIOS = isNativeIOSPlatform();
+  const isAndroidM3 = useIsAndroidM3();
+  const [subpageScrolled, setSubpageScrolled] = useState(false);
   const { t: tr } = useI18n();
   const resolvedBackLabel = backLabel ?? tr('settings.title');
 
@@ -149,6 +153,48 @@ export function SubpageShell({
   ]);
 
   useNativeTopBar(nativeTopBarConfig);
+
+  if (isAndroidM3) {
+    return (
+      <div
+        className={`fixed inset-0 ${zIndexClass} overflow-y-auto bg-[var(--md-sys-color-surface)] pb-[calc(2.5rem+var(--safe-bottom))]`}
+        role="region"
+        aria-label={title}
+        onScroll={(e) => {
+          const scrolled = e.currentTarget.scrollTop > 4;
+          setSubpageScrolled((prev) => (prev === scrolled ? prev : scrolled));
+        }}
+      >
+        <header
+          className="m3-top-app-bar"
+          data-scrolled={subpageScrolled ? 'true' : 'false'}
+        >
+          <div className="m3-top-app-bar-row" data-has-leading="true">
+            <button
+              type="button"
+              onClick={onBack}
+              aria-label={tr('common.back')}
+              className="m3-icon-btn text-[var(--md-sys-color-on-surface)]"
+            >
+              <ArrowLeft className="h-6 w-6" strokeWidth={2} />
+            </button>
+
+            <h2 className="m3-top-app-bar-title">{title}</h2>
+
+            {rightAction && (
+              <div className="flex shrink-0 items-center justify-end">
+                {rightAction}
+              </div>
+            )}
+          </div>
+        </header>
+
+        <div className="relative z-0 mx-auto w-full max-w-[720px] space-y-6 px-4 pt-3">
+          {children}
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div

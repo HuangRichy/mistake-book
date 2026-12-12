@@ -9,6 +9,7 @@ import {
 } from 'lucide-react';
 import { isNativeIOSPlatform } from 'native-ios-kit';
 import { LiquidSegmented } from '../../../components/LiquidSegmented';
+import { PlatformSwitch } from '../../../components/PlatformSwitch';
 import { useI18n } from '../../../i18n';
 import type {
   AdvancedCaptureConfig,
@@ -19,6 +20,7 @@ import type {
 import type { AppLogEntry } from '../../../utils/appLogger';
 import { haptics } from '../../../utils/haptics';
 import { presentNativeAlert } from '../../../utils/nativeIOSKit';
+import { useIsAndroidM3 } from '../../../utils/platform';
 import {
   formatLogTime,
   NoticeBanner,
@@ -54,6 +56,7 @@ export function AdvancedDiagSubpage({
   onBack,
 }: AdvancedDiagSubpageProps) {
   const { t } = useI18n();
+  const isAndroidM3 = useIsAndroidM3();
   const [logPreviewOpen, setLogPreviewOpen] = useState(false);
 
   const handleRequestClearLogs = async () => {
@@ -148,32 +151,15 @@ export function AdvancedDiagSubpage({
         <div className="lg-inset-group">
           <div className="lg-list-row justify-between gap-3 py-3">
             <span className="lg-row-title">{t('advanced.verboseLogLabel')}</span>
-            <button
-              type="button"
-              role="switch"
+            <PlatformSwitch
+              checked={advancedConfig.enableVerboseLog}
               disabled={!configLoaded}
-              aria-checked={advancedConfig.enableVerboseLog}
-              aria-label={t('advanced.verboseLogAria')}
-              onClick={() => {
+              ariaLabel={t('advanced.verboseLogAria')}
+              onChange={(next) => {
                 void haptics.selection();
-                onUpdateAdvancedConfig({
-                  enableVerboseLog: !advancedConfig.enableVerboseLog,
-                });
+                onUpdateAdvancedConfig({ enableVerboseLog: next });
               }}
-              className={`relative inline-flex h-[28px] w-[48px] shrink-0 items-center rounded-full transition-colors duration-200 disabled:opacity-45 ${
-                advancedConfig.enableVerboseLog
-                  ? 'bg-[var(--lg-accent-fill)]'
-                  : 'bg-[var(--lg-surface-tertiary)]'
-              }`}
-            >
-              <span
-                className={`inline-block h-[22px] w-[22px] transform rounded-full bg-white shadow transition-transform duration-200 ${
-                  advancedConfig.enableVerboseLog
-                    ? 'translate-x-[23px]'
-                    : 'translate-x-[3px]'
-                }`}
-              />
-            </button>
+            />
           </div>
 
           <div className="lg-list-row justify-between">
@@ -220,7 +206,9 @@ export function AdvancedDiagSubpage({
                   type="button"
                   aria-expanded={logPreviewOpen}
                   onClick={() => setLogPreviewOpen((v) => !v)}
-                  className="flex min-h-[32px] min-w-0 flex-1 items-center gap-1.5 text-left text-[14px] font-medium text-[var(--lg-text)]"
+                  className={`flex min-w-0 flex-1 items-center gap-1.5 text-left text-[14px] font-medium text-[var(--lg-text)] ${
+                    isAndroidM3 ? 'min-h-[48px]' : 'min-h-[32px]'
+                  }`}
                 >
                   <span className="truncate tabular-nums">
                     {t('advanced.recentLogsHeader', {
@@ -236,7 +224,12 @@ export function AdvancedDiagSubpage({
                 <button
                   type="button"
                   onClick={() => void handleRequestClearLogs()}
-                  className="ml-2 inline-flex h-8 shrink-0 items-center gap-1 rounded-full px-2.5 text-[12px] font-medium text-[var(--lg-red)] active:bg-[var(--lg-red-soft)]"
+                  data-tone={isAndroidM3 ? 'error' : undefined}
+                  className={
+                    isAndroidM3
+                      ? 'm3-btn-text ml-2 shrink-0'
+                      : 'ml-2 inline-flex h-8 shrink-0 items-center gap-1 rounded-full px-2.5 text-[12px] font-medium text-[var(--lg-red)] active:bg-[var(--lg-red-soft)]'
+                  }
                 >
                   <Trash2 className="h-3.5 w-3.5" />
                   <span>{t('common.clear')}</span>

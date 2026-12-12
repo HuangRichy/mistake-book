@@ -1,4 +1,5 @@
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
+import { t } from '../../i18n';
 import type { SyncConfig, SyncManifest } from '../../types/schema';
 import { isValidBlobKey } from '../../utils/id';
 import type { ExtendedSyncProvider } from './webdavAdapter';
@@ -26,7 +27,7 @@ function isValidHttpUrl(rawUrl: string): boolean {
  */
 function assertValidBlobKey(key: string): string {
   if (!isValidBlobKey(key)) {
-    throw new Error(`非法的图片键名（已拦截）：${key}`);
+    throw new Error(t('syncAdapter.common.invalidBlobKey', { key }));
   }
   return key;
 }
@@ -98,13 +99,13 @@ export class SupabaseSyncProvider implements ExtendedSyncProvider {
       return this.client;
     }
     if (!isValidHttpUrl(this.url)) {
-      throw new Error('Supabase / MemFire Cloud 项目 URL 格式无效，请填写以 http(s):// 开头的完整地址');
+      throw new Error(t('syncAdapter.supabase.invalidUrl'));
     }
     if (!this.anonKey) {
-      throw new Error('请先填写 Supabase Anon Key');
+      throw new Error(t('syncAdapter.supabase.missingAnonKey'));
     }
     if (!this.bucket) {
-      throw new Error('请先填写 Storage Bucket 名称');
+      throw new Error(t('syncAdapter.supabase.missingBucket'));
     }
 
     this.client = createClient(this.url, this.anonKey, {
@@ -119,16 +120,16 @@ export class SupabaseSyncProvider implements ExtendedSyncProvider {
 
   async testConnection(): Promise<{ ok: boolean; message: string }> {
     if (!this.url) {
-      return { ok: false, message: '请填写 Supabase / MemFire Cloud 项目 URL' };
+      return { ok: false, message: t('syncAdapter.supabase.testMissingUrl') };
     }
     if (!isValidHttpUrl(this.url)) {
-      return { ok: false, message: '项目 URL 格式无效，请以 https:// 或 http:// 开头' };
+      return { ok: false, message: t('syncAdapter.supabase.testInvalidUrl') };
     }
     if (!this.anonKey) {
-      return { ok: false, message: '请填写 Anon Key' };
+      return { ok: false, message: t('syncAdapter.supabase.testMissingAnonKey') };
     }
     if (!this.bucket) {
-      return { ok: false, message: '请填写 Storage Bucket 名称' };
+      return { ok: false, message: t('syncAdapter.supabase.testMissingBucket') };
     }
 
     try {
@@ -140,21 +141,24 @@ export class SupabaseSyncProvider implements ExtendedSyncProvider {
       if (error) {
         return {
           ok: false,
-          message: `访问 Bucket「${this.bucket}」失败：${formatSupabaseError(error, '请检查 URL、Anon Key 及 Bucket 读写策略')}`,
+          message: t('syncAdapter.supabase.bucketAccessFailed', {
+            bucket: this.bucket,
+            detail: formatSupabaseError(error, t('syncAdapter.supabase.bucketAccessHint')),
+          }),
         };
       }
 
       return {
         ok: true,
-        message: `连接成功，Bucket「${this.bucket}」可正常访问`,
+        message: t('syncAdapter.supabase.testSuccess', { bucket: this.bucket }),
       };
     } catch (err) {
       return {
         ok: false,
         message:
           err instanceof Error
-            ? `连接失败：${err.message}`
-            : '连接 Supabase Storage 失败',
+            ? t('syncAdapter.supabase.connectFailed', { error: err.message })
+            : t('syncAdapter.supabase.connectFailedGeneric'),
       };
     }
   }
@@ -170,7 +174,9 @@ export class SupabaseSyncProvider implements ExtendedSyncProvider {
         return null;
       }
       throw new Error(
-        `拉取清单 manifest.json 失败：${formatSupabaseError(error, '未知错误')}`,
+        t('syncAdapter.supabase.pullManifestFailed', {
+          detail: formatSupabaseError(error, t('syncAdapter.common.unknownError')),
+        }),
       );
     }
 
@@ -185,7 +191,7 @@ export class SupabaseSyncProvider implements ExtendedSyncProvider {
 
     const parsed = JSON.parse(text) as Partial<SyncManifest>;
     if (!parsed || !Array.isArray(parsed.questions)) {
-      throw new Error('远端 manifest.json 格式无效');
+      throw new Error(t('syncAdapter.common.invalidManifestFormat'));
     }
 
     return {
@@ -212,7 +218,9 @@ export class SupabaseSyncProvider implements ExtendedSyncProvider {
 
     if (error) {
       throw new Error(
-        `上传清单 manifest.json 失败：${formatSupabaseError(error, '请确认 Bucket 具备写入/覆盖权限')}`,
+        t('syncAdapter.supabase.pushManifestFailed', {
+          detail: formatSupabaseError(error, t('syncAdapter.supabase.pushManifestHint')),
+        }),
       );
     }
   }
@@ -231,7 +239,10 @@ export class SupabaseSyncProvider implements ExtendedSyncProvider {
 
     if (error) {
       throw new Error(
-        `上传图片 ${safeKey} 失败：${formatSupabaseError(error, '未知错误')}`,
+        t('syncAdapter.supabase.uploadBlobFailed', {
+          key: safeKey,
+          detail: formatSupabaseError(error, t('syncAdapter.common.unknownError')),
+        }),
       );
     }
   }
@@ -249,7 +260,10 @@ export class SupabaseSyncProvider implements ExtendedSyncProvider {
         return null;
       }
       throw new Error(
-        `下载图片 ${safeKey} 失败：${formatSupabaseError(error, '未知错误')}`,
+        t('syncAdapter.supabase.downloadBlobFailed', {
+          key: safeKey,
+          detail: formatSupabaseError(error, t('syncAdapter.common.unknownError')),
+        }),
       );
     }
 
@@ -257,7 +271,7 @@ export class SupabaseSyncProvider implements ExtendedSyncProvider {
       return null;
     }
     if (data.size === 0) {
-      throw new Error(`下载图片 ${safeKey} 返回空数据（0 字节），已拒绝写入本地缓存`);
+      throw new Error(t('syncAdapter.common.emptyBlobDownload', { key: safeKey }));
     }
     return data;
   }

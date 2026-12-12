@@ -22,6 +22,7 @@ import { useBackHandler } from '../../utils/androidBack';
 import { useBodyScrollLock } from '../../utils/bodyScrollLock';
 import { haptics } from '../../utils/haptics';
 import { useHideNativeTabBar } from '../../utils/nativeTabBar';
+import { useIsAndroidM3 } from '../../utils/platform';
 
 export interface FolderManageSheetProps {
   folders: FolderItem[];
@@ -40,6 +41,7 @@ export function FolderManageSheet({
   onDeletedFolder,
 }: FolderManageSheetProps) {
   const { t } = useI18n();
+  const isAndroidM3 = useIsAndroidM3();
   useHideNativeTabBar(true);
   useBodyScrollLock(true);
   const [newName, setNewName] = useState('');
@@ -141,7 +143,11 @@ export function FolderManageSheet({
 
   return (
     <div
-      className="no-print lg-animate-backdrop fixed inset-0 z-50 flex items-end justify-center bg-black/45 p-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] backdrop-blur-[3px]"
+      className={`no-print lg-animate-backdrop fixed inset-0 z-50 flex items-end justify-center ${
+        isAndroidM3
+          ? 'm3-sheet-backdrop'
+          : 'bg-black/45 p-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] backdrop-blur-[3px]'
+      }`}
       role="dialog"
       aria-modal="true"
       aria-label={t('folderSheet.manageTitle')}
@@ -152,7 +158,11 @@ export function FolderManageSheet({
         }
       }}
     >
-      <div className="lg-sheet lg-animate-sheet flex max-h-[84dvh] w-full max-w-md flex-col overflow-hidden">
+      <div
+        className={`lg-sheet lg-animate-sheet flex max-h-[84dvh] w-full flex-col overflow-hidden ${
+          isAndroidM3 ? 'm3-sheet-container' : 'max-w-md'
+        }`}
+      >
         <div className="shrink-0 border-b border-[var(--lg-separator)] px-4 pb-3 pt-2.5">
           <span className="lg-sheet-grabber mb-2.5" aria-hidden="true" />
           <div className="flex items-center justify-between gap-2">
@@ -165,9 +175,9 @@ export function FolderManageSheet({
                 onClose();
               }}
               aria-label={t('common.close')}
-              className="lg-icon-btn"
+              className={isAndroidM3 ? 'm3-icon-btn' : 'lg-icon-btn'}
             >
-              <X className="h-4 w-4" />
+              <X className={isAndroidM3 ? 'h-5 w-5' : 'h-4 w-4'} />
             </button>
           </div>
         </div>
@@ -209,7 +219,11 @@ export function FolderManageSheet({
                   type="button"
                   disabled={busy}
                   onClick={() => void handleCreate()}
-                  className="lg-primary-pill h-10 shrink-0 whitespace-nowrap px-4 text-[14px] font-semibold"
+                  className={
+                    isAndroidM3
+                      ? 'm3-btn-filled shrink-0 whitespace-nowrap'
+                      : 'lg-primary-pill h-10 shrink-0 whitespace-nowrap px-4 text-[14px] font-semibold'
+                  }
                 >
                   {t('folderSheet.createBtn')}
                 </button>
@@ -227,7 +241,7 @@ export function FolderManageSheet({
                         void haptics.selection();
                         setNewColor(color);
                       }}
-                      className={`h-5 w-5 rounded-full transition-transform disabled:opacity-40 ${
+                      className={`h-6 w-6 rounded-full transition-transform disabled:opacity-40 ${
                         newColor === color
                           ? 'scale-110 ring-2 ring-[var(--lg-text)]/45 ring-offset-2 ring-offset-[var(--lg-surface)]'
                           : 'opacity-80'
@@ -285,7 +299,11 @@ export function FolderManageSheet({
                               type="button"
                               disabled={busy}
                               onClick={() => void handleSaveEdit(folder.id)}
-                              className="lg-primary-pill h-9 shrink-0 px-3.5 text-[13px] font-semibold"
+                              className={
+                                isAndroidM3
+                                  ? 'm3-btn-filled shrink-0 px-4'
+                                  : 'lg-primary-pill h-9 shrink-0 px-3.5 text-[13px] font-semibold'
+                              }
                             >
                               <Check className="h-3.5 w-3.5" />
                               {t('common.save')}
@@ -294,7 +312,11 @@ export function FolderManageSheet({
                               type="button"
                               disabled={busy}
                               onClick={() => setEditingId(null)}
-                              className="lg-pill-btn h-9 shrink-0 px-3 text-[13px]"
+                              className={
+                                isAndroidM3
+                                  ? 'm3-btn-text shrink-0'
+                                  : 'lg-pill-btn h-9 shrink-0 px-3 text-[13px]'
+                              }
                             >
                               {t('common.cancel')}
                             </button>
@@ -310,7 +332,7 @@ export function FolderManageSheet({
                                   void haptics.selection();
                                   setEditColor(color);
                                 }}
-                                className={`h-5 w-5 rounded-full transition-transform disabled:opacity-40 ${
+                                className={`h-6 w-6 rounded-full transition-transform disabled:opacity-40 ${
                                   editColor === color
                                     ? 'scale-110 ring-2 ring-[var(--lg-text)]/45 ring-offset-2 ring-offset-[var(--lg-surface)]'
                                     : 'opacity-80'
@@ -339,15 +361,15 @@ export function FolderManageSheet({
                             </div>
                           </div>
 
-                          <div className="flex shrink-0 items-center gap-1.5">
+                          <div className="flex shrink-0 items-center gap-1">
                             <button
                               type="button"
                               disabled={busy}
                               onClick={() => handleStartEdit(folder)}
                               aria-label={t('folderSheet.renameAria', { name: folder.name })}
-                              className="lg-icon-btn h-8 w-8"
+                              className={isAndroidM3 ? 'm3-icon-btn' : 'lg-icon-btn h-8 w-8'}
                             >
-                              <Pencil className="h-3.5 w-3.5" />
+                              <Pencil className={isAndroidM3 ? 'h-4 w-4' : 'h-3.5 w-3.5'} />
                             </button>
                             <button
                               type="button"
@@ -360,9 +382,14 @@ export function FolderManageSheet({
                                 );
                               }}
                               aria-label={t('folderSheet.deleteAria', { name: folder.name })}
-                              className="inline-flex h-8 w-8 items-center justify-center rounded-full bg-[var(--lg-red-soft)] text-[var(--lg-red)] transition active:scale-90 disabled:opacity-40"
+                              data-tone={isAndroidM3 ? 'error' : undefined}
+                              className={
+                                isAndroidM3
+                                  ? 'm3-icon-btn'
+                                  : 'inline-flex h-8 w-8 items-center justify-center rounded-full bg-[var(--lg-red-soft)] text-[var(--lg-red)] transition active:scale-90 disabled:opacity-40'
+                              }
                             >
-                              <Trash2 className="h-3.5 w-3.5" />
+                              <Trash2 className={isAndroidM3 ? 'h-4 w-4' : 'h-3.5 w-3.5'} />
                             </button>
                           </div>
                         </div>
@@ -377,7 +404,7 @@ export function FolderManageSheet({
                             type="button"
                             disabled={busy}
                             onClick={() => void handleConfirmDelete(folder.id)}
-                            className="h-8 shrink-0 whitespace-nowrap rounded-full bg-[var(--lg-red-fill)] px-3 text-[12px] font-semibold text-white active:opacity-85 disabled:opacity-45"
+                            className="h-9 shrink-0 whitespace-nowrap rounded-full bg-[var(--lg-red-fill)] px-3.5 text-[12px] font-semibold text-white active:opacity-85 disabled:opacity-45"
                           >
                             {t('common.confirmDelete')}
                           </button>
@@ -415,6 +442,7 @@ export function BatchMoveFolderSheet({
   onMoved,
 }: BatchMoveFolderSheetProps) {
   const { t } = useI18n();
+  const isAndroidM3 = useIsAndroidM3();
   useHideNativeTabBar(true);
   useBodyScrollLock(true);
   const [newName, setNewName] = useState('');
@@ -481,7 +509,11 @@ export function BatchMoveFolderSheet({
 
   return (
     <div
-      className="no-print lg-animate-backdrop fixed inset-0 z-50 flex items-end justify-center bg-black/45 p-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] backdrop-blur-[3px]"
+      className={`no-print lg-animate-backdrop fixed inset-0 z-50 flex items-end justify-center ${
+        isAndroidM3
+          ? 'm3-sheet-backdrop'
+          : 'bg-black/45 p-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] backdrop-blur-[3px]'
+      }`}
       role="dialog"
       aria-modal="true"
       aria-label={t('folderSheet.batchMoveTitle', { count: selectedIds.length })}
@@ -492,7 +524,11 @@ export function BatchMoveFolderSheet({
         }
       }}
     >
-      <div className="lg-sheet lg-animate-sheet flex max-h-[78dvh] w-full max-w-md flex-col overflow-hidden">
+      <div
+        className={`lg-sheet lg-animate-sheet flex max-h-[78dvh] w-full flex-col overflow-hidden ${
+          isAndroidM3 ? 'm3-sheet-container' : 'max-w-md'
+        }`}
+      >
         <div className="shrink-0 border-b border-[var(--lg-separator)] px-4 pb-3 pt-2.5">
           <span className="lg-sheet-grabber mb-2.5" aria-hidden="true" />
           <div className="flex items-center justify-between gap-2">
@@ -510,9 +546,9 @@ export function BatchMoveFolderSheet({
                 onClose();
               }}
               aria-label={t('common.close')}
-              className="lg-icon-btn"
+              className={isAndroidM3 ? 'm3-icon-btn' : 'lg-icon-btn'}
             >
-              <X className="h-4 w-4" />
+              <X className={isAndroidM3 ? 'h-5 w-5' : 'h-4 w-4'} />
             </button>
           </div>
         </div>
@@ -548,7 +584,11 @@ export function BatchMoveFolderSheet({
               type="button"
               disabled={busy}
               onClick={() => void handleCreateAndMove()}
-              className="lg-primary-pill h-10 shrink-0 whitespace-nowrap px-4 text-[13px] font-semibold"
+              className={
+                isAndroidM3
+                  ? 'm3-btn-filled shrink-0 whitespace-nowrap'
+                  : 'lg-primary-pill h-10 shrink-0 whitespace-nowrap px-4 text-[13px] font-semibold'
+              }
             >
               {t('folderSheet.createAndMoveBtn')}
             </button>

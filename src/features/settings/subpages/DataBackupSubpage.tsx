@@ -5,6 +5,7 @@ import type { NativeTopBarItem } from 'native-ios-kit';
 import type { StorageStats } from '../../../db';
 import { useI18n, type TranslationKey } from '../../../i18n';
 import { haptics } from '../../../utils/haptics';
+import { useIsAndroidM3 } from '../../../utils/platform';
 import {
   formatBytes,
   NoticeBanner,
@@ -59,6 +60,7 @@ export function DataBackupSubpage({
   onBack,
 }: DataBackupSubpageProps) {
   const { t } = useI18n();
+  const isAndroidM3 = useIsAndroidM3();
   const actionDisabled =
     !configLoaded || syncing || exporting || importing || cleaningBlobs;
 
@@ -98,9 +100,16 @@ export function DataBackupSubpage({
             onRefreshStats();
           }}
           aria-label={t('dataBackup.refreshStatsAria')}
-          className="inline-flex h-8 w-8 items-center justify-center rounded-full text-[var(--lg-accent)] active:opacity-65 disabled:opacity-45"
+          data-tone={isAndroidM3 ? 'primary' : undefined}
+          className={
+            isAndroidM3
+              ? 'm3-icon-btn'
+              : 'inline-flex h-8 w-8 items-center justify-center rounded-full text-[var(--lg-accent)] active:opacity-65 disabled:opacity-45'
+          }
         >
-          <RefreshCw className={`h-4 w-4 ${statsLoading ? 'animate-spin' : ''}`} />
+          <RefreshCw
+            className={`${isAndroidM3 ? 'h-5 w-5' : 'h-4 w-4'} ${statsLoading ? 'animate-spin' : ''}`}
+          />
         </button>
       }
     >

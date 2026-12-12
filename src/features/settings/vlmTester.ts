@@ -1,3 +1,4 @@
+import { t } from '../../i18n';
 import type { VlmConfig } from '../../types/schema';
 import {
   detectThinkingDialect,
@@ -81,13 +82,13 @@ export async function testVlmConnection(
   const model = config.model.trim();
 
   if (!baseUrl) {
-    return { ok: false, message: '请先填写 Base URL' };
+    return { ok: false, message: t('vlmTester.missingBaseUrl') };
   }
   if (!apiKey) {
-    return { ok: false, message: '请先填写 API Key' };
+    return { ok: false, message: t('vlmTester.missingApiKey') };
   }
   if (!model) {
-    return { ok: false, message: '请先填写 Model Name' };
+    return { ok: false, message: t('vlmTester.missingModelName') };
   }
 
   const dialect = detectThinkingDialect(config.provider, baseUrl, model);
@@ -179,7 +180,10 @@ export async function testVlmConnection(
           });
           return {
             ok: false,
-            message: `接口请求失败（HTTP ${response.status}）：${firstDetail}`,
+            message: t('vlmTester.requestFailed', {
+              status: response.status,
+              detail: firstDetail,
+            }),
             latencyMs,
           };
         }
@@ -201,13 +205,19 @@ export async function testVlmConnection(
       if (response.status === 401 || response.status === 403) {
         return {
           ok: false,
-          message: `鉴权失败（HTTP ${response.status}）：${detail}`,
+          message: t('vlmTester.authFailed', {
+            status: response.status,
+            detail,
+          }),
           latencyMs,
         };
       }
       return {
         ok: false,
-        message: `接口请求失败（HTTP ${response.status}）：${detail}`,
+        message: t('vlmTester.requestFailed', {
+          status: response.status,
+          detail,
+        }),
         latencyMs,
       };
     }
@@ -224,7 +234,7 @@ export async function testVlmConnection(
         });
         return {
           ok: false,
-          message: '接口返回了非 JSON 对象响应，请检查 Base URL 是否指向正确的 API 地址',
+          message: t('vlmTester.nonJsonObject'),
           latencyMs,
         };
       }
@@ -245,7 +255,7 @@ export async function testVlmConnection(
         });
         return {
           ok: false,
-          message: `模型接口返回错误：${errText}`,
+          message: t('vlmTester.apiErrorPayload', { detail: errText }),
           latencyMs,
         };
       }
@@ -257,7 +267,7 @@ export async function testVlmConnection(
       });
       return {
         ok: false,
-        message: '接口返回了非 JSON 内容（可能为网页或反代错误页），请检查 Base URL 配置',
+        message: t('vlmTester.nonJsonText'),
         latencyMs,
       };
     }
@@ -276,7 +286,7 @@ export async function testVlmConnection(
 
     return {
       ok: true,
-      message: `连接成功！模型「${model}」响应正常（耗时 ${latencyMs} ms）`,
+      message: t('vlmTester.connectSuccess', { model, latencyMs }),
       latencyMs,
     };
   } catch (err) {
@@ -288,7 +298,7 @@ export async function testVlmConnection(
       if (externalSignal?.aborted && !timedOut) {
         return {
           ok: false,
-          message: '已取消连通性测试',
+          message: t('vlmTester.testCancelled'),
         };
       }
       appLogger.error('vlm', '连通性测试超时 (15s)', {
@@ -298,7 +308,7 @@ export async function testVlmConnection(
       });
       return {
         ok: false,
-        message: '连接超时（超过 15 秒），请检查网络或 Base URL 地址',
+        message: t('vlmTester.connectTimeout'),
       };
     }
     const msg = err instanceof Error ? err.message : String(err);
@@ -310,7 +320,7 @@ export async function testVlmConnection(
     });
     return {
       ok: false,
-      message: `无法连接到模型接口：${msg}`,
+      message: t('vlmTester.connectNetworkError', { error: msg }),
     };
   } finally {
     window.clearTimeout(timer);
@@ -357,10 +367,10 @@ export async function fetchProviderModels(
   const cleanUrl = baseUrl.trim();
   const cleanKey = apiKey.trim();
   if (!cleanUrl) {
-    return { ok: false, models: [], message: '请先填写 Base URL' };
+    return { ok: false, models: [], message: t('vlmTester.missingBaseUrl') };
   }
   if (!cleanKey) {
-    return { ok: false, models: [], message: '请先填写 API Key' };
+    return { ok: false, models: [], message: t('vlmTester.missingApiKey') };
   }
 
   const controller = new AbortController();
@@ -395,7 +405,10 @@ export async function fetchProviderModels(
       return {
         ok: false,
         models: [],
-        message: `拉取模型列表失败（HTTP ${response.status}）：${detail}`,
+        message: t('vlmTester.fetchModelsHttpFailed', {
+          status: response.status,
+          detail,
+        }),
       };
     }
 
@@ -407,7 +420,7 @@ export async function fetchProviderModels(
       return {
         ok: false,
         models: [],
-        message: '接口返回非 JSON 内容，该供应商可能不支持自动拉取模型列表，请手动填写',
+        message: t('vlmTester.fetchModelsNonJson'),
       };
     }
 
@@ -448,14 +461,14 @@ export async function fetchProviderModels(
       return {
         ok: false,
         models: [],
-        message: '接口未返回可用的对话/视觉模型，请手动添加 Model ID',
+        message: t('vlmTester.fetchModelsEmpty'),
       };
     }
 
     return {
       ok: true,
       models,
-      message: `已拉取 ${models.length} 个可用模型`,
+      message: t('vlmTester.fetchModelsSuccess', { count: models.length }),
     };
   } catch (err) {
     const isAborted =
@@ -467,14 +480,16 @@ export async function fetchProviderModels(
         ok: false,
         models: [],
         message: externalSignal?.aborted
-          ? '已取消拉取模型列表'
-          : '拉取模型列表超时（12 秒），请检查网络或手动添加',
+          ? t('vlmTester.fetchModelsCancelled')
+          : t('vlmTester.fetchModelsTimeout'),
       };
     }
     return {
       ok: false,
       models: [],
-      message: `拉取模型列表失败：${err instanceof Error ? err.message : String(err)}`,
+      message: t('vlmTester.fetchModelsFailed', {
+        error: err instanceof Error ? err.message : String(err),
+      }),
     };
   } finally {
     window.clearTimeout(timer);

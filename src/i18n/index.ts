@@ -195,12 +195,165 @@ function getLocaleSnapshot(): LocaleStateSnapshot {
   return currentSnapshot;
 }
 
-function interpolate(template: string, params?: TranslationParams): string {
-  if (!params) return template;
-  return template.replace(/\{([a-zA-Z0-9_]+)\}/g, (match, key: string) => {
-    const val = params[key];
-    return val === undefined || val === null ? match : String(val);
-  });
+const pluralRulesCache = new Map<ResolvedLocale, Intl.PluralRules>();
+
+function getPluralRules(locale: ResolvedLocale): Intl.PluralRules | null {
+  if (typeof Intl === 'undefined' || typeof Intl.PluralRules !== 'function') {
+    return null;
+  }
+  let cached = pluralRulesCache.get(locale);
+  if (!cached) {
+    cached = new Intl.PluralRules(locale);
+    pluralRulesCache.set(locale, cached);
+  }
+  return cached;
+}
+
+/**
+ * 基于 `Intl.PluralRules` 返回数值在目标语言下的复数类别（zero / one / two / few / many / other）
+ */
+export function selectPluralCategory(
+  count: number,
+  locale: ResolvedLocale = currentLocale,
+): Intl.LDMLPluralRule {
+  const safeCount = Number.isFinite(count) ? count : 0;
+  const rules = getPluralRules(locale);
+  if (rules) {
+    return rules.select(safeCount);
+  }
+  return Math.abs(safeCount) === 1 ? 'one' : 'other';
+}
+
+export type PluralForms = Partial<Record<Intl.LDMLPluralRule, string>> & {
+  '=0'?: string;
+  '=1'?: string;
+  other: string;
+};
+
+/**
+ * 基于 `Intl.PluralRules` 选择单复数文案（支持 `=0` / `=1` / `one` / `other` 等分支，并将 `#` 替换为数量）
+ */
+export function formatPlural(
+  count: number,
+  forms: PluralForms,
+  locale: ResolvedLocale = currentLocale,
+): string {
+  const exactKey = `=${count}` as keyof PluralForms;
+  const exactBranch = forms[exactKey];
+  const category = selectPluralCategory(count, locale);
+  const selected = exactBranch ?? forms[category] ?? forms.other;
+  return selected.replace(/#/g, String(count));
+}
+
+function findMatchingBrace(input: string, openIndex: number): number {
+  let depth = 0;
+  for (let i = openIndex; i < input.length; i += 1) {
+    const ch = input[i];
+    if (ch === '{') {
+      depth += 1;
+    } else if (ch === '}') {
+      depth -= 1;
+      if (depth === 0) {
+        return i;
+      }
+    }
+  }
+  return -1;
+}
+
+function parsePluralBranches(body: string): Record<string, string> | null {
+  const branches: Record<string, string> = {};
+  let cursor = 0;
+  const len = body.length;
+
+  while (cursor < len) {
+    while (cursor < len && /\s/.test(body[cursor])) {
+      cursor += 1;
+    }
+    if (cursor >= len) break;
+
+    const selectorStart = cursor;
+    while (cursor < len && !/\s|\{/.test(body[cursor])) {
+      cursor += 1;
+    }
+    const selector = body.slice(selectorStart, cursor);
+    if (!selector) return null;
+
+    while (cursor < len && /\s/.test(body[cursor])) {
+      cursor += 1;
+    }
+    if (cursor >= len || body[cursor] !== '{') {
+      return null;
+    }
+
+    const closeIdx = findMatchingBrace(body, cursor);
+    if (closeIdx === -1) {
+      return null;
+    }
+    branches[selector] = body.slice(cursor + 1, closeIdx);
+    cursor = closeIdx + 1;
+  }
+
+  return typeof branches.other === 'string' ? branches : null;
+}
+
+function interpolate(
+  template: string,
+  params: TranslationParams | undefined,
+  locale: ResolvedLocale,
+): string {
+  if (!params || !template.includes('{')) return template;
+
+  let out = '';
+  let i = 0;
+  while (i < template.length) {
+    const ch = template[i];
+    if (ch !== '{') {
+      out += ch;
+      i += 1;
+      continue;
+    }
+
+    const closeIdx = findMatchingBrace(template, i);
+    if (closeIdx === -1) {
+      out += template.slice(i);
+      break;
+    }
+
+    const expr = template.slice(i + 1, closeIdx);
+    const trimmed = expr.trim();
+
+    if (/^[a-zA-Z0-9_]+$/.test(trimmed)) {
+      const val = params[trimmed];
+      out += val === undefined || val === null ? template.slice(i, closeIdx + 1) : String(val);
+      i = closeIdx + 1;
+      continue;
+    }
+
+    const pluralMatch = trimmed.match(/^([a-zA-Z0-9_]+)\s*,\s*plural\s*,\s*([\s\S]+)$/);
+    if (pluralMatch) {
+      const paramName = pluralMatch[1];
+      const branches = parsePluralBranches(pluralMatch[2]);
+      const rawVal = params[paramName];
+      if (branches && rawVal !== undefined && rawVal !== null) {
+        const numericVal = Number(rawVal);
+        const exactBranch = Number.isFinite(numericVal)
+          ? branches[`=${numericVal}`]
+          : undefined;
+        const category = selectPluralCategory(numericVal, locale);
+        const chosen = exactBranch ?? branches[category] ?? branches.other;
+        const withHash = chosen.replace(/#/g, String(rawVal));
+        out += interpolate(withHash, params, locale);
+        i = closeIdx + 1;
+        continue;
+      }
+    }
+
+    out += template.slice(i, closeIdx + 1);
+    i = closeIdx + 1;
+  }
+
+  return out;
 }
 
 export function translateForLocale(
@@ -210,7 +363,7 @@ export function translateForLocale(
 ): string {
   const dict = DICTIONARIES[locale] ?? zhCN;
   const raw = dict[key] ?? zhCN[key] ?? key;
-  return interpolate(raw, params);
+  return interpolate(raw, params, locale);
 }
 
 /**
@@ -344,11 +497,17 @@ export function useI18n() {
     [locale],
   );
 
+  const plural = useCallback(
+    (count: number, forms: PluralForms) => formatPlural(count, forms, locale),
+    [locale],
+  );
+
   return {
     preference,
     locale,
     setPreference: setLocalePreference,
     t: tr,
+    plural,
     getSubjectLabel: subjectLabel,
     getLocaleLabel: localeLabel,
   };

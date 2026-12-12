@@ -2,6 +2,7 @@ import { Check, Droplets, Laptop, Layers, Moon, Sun } from 'lucide-react';
 import { LiquidSegmented } from '../../../components/LiquidSegmented';
 import { LOCALE_PREFERENCES, useI18n, type LocalePreference } from '../../../i18n';
 import { haptics } from '../../../utils/haptics';
+import { useIsAndroidM3 } from '../../../utils/platform';
 import type { GlassStyle, ThemeMode } from '../../../utils/theme';
 import { SubpageShell } from './shared';
 
@@ -23,6 +24,7 @@ export function AppearanceSubpage({
   onBack,
 }: AppearanceSubpageProps) {
   const { t, preference, locale, setPreference, getLocaleLabel } = useI18n();
+  const isAndroidM3 = useIsAndroidM3();
 
   const handleSelectLanguage = (nextPref: LocalePreference) => {
     void haptics.selection();
@@ -96,47 +98,49 @@ export function AppearanceSubpage({
         <p className="lg-group-footer">{t('appearance.languageFooter')}</p>
       </section>
 
-      <section>
-        <div className="lg-group-header flex items-center justify-between gap-2">
-          <h3>{t('appearance.glassHeader')}</h3>
-          <span className="lg-meta shrink-0">
+      {!isAndroidM3 && (
+        <section>
+          <div className="lg-group-header flex items-center justify-between gap-2">
+            <h3>{t('appearance.glassHeader')}</h3>
+            <span className="lg-meta shrink-0">
+              {reduceTransparency
+                ? t('appearance.glass.a11yOverride')
+                : glassStyle === 'clear'
+                  ? t('appearance.glass.clearUltra')
+                  : t('appearance.glass.standard')}
+            </span>
+          </div>
+
+          <div className="lg-inset-group p-3.5">
+            <LiquidSegmented<GlassStyle>
+              ariaLabel={t('appearance.glassHeader')}
+              size="sm"
+              value={glassStyle}
+              onChange={onChangeGlassStyle}
+              options={[
+                {
+                  value: 'clear',
+                  label: t('appearance.glass.clearUltra'),
+                  icon: <Droplets className="h-3.5 w-3.5" />,
+                  disabled: reduceTransparency,
+                },
+                {
+                  value: 'regular',
+                  label: t('appearance.glass.standard'),
+                  icon: <Layers className="h-3.5 w-3.5" />,
+                  disabled: reduceTransparency,
+                },
+              ]}
+            />
+          </div>
+
+          <p className="lg-group-footer">
             {reduceTransparency
-              ? t('appearance.glass.a11yOverride')
-              : glassStyle === 'clear'
-                ? t('appearance.glass.clearUltra')
-                : t('appearance.glass.standard')}
-          </span>
-        </div>
-
-        <div className="lg-inset-group p-3.5">
-          <LiquidSegmented<GlassStyle>
-            ariaLabel={t('appearance.glassHeader')}
-            size="sm"
-            value={glassStyle}
-            onChange={onChangeGlassStyle}
-            options={[
-              {
-                value: 'clear',
-                label: t('appearance.glass.clearUltra'),
-                icon: <Droplets className="h-3.5 w-3.5" />,
-                disabled: reduceTransparency,
-              },
-              {
-                value: 'regular',
-                label: t('appearance.glass.standard'),
-                icon: <Layers className="h-3.5 w-3.5" />,
-                disabled: reduceTransparency,
-              },
-            ]}
-          />
-        </div>
-
-        <p className="lg-group-footer">
-          {reduceTransparency
-            ? t('appearance.glassFooterReduced')
-            : t('appearance.glassFooterNormal')}
-        </p>
-      </section>
+              ? t('appearance.glassFooterReduced')
+              : t('appearance.glassFooterNormal')}
+          </p>
+        </section>
+      )}
     </SubpageShell>
   );
 }

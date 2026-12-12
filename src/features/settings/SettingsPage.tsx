@@ -60,6 +60,7 @@ import {
 } from '../../utils/appLogger';
 import { useBodyScrollLock } from '../../utils/bodyScrollLock';
 import { haptics } from '../../utils/haptics';
+import { useIsAndroidM3 } from '../../utils/platform';
 import { useIsTabActive } from '../../utils/tabActive';
 import { useGlassPreferences, useThemeMode } from '../../utils/theme';
 import { refreshCaptureVlmConfig } from '../capture/captureStore';
@@ -155,8 +156,9 @@ interface SettingsIndexRowProps {
 }
 
 /**
- * 原生 iOS 设置一级索引行：29pt 彩色圆角图标 + 标题 + 右侧短摘要 + 「›」。
- * 优先保证左侧标题完整展示，右侧摘要单行截断，杜绝 390pt 窄屏下左右双边同时出现省略号。
+ * 设置一级索引行：
+ * - Android 端呈现 Material 3 两行列表项（40dp 色调圆标 + 主标题 + 副标题摘要 + 轻指引箭头）
+ * - iOS / Web / 鸿蒙端保持原样 29pt 彩色圆角图标 + 标题 + 右侧短摘要 + 「›」
  */
 function SettingsIndexRow({
   title,
@@ -165,6 +167,36 @@ function SettingsIndexRow({
   iconColor,
   onClick,
 }: SettingsIndexRowProps) {
+  const isAndroidM3 = useIsAndroidM3();
+
+  if (isAndroidM3) {
+    return (
+      <button
+        type="button"
+        onClick={onClick}
+        data-has-icon="true"
+        className="lg-list-row m3-state-layer min-h-[68px] py-3"
+      >
+        <span
+          aria-hidden="true"
+          className="lg-row-icon"
+          style={{ background: iconColor }}
+        >
+          <Icon className="h-5 w-5" strokeWidth={2} />
+        </span>
+        <div className="min-w-0 flex-1 text-left">
+          <div className="lg-row-title truncate">{title}</div>
+          <div className="lg-row-value mt-0.5 truncate">{value}</div>
+        </div>
+        <ChevronRight
+          aria-hidden="true"
+          className="lg-row-chevron -mr-1 h-5 w-5"
+          strokeWidth={2}
+        />
+      </button>
+    );
+  }
+
   return (
     <button
       type="button"
@@ -192,6 +224,7 @@ function SettingsIndexRow({
 
 export function SettingsPage() {
   const { t } = useI18n();
+  const isAndroidM3 = useIsAndroidM3();
   const isTabActive = useIsTabActive();
   const mountedRef = useRef(true);
   useEffect(() => {
@@ -1033,6 +1066,12 @@ export function SettingsPage() {
       ? t('advanced.pipeline.twoStage')
       : t('advanced.pipeline.singlePass');
 
+  useEffect(() => {
+    if (isAndroidM3 && activeSubpage === 'signing_update') {
+      setActiveSubpage(null);
+    }
+  }, [isAndroidM3, activeSubpage]);
+
   return (
     <div className="space-y-6 px-4 pb-8 pt-1.5">
       {configLoadError && (
@@ -1051,6 +1090,9 @@ export function SettingsPage() {
 
       {/* 分组 1：外观与语言 */}
       <section aria-label={t('settings.group.appAndAppearance')}>
+        {isAndroidM3 && (
+          <h2 className="lg-group-header">{t('settings.group.appAndAppearance')}</h2>
+        )}
         <div className="lg-inset-group">
           <SettingsIndexRow
             title={t('settings.row.appearance')}
@@ -1064,6 +1106,9 @@ export function SettingsPage() {
 
       {/* 分组 2：AI 模型 & 云端同步 */}
       <section aria-label={t('settings.group.aiAndSync')}>
+        {isAndroidM3 && (
+          <h2 className="lg-group-header">{t('settings.group.aiAndSync')}</h2>
+        )}
         <div className="lg-inset-group">
           <SettingsIndexRow
             title={t('settings.row.aiModels')}
@@ -1082,8 +1127,11 @@ export function SettingsPage() {
         </div>
       </section>
 
-      {/* 分组 3：数据与备份 & 高级与诊断 & 安装签名与更新 */}
+      {/* 分组 3：数据与备份 & 高级与诊断（Android 端自动隐藏 iOS 专属「安装签名与更新」） */}
       <section aria-label={t('settings.group.dataAndSystem')}>
+        {isAndroidM3 && (
+          <h2 className="lg-group-header">{t('settings.group.dataAndSystem')}</h2>
+        )}
         <div className="lg-inset-group">
           <SettingsIndexRow
             title={t('settings.row.dataBackup')}
@@ -1099,17 +1147,19 @@ export function SettingsPage() {
             iconColor="var(--lg-icon-gray)"
             onClick={() => handleOpenSubpage('advanced')}
           />
-          <SettingsIndexRow
-            title={t('settings.row.signingUpdate')}
-            value={signingSummary}
-            icon={ShieldCheck}
-            iconColor="var(--lg-icon-indigo)"
-            onClick={() => handleOpenSubpage('signing_update')}
-          />
+          {!isAndroidM3 && (
+            <SettingsIndexRow
+              title={t('settings.row.signingUpdate')}
+              value={signingSummary}
+              icon={ShieldCheck}
+              iconColor="var(--lg-icon-indigo)"
+              onClick={() => handleOpenSubpage('signing_update')}
+            />
+          )}
         </div>
       </section>
 
-      {/* ==================== 6 个原生风格二级子页 ==================== */}
+      {/* ==================== 原生风格二级子页 ==================== */}
       {activeSubpage === 'appearance' && (
         <AppearanceSubpage
           themeMode={themeMode}
@@ -1195,7 +1245,7 @@ export function SettingsPage() {
         />
       )}
 
-      {activeSubpage === 'signing_update' && (
+      {!isAndroidM3 && activeSubpage === 'signing_update' && (
         <SigningUpdateSubpage onBack={handleCloseSubpage} />
       )}
     </div>
