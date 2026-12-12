@@ -31,6 +31,7 @@ import { useBlobUrls } from '../../utils/blobUrlPool';
 import { useBackHandler } from '../../utils/androidBack';
 import { useBodyScrollLock } from '../../utils/bodyScrollLock';
 import { haptics } from '../../utils/haptics';
+import { isCompactFigureBBox } from '../../utils/inkAwareCrop';
 import { renderMistakeHtml } from '../../utils/markdown';
 import { hasNativeShellChrome, useNativeTopBar } from '../../utils/nativeIOSKit';
 import { useHideNativeTabBar } from '../../utils/nativeTabBar';
@@ -58,6 +59,13 @@ import {
   type SpaceMode,
   type SpaceStyle,
 } from './printLayout';
+import {
+  buildPdfExportFilename,
+  loadPdfFilenameTemplate,
+  savePdfFilenameTemplate,
+  subscribePdfFilenameTemplate,
+} from './printFilename';
+import { PdfFilenameTemplateEditor } from './PdfFilenameTemplateEditor';
 import './print.css';
 
 const DOTTED_LINE_PITCH_MM = 8.5;
@@ -135,10 +143,11 @@ function measureElementOuterHeightPx(el: HTMLElement | null): number {
 
 export interface PrintPageProps {
   questionIds: string[];
+  initialFolderId?: string | null;
   onBack: () => void;
 }
 
-export function PrintPage({ questionIds, onBack }: PrintPageProps) {
+export function PrintPage({ questionIds, initialFolderId = null, onBack }: PrintPageProps) {
   const { t, locale } = useI18n();
   const isAndroidM3 = useIsAndroidM3();
   // 从 localStorage 恢复上次排版与打印参数，切回错题本补勾题目再回来不再清零
@@ -161,6 +170,18 @@ export function PrintPage({ questionIds, onBack }: PrintPageProps) {
   const [showUserNote, setShowUserNote] = useState<boolean>(initialSettings.showUserNote);
   const [docTitle, setDocTitle] = useState<string>(initialSettings.docTitle);
   const [docDate, setDocDate] = useState<string>(getTodayDateString);
+  const [filenameTemplate, setFilenameTemplate] = useState<string>(() =>
+    loadPdfFilenameTemplate(),
+  );
+  useEffect(() => {
+    return subscribePdfFilenameTemplate(() => {
+      setFilenameTemplate(loadPdfFilenameTemplate());
+    });
+  }, []);
+  const handleFilenameTemplateChange = useCallback((next: string) => {
+    setFilenameTemplate(next);
+    savePdfFilenameTemplate(next);
+  }, []);
   const effectiveDocTitle = docTitle.trim() || t('print.defaultDocTitle');
 
   const paperOptions = useMemo(
@@ -250,7 +271,7 @@ export function PrintPage({ questionIds, onBack }: PrintPageProps) {
     return true;
   });
 
-  // 读取全部未删除错题（按 createdAt 倒序）
+  // 读取全部未删除错题（按 createdAt 倒序）与未删除文件夹（供自定义 PDF 文件名 {folder} 解析）
   const allQuestions = useLiveQuery(
     async () => {
       const list = await db.questions.orderBy('createdAt').reverse().toArray();
@@ -259,6 +280,23 @@ export function PrintPage({ questionIds, onBack }: PrintPageProps) {
     [],
     undefined as MistakeQuestion[] | undefined,
   );
+
+  const activeFolders = useLiveQuery(
+    async () => {
+      const list = await db.folders.toArray();
+      return list.filter((f) => f.deleted !== true);
+    },
+    [],
+    [] as Array<{ id: string; name: string }>,
+  );
+
+  const folderNameMap = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const f of activeFolders) {
+      map.set(f.id, f.name);
+    }
+    return map;
+  }, [activeFolders]);
 
   const isLoading = allQuestions === undefined;
   const activeQuestions = allQuestions ?? EMPTY_QUESTIONS;
@@ -271,13 +309,19 @@ export function PrintPage({ questionIds, onBack }: PrintPageProps) {
     return map;
   }, [activeQuestions]);
 
-  // 根据传入 questionIds 或自动回退最近 10 题计算默认组卷列表
+  // 根据传入 questionIds 或自动回退最近 10 题（若按指定文件夹进入则优先该文件夹内最近 10 题）计算默认组卷列表
   const defaultIds = useMemo(() => {
     if (questionIds.length > 0) {
       return questionIds.filter((id) => questionMap.has(id));
     }
+    if (initialFolderId) {
+      const inFolder = activeQuestions.filter((q) => q.folderId === initialFolderId);
+      if (inFolder.length > 0) {
+        return inFolder.slice(0, 10).map((q) => q.id);
+      }
+    }
     return activeQuestions.slice(0, 10).map((q) => q.id);
-  }, [questionIds, questionMap, activeQuestions]);
+  }, [questionIds, questionMap, activeQuestions, initialFolderId]);
 
   const isFallbackMode = questionIds.length === 0;
   const defaultIdsKey = defaultIds.join(',');
@@ -301,6 +345,61 @@ export function PrintPage({ questionIds, onBack }: PrintPageProps) {
         .map((id) => questionMap.get(id))
         .filter((q): q is MistakeQuestion => Boolean(q)),
     [orderedIds, questionMap],
+  );
+
+  // 解析 {folder}：全部待打印题目同属同一非空文件夹时填充；否则留空（由模板引擎自动折叠分隔符）
+  const resolvedFolderName = useMemo(() => {
+    if (printQuestions.length === 0) {
+      return initialFolderId ? (folderNameMap.get(initialFolderId) ?? '') : '';
+    }
+    const folderIds = new Set(printQuestions.map((q) => (q.folderId ?? '').trim()));
+    if (folderIds.size === 1) {
+      const soleId = Array.from(folderIds)[0];
+      if (soleId) {
+        return folderNameMap.get(soleId) ?? '';
+      }
+    }
+    return '';
+  }, [printQuestions, initialFolderId, folderNameMap]);
+
+  // 解析 {subject}：仅当所有题目属于同一非「未分类」学科时填充本地化学科名；跨多学科或未分类时留空
+  const resolvedSingleSubject = useMemo(() => {
+    if (printQuestions.length === 0) return '';
+    const uniqueSubjects = new Set(
+      printQuestions
+        .map((q) => (q.subject ?? '').trim())
+        .filter((s) => s.length > 0 && s !== '未分类'),
+    );
+    if (uniqueSubjects.size === 1) {
+      return getSubjectLabel(Array.from(uniqueSubjects)[0], locale);
+    }
+    return '';
+  }, [printQuestions, locale]);
+
+  // 按自定义文件名模板生成导出与打印使用的安全基础文件名（不含 .pdf 后缀，原生层自动补齐 .pdf，打印层避免 .pdf.pdf）
+  const exportFilenameBase = useMemo(
+    () =>
+      buildPdfExportFilename(
+        filenameTemplate,
+        {
+          folder: resolvedFolderName,
+          title: effectiveDocTitle,
+          subject: resolvedSingleSubject,
+          date: docDate,
+          count: printQuestions.length,
+          locale,
+        },
+        { includeExtension: false, fallbackName: effectiveDocTitle },
+      ),
+    [
+      filenameTemplate,
+      resolvedFolderName,
+      effectiveDocTitle,
+      resolvedSingleSubject,
+      docDate,
+      printQuestions.length,
+      locale,
+    ],
   );
 
   // 收集参与排版的所有图片 blobKey
@@ -328,18 +427,22 @@ export function PrintPage({ questionIds, onBack }: PrintPageProps) {
     const map = new Map<string, { bodyHtml: string; analysisHtml: string }>();
     for (const q of printQuestions) {
       const figUrlMap: Record<string, string> = {};
+      const figMetaMap: Record<string, { compact?: boolean }> = {};
       for (const fig of q.figures ?? []) {
         const url = blobUrlMap[fig.blobKey];
         if (url) {
           figUrlMap[fig.id] = url;
         }
+        if (isCompactFigureBBox(fig.bbox)) {
+          figMetaMap[fig.id] = { compact: true };
+        }
       }
       const bodyHtml =
         q.renderMode === 'hybrid'
-          ? renderMistakeHtml(q.markdownContent, figUrlMap)
+          ? renderMistakeHtml(q.markdownContent, figUrlMap, figMetaMap)
           : '';
       const analysisHtml = q.aiAnalysis
-        ? renderMistakeHtml(q.aiAnalysis, figUrlMap)
+        ? renderMistakeHtml(q.aiAnalysis, figUrlMap, figMetaMap)
         : '';
       map.set(q.id, { bodyHtml, analysisHtml });
     }
@@ -738,8 +841,8 @@ export function PrintPage({ questionIds, onBack }: PrintPageProps) {
       docHeaderHeightPx,
       answersHeaderHeightPx,
       footerHeightPx,
-      // 预留 2.5mm 安全冗余，防止浏览器子像素取整导致末行顶出空白页
-      safetyMarginPx: Math.ceil(2.5 * pxPerMm),
+      // 预留 3.5mm 安全冗余，确保单/双栏 A4/B5 页脚贴底不溢出
+      safetyMarginPx: Math.ceil(3.5 * pxPerMm),
     });
 
     const sig = serializePrintSheets(nextSheets);
@@ -924,7 +1027,7 @@ export function PrintPage({ questionIds, onBack }: PrintPageProps) {
     });
   }, [neededBlobKeys]);
 
-  // 实测热敏卷纸真实内容物理高度（mm），供 iOS 原生 PDF 动态生成无切段单页长图
+  // 实测热敏卷纸真实物理总高度（含内部 4mm 上下留白，外部边距恒为 0），供原生 PDF 动态生成无切段单页长图
   const measureThermalContentHeightMm = useCallback((): number | undefined => {
     if (!paperSpec.isThermal) return undefined;
     const el = previewStackRef.current;
@@ -933,12 +1036,9 @@ export function PrintPage({ questionIds, onBack }: PrintPageProps) {
     if (widthPx <= 0 || paperSpec.widthMm <= 0) return undefined;
 
     const pxPerMm = widthPx / paperSpec.widthMm;
-    const style = window.getComputedStyle(el);
-    const padTop = parseFloat(style.paddingTop) || 0;
-    const padBottom = parseFloat(style.paddingBottom) || 0;
-    const contentHeightPx = Math.max(0, el.scrollHeight - padTop - padBottom);
-    if (contentHeightPx <= 0) return undefined;
-    return Math.ceil(contentHeightPx / pxPerMm);
+    const totalHeightPx = Math.max(0, el.scrollHeight);
+    if (totalHeightPx <= 0) return undefined;
+    return Math.ceil(totalHeightPx / pxPerMm);
   }, [paperSpec]);
 
   // 执行双端打印
@@ -952,7 +1052,7 @@ export function PrintPage({ questionIds, onBack }: PrintPageProps) {
     try {
       await waitForBlobsMounted();
       await executePrint({
-        title: effectiveDocTitle,
+        title: exportFilenameBase,
         onBeforeCapture: () => fitOverflowingKatex(previewStackRef.current),
       });
     } catch (err) {
@@ -963,7 +1063,7 @@ export function PrintPage({ questionIds, onBack }: PrintPageProps) {
     }
   };
 
-  // 一键导出无损多页矢量 PDF（iOS 原生走 UIPrintPageRenderer，Android 走系统打印服务，Web 端回退系统打印面板）
+  // 一键导出无损多页矢量 PDF（iOS 原生走逐页 WKWebView.createPDF + UIGraphicsPDFRenderer，Android 走系统打印服务，Web 端回退系统打印面板）
   const handleExportPdf = async () => {
     if (printQuestions.length === 0 || isPrinting || isExportingPdf) return;
     void haptics.impactMedium();
@@ -974,7 +1074,7 @@ export function PrintPage({ questionIds, onBack }: PrintPageProps) {
     try {
       await waitForBlobsMounted();
       const res = await exportMistakePdf({
-        title: effectiveDocTitle,
+        title: exportFilenameBase,
         paperSize: paperType,
         onBeforeCapture: () => fitOverflowingKatex(previewStackRef.current),
         measureContentHeightMm: paperSpec.isThermal
@@ -1914,6 +2014,27 @@ export function PrintPage({ questionIds, onBack }: PrintPageProps) {
                     </div>
                   </section>
 
+                  {/* 分组 2.5：自定义 PDF 导出文件名格式 */}
+                  <section>
+                    <div className="lg-group-header">{t('print.filename.sectionTitle')}</div>
+                    <div className="lg-inset-group">
+                      <div className="lg-list-row flex-col items-stretch py-3.5">
+                        <PdfFilenameTemplateEditor
+                          value={filenameTemplate}
+                          onChange={handleFilenameTemplateChange}
+                          inputId="print-pdf-filename-template"
+                          previewContext={{
+                            folder: resolvedFolderName,
+                            title: effectiveDocTitle,
+                            subject: resolvedSingleSubject,
+                            date: docDate,
+                            count: printQuestions.length,
+                          }}
+                        />
+                      </div>
+                    </div>
+                  </section>
+
                   {/* 分组 3：组卷题序调整 */}
                   <section>
                     <div className="lg-inset-group">
@@ -2282,7 +2403,7 @@ export function PrintPage({ questionIds, onBack }: PrintPageProps) {
                 /* 80mm / 58mm 热敏卷纸：连续单栏流式输出 */
                 <div
                   ref={previewStackRef}
-                  className={`print-sheet ${paperSpec.cssClass} font-${fontSize}`}
+                  className={`print-sheet print-page ${paperSpec.cssClass} font-${fontSize}`}
                 >
                   {renderDocHeader()}
                   <div className="print-explicit-single">
@@ -2307,7 +2428,7 @@ export function PrintPage({ questionIds, onBack }: PrintPageProps) {
                   {effectiveSheets.map((sheet, sheetIdx) => (
                     <section
                       key={`${sheet.kind}-${sheetIdx}`}
-                      className={`print-sheet print-sheet-page ${paperSpec.cssClass} font-${fontSize}${
+                      className={`print-sheet print-sheet-page print-page ${paperSpec.cssClass} font-${fontSize}${
                         sheet.isOversized ? ' is-oversized' : ''
                       }`}
                     >

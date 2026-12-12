@@ -30,6 +30,7 @@ import {
   normalizeImageFile,
   prepareVlmImageDataUrl,
 } from '../../utils/imageProcessor';
+import { expandQuestionBBoxForOcr } from '../../utils/inkAwareCrop';
 import {
   DEFAULT_ANSWER_SPACE_MM,
   generateLocalId,
@@ -1986,10 +1987,11 @@ async function runSingleQuestionOcr(
       return;
     }
 
-    // 从本地 2048 高清原图裁剪单题，再按清晰度档位压缩送图，坐标尺寸 100% 同源
+    // 从本地 2048 高清原图裁剪单题并补充约 1.8% 四周安全留白，防止紧贴右边界的短化学产物（如 → Ag）被裁丢
+    const ocrCropBBox = expandQuestionBBoxForOcr(startBBox, 18, 14);
     const croppedBlob = await cropAndCleanBBox(
       pageSnapshot.normalizedImage.blob,
-      startBBox,
+      ocrCropBBox,
       'original',
     );
     if (!stillAlive()) return;
@@ -1999,7 +2001,7 @@ async function runSingleQuestionOcr(
 
     const result = await recognizeSingleQuestionCrop(
       preparedCrop.dataUrl,
-      startBBox,
+      ocrCropBBox,
       cfg,
       controller.signal,
       { width: preparedCrop.width, height: preparedCrop.height },
@@ -2184,7 +2186,10 @@ async function persistSinglePage(
       for (const fig of draft.figures) {
         const figBlob =
           fig.customBlob ??
-          (await cropAndCleanBBox(page.normalizedImage.blob, fig.bbox, fig.cleanMode));
+          (await cropAndCleanBBox(page.normalizedImage.blob, fig.bbox, fig.cleanMode, {
+            inkAwarePadding: true,
+            clampBoundsBBox: draft.questionBBox,
+          }));
         const figBlobKey = `fig_${questionId}_${fig.id}`;
         await saveBlob(figBlobKey, figBlob);
         writtenBlobKeys.push(figBlobKey);

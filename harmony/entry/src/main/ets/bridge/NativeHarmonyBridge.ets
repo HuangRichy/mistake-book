@@ -106,27 +106,27 @@ export function applySystemBarStyle(win: window.Window, isDark: boolean): void {
  * 将错题本纸张规格（a4 / b5 / thermal80 / thermal58）换算为 ArkWeb createPdf 所需的英寸尺寸
  */
 function resolvePaperInches(paperSize?: string, contentHeightMm?: number): PaperDimensionInches {
-  const mmToIn = (mm: number): number => Number((mm / 25.4).toFixed(2));
+  const mmToIn = (mm: number): number => Number((mm / 25.4).toFixed(3));
   switch ((paperSize ?? 'a4').toLowerCase()) {
     case 'a5':
       return { width: mmToIn(148), height: mmToIn(210) };
     case 'b5':
-      return { width: mmToIn(182), height: mmToIn(257) };
+      return { width: mmToIn(176), height: mmToIn(250) };
     case 'thermal80':
     case 'thermal_80mm':
     case '80mm': {
-      const hMm = contentHeightMm && contentHeightMm > 60 ? contentHeightMm + 12 : 240;
+      const hMm = contentHeightMm && contentHeightMm > 60 ? Math.min(2000, contentHeightMm + 2) : 240;
       return { width: mmToIn(80), height: mmToIn(hMm) };
     }
     case 'thermal58':
     case 'thermal_58mm':
     case '58mm': {
-      const hMm = contentHeightMm && contentHeightMm > 60 ? contentHeightMm + 12 : 240;
+      const hMm = contentHeightMm && contentHeightMm > 60 ? Math.min(2000, contentHeightMm + 2) : 240;
       return { width: mmToIn(58), height: mmToIn(hMm) };
     }
     case 'a4':
     default:
-      return { width: 8.27, height: 11.69 };
+      return { width: mmToIn(210), height: mmToIn(297) };
   }
 }
 

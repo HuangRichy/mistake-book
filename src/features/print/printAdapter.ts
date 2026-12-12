@@ -147,11 +147,43 @@ export async function executePrint(
 }
 
 /**
+ * 测量当前打印舞台内所有 `.print-page`（或热敏卷纸容器）在文档坐标系中的精确矩形，
+ * 供 iOS 原生侧通过 WKWebView.createPDF(configuration:) 逐页确定性矢量导出。
+ */
+function measureExportPageRects(): Array<{ x: number; y: number; width: number; height: number }> {
+  if (typeof document === 'undefined') return [];
+  let pages = Array.from(
+    document.querySelectorAll<HTMLElement>('.print-preview-stage .print-page'),
+  );
+  if (pages.length === 0) {
+    pages = Array.from(
+      document.querySelectorAll<HTMLElement>(
+        '.print-preview-stage .print-sheet-page, .print-preview-stage .print-sheet',
+      ),
+    );
+  }
+  const scrollX = window.scrollX || window.pageXOffset || 0;
+  const scrollY = window.scrollY || window.pageYOffset || 0;
+
+  return pages
+    .map((el) => {
+      const rect = el.getBoundingClientRect();
+      return {
+        x: Math.max(0, Number((rect.left + scrollX).toFixed(2))),
+        y: Math.max(0, Number((rect.top + scrollY).toFixed(2))),
+        width: Number(rect.width.toFixed(2)),
+        height: Number(rect.height.toFixed(2)),
+      };
+    })
+    .filter((r) => r.width > 1 && r.height > 1);
+}
+
+/**
  * 一键导出无损多页矢量 PDF：
- * - iOS 原生端：临时加 .native-pdf-export 与 @page { margin: 0 !important }（由 Swift printableRect 唯一控制边距），
- *   等待字体与图片解码就绪、回滚顶部并重算热敏纸实测高度，导出结束在 finally 中完整还原 DOM 与滚动位置；
- * - Android 原生端：直接通过 @capgo/capacitor-printer 唤起安卓系统原生打印服务（内置「另存为 PDF」），
- *   绝不退回无响应的 window.print()；
+ * - iOS 原生端：临时加 .native-pdf-export 展开 1:1 物理尺寸纸张、等待字体/KaTeX/图片就绪后精确测量每张 `.print-page` 边界，
+ *   交由原生 WKWebView.createPDF + UIGraphicsPDFRenderer 逐页矢量绘制并经 PDFDocument 校验总页数 == N，彻底消除空白页；
+ * - HarmonyOS 原生端：外部边距 0，由 `.print-page` 内部 padding 唯一控制留白；
+ * - Android 原生端：通过 @capgo/capacitor-printer 唤起安卓系统原生打印服务（内置「另存为 PDF」）；
  * - Web 浏览器端：回退调用浏览器打印面板并提示用户选择「另存为 PDF」。
  */
 export async function exportMistakePdf(
@@ -175,15 +207,23 @@ export async function exportMistakePdf(
     setNativePdfExportSuppressed(true);
 
     try {
-      // 连续两帧确保 WKWebView 提交 .native-pdf-export、@page 边距覆盖与滚动归零后再测量热敏内容高度
+      // 连续两帧确保 WKWebView 提交 .native-pdf-export 的 1:1 物理尺寸展开与滚动归零
       await nextAnimationFrame();
       await nextAnimationFrame();
 
+      // 1:1 物理展开后再执行一次公式贴合与页面矩形测量
+      options.onBeforeCapture?.();
+      await nextAnimationFrame();
+
+      const pageRects = measureExportPageRects();
       const measuredContentHeightMm = options.measureContentHeightMm?.();
 
       const res = await NativeIOSKit.exportPdf({
         filename: safeTitle,
         paperSize: options.paperSize,
+        ...(pageRects.length > 0
+          ? { pageRects, expectedPageCount: pageRects.length }
+          : {}),
         ...(typeof measuredContentHeightMm === 'number' &&
         Number.isFinite(measuredContentHeightMm) &&
         measuredContentHeightMm > 0

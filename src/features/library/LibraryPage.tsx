@@ -68,7 +68,7 @@ export interface LibraryPageProps {
   isScrolled?: boolean;
   onToggleSelect: (id: string) => void;
   onSetSelectedIds: Dispatch<SetStateAction<string[]>>;
-  onGoPrint: (ids: string[]) => void;
+  onGoPrint: (ids: string[], folderId?: string | null) => void;
 }
 
 export function LibraryPage({
@@ -471,15 +471,20 @@ export function LibraryPage({
   const confirmBatchDeleteRef = useRef(handleConfirmBatchDelete);
   confirmBatchDeleteRef.current = handleConfirmBatchDelete;
 
+  const activePrintFolderId =
+    activeFolder !== FOLDER_FILTER_ALL && activeFolder !== FOLDER_FILTER_UNCATEGORIZED
+      ? activeFolder
+      : null;
+
   const libraryTopBarHandlersRef = useRef({
     clearSelection: handleClearSelection,
     toggleSelectFiltered: handleToggleSelectFiltered,
-    goPrint: onGoPrint,
+    goPrint: (ids: string[]) => onGoPrint(ids, activePrintFolderId),
   });
   libraryTopBarHandlersRef.current = {
     clearSelection: handleClearSelection,
     toggleSelectFiltered: handleToggleSelectFiltered,
-    goPrint: onGoPrint,
+    goPrint: (ids: string[]) => onGoPrint(ids, activePrintFolderId),
   };
 
   const localDeletedIdRef = useRef<string | null>(null);
@@ -679,7 +684,7 @@ export function LibraryPage({
         } else if (actionId === 'delete') {
           handleRequestBatchDelete();
         } else if (actionId === 'print') {
-          onGoPrint(validSelectedIds);
+          onGoPrint(validSelectedIds, activePrintFolderId);
         }
       },
     };
@@ -691,6 +696,7 @@ export function LibraryPage({
     batchDeleting,
     handleRequestBatchDelete,
     onGoPrint,
+    activePrintFolderId,
   ]);
 
   useNativeFloatingActionBar(nativeLibraryFloatingBar);
@@ -781,7 +787,7 @@ export function LibraryPage({
                 </button>
                 <button
                   type="button"
-                  onClick={() => onGoPrint([])}
+                  onClick={() => onGoPrint([], activePrintFolderId)}
                   title={t('library.printLayout')}
                   aria-label={t('library.printLayout')}
                   className="m3-icon-btn"
@@ -841,7 +847,7 @@ export function LibraryPage({
             {!hasFloatingBar && (
               <button
                 type="button"
-                onClick={() => onGoPrint([])}
+                onClick={() => onGoPrint([], activePrintFolderId)}
                 title={t('library.printLayout')}
                 aria-label={t('library.printLayout')}
                 className="lg-pill-btn flex h-9 w-9 shrink-0 items-center justify-center text-[var(--lg-accent)]"
@@ -1367,7 +1373,7 @@ export function LibraryPage({
 
               <button
                 type="button"
-                onClick={() => onGoPrint(validSelectedIds)}
+                onClick={() => onGoPrint(validSelectedIds, activePrintFolderId)}
                 className="m3-btn-filled min-w-0 flex-1 whitespace-nowrap px-4 tabular-nums"
               >
                 <Printer className="h-4 w-4 shrink-0" />
@@ -1414,7 +1420,7 @@ export function LibraryPage({
 
               <button
                 type="button"
-                onClick={() => onGoPrint(validSelectedIds)}
+                onClick={() => onGoPrint(validSelectedIds, activePrintFolderId)}
                 className="lg-primary-pill h-10 min-w-0 flex-1 whitespace-nowrap px-3.5 text-[13px] font-semibold tabular-nums"
               >
                 <Printer className="h-4 w-4 shrink-0" />

@@ -491,7 +491,10 @@ export function QuestionEditSheet({
         return;
       }
 
-      const cleanedBlob = await cropAndCleanBBox(sourceBlob, fig.bbox, nextMode);
+      const cleanedBlob = await cropAndCleanBBox(sourceBlob, fig.bbox, nextMode, {
+        inkAwarePadding: true,
+        clampBoundsBBox: question.questionBBox,
+      });
       if (!mountedRef.current || figReqSeqRef.current[fig.id] !== seq) return;
       const nextBlobKey = createVersionedBlobKey(`fig_${question.id}_${fig.id}_${nextMode}`);
       const prevDraftKey = draftBlobsRef.current.has(fig.blobKey) ? fig.blobKey : undefined;

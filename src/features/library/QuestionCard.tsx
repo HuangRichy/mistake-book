@@ -3,6 +3,7 @@ import { Check } from 'lucide-react';
 import { useI18n } from '../../i18n';
 import type { FolderItem, MistakeQuestion } from '../../types/schema';
 import { useBlobUrls } from '../../utils/blobUrlPool';
+import { isCompactFigureBBox } from '../../utils/inkAwareCrop';
 import { renderMistakeHtml } from '../../utils/markdown';
 import { useIsAndroidM3 } from '../../utils/platform';
 import { useIsTabActive } from '../../utils/tabActive';
@@ -59,10 +60,21 @@ export const QuestionCard = memo(function QuestionCard({
     return map;
   }, [question.renderMode, question.figures, blobUrlMap]);
 
+  const figureMetaMap = useMemo(() => {
+    if (question.renderMode !== 'hybrid') return {};
+    const map: Record<string, { compact?: boolean }> = {};
+    for (const fig of question.figures ?? []) {
+      if (isCompactFigureBBox(fig.bbox)) {
+        map[fig.id] = { compact: true };
+      }
+    }
+    return map;
+  }, [question.renderMode, question.figures]);
+
   const renderedHtml = useMemo(() => {
     if (question.renderMode !== 'hybrid') return '';
-    return renderMistakeHtml(question.markdownContent, figureUrlMap);
-  }, [question.renderMode, question.markdownContent, figureUrlMap, locale]);
+    return renderMistakeHtml(question.markdownContent, figureUrlMap, figureMetaMap);
+  }, [question.renderMode, question.markdownContent, figureUrlMap, figureMetaMap, locale]);
 
   const cropUrl =
     question.renderMode === 'crop_only'

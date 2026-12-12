@@ -93,9 +93,11 @@ const PAGE_LAYOUT_SYSTEM_PROMPT = `你是试卷版面定位专家。按阅读顺
 
 规则：
 1. 绝不转写题干、公式或答案；严禁把纯手写草稿/答案区当题；忽略翻页左右边缘露出的邻页半截文字残片。
-2. 逐题细查标记（高召回）：仔细检查每题题号/标签（如 例1/例2/变式/训练/1./(1)）周围及题干，识别任意颜色（黑/蓝/铅/红/荧光笔）的小圆圈、椭圆、打勾、打叉×、星号★、三角△、括号、下划线或手写演算——有则填2–4字极简短语（如"黑圈"/"蓝圈"/"红叉"/"星号"/"演算"），宁可略保守也勿漏黑笔圈题号；完全干净无标记填""。
-3. 坐标必须为0–1000整数[xmin,ymin,xmax,ymax]（左、上、右、下），严禁像素坐标。
-4. f为真实插图框数组（仅几何图/坐标系/函数图/电路实验图/图表；严禁框选【规律方法】【思维方法】【知识梳理】【考点】【名师点睛】等纯文字总结框），无插图可省略或填[]。
+2. 【选择题完整合框防拆题】单选/多选题的题干与其全部选项（A. B. C. D. 无论横排两列还是纵排四行，即使夹杂大量手写演算、划掉或圈画）必须合并为**同一个完整题框**，严禁在选项 A 提前截断，严禁把每个选项或小段拆成多道碎片题！
+3. 【严禁误框教辅总结框】彻底排除教辅知识点总结框、方法框与提示栏（如【感悟进阶】【判断途径】【方法点拨】【解题模板】【规律方法】【思维方法】【知识梳理】【考点】【名师点睛】【易错警示】【注意】等），严禁将其输出为题目或 f 插图框。
+4. 逐题细查标记（高召回）：仔细检查每题题号/标签（如 例1/例2/变式/训练/1./(1)）周围及题干，识别任意颜色（黑/蓝/铅/红/荧光笔）的小圆圈、椭圆、打勾、打叉×、星号★、三角△、括号、下划线或手写演算——有则填2–4字极简短语（如"黑圈"/"蓝圈"/"红叉"/"星号"/"演算"），宁可略保守也勿漏黑笔圈题号；完全干净无标记填""。
+5. 坐标必须为0–1000整数[xmin,ymin,xmax,ymax]（左、上、右、下），严禁像素坐标。
+6. f为真实插图框数组（几何图/坐标系/函数图/化学有机结构式/反应机理图/电路力学实验图/图表）；化学结构式与图示必须包全所有末端原子符号、官能团（如 HO-、-COOH、H2C—CH2）、电荷与标注字母，宁留少量白边绝不紧贴骨架裁切；无插图可省略或填[]。
 
 仅输出单行紧凑JSON：
 {"q":[{"l":"例2","b":[xmin,ymin,xmax,ymax],"f":[[xmin,ymin,xmax,ymax]],"m":"黑圈"}]}`;
@@ -105,11 +107,12 @@ const PAGE_LAYOUT_SYSTEM_PROMPT = `你是试卷版面定位专家。按阅读顺
  */
 const PAGE_RECOGNITION_SYSTEM_PROMPT = `你是一位极其严谨的中小学理科与全科试卷 OCR 与版面分析专家。你的任务是从用户拍摄的试卷、作业或练习册图片中，**按阅读顺序识别并框出页面上所有完整的印刷体题目**（不要跳过未画圈的题），同时准确判断每道题是否存在人工错题/重点标记。
 
-【一、全页识别与边界规则（严禁误抓手写区与翻页边缘残片）】
-1. **识别页面上所有完整印刷体题目**：按从上到下、从左到右（双栏先左栏后右栏）的阅读顺序，提取每一道完整的印刷体题目（题号、题干、选项、各小问及印刷配图），不要遗漏未标记的干净题目。
-2. **严禁把手写区域单独当成一道题**：绝对禁止将学生手写的解题步骤、计算草稿、验算过程、答案填写区、老师批改评语/扣分栏单独输出为一道题。
-3. **忽略翻页边缘残片**：翻开书页或练习册时，图像最左或最右边缘露出的相邻页/下层纸张残缺文字碎片一律忽略，仅提取当前主页面上完整可见的印刷题目。
-4. 若整张图中没有任何印刷体题目，返回 {"questions": []}。
+【一、全页识别与边界规则（严禁误抓手写区、总结框与拆碎选择题）】
+1. **识别页面上所有完整印刷体题目**：按从上到下、从左到右（双栏先左栏后右栏）的阅读顺序，提取每一道完整的印刷体题目（题号、题干、全部选项、各小问及印刷配图），不要遗漏未标记的干净题目。
+2. **选择题完整合框（硬规则）**：单选题与多选题的题干及全部选项（\`A.\` \`B.\` \`C.\` \`D.\` 无论横排两列还是纵排四行，即使选项间夹杂大量手写演算、圈画或划掉）必须合并为**同一道完整题目与同一个 question_bbox**，严禁在选项 A 提前截断，严禁将各个选项拆分成多道独立题目。
+3. **彻底排除教辅知识点总结框与手写区**：绝对禁止将教辅总结框/提示栏（如 \`【感悟进阶】\`、\`判断途径\`、\`方法点拨\`、\`解题模板\`、\`【规律方法】\`、\`【思维方法】\`、\`【知识梳理】\`、\`【考点】\`、\`【名师点睛】\`、\`注意\`、\`易错警示\` 等）或学生手写草稿/答案区/老师评语栏识别为题目或 \`figures\`。
+4. **忽略翻页边缘残片**：翻开书页或练习册时，图像最左或最右边缘露出的相邻页/下层纸张残缺文字碎片一律忽略，仅提取当前主页面上完整可见的印刷题目。
+5. 若整张图中没有任何印刷体题目，返回 {"questions": []}。
 
 【二、逐题人工错题/画圈标记判定（is_marked & mark_reason，高召回）】
 1. 对**每一道识别出的题目**，必须逐一仔细检查其**题号与题型标签区域**（如 \`例1\`、\`例2\`、\`变式\`、\`训练\`、\`1.\`、\`2.\`、\`(1)\` 周围）及题干边缘，识别**任意颜色笔迹（黑笔、蓝笔、铅笔、红笔、荧光笔）**的手写标记。
@@ -118,8 +121,9 @@ const PAGE_RECOGNITION_SYSTEM_PROMPT = `你是一位极其严谨的中小学理�
 4. 仅当题目及题号周围完全干净无手写标记时，输出 \`"is_marked": false\` 且 \`"mark_reason": ""\`。
 5. 若 \`"is_marked": true\`，在 \`"mark_reason"\` 中用简短中文描述看到的标记形态与位置（例如："黑笔圈题号例2"、"题号12外侧有红笔圆圈"、"第(2)问下方手写区有打叉×"）。
 
-【三、纯净转写空白原题（禁止生成长篇解析）】
+【三、纯净转写空白原题与化学方程式防漏产物（禁止生成长篇解析）】
 - \`markdown_content\` 必须**彻底剔除**学生手写答案、手写勾选选项、涂改痕迹、演算步骤与老师批注，还原为**空白未做过的原始印刷体题干**（填空横线写作 \`______\`，选择括号留空）。
+- **化学方程式硬规则**：每个反应箭头上下方条件（如 \`催化剂\`、\`Δ\`、\`通电\`、试剂）以及**箭头右侧的全部最终产物**（哪怕只有 1–2 个字母，如 \`Ag\`、\`H2\`、\`O2\`、\`CO2\`）必须完整输出，严禁省略或遗漏！复杂环状/支链有机结构式在对应位置放置 \`{{FIG_0}}\` / \`{{FIG_1}}\` 占位符，切勿覆盖相邻文字。
 - **切勿在录题阶段生成解答、答案或长篇解析**，保持题干与公式精简准确，防止触发输出长度截断。
 - 行内数学公式使用 \`$...$\`，独立公式块使用 \`$$...$$\`，化学式与方程式使用 \`$\\ce{...}$\`；JSON 字符串中的反斜杠请务必双写转义（例如 \`\\\\frac\`、\`\\\\sqrt\`、\`\\\\times\`、\`\\\\ce\`）。
 
@@ -130,7 +134,7 @@ const PAGE_RECOGNITION_SYSTEM_PROMPT = `你是一位极其严谨的中小学理�
    - \`ymin\` 与 \`ymax\` 为垂直方向（纵向）坐标，满足 \`0 <= ymin < ymax <= 1000\`；
    - **禁止**输出绝对像素坐标，**禁止**颠倒 X/Y 顺序。
 2. \`question_bbox\` 应紧贴并完整包住该题的印刷体题号、题干、全部选项/小问及配套印刷图，尽量不要包进下方大段手写草稿，也不要切掉题号与边缘文字。
-3. **印刷配图（严禁误框纯文字总结框）**：\`figures\` 仅框选真正的印刷几何图形、函数图像/坐标系、电路图、实验装置图、实物插图或数据图表，并在 \`markdown_content\` 对应位置单独一行插入 \`{{FIG_0}}\`（多图依次 \`{{FIG_1}}\`）；**严禁将纯文字总结框、方法提炼框或考点框（如 \`【规律方法】\`、\`【思维方法】\`、\`【知识梳理】\`、\`【考点】\`、\`【名师点睛】\`）或纯手写草图识别为 \`figures\`**；无真实配图时返回 \`[]\`。
+3. **印刷配图与化学结构式包全规则**：\`figures\` 仅框选真正的印刷几何图形、函数图像/坐标系、化学有机结构式/键线式/反应机理图、电路/力学/实验装置图或数据图表，并在 \`markdown_content\` 对应位置插入 \`{{FIG_0}}\`（多图依次 \`{{FIG_1}}\`）；**化学结构式与配图必须包全所有末端原子符号、官能团（如 \`HO-\`、\`H2C—CH2\`、\`-COOH\`）、电荷与字母标注，宁可四周多留少量白边也不紧贴骨架裁切**；**严禁将纯文字总结框或纯手写草图识别为 \`figures\`**；无真实配图时返回 \`[]\`。
 
 【输出 JSON 协议（仅输出纯 JSON，禁止输出 JSON 以外的解释文字）】
 {
@@ -155,7 +159,7 @@ const PAGE_RECOGNITION_SYSTEM_PROMPT = `你是一位极其严谨的中小学理�
 /**
  * 单题裁剪图重新识别系统提示词
  */
-const SINGLE_QUESTION_SYSTEM_PROMPT = `你是一位严谨的错题 OCR 专家。用户已手动框选并裁剪出单独一道错题的局部图像，请直接识别这张图中的印刷体原题内容。
+const SINGLE_QUESTION_SYSTEM_PROMPT = `你是一位严谨的错题 OCR 专家。用户已框选并裁剪出单独一道错题的局部图像，请直接识别这张图中的印刷体原题内容。
 
 请严格输出如下 JSON 对象（不要输出额外说明，不要生成解题解析）：
 {
@@ -178,9 +182,10 @@ const SINGLE_QUESTION_SYSTEM_PROMPT = `你是一位严谨的错题 OCR 专家。
 }
 
 要求：
-1. 仅转写印刷体原题，彻底去除学生手写答案与解题步骤，还原为空白未做过的题目，不要编造解析。
-2. figures[].bbox 为相对于当前单题裁剪图的 0–1000 整数归一化坐标，严格按 [xmin, ymin, xmax, ymax]（左、上、右、下）顺序，禁止使用绝对像素坐标；只框选印刷配图/表格/坐标系/电路图，无印刷配图时 figures 为 []。
-3. JSON 字符串中的 LaTeX 反斜杠请双写转义（如 \\\\frac、\\\\sqrt、\\\\times、\\\\ce）。`;
+1. 仅转写印刷体原题，彻底去除学生手写答案、圈画与解题步骤，还原为空白未做过的题目，不要编造解析；选择题务必完整输出题干与全部选项（A/B/C/D）。
+2. 【化学方程式与有机结构式硬规则】化学方程式每个反应箭头上下条件（如 催化剂、Δ、通电、试剂）以及**箭头右侧的全部最终产物**（哪怕只有 1–2 个字母如 Ag、H2、O2、CO2）必须完整输出，严禁省略；复杂环状/支链有机结构式在对应位置准确插入 {{FIG_0}} / {{FIG_1}} 占位符，绝不覆盖相邻文字。
+3. figures[].bbox 为相对于当前单题裁剪图的 0–1000 整数归一化坐标，严格按 [xmin, ymin, xmax, ymax]（左、上、右、下）顺序，禁止使用绝对像素坐标；化学结构式、键线式、反应机理图及电路/几何图必须包全所有末端原子符号、官能团（如 HO-、H2C—CH2、-COOH）、电荷与字母标注，宁可四周留少量白边绝不紧贴骨架裁切；严禁将知识点总结框或纯手写草图识别为 figures，无印刷配图时 figures 为 []。
+4. JSON 字符串中的 LaTeX 反斜杠请双写转义（如 \\\\frac、\\\\sqrt、\\\\times、\\\\ce）。`;
 
 /**
  * 常见以 \n 开头的 LaTeX 命令后缀（防止将 \neq、\nabla、\notin 等误判为 JSON 换行符 \n）
@@ -1123,6 +1128,163 @@ function normalizeLayoutQuestionItem(
   };
 }
 
+const SUMMARY_BOX_LABEL_RE =
+  /^[【[\s]*(?:感悟进阶|规律方法|思维方法|知识梳理|方法点拨|解题模板|判断途径|名师点睛|易错警示|易错点拨|考点突破|核心素养|知识拓展|规律总结|注意|温馨提示|方法总结)[】\]\s：:]*$/;
+
+const CHOICE_OPTION_FRAGMENT_LABEL_RE = /^\(?[A-D]\)?[.)、．:]?$/i;
+
+function computeBoxIoUAndContainment(a: BBox, b: BBox): {
+  iou: number;
+  containment: number;
+  horizOverlapRatio: number;
+} {
+  const y1 = Math.max(a[0], b[0]);
+  const x1 = Math.max(a[1], b[1]);
+  const y2 = Math.min(a[2], b[2]);
+  const x2 = Math.min(a[3], b[3]);
+  const interW = Math.max(0, x2 - x1);
+  const interH = Math.max(0, y2 - y1);
+  const inter = interW * interH;
+  const areaA = Math.max(1, (a[2] - a[0]) * (a[3] - a[1]));
+  const areaB = Math.max(1, (b[2] - b[0]) * (b[3] - b[1]));
+  const minArea = Math.min(areaA, areaB);
+  const iou = inter > 0 ? inter / (areaA + areaB - inter) : 0;
+  const containment = inter > 0 ? inter / minArea : 0;
+  const minW = Math.max(1, Math.min(a[3] - a[1], b[3] - b[1]));
+  const horizOverlapRatio = interW / minW;
+  return { iou, containment, horizOverlapRatio };
+}
+
+function unionBBox(a: BBox, b: BBox): BBox {
+  return [
+    Math.min(a[0], b[0]),
+    Math.min(a[1], b[1]),
+    Math.max(a[2], b[2]),
+    Math.max(a[3], b[3]),
+  ];
+}
+
+function mergeFigureBBoxes(a: BBox[], b: BBox[]): BBox[] {
+  const merged = [...a];
+  for (const cand of b) {
+    const dup = merged.some((existing) => {
+      const { iou, containment } = computeBoxIoUAndContainment(existing, cand);
+      return iou >= 0.55 || containment >= 0.85;
+    });
+    if (!dup) {
+      merged.push(cand);
+    }
+  }
+  return merged;
+}
+
+function dedupeOverlappingQuestions(list: VlmLayoutQuestion[]): VlmLayoutQuestion[] {
+  const deduped: VlmLayoutQuestion[] = [];
+  for (const item of list) {
+    let mergedIntoIdx = -1;
+    for (let i = 0; i < deduped.length; i += 1) {
+      const { iou, containment } = computeBoxIoUAndContainment(deduped[i].bbox, item.bbox);
+      if (iou >= 0.60 || containment >= 0.82) {
+        mergedIntoIdx = i;
+        break;
+      }
+    }
+    if (mergedIntoIdx !== -1) {
+      const target = deduped[mergedIntoIdx];
+      const targetArea = (target.bbox[2] - target.bbox[0]) * (target.bbox[3] - target.bbox[1]);
+      const itemArea = (item.bbox[2] - item.bbox[0]) * (item.bbox[3] - item.bbox[1]);
+      deduped[mergedIntoIdx] = {
+        ...target,
+        label:
+          targetArea >= itemArea
+            ? target.label || item.label
+            : item.label || target.label,
+        bbox: unionBBox(target.bbox, item.bbox),
+        figureBBoxes: mergeFigureBBoxes(target.figureBBoxes, item.figureBBoxes),
+        isMarked: target.isMarked || item.isMarked,
+        markReason: target.markReason || item.markReason,
+      };
+    } else {
+      deduped.push({ ...item, figureBBoxes: [...item.figureBBoxes] });
+    }
+  }
+  return deduped;
+}
+
+/**
+ * 阶段一检测框几何后处理：
+ * 1. 过滤明显属于教辅总结框/提示栏标签的误检；
+ * 2. 合并高 IoU（>= 0.60）或高度嵌套（>= 0.82）的重复框；
+ * 3. 将孤立选择题选项碎片（如单独框出的 A./B./C./D. 行或紧贴上题底部的扁平残片）自动归并至上方相邻题框，
+ *    从算法层面杜绝纵排多选题被拆成多道碎片题；
+ * 4. 归并后再做一次嵌套/高 IoU 收敛并过滤孤立极扁无编号标题残片。
+ */
+export function postProcessLayoutQuestions(
+  rawItems: VlmLayoutQuestion[],
+): VlmLayoutQuestion[] {
+  if (rawItems.length === 0) return [];
+
+  // 第一步：剔除标签明确属于教辅知识点总结框的误检
+  const filtered = rawItems.filter((item) => {
+    const label = (item.label ?? '').trim();
+    if (label && SUMMARY_BOX_LABEL_RE.test(label)) {
+      return false;
+    }
+    return true;
+  });
+
+  // 第二步：初始高 IoU / 嵌套框去重
+  const deduped = dedupeOverlappingQuestions(filtered);
+
+  // 第三步：孤立选项碎片归并至紧邻上方题框（解决纵排多选题被拆成 A/B/C/D 多个碎片框的问题）
+  const mergedFragments: VlmLayoutQuestion[] = [];
+  for (const item of deduped) {
+    const label = (item.label ?? '').trim();
+    const h = item.bbox[2] - item.bbox[0];
+    const w = item.bbox[3] - item.bbox[1];
+    const isChoiceOptionFragment = Boolean(label && CHOICE_OPTION_FRAGMENT_LABEL_RE.test(label));
+    const isUnlabeledThinFragment = !label && h <= 68 && w >= 80;
+
+    if ((isChoiceOptionFragment || isUnlabeledThinFragment) && mergedFragments.length > 0) {
+      let bestPrevIdx = -1;
+      let bestGap = Number.POSITIVE_INFINITY;
+      for (let i = mergedFragments.length - 1; i >= 0; i -= 1) {
+        const prev = mergedFragments[i];
+        const prevH = prev.bbox[2] - prev.bbox[0];
+        if (prevH > 520) continue;
+        const gapY = item.bbox[0] - prev.bbox[2];
+        if (gapY < -24 || gapY > 45) continue;
+        const { horizOverlapRatio } = computeBoxIoUAndContainment(prev.bbox, item.bbox);
+        if (horizOverlapRatio >= 0.50 && gapY < bestGap) {
+          bestGap = gapY;
+          bestPrevIdx = i;
+        }
+      }
+      if (bestPrevIdx !== -1) {
+        const prev = mergedFragments[bestPrevIdx];
+        mergedFragments[bestPrevIdx] = {
+          ...prev,
+          bbox: unionBBox(prev.bbox, item.bbox),
+          figureBBoxes: mergeFigureBBoxes(prev.figureBBoxes, item.figureBBoxes),
+          isMarked: prev.isMarked || item.isMarked,
+          markReason: prev.markReason || item.markReason,
+        };
+        continue;
+      }
+    }
+
+    // 过滤孤立无编号、无插图且高度极扁（< 24‰）的单行标题残片
+    if (!label && item.figureBBoxes.length === 0 && h < 24 && w > 120) {
+      continue;
+    }
+
+    mergedFragments.push(item);
+  }
+
+  // 第四步：归并碎片后再收敛一次嵌套/高 IoU 重叠框，保证与输入顺序无关
+  return dedupeOverlappingQuestions(mergedFragments);
+}
+
 /**
  * 容错解析阶段一全页定位 JSON（复用统一坐标系判定与严格 BBox 校验，不要求题干文本）
  */
@@ -1214,6 +1376,8 @@ function safeParseLayoutJson(
     }
   }
 
+  const processedItems = postProcessLayoutQuestions(items);
+
   if (filteredEdgeBoxes.length > 0 && !options?.suppressEdgeLog) {
     appLogger.info('vlm', `已过滤 ${filteredEdgeBoxes.length} 个翻页边缘残片题框`, {
       stage: 'layout_fast',
@@ -1222,7 +1386,7 @@ function safeParseLayoutJson(
     });
   }
 
-  if (options?.truncated && items.length === 0) {
+  if (options?.truncated && processedItems.length === 0) {
     return {
       ok: false,
       error: '版面定位输出达到长度上限被截断，未能提取到完整题框，请重试或切换单次整页模式。',
@@ -1233,7 +1397,7 @@ function safeParseLayoutJson(
 
   return {
     ok: true,
-    items,
+    items: processedItems,
     rawText,
     durationMs,
   };
@@ -3085,7 +3249,7 @@ export async function recognizeSingleQuestionCrop(
   options?: VlmCallOptions,
 ): Promise<VlmParseResult> {
   const userPrompt =
-    '请识别这张裁剪出的单道错题印刷体内容，彻底剔除手写答案和解题过程还原空白原题，不要生成解析；输出学科、知识点标签、完整 LaTeX 题干（含 {{FIG_X}} 占位符）以及印刷配图 0–1000 归一化坐标 [xmin, ymin, xmax, ymax]。';
+    '请识别这张裁剪出的单道错题印刷体内容，彻底剔除手写答案和解题过程还原空白原题，不要生成解析；选择题须完整输出题干与全部选项，化学方程式须完整输出每个反应箭头上下条件与箭头右侧全部产物（哪怕只有 1–2 个字母如 Ag、H2、O2），有机结构式及配图框必须包全所有末端原子与官能团并留少量白边；输出学科、知识点标签、完整 LaTeX 题干（含 {{FIG_X}} 占位符）以及印刷配图 0–1000 归一化坐标 [xmin, ymin, xmax, ymax]。';
 
   const { rawText, truncated, durationMs } = await invokeVlm(
     croppedDataUrl,

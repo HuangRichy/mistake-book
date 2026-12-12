@@ -20,6 +20,7 @@ import { useBackHandler } from '../../utils/androidBack';
 import { useBodyScrollLock } from '../../utils/bodyScrollLock';
 import { haptics } from '../../utils/haptics';
 import { cropAndCleanBBox } from '../../utils/imageProcessor';
+import { isCompactFigureBBox } from '../../utils/inkAwareCrop';
 import { renderMistakeHtml } from '../../utils/markdown';
 import { useHideNativeTabBar } from '../../utils/nativeTabBar';
 import { useIsAndroidM3 } from '../../utils/platform';
@@ -203,7 +204,10 @@ export function QuestionReviewCard({
               if (cached && cached.sig === sig) {
                 blob = cached.blob;
               } else {
-                blob = await cropAndCleanBBox(sourceBlob, fig.bbox, fig.cleanMode);
+                blob = await cropAndCleanBBox(sourceBlob, fig.bbox, fig.cleanMode, {
+                  inkAwarePadding: true,
+                  clampBoundsBBox: questionBBoxRef.current,
+                });
                 baseFigureBlobsRef.current[fig.id] = { sig, blob };
               }
             }
@@ -318,11 +322,21 @@ export function QuestionReviewCard({
     };
   }, []);
 
+  const figureMetaMap = useMemo(() => {
+    const map: Record<string, { compact?: boolean }> = {};
+    for (const fig of question.figures) {
+      if (isCompactFigureBBox(fig.bbox)) {
+        map[fig.id] = { compact: true };
+      }
+    }
+    return map;
+  }, [question.figures]);
+
   // 使用仓库统一的 renderMistakeHtml 渲染题干（含 KaTeX / mhchem / 内嵌插图）
   const renderedHtml = useMemo(() => {
     if (question.renderMode !== 'hybrid') return '';
-    return renderMistakeHtml(question.markdownContent, figureUrlMap);
-  }, [question.renderMode, question.markdownContent, figureUrlMap, locale]);
+    return renderMistakeHtml(question.markdownContent, figureUrlMap, figureMetaMap);
+  }, [question.renderMode, question.markdownContent, figureUrlMap, figureMetaMap, locale]);
 
   const handleSetFigureCleanMode = (figureId: string, cleanMode: CleanMode) => {
     onChange((prev) => ({
@@ -383,7 +397,10 @@ export function QuestionReviewCard({
           ? baseFigureBlobsRef.current[figureId].blob
           : null;
       if (!baseBlob) {
-        baseBlob = await cropAndCleanBBox(sourceBlob, fig.bbox, fig.cleanMode);
+        baseBlob = await cropAndCleanBBox(sourceBlob, fig.bbox, fig.cleanMode, {
+          inkAwarePadding: true,
+          clampBoundsBBox: question.questionBBox,
+        });
         baseFigureBlobsRef.current[figureId] = { sig, blob: baseBlob };
       }
       setActiveFigureId(null);

@@ -125,6 +125,7 @@ export function App() {
   // 首帧绘制后静默预热并常驻挂载 3 个一级主 Tab，确保首次切入「错题本」也能与原生顶栏同帧切换
   const [warmedTabs, setWarmedTabs] = useState(false);
   const [selectedPrintIds, setSelectedPrintIds] = useState<string[]>([]);
+  const [printFolderId, setPrintFolderId] = useState<string | null>(null);
   const [isScrolled, setIsScrolled] = useState(false);
   const [isAtTop, setIsAtTop] = useState(true);
   const [exitToastVisible, setExitToastVisible] = useState(false);
@@ -637,11 +638,12 @@ export function App() {
     );
   }, []);
 
-  const handleGoPrint = (ids: string[]) => {
+  const handleGoPrint = (ids: string[], folderId?: string | null) => {
     void haptics.impactMedium();
     scrollPositionsRef.current[activeTabRef.current] = window.scrollY;
     scrollPositionsRef.current.print = 0;
     setSelectedPrintIds(ids);
+    setPrintFolderId(folderId ?? null);
     setActiveTab('print');
   };
 
@@ -790,6 +792,7 @@ export function App() {
         {activeTab === 'print' && (
           <PrintPage
             questionIds={selectedPrintIds}
+            initialFolderId={printFolderId}
             onBack={handleBackFromPrint}
           />
         )}

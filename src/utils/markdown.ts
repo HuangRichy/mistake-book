@@ -198,10 +198,15 @@ function extractAndRenderMath(
   return { protectedText: result, blockMathMap, inlineMathMap };
 }
 
+export interface FigureRenderMeta {
+  compact?: boolean;
+}
+
 // 通过真实 DOM API 构建插图 <figure> 节点（零字符串拼接，彻底免疫属性注入）
 function createFigureElement(
   figId: string,
   figureUrlMap: Record<string, string>,
+  figureMetaMap?: Record<string, FigureRenderMeta>,
 ): HTMLElement {
   const figure = document.createElement('figure');
   const rawUrl = figureUrlMap[figId] ?? '';
@@ -216,6 +221,9 @@ function createFigureElement(
   }
 
   figure.className = 'mistake-fig';
+  if (figureMetaMap?.[figId]?.compact) {
+    figure.setAttribute('data-fig-size', 'compact');
+  }
   const img = document.createElement('img');
   img.setAttribute('src', rawUrl.trim());
   img.setAttribute('alt', figId);
@@ -303,6 +311,7 @@ function hoistBlockNodesOutOfParagraphs(root: DocumentFragment): void {
 export function renderMistakeHtml(
   markdown: string,
   figureUrlMap: Record<string, string>,
+  figureMetaMap?: Record<string, FigureRenderMeta>,
 ): string {
   if (!markdown) {
     return '';
@@ -372,7 +381,7 @@ export function renderMistakeHtml(
       const token = match[1];
       if (token.startsWith('{{') && token.endsWith('}}')) {
         const figId = token.slice(2, -2);
-        fragment.appendChild(createFigureElement(figId, figureUrlMap));
+        fragment.appendChild(createFigureElement(figId, figureUrlMap, figureMetaMap));
         insertedAnyBlock = true;
       } else if (blockMathMap.has(token)) {
         const blockDiv = document.createElement('div');

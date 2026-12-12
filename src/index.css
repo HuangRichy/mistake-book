@@ -35,6 +35,13 @@
   display: inline-block;
 }
 
+/* 矮小紧凑型化学结构式（如环氧乙烷等小分子环）限高，防止被拉伸占满整行 */
+.mistake-fig[data-fig-size='compact'] img {
+  max-height: 92px;
+  max-width: min(100%, 260px);
+  width: auto;
+}
+
 .mistake-fig-placeholder {
   display: inline-flex;
   align-items: center;

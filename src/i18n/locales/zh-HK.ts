@@ -1408,6 +1408,32 @@ const zhHK: Record<TranslationKey, string> = {
   'settings.harmonyUpdate.dialogMessage': '目前版本 v{current}，官方最新為 {tag}。是否前往 GitHub Releases 查看及下載更新？',
   'settings.harmonyUpdate.openReleases': '前往查看',
   'settings.harmonyUpdate.failed': '版本檢測失敗，請檢查網絡後重試',
+
+  // ---------------- 自訂 PDF 匯出檔案名稱範本 ----------------
+  'settings.row.printExport': '列印與 PDF 匯出',
+  'settings.printExport.title': '列印與 PDF 匯出',
+  'settings.printExport.filenameSection': '匯出檔案名稱格式',
+  'settings.printExport.filenameFooter': '當所選題目未歸入單一資料夾或跨多學科時，對應空變數與多餘分隔符號會自動摺疊，並自動清理檔案系統不支援的符號。',
+  'print.filename.sectionTitle': 'PDF 匯出檔案名稱',
+  'print.filename.inputLabel': '匯出檔案名稱格式',
+  'print.filename.resetDefault': '重設預設',
+  'print.filename.tokensHeading': '點按插入變數',
+  'print.filename.presetsHeading': '常用預設',
+  'print.filename.previewHeading': '即時預覽',
+  'print.filename.previewWithFolder': '有資料夾',
+  'print.filename.previewWithoutFolder': '無資料夾',
+  'print.filename.sampleFolder': '中四化學',
+  'print.filename.countValue': '{count}題',
+  'print.filename.token.folder': '資料夾',
+  'print.filename.token.title': '標題',
+  'print.filename.token.subject': '學科',
+  'print.filename.token.date': '日期',
+  'print.filename.token.dateCompact': '精簡日期',
+  'print.filename.token.count': '題數',
+  'print.filename.preset.default': '資料夾-標題-日期',
+  'print.filename.preset.subjectDate': '標題-學科-日期',
+  'print.filename.preset.compactCount': '日期-資料夾-標題-題數',
+  'print.filename.preset.underscoreFull': '底線完整版',
 };
 
 export default zhHK;

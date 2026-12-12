@@ -1,4 +1,5 @@
 import type { BBox, CleanMode } from '../types/schema';
+import { computeInkAwareExpandedCropRect } from './inkAwareCrop';
 
 interface DecodedImage {
   source: CanvasImageSource;
@@ -886,6 +887,13 @@ function clampCoord(val: number): number {
   return Math.min(1000, Math.max(0, val));
 }
 
+export interface CropAndCleanOptions {
+  /** 启用连通域防切边自动扩边算法（专为 FIG 化学结构式/几何图设计，防止切掉 HO-、H2C—CH2 等边缘符号） */
+  inkAwarePadding?: boolean;
+  /** 可选边界约束框（0–1000 归一化 BBox，例如所属题框），防止扩边跨出当前题目 */
+  clampBoundsBBox?: BBox;
+}
+
 /**
  * 按 0-1000 归一化 BBox ([ymin, xmin, ymax, xmax]) 裁剪图像并执行像素净化
  * 同源 sourceBlob 复用单次解码缓存，避免一页多题重复解码原图
@@ -894,9 +902,11 @@ export async function cropAndCleanBBox(
   sourceBlob: Blob,
   bbox: BBox,
   cleanMode: CleanMode,
+  options?: CropAndCleanOptions,
 ): Promise<Blob> {
   const { decoded, release } = await acquireDecodedSource(sourceBlob);
   let canvas: HTMLCanvasElement | null = null;
+  let haloCanvas: HTMLCanvasElement | null = null;
   try {
     validateDecodedDimensions(decoded.width, decoded.height, '裁剪原图');
 
@@ -905,10 +915,88 @@ export async function cropAndCleanBBox(
     const ymax = Math.max(ymin + 1, clampCoord(bbox[2]));
     const xmax = Math.max(xmin + 1, clampCoord(bbox[3]));
 
-    const sx = Math.min(decoded.width - 1, Math.round((xmin / 1000) * decoded.width));
-    const sy = Math.min(decoded.height - 1, Math.round((ymin / 1000) * decoded.height));
-    const ex = Math.min(decoded.width, Math.round((xmax / 1000) * decoded.width));
-    const ey = Math.min(decoded.height, Math.round((ymax / 1000) * decoded.height));
+    let sx = Math.min(decoded.width - 1, Math.round((xmin / 1000) * decoded.width));
+    let sy = Math.min(decoded.height - 1, Math.round((ymin / 1000) * decoded.height));
+    let ex = Math.min(decoded.width, Math.round((xmax / 1000) * decoded.width));
+    let ey = Math.min(decoded.height, Math.round((ymax / 1000) * decoded.height));
+
+    if (options?.inkAwarePadding) {
+      const maxExpandRatio = 0.038;
+      const maxExtX = Math.max(10, Math.round(decoded.width * maxExpandRatio));
+      const maxExtY = Math.max(10, Math.round(decoded.height * maxExpandRatio));
+
+      let boundL = 0;
+      let boundT = 0;
+      let boundR = decoded.width;
+      let boundB = decoded.height;
+      if (options.clampBoundsBBox) {
+        // 允许在所属题框外微扩 1.2%，兼顾紧贴题框边缘的化学结构式末端符号
+        const qPadX = Math.round(decoded.width * 0.012);
+        const qPadY = Math.round(decoded.height * 0.012);
+        boundL = Math.max(0, Math.round((clampCoord(options.clampBoundsBBox[1]) / 1000) * decoded.width) - qPadX);
+        boundT = Math.max(0, Math.round((clampCoord(options.clampBoundsBBox[0]) / 1000) * decoded.height) - qPadY);
+        boundR = Math.min(decoded.width, Math.round((clampCoord(options.clampBoundsBBox[3]) / 1000) * decoded.width) + qPadX);
+        boundB = Math.min(decoded.height, Math.round((clampCoord(options.clampBoundsBBox[2]) / 1000) * decoded.height) + qPadY);
+        if (boundR <= boundL + 2 || boundB <= boundT + 2) {
+          boundL = 0;
+          boundT = 0;
+          boundR = decoded.width;
+          boundB = decoded.height;
+        }
+      }
+
+      const haloLeft = Math.max(boundL, sx - maxExtX);
+      const haloTop = Math.max(boundT, sy - maxExtY);
+      const haloRight = Math.min(boundR, ex + maxExtX);
+      const haloBottom = Math.min(boundB, ey + maxExtY);
+      const haloW = Math.max(1, haloRight - haloLeft);
+      const haloH = Math.max(1, haloBottom - haloTop);
+
+      // 仅对局部光晕区域建立小型离屏 Canvas 运行 CCA，兼顾精度与移动端显存
+      if (haloW * haloH <= 2_500_000) {
+        haloCanvas = document.createElement('canvas');
+        haloCanvas.width = haloW;
+        haloCanvas.height = haloH;
+        const haloCtx = haloCanvas.getContext('2d');
+        if (haloCtx) {
+          haloCtx.fillStyle = '#ffffff';
+          haloCtx.fillRect(0, 0, haloW, haloH);
+          haloCtx.drawImage(
+            decoded.source,
+            haloLeft,
+            haloTop,
+            haloW,
+            haloH,
+            0,
+            0,
+            haloW,
+            haloH,
+          );
+          const haloData = haloCtx.getImageData(0, 0, haloW, haloH);
+          const refined = computeInkAwareExpandedCropRect(
+            haloData.data,
+            haloW,
+            haloH,
+            {
+              x: sx - haloLeft,
+              y: sy - haloTop,
+              width: Math.max(1, ex - sx),
+              height: Math.max(1, ey - sy),
+            },
+            { width: decoded.width, height: decoded.height },
+            {
+              defaultPadRatio: 0.015,
+              maxExpandRatio,
+              breathingPx: 2,
+            },
+          );
+          sx = Math.max(0, haloLeft + refined.x);
+          sy = Math.max(0, haloTop + refined.y);
+          ex = Math.min(decoded.width, sx + refined.width);
+          ey = Math.min(decoded.height, sy + refined.height);
+        }
+      }
+    }
 
     const sw = Math.max(1, ex - sx);
     const sh = Math.max(1, ey - sy);
@@ -943,6 +1031,10 @@ export async function cropAndCleanBBox(
     return await canvasToBlob(canvas, 'image/png');
   } finally {
     release();
+    if (haloCanvas) {
+      haloCanvas.width = 0;
+      haloCanvas.height = 0;
+    }
     if (canvas) {
       canvas.width = 0;
       canvas.height = 0;

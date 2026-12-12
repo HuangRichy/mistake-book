@@ -16,6 +16,7 @@ import {
   ChevronRight,
   Cloud,
   Palette,
+  Printer,
   RefreshCw,
   ShieldCheck,
   Sparkles,
@@ -74,10 +75,15 @@ import { useIsAndroidM3, useIsHarmonyDesign } from '../../utils/platform';
 import { useIsTabActive } from '../../utils/tabActive';
 import { useGlassPreferences, useThemeMode } from '../../utils/theme';
 import { refreshCaptureVlmConfig } from '../capture/captureStore';
+import {
+  loadPdfFilenameTemplate,
+  subscribePdfFilenameTemplate,
+} from '../print/printFilename';
 import { AdvancedDiagSubpage } from './subpages/AdvancedDiagSubpage';
 import { AiModelsSubpage } from './subpages/AiModelsSubpage';
 import { AppearanceSubpage } from './subpages/AppearanceSubpage';
 import { DataBackupSubpage } from './subpages/DataBackupSubpage';
+import { PrintExportSubpage } from './subpages/PrintExportSubpage';
 import {
   DEFAULT_OPENAI_BASE_URL,
   DEFAULT_OPENAI_MODEL,
@@ -262,9 +268,17 @@ export function SettingsPage() {
   });
   useBodyScrollLock(activeSubpage !== null);
 
-  // ---------------- 0. 外观模式与液态玻璃质感 ----------------
+  // ---------------- 0. 外观模式与液态玻璃质感 & PDF 导出文件名模板 ----------------
   const { mode: themeMode, setMode: setThemeMode } = useThemeMode();
   const { glassStyle, setGlassStyle, reduceTransparency } = useGlassPreferences();
+  const [pdfFilenameTemplate, setPdfFilenameTemplate] = useState<string>(() =>
+    loadPdfFilenameTemplate(),
+  );
+  useEffect(() => {
+    return subscribePdfFilenameTemplate(() => {
+      setPdfFilenameTemplate(loadPdfFilenameTemplate());
+    });
+  }, []);
 
   // ---------------- 配置加载完成门禁（防止加载前/失败时默认值覆盖 IndexedDB） ----------------
   const [configLoaded, setConfigLoaded] = useState(false);
@@ -1172,7 +1186,7 @@ export function SettingsPage() {
         <NoticeBanner notice={harmonyUpdateNotice} />
       )}
 
-      {/* 分组 1：外观与语言 */}
+      {/* 分组 1：外观与语言 & 打印与 PDF 导出 */}
       <section aria-label={t('settings.group.appAndAppearance')}>
         {(isAndroidM3 || isHarmonyDesign) && (
           <h2 className="lg-group-header">{t('settings.group.appAndAppearance')}</h2>
@@ -1184,6 +1198,13 @@ export function SettingsPage() {
             icon={Palette}
             iconColor="var(--lg-icon-blue)"
             onClick={() => handleOpenSubpage('appearance')}
+          />
+          <SettingsIndexRow
+            title={t('settings.row.printExport')}
+            value={pdfFilenameTemplate}
+            icon={Printer}
+            iconColor="var(--lg-icon-orange)"
+            onClick={() => handleOpenSubpage('print_export')}
           />
         </div>
       </section>
@@ -1262,6 +1283,10 @@ export function SettingsPage() {
           reduceTransparency={reduceTransparency}
           onBack={handleCloseSubpage}
         />
+      )}
+
+      {activeSubpage === 'print_export' && (
+        <PrintExportSubpage onBack={handleCloseSubpage} />
       )}
 
       {activeSubpage === 'ai_models' && (

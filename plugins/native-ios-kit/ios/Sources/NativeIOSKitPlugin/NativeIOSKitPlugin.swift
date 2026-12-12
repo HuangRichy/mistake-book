@@ -4,6 +4,7 @@ import UIKit
 import QuartzCore
 import SwiftUI
 import WebKit
+import PDFKit
 import Capacitor
 
 // 注意：本文件首个 @objc(...) 类声明将被 Capacitor 8 CLI 自动扫描写入 packageClassList，
@@ -865,6 +866,8 @@ public class NativeIOSKitPlugin: CAPPlugin, CAPBridgedPlugin {
         let rawFilename = call.getString("filename") ?? "mistake-book"
         let paperSize = call.getString("paperSize") ?? "a4"
         let requestedContentHeightMm = call.getDouble("contentHeightMm")
+        let expectedPageCount = call.getInt("expectedPageCount")
+        let parsedPageRects = Self.parsePageRects(call.getArray("pageRects"))
 
         Task { @MainActor [weak self] in
             guard let self = self,
@@ -873,37 +876,70 @@ public class NativeIOSKitPlugin: CAPPlugin, CAPBridgedPlugin {
                 return
             }
 
-            let geometry = Self.resolvePaperGeometry(
-                for: paperSize,
-                contentHeightMm: requestedContentHeightMm
-            )
-            let formatter = webView.viewPrintFormatter()
-            formatter.perPageContentInsets = .zero
+            let finalPdfData: Data
+            let finalPageCount: Int
 
-            let renderer = VectorPDFPrintPageRenderer(
-                paperRect: geometry.paperRect,
-                printableRect: geometry.printableRect
-            )
-            renderer.addPrintFormatter(formatter, startingAtPageAt: 0)
+            if !parsedPageRects.isEmpty {
+                do {
+                    let (assembledData, assembledCount) = try await Self.renderDeterministicVectorPdf(
+                        webView: webView,
+                        pageRects: parsedPageRects,
+                        paperSize: paperSize,
+                        contentHeightMm: requestedContentHeightMm
+                    )
+                    guard let verifiedDoc = PDFDocument(data: assembledData),
+                          verifiedDoc.pageCount == assembledCount else {
+                        let actual = PDFDocument(data: assembledData)?.pageCount ?? 0
+                        call.reject("PDF 页数校验失败：预期 \(assembledCount) 页，实际 \(actual) 页")
+                        return
+                    }
+                    if let expected = expectedPageCount, expected > 0, verifiedDoc.pageCount != expected {
+                        call.reject("PDF 页数与排版页数不一致：预期 \(expected) 页，实际 \(verifiedDoc.pageCount) 页")
+                        return
+                    }
+                    finalPdfData = assembledData
+                    finalPageCount = verifiedDoc.pageCount
+                } catch {
+                    call.reject("逐页矢量 PDF 生成失败：\(error.localizedDescription)", nil, error)
+                    return
+                }
+            } else {
+                // 兜底路径（未传 pageRects 时走 UIPrintPageRenderer，外部边距固定为 0，由前端 .print-page 唯一控制页边距）
+                let geometry = Self.resolvePaperGeometry(
+                    for: paperSize,
+                    contentHeightMm: requestedContentHeightMm
+                )
+                let formatter = webView.viewPrintFormatter()
+                formatter.perPageContentInsets = .zero
 
-            let pageCount = renderer.numberOfPages
-            guard pageCount > 0 else {
-                call.reject("未检测到可导出的打印页面内容")
-                return
+                let renderer = VectorPDFPrintPageRenderer(
+                    paperRect: geometry.paperRect,
+                    printableRect: geometry.printableRect
+                )
+                renderer.addPrintFormatter(formatter, startingAtPageAt: 0)
+
+                let pageCount = renderer.numberOfPages
+                guard pageCount > 0 else {
+                    call.reject("未检测到可导出的打印页面内容")
+                    return
+                }
+
+                let pdfData = NSMutableData()
+                UIGraphicsBeginPDFContextToData(pdfData, geometry.paperRect, nil)
+                renderer.prepare(forDrawingPages: NSRange(location: 0, length: pageCount))
+                let pdfBounds = UIGraphicsGetPDFContextBounds()
+
+                for pageIndex in 0..<pageCount {
+                    UIGraphicsBeginPDFPage()
+                    renderer.drawPage(at: pageIndex, in: pdfBounds)
+                }
+                UIGraphicsEndPDFContext()
+
+                finalPdfData = pdfData as Data
+                finalPageCount = PDFDocument(data: finalPdfData)?.pageCount ?? pageCount
             }
 
-            let pdfData = NSMutableData()
-            UIGraphicsBeginPDFContextToData(pdfData, geometry.paperRect, nil)
-            renderer.prepare(forDrawingPages: NSRange(location: 0, length: pageCount))
-            let pdfBounds = UIGraphicsGetPDFContextBounds()
-
-            for pageIndex in 0..<pageCount {
-                UIGraphicsBeginPDFPage()
-                renderer.drawPage(at: pageIndex, in: pdfBounds)
-            }
-            UIGraphicsEndPDFContext()
-
-            guard pdfData.length > 0 else {
+            guard !finalPdfData.isEmpty else {
                 call.reject("生成的 PDF 文件为空")
                 return
             }
@@ -912,7 +948,7 @@ public class NativeIOSKitPlugin: CAPPlugin, CAPBridgedPlugin {
             let fileURL = FileManager.default.temporaryDirectory.appendingPathComponent(safeFileName)
 
             do {
-                try (pdfData as Data).write(to: fileURL, options: .atomic)
+                try finalPdfData.write(to: fileURL, options: .atomic)
             } catch {
                 call.reject("写入临时 PDF 文件失败：\(error.localizedDescription)", nil, error)
                 return
@@ -956,42 +992,171 @@ public class NativeIOSKitPlugin: CAPPlugin, CAPBridgedPlugin {
             presentingVC.present(activityVC, animated: true) {
                 call.resolve([
                     "fileName": safeFileName,
-                    "pageCount": pageCount,
-                    "sizeBytes": pdfData.length
+                    "pageCount": finalPageCount,
+                    "sizeBytes": finalPdfData.count
                 ])
             }
         }
+    }
+
+    private static func parsePageRects(_ raw: [Any]?) -> [CGRect] {
+        guard let list = raw else { return [] }
+        var rects: [CGRect] = []
+        rects.reserveCapacity(list.count)
+        for item in list {
+            guard let dict = item as? [String: Any] else { continue }
+            guard let x = (dict["x"] as? NSNumber)?.doubleValue,
+                  let y = (dict["y"] as? NSNumber)?.doubleValue,
+                  let width = (dict["width"] as? NSNumber)?.doubleValue,
+                  let height = (dict["height"] as? NSNumber)?.doubleValue,
+                  x.isFinite, y.isFinite, width.isFinite, height.isFinite,
+                  width > 1.0, height > 1.0 else {
+                continue
+            }
+            rects.append(CGRect(x: x, y: y, width: width, height: height))
+        }
+        return rects
+    }
+
+    @MainActor
+    private static func createWebViewPdfData(
+        webView: WKWebView,
+        configuration: WKPDFConfiguration
+    ) async throws -> Data {
+        try await withCheckedThrowingContinuation { continuation in
+            webView.createPDF(configuration: configuration) { result in
+                switch result {
+                case .success(let data):
+                    continuation.resume(returning: data)
+                case .failure(let error):
+                    continuation.resume(throwing: error)
+                }
+            }
+        }
+    }
+
+    @MainActor
+    private static func renderDeterministicVectorPdf(
+        webView: WKWebView,
+        pageRects: [CGRect],
+        paperSize: String,
+        contentHeightMm: Double?
+    ) async throws -> (Data, Int) {
+        var capturedPages: [(cgPage: CGPDFPage, targetRect: CGRect)] = []
+        capturedPages.reserveCapacity(pageRects.count)
+
+        let ptPerMm: CGFloat = 72.0 / 25.4
+        let normalizedPaper = paperSize.lowercased()
+
+        for pageRect in pageRects {
+            let config = WKPDFConfiguration()
+            config.rect = pageRect
+
+            let singlePageData = try await Self.createWebViewPdfData(
+                webView: webView,
+                configuration: config
+            )
+            guard let provider = CGDataProvider(data: singlePageData as CFData),
+                  let cgDoc = CGPDFDocument(provider),
+                  let cgPage = cgDoc.page(at: 1) else {
+                throw NSError(
+                    domain: "NativeIOSKit.ExportPdf",
+                    code: -1,
+                    userInfo: [NSLocalizedDescriptionKey: "无法解析单页矢量 PDF 渲染结果"]
+                )
+            }
+
+            let targetRect: CGRect
+            switch normalizedPaper {
+            case "b5":
+                // ISO B5: 176mm × 250mm = 498.90pt × 708.66pt
+                targetRect = CGRect(x: 0, y: 0, width: 498.90, height: 708.66)
+            case "thermal80", "thermal58":
+                let widthMm: CGFloat = normalizedPaper == "thermal58" ? 58.0 : 80.0
+                let targetWidthPt = widthMm * ptPerMm
+                let ratioHeightPt = targetWidthPt * (pageRect.height / max(pageRect.width, 1.0))
+                let measuredHeightPt: CGFloat
+                if let measuredMm = contentHeightMm, measuredMm.isFinite, measuredMm > 0 {
+                    measuredHeightPt = max(ratioHeightPt, CGFloat(measuredMm) * ptPerMm)
+                } else {
+                    measuredHeightPt = ratioHeightPt
+                }
+                let minHeightPt = 60.0 * ptPerMm
+                let maxHeightPt = 2000.0 * ptPerMm
+                let clampedHeightPt = min(maxHeightPt, max(minHeightPt, measuredHeightPt))
+                targetRect = CGRect(x: 0, y: 0, width: targetWidthPt, height: clampedHeightPt)
+            default:
+                // ISO A4: 210mm × 297mm = 595.28pt × 841.89pt
+                targetRect = CGRect(x: 0, y: 0, width: 595.28, height: 841.89)
+            }
+
+            capturedPages.append((cgPage: cgPage, targetRect: targetRect))
+        }
+
+        guard let firstRect = capturedPages.first?.targetRect else {
+            throw NSError(
+                domain: "NativeIOSKit.ExportPdf",
+                code: -2,
+                userInfo: [NSLocalizedDescriptionKey: "未检测到可导出的打印页面内容"]
+            )
+        }
+
+        let renderer = UIGraphicsPDFRenderer(bounds: firstRect)
+        let combinedData = renderer.pdfData { context in
+            for entry in capturedPages {
+                let targetRect = entry.targetRect
+                context.beginPage(withBounds: targetRect, pageInfo: [:])
+
+                let cgCtx = context.cgContext
+                cgCtx.saveGState()
+                UIColor.white.setFill()
+                cgCtx.fill(targetRect)
+
+                // UIKit 坐标系为左上角原点，CGContext.drawPDFPage 为左下角原点，做垂直翻转后按比例无损贴合绘制
+                cgCtx.translateBy(x: 0, y: targetRect.height)
+                cgCtx.scaleBy(x: 1.0, y: -1.0)
+
+                let sourceBox = entry.cgPage.getBoxRect(.mediaBox)
+                let srcW = max(sourceBox.width, 1.0)
+                let srcH = max(sourceBox.height, 1.0)
+                let scale = min(targetRect.width / srcW, targetRect.height / srcH)
+                let drawnW = srcW * scale
+                let drawnH = srcH * scale
+                let offsetX = (targetRect.width - drawnW) * 0.5
+                let offsetY = targetRect.height - drawnH
+
+                cgCtx.translateBy(x: offsetX, y: offsetY)
+                cgCtx.scaleBy(x: scale, y: scale)
+                cgCtx.translateBy(x: -sourceBox.origin.x, y: -sourceBox.origin.y)
+                cgCtx.drawPDFPage(entry.cgPage)
+                cgCtx.restoreGState()
+            }
+        }
+
+        return (combinedData, capturedPages.count)
     }
 
     private static func resolvePaperGeometry(
         for paperSize: String,
         contentHeightMm: Double?
     ) -> (paperRect: CGRect, printableRect: CGRect) {
-        // 1 mm = 72 / 25.4 pt；由 printableRect 唯一控制原生矢量 PDF 物理页边距
+        // 统一「唯一页边距真相源」：原生外部页边距恒为 0，物理留白完全由前端 .print-page 内部 padding 控制
         let ptPerMm: CGFloat = 72.0 / 25.4
 
         switch paperSize.lowercased() {
         case "b5":
-            // B5: 176mm × 250mm，四周页边距统一 10mm
-            let paper = CGRect(x: 0, y: 0, width: 176.0 * ptPerMm, height: 250.0 * ptPerMm)
-            let margin = 10.0 * ptPerMm
-            return (paper, paper.insetBy(dx: margin, dy: margin))
+            let paper = CGRect(x: 0, y: 0, width: 498.90, height: 708.66)
+            return (paper, paper)
         case "thermal80", "thermal58":
-            // 热敏卷纸（80mm / 58mm）：左右 3mm / 上下 4mm，按前端实测内容高度动态生成单页长图
             let widthMm: CGFloat = paperSize.lowercased() == "thermal58" ? 58.0 : 80.0
-            let marginXMm: CGFloat = 3.0
-            let marginYMm: CGFloat = 4.0
             let minPaperHeightMm: CGFloat = 60.0
             let maxPaperHeightMm: CGFloat = 2000.0
-
             let rawTotalHeightMm: CGFloat
             if let measured = contentHeightMm, measured.isFinite, measured > 0 {
-                // 预留 3mm 底部安全余量，避免 WebKit 子像素取整溢出到多余第二页
-                rawTotalHeightMm = CGFloat(measured) + marginYMm * 2.0 + 3.0
+                rawTotalHeightMm = CGFloat(measured) + 2.0
             } else {
                 rawTotalHeightMm = 297.0
             }
-
             let clampedHeightMm = min(maxPaperHeightMm, max(minPaperHeightMm, rawTotalHeightMm))
             let paper = CGRect(
                 x: 0,
@@ -999,12 +1164,10 @@ public class NativeIOSKitPlugin: CAPPlugin, CAPBridgedPlugin {
                 width: widthMm * ptPerMm,
                 height: clampedHeightMm * ptPerMm
             )
-            return (paper, paper.insetBy(dx: marginXMm * ptPerMm, dy: marginYMm * ptPerMm))
+            return (paper, paper)
         default:
-            // A4: 210mm × 297mm，四周页边距统一 12mm
-            let paper = CGRect(x: 0, y: 0, width: 210.0 * ptPerMm, height: 297.0 * ptPerMm)
-            let margin = 12.0 * ptPerMm
-            return (paper, paper.insetBy(dx: margin, dy: margin))
+            let paper = CGRect(x: 0, y: 0, width: 595.28, height: 841.89)
+            return (paper, paper)
         }
     }
 

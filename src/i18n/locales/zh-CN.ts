@@ -1406,6 +1406,32 @@ const zhCN = {
   'settings.harmonyUpdate.dialogMessage': '当前版本 v{current}，官方最新为 {tag}。是否前往 GitHub Releases 查看并下载更新？',
   'settings.harmonyUpdate.openReleases': '前往查看',
   'settings.harmonyUpdate.failed': '版本检测失败，请检查网络后重试',
+
+  // ---------------- 自定义 PDF 导出文件名模板 ----------------
+  'settings.row.printExport': '打印与 PDF 导出',
+  'settings.printExport.title': '打印与 PDF 导出',
+  'settings.printExport.filenameSection': '导出文件名格式',
+  'settings.printExport.filenameFooter': '当所选题目未归入单一文件夹或跨多学科时，对应的空变量与多余分隔符会自动折叠，并自动净化文件系统不支持的符号。',
+  'print.filename.sectionTitle': 'PDF 导出文件名',
+  'print.filename.inputLabel': '导出文件名格式',
+  'print.filename.resetDefault': '恢复默认',
+  'print.filename.tokensHeading': '点击插入变量',
+  'print.filename.presetsHeading': '常用预设',
+  'print.filename.previewHeading': '实时预览',
+  'print.filename.previewWithFolder': '有文件夹',
+  'print.filename.previewWithoutFolder': '无文件夹',
+  'print.filename.sampleFolder': '高一化学',
+  'print.filename.countValue': '{count}题',
+  'print.filename.token.folder': '文件夹',
+  'print.filename.token.title': '标题',
+  'print.filename.token.subject': '学科',
+  'print.filename.token.date': '日期',
+  'print.filename.token.dateCompact': '紧凑日期',
+  'print.filename.token.count': '题数',
+  'print.filename.preset.default': '文件夹-标题-日期',
+  'print.filename.preset.subjectDate': '标题-学科-日期',
+  'print.filename.preset.compactCount': '日期-文件夹-标题-题数',
+  'print.filename.preset.underscoreFull': '下划线完整版',
 } as const;
 
 export type TranslationKey = keyof typeof zhCN;

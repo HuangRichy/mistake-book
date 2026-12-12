@@ -534,6 +534,13 @@
   page-break-inside: avoid;
 }
 
+/* 矮小紧凑型化学结构式在打印排版中限制最大物理高度，保持精致比例 */
+.print-question-body .mistake-fig[data-fig-size='compact'] img {
+  max-height: 22mm;
+  max-width: min(100%, 58mm);
+  width: auto;
+}
+
 .print-question-body .katex-display {
   margin: 2mm 0;
   overflow: visible;
@@ -680,7 +687,117 @@
 }
 
 /* ==========================================================================
-   物理打印媒体查询：彻底隐藏所有非纸张 UI，解除容器截断，100% 物理尺寸显式分页输出
+   原生矢量 PDF 导出态（屏幕层 1:1 物理尺寸展开，供 iOS WKWebView.createPDF 逐页精确截取）
+   ========================================================================== */
+:root.native-pdf-export,
+:root.native-pdf-export body {
+  color-scheme: light !important;
+  margin: 0 !important;
+  padding: 0 !important;
+  background: #ffffff !important;
+  background-image: none !important;
+  overflow: visible !important;
+  width: max-content !important;
+  min-width: 100% !important;
+  height: auto !important;
+  min-height: 0 !important;
+  max-height: none !important;
+}
+
+:root.native-pdf-export #root,
+:root.native-pdf-export #root > div,
+:root.native-pdf-export .app-shell,
+:root.native-pdf-export .print-mode-shell,
+:root.native-pdf-export .lg-canvas,
+:root.native-pdf-export #root main,
+:root.native-pdf-export .print-page-root,
+:root.native-pdf-export .print-preview-stage,
+:root.native-pdf-export .print-preview-frame,
+:root.native-pdf-export .print-preview-scaler {
+  display: block !important;
+  position: static !important;
+  transform: none !important;
+  width: max-content !important;
+  min-width: 0 !important;
+  max-width: none !important;
+  height: auto !important;
+  min-height: 0 !important;
+  max-height: none !important;
+  margin: 0 !important;
+  padding: 0 !important;
+  background: #ffffff !important;
+  background-image: none !important;
+  box-shadow: none !important;
+  overflow: visible !important;
+}
+
+:root.native-pdf-export .no-print,
+:root.native-pdf-export header.no-print,
+:root.native-pdf-export nav.no-print,
+:root.native-pdf-export .lg-fade-top,
+:root.native-pdf-export .lg-fade-bottom,
+:root.native-pdf-export .lg-sheet,
+:root.native-pdf-export .lg-popover,
+:root.native-pdf-export .ios-scroll-edge-top,
+:root.native-pdf-export .print-measure-sandbox,
+:root.native-pdf-export .print-item-quick-actions {
+  display: none !important;
+}
+
+:root.native-pdf-export .print-pages-stack {
+  display: flex !important;
+  flex-direction: column !important;
+  align-items: flex-start !important;
+  width: max-content !important;
+  gap: 0 !important;
+  margin: 0 !important;
+  padding: 0 !important;
+}
+
+:root.native-pdf-export .print-sheet {
+  margin: 0 !important;
+  box-shadow: none !important;
+  border-radius: 0 !important;
+  background: #ffffff !important;
+  box-sizing: border-box !important;
+}
+
+:root.native-pdf-export .print-sheet.paper-a4 {
+  width: 210mm !important;
+  padding: 12mm !important;
+}
+
+:root.native-pdf-export .print-sheet-page.paper-a4 {
+  height: 297mm !important;
+  overflow: hidden !important;
+}
+
+:root.native-pdf-export .print-sheet.paper-b5 {
+  width: 176mm !important;
+  padding: 10mm !important;
+}
+
+:root.native-pdf-export .print-sheet-page.paper-b5 {
+  height: 250mm !important;
+  overflow: hidden !important;
+}
+
+:root.native-pdf-export .print-sheet.paper-thermal80 {
+  width: 80mm !important;
+  min-height: 0 !important;
+  height: auto !important;
+  padding: 4mm 3mm !important;
+}
+
+:root.native-pdf-export .print-sheet.paper-thermal58 {
+  width: 58mm !important;
+  min-height: 0 !important;
+  height: auto !important;
+  padding: 4mm 3mm !important;
+}
+
+/* ==========================================================================
+   物理打印媒体查询：全端外部 @page 边距统一为 0，物理留白唯一由 .print-page 内部 padding 控制
    ========================================================================== */
 @media print {
   * {
@@ -751,6 +868,7 @@
   .lg-fade-bottom,
   .lg-sheet,
   .lg-popover,
+  .ios-scroll-edge-top,
   .print-measure-sandbox,
   .print-item-quick-actions {
     display: none !important;
@@ -792,6 +910,8 @@
   .print-pages-stack {
     display: block !important;
     gap: 0 !important;
+    margin: 0 !important;
+    padding: 0 !important;
   }
 
   .print-sheet {
@@ -800,17 +920,15 @@
     border-radius: 0 !important;
     margin: 0 !important;
     background: #ffffff !important;
+    box-sizing: border-box !important;
   }
 
-  /* 显式分页纸张：宽度 100% 适配有效可打印区（Web 端由 @page 控制边距，iOS 原生导出由 Swift printableRect 唯一控制边距） */
+  /* 显式分页纸张：全端唯一页边距真相源（@page margin: 0，内部 padding 精确还原 A4 12mm / B5 10mm） */
   .print-sheet-page {
     display: flex !important;
     flex-direction: column !important;
-    width: 100% !important;
-    max-width: 100% !important;
     box-sizing: border-box !important;
-    padding: 0 !important;
-    overflow: visible !important;
+    overflow: hidden !important;
     page-break-after: always !important;
     break-after: page !important;
   }
@@ -820,33 +938,21 @@
     break-after: auto !important;
   }
 
-  /* iOS 原生矢量 PDF 导出态：由 Swift printableRect 精确对齐物理纸张高度 */
-  :root.native-pdf-export .print-sheet-page.paper-a4 {
-    height: 272mm !important;
+  .print-sheet-page.paper-a4 {
+    width: 210mm !important;
+    max-width: 210mm !important;
+    height: 297mm !important;
+    padding: 12mm !important;
   }
 
-  :root.native-pdf-export .print-sheet-page.paper-b5 {
-    height: 229mm !important;
+  .print-sheet-page.paper-b5 {
+    width: 176mm !important;
+    max-width: 176mm !important;
+    height: 250mm !important;
+    padding: 10mm !important;
   }
 
-  /* Web / Android 系统打印：放宽固定页高为 height: auto + max-height，避免硬件打印机边距差异顶出空白尾页 */
-  :root:not(.native-pdf-export) .print-sheet-page.paper-a4 {
-    height: auto !important;
-    min-height: 0 !important;
-    max-height: 272mm !important;
-  }
-
-  :root:not(.native-pdf-export) .print-sheet-page.paper-b5 {
-    height: auto !important;
-    min-height: 0 !important;
-    max-height: 229mm !important;
-  }
-
-  /* 超高单题页：切换为 display: block 打破 flex 分页阻断，特异性 (0,5,0) 稳定压过固定页高规则，允许题内自然跨页 */
-  :root.native-pdf-export .print-sheet-page.paper-a4.is-oversized,
-  :root.native-pdf-export .print-sheet-page.paper-b5.is-oversized,
-  :root:not(.native-pdf-export) .print-sheet-page.paper-a4.is-oversized,
-  :root:not(.native-pdf-export) .print-sheet-page.paper-b5.is-oversized,
+  /* 超高单题页：切换为 display: block 允许题内自然跨页，保留物理纸张宽度与内部页边距 */
   :root .print-sheet-page.is-oversized,
   .print-sheet-page.is-oversized {
     display: block !important;
@@ -864,39 +970,23 @@
     page-break-inside: auto !important;
   }
 
-  /* 热敏卷纸：高度随内容自适应；iOS 原生导出由 Swift 设定物理卷纸宽度，Web/Android 打印锁定 80mm/58mm 防拉宽铺满 A4 */
+  /* 热敏卷纸：高度随内容自适应，内部 padding 4mm 3mm 作为唯一页边距来源 */
   .print-sheet.paper-thermal80,
   .print-sheet.paper-thermal58 {
     box-sizing: border-box !important;
     min-height: auto !important;
     height: auto !important;
-    padding: 0 !important;
+    padding: 4mm 3mm !important;
   }
 
-  :root.native-pdf-export .print-sheet.paper-thermal80,
-  :root.native-pdf-export .print-sheet.paper-thermal58 {
-    width: 100% !important;
-    max-width: 100% !important;
-  }
-
-  :root:not(.native-pdf-export) .print-sheet.paper-thermal80 {
+  .print-sheet.paper-thermal80 {
     width: 80mm !important;
     max-width: 80mm !important;
   }
 
-  :root:not(.native-pdf-export) .print-sheet.paper-thermal58 {
+  .print-sheet.paper-thermal58 {
     width: 58mm !important;
     max-width: 58mm !important;
-  }
-
-  /* iOS 原生矢量 PDF 导出态：配合临时 @page { margin: 0 !important }，确保页面容器零额外边距 */
-  .native-pdf-export .print-sheet-page,
-  .native-pdf-export .print-sheet {
-    width: 100% !important;
-    max-width: 100% !important;
-    box-sizing: border-box !important;
-    margin: 0 !important;
-    padding: 0 !important;
   }
 
   .print-question-item,

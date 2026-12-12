@@ -1408,6 +1408,32 @@ const enUS: Record<TranslationKey, string> = {
   'settings.harmonyUpdate.dialogMessage': 'Current version is v{current}; latest official release is {tag}. Open GitHub Releases to download?',
   'settings.harmonyUpdate.openReleases': 'View Releases',
   'settings.harmonyUpdate.failed': 'Update check failed. Please check your network and retry.',
+
+  // ---------------- Custom PDF Export Filename Template ----------------
+  'settings.row.printExport': 'Print & PDF Export',
+  'settings.printExport.title': 'Print & PDF Export',
+  'settings.printExport.filenameSection': 'Export Filename Format',
+  'settings.printExport.filenameFooter': 'Empty variables (such as uncategorized or mixed folders/subjects) automatically collapse redundant separators and sanitize unsupported filename characters.',
+  'print.filename.sectionTitle': 'PDF Export Filename',
+  'print.filename.inputLabel': 'Export Filename Format',
+  'print.filename.resetDefault': 'Reset Default',
+  'print.filename.tokensHeading': 'Tap to Insert Variable',
+  'print.filename.presetsHeading': 'Presets',
+  'print.filename.previewHeading': 'Live Preview',
+  'print.filename.previewWithFolder': 'With folder',
+  'print.filename.previewWithoutFolder': 'No folder',
+  'print.filename.sampleFolder': 'Chemistry-Unit1',
+  'print.filename.countValue': '{count}Q',
+  'print.filename.token.folder': 'Folder',
+  'print.filename.token.title': 'Title',
+  'print.filename.token.subject': 'Subject',
+  'print.filename.token.date': 'Date',
+  'print.filename.token.dateCompact': 'Compact Date',
+  'print.filename.token.count': 'Count',
+  'print.filename.preset.default': 'Folder-Title-Date',
+  'print.filename.preset.subjectDate': 'Title-Subject-Date',
+  'print.filename.preset.compactCount': 'Date-Folder-Title-Count',
+  'print.filename.preset.underscoreFull': 'Underscore Full',
 };
 
 export default enUS;

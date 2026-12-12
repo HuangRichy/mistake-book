@@ -15,7 +15,7 @@ Pod::Spec.new do |s|
   s.dependency 'Capacitor'
   s.swift_version = '5.9'
 
-  s.frameworks = ['Security', 'CoreFoundation', 'AVFoundation', 'UserNotifications', 'UniformTypeIdentifiers']
+  s.frameworks = ['Security', 'CoreFoundation', 'AVFoundation', 'UserNotifications', 'UniformTypeIdentifiers', 'PDFKit']
   s.weak_frameworks = ['ActivityKit']
   s.libraries = ['resolv']
 

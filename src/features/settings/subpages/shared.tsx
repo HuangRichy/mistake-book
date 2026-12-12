@@ -11,6 +11,7 @@ import { useIsAndroidM3, useIsHarmonyDesign } from '../../../utils/platform';
 
 export type SettingsSubpageId =
   | 'appearance'
+  | 'print_export'
   | 'ai_models'
   | 'sync'
   | 'data_backup'

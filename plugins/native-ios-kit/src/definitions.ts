@@ -28,10 +28,19 @@ export interface TabSelectedEvent {
   index: number;
 }
 
+export interface NativePdfPageRect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
 export interface ExportPdfOptions {
   filename: string;
   paperSize: NativePdfPaperSize;
   contentHeightMm?: number;
+  pageRects?: NativePdfPageRect[];
+  expectedPageCount?: number;
 }
 
 export interface ExportPdfResult {
