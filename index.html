@@ -28,6 +28,49 @@
             return null;
           }
         }
+        function safeRemoveItem(k) {
+          try {
+            localStorage.removeItem(k);
+          } catch (e) {
+            // 忽略存储受限
+          }
+        }
+        var validPlatforms = { ios: true, android: true, harmony: true, web: true };
+        var resolvedPlatform = null;
+        try {
+          var search = window.location && window.location.search ? window.location.search : '';
+          var m = search.match(/[?&]platform=([^&]+)/i);
+          if (m && m[1]) {
+            var qPlat = decodeURIComponent(m[1]).trim().toLowerCase();
+            if (qPlat === 'auto' || qPlat === 'reset') {
+              safeRemoveItem('mistake_book_platform_override');
+            } else if (validPlatforms[qPlat]) {
+              resolvedPlatform = qPlat;
+            }
+          }
+        } catch (e) {
+          // 忽略异常查询参数
+        }
+        if (!resolvedPlatform) {
+          var storedPlat = (safeGetItem('mistake_book_platform_override') || '').trim().toLowerCase();
+          if (validPlatforms[storedPlat]) {
+            resolvedPlatform = storedPlat;
+          }
+        }
+        if (!resolvedPlatform) {
+          if (typeof window.NativeHarmonyKit !== 'undefined' && window.NativeHarmonyKit !== null) {
+            resolvedPlatform = 'harmony';
+          } else if (
+            window.Capacitor &&
+            typeof window.Capacitor.isNativePlatform === 'function' &&
+            window.Capacitor.isNativePlatform()
+          ) {
+            var capPlat = typeof window.Capacitor.getPlatform === 'function' ? window.Capacitor.getPlatform() : '';
+            resolvedPlatform = capPlat === 'ios' ? 'ios' : capPlat === 'android' ? 'android' : 'web';
+          } else {
+            resolvedPlatform = 'web';
+          }
+        }
         var mode = safeGetItem('mistake_book_theme_mode') || 'system';
         var prefersDark = Boolean(
           window.matchMedia &&
@@ -47,9 +90,12 @@
             window.matchMedia('(prefers-contrast: more)').matches,
         );
         var root = document.documentElement;
+        root.dataset.platform = resolvedPlatform;
         root.dataset.theme = isDark ? 'dark' : 'light';
         root.dataset.themeMode = mode;
-        root.dataset.glassStyle = glassStyle;
+        if (resolvedPlatform !== 'android') {
+          root.dataset.glassStyle = glassStyle;
+        }
         root.classList.toggle('dark', isDark);
         root.classList.toggle('reduce-transparency', reduceTransparency);
         root.classList.toggle('increase-contrast', increaseContrast);
@@ -96,7 +142,7 @@
           'en-US': 'Mistake Book',
         };
         document.title = localeTitleMap[resolvedLocale] || '错题整理';
-        if (!root.style.getPropertyValue('--ios-safe-top-fallback')) {
+        if (resolvedPlatform !== 'android' && !root.style.getPropertyValue('--ios-safe-top-fallback')) {
           var parsedInsets = safeParseJson(safeGetItem('mistake_book_safe_insets'));
           var sw = window.screen ? window.screen.width : 0;
           var sh = window.screen ? window.screen.height : 0;
@@ -117,7 +163,11 @@
         }
         var meta = document.querySelector('meta[name="theme-color"]');
         if (meta) {
-          meta.setAttribute('content', isDark ? '#05070B' : '#F2F4F8');
+          if (resolvedPlatform === 'android') {
+            meta.setAttribute('content', isDark ? '#111318' : '#F8F9FF');
+          } else {
+            meta.setAttribute('content', isDark ? '#000000' : '#F2F2F7');
+          }
         }
       })();
     </script>

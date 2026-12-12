@@ -13,6 +13,10 @@ import {
   cleanupExpiredLogCacheFiles,
   redactSensitiveText,
 } from './utils/appLogger';
+import { initPlatform } from './utils/platform';
+
+// 同步初始化多平台设计系统标记（<html data-platform="ios|android|harmony|web">）
+initPlatform();
 
 // 原生端启动时静默清理超过 24 小时的分享缓存文件（替代不安全的 30s 定时删文件）
 void cleanupExpiredLogCacheFiles();

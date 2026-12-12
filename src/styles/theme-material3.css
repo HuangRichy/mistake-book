@@ -1,0 +1,1393 @@
+/* ==========================================================================
+   Android Material 3 (Material You) Design System
+   严格限定作用于 :root[data-platform='android']，与 iOS liquid-glass.css 及后续 HarmonyOS 零污染隔离：
+   - 完整 M3 Tonal Surface 色彩层级（surface / surface-container-lowest ~ highest）与深浅双模式 WCAG AA (>= 4.5:1) 对比度
+   - 以色调表面层级 + State Layer 按压反馈替代毛玻璃模糊与发丝描边
+   - 统一 48x48dp 最小触控热区、M3 80dp Navigation Bar / 600px+ Navigation Rail、Top App Bar、Extended FAB、Filter/Assist Chip、Docked Search Bar、28dp Modal Bottom Sheet、M3 Switch & Segmented Button
+   ========================================================================== */
+
+:root[data-platform='android'] {
+  color-scheme: light;
+
+  /* Android 11–16 Edge-to-Edge 安全区（合并标准 env() 与 Capacitor 8 SystemBars 注入变量） */
+  --safe-top: max(env(safe-area-inset-top, 0px), var(--safe-area-inset-top, 0px));
+  --safe-bottom: max(env(safe-area-inset-bottom, 0px), var(--safe-area-inset-bottom, 0px));
+  --safe-left: max(env(safe-area-inset-left, 0px), var(--safe-area-inset-left, 0px));
+  --safe-right: max(env(safe-area-inset-right, 0px), var(--safe-area-inset-right, 0px));
+
+  /* ===== Material 3 Light Color Scheme (Academic Blue Seed, WCAG AA >= 4.5:1 Verified) ===== */
+  --md-sys-color-primary: #2B5BB5;
+  --md-sys-color-on-primary: #FFFFFF;
+  --md-sys-color-primary-container: #D8E2FF;
+  --md-sys-color-on-primary-container: #001A41;
+
+  --md-sys-color-secondary: #545F71;
+  --md-sys-color-on-secondary: #FFFFFF;
+  --md-sys-color-secondary-container: #D8E3F8;
+  --md-sys-color-on-secondary-container: #111C2B;
+
+  --md-sys-color-tertiary: #6E5676;
+  --md-sys-color-on-tertiary: #FFFFFF;
+  --md-sys-color-tertiary-container: #F7D8FF;
+  --md-sys-color-on-tertiary-container: #271430;
+
+  --md-sys-color-error: #BA1A1A;
+  --md-sys-color-on-error: #FFFFFF;
+  --md-sys-color-error-container: #FFDAD6;
+  --md-sys-color-on-error-container: #410002;
+
+  /* Harmonized Semantic Roles */
+  --md-sys-color-success: #1E6B38;
+  --md-sys-color-success-container: #C8F0D2;
+  --md-sys-color-on-success-container: #05210E;
+  --md-sys-color-warning: #8F4C00;
+  --md-sys-color-warning-container: #FFDCBE;
+  --md-sys-color-on-warning-container: #2E1500;
+
+  /* Tonal Surface Hierarchy */
+  --md-sys-color-surface: #F8F9FF;
+  --md-sys-color-surface-dim: #D8DAE2;
+  --md-sys-color-surface-bright: #F8F9FF;
+  --md-sys-color-surface-container-lowest: #FFFFFF;
+  --md-sys-color-surface-container-low: #F2F3FA;
+  --md-sys-color-surface-container: #ECEEF5;
+  --md-sys-color-surface-container-high: #E6E8F0;
+  --md-sys-color-surface-container-highest: #E0E2EC;
+
+  --md-sys-color-on-surface: #191C20;
+  --md-sys-color-on-surface-variant: #44474F;
+  --md-sys-color-outline: #74777F;
+  --md-sys-color-outline-variant: #C4C6D0;
+
+  --md-sys-color-inverse-surface: #2E3036;
+  --md-sys-color-inverse-on-surface: #EFF0F7;
+  --md-sys-color-inverse-primary: #ADC6FF;
+  --md-sys-color-scrim: rgba(0, 0, 0, 0.36);
+
+  /* Shape Scale */
+  --md-sys-shape-corner-none: 0px;
+  --md-sys-shape-corner-extra-small: 4px;
+  --md-sys-shape-corner-small: 8px;
+  --md-sys-shape-corner-medium: 12px;
+  --md-sys-shape-corner-large: 16px;
+  --md-sys-shape-corner-extra-large: 28px;
+  --md-sys-shape-corner-full: 9999px;
+
+  /* Elevation Shadows (Light) */
+  --md-sys-elevation-level1:
+    0 1px 2px rgba(0, 0, 0, 0.10),
+    0 1px 3px 1px rgba(0, 0, 0, 0.06);
+  --md-sys-elevation-level2:
+    0 1px 2px rgba(0, 0, 0, 0.12),
+    0 2px 6px 2px rgba(0, 0, 0, 0.07);
+  --md-sys-elevation-level3:
+    0 1px 3px rgba(0, 0, 0, 0.14),
+    0 4px 8px 3px rgba(0, 0, 0, 0.09);
+
+  /* Motion */
+  --md-sys-motion-easing-emphasized: cubic-bezier(0.2, 0, 0, 1);
+  --md-sys-motion-easing-standard: cubic-bezier(0.2, 0, 0, 1);
+  --md-sys-state-hover-opacity: 0.08;
+  --md-sys-state-focus-opacity: 0.10;
+  --md-sys-state-pressed-opacity: 0.12;
+
+  /* ===== 将共享 --lg-* 令牌无损映射至 M3 色彩体系，确保复用组件自动遵循 Material You ===== */
+  --lg-bg: var(--md-sys-color-surface);
+  --lg-bg-ambient: none;
+  --lg-surface: var(--md-sys-color-surface-container-low);
+  --lg-surface-elevated: var(--md-sys-color-surface-container-lowest);
+  --lg-surface-secondary: var(--md-sys-color-surface-container-high);
+  --lg-surface-tertiary: var(--md-sys-color-surface-container-highest);
+  --lg-card-border: transparent;
+  --lg-card-shadow: none;
+
+  --lg-text: var(--md-sys-color-on-surface);
+  --lg-text-secondary: var(--md-sys-color-on-surface-variant);
+  --lg-text-tertiary: var(--md-sys-color-on-surface-variant);
+  --lg-text-quaternary: var(--md-sys-color-outline);
+  --lg-separator: var(--md-sys-color-outline-variant);
+  --lg-separator-opaque: var(--md-sys-color-outline-variant);
+
+  --lg-accent: var(--md-sys-color-primary);
+  --lg-accent-hover: #214998;
+  --lg-accent-fill: var(--md-sys-color-primary);
+  --lg-accent-soft: var(--md-sys-color-secondary-container);
+  --lg-accent-border: var(--md-sys-color-primary);
+  --lg-green: var(--md-sys-color-success);
+  --lg-green-soft: var(--md-sys-color-success-container);
+  --lg-orange: var(--md-sys-color-warning);
+  --lg-orange-soft: var(--md-sys-color-warning-container);
+  --lg-red: var(--md-sys-color-error);
+  --lg-red-fill: var(--md-sys-color-error);
+  --lg-red-soft: var(--md-sys-color-error-container);
+
+  /* M3 无毛玻璃：所有悬浮层回退为不透明色调表面 */
+  --lg-nav-glass-bg: var(--md-sys-color-surface-container);
+  --lg-nav-glass-border: transparent;
+  --lg-nav-glass-shadow: none;
+  --lg-glass-bg: var(--md-sys-color-surface-container);
+  --lg-glass-bg-strong: var(--md-sys-color-surface-container-high);
+  --lg-sheet-bg: var(--md-sys-color-surface-container-low);
+  --lg-glass-backdrop: none;
+  --lg-glass-sheet-backdrop: none;
+  --lg-glass-border: transparent;
+  --lg-glass-shadow: var(--md-sys-elevation-level3);
+  --lg-glass-shadow-sm: var(--md-sys-elevation-level2);
+
+  --lg-pill-bg: var(--md-sys-color-secondary-container);
+  --lg-pill-border: transparent;
+  --lg-pill-shadow: none;
+  --lg-chip-bg: transparent;
+  --lg-chip-border: var(--md-sys-color-outline);
+  --lg-chip-shadow: none;
+
+  --lg-track-bg: transparent;
+  --lg-track-border: var(--md-sys-color-outline);
+  --lg-track-shadow: none;
+  --lg-lens-bg: var(--md-sys-color-secondary-container);
+  --lg-lens-text: var(--md-sys-color-on-secondary-container);
+  --lg-lens-border: transparent;
+  --lg-lens-shadow: none;
+
+  --lg-fade-from: transparent;
+  --lg-fade-mid: transparent;
+  --lg-print-stage-bg: var(--md-sys-color-surface-container-highest);
+
+  --lg-radius-outer: var(--md-sys-shape-corner-extra-large);
+  --lg-radius-card: var(--md-sys-shape-corner-large);
+  --lg-radius-inner: var(--md-sys-shape-corner-medium);
+  --lg-radius-control: var(--md-sys-shape-corner-medium);
+  --lg-radius-pill: var(--md-sys-shape-corner-full);
+  --lg-spring: var(--md-sys-motion-easing-emphasized);
+  --lg-ease: var(--md-sys-motion-easing-standard);
+}
+
+:root[data-platform='android'][data-theme='dark'],
+:root[data-platform='android'].dark {
+  color-scheme: dark;
+
+  /* ===== Material 3 Dark Color Scheme (WCAG AA >= 4.5:1 Verified) ===== */
+  --md-sys-color-primary: #ADC6FF;
+  --md-sys-color-on-primary: #002E69;
+  --md-sys-color-primary-container: #144496;
+  --md-sys-color-on-primary-container: #D8E2FF;
+
+  --md-sys-color-secondary: #BCC7DC;
+  --md-sys-color-on-secondary: #263141;
+  --md-sys-color-secondary-container: #3C4758;
+  --md-sys-color-on-secondary-container: #D8E3F8;
+
+  --md-sys-color-tertiary: #DABCE2;
+  --md-sys-color-on-tertiary: #3D2946;
+  --md-sys-color-tertiary-container: #553F5D;
+  --md-sys-color-on-tertiary-container: #F7D8FF;
+
+  --md-sys-color-error: #FFB4AB;
+  --md-sys-color-on-error: #690005;
+  --md-sys-color-error-container: #93000A;
+  --md-sys-color-on-error-container: #FFDAD6;
+
+  --md-sys-color-success: #82D99A;
+  --md-sys-color-success-container: #114F27;
+  --md-sys-color-on-success-container: #C8F0D2;
+  --md-sys-color-warning: #FFB870;
+  --md-sys-color-warning-container: #6C3800;
+  --md-sys-color-on-warning-container: #FFDCBE;
+
+  --md-sys-color-surface: #111318;
+  --md-sys-color-surface-dim: #111318;
+  --md-sys-color-surface-bright: #37393E;
+  --md-sys-color-surface-container-lowest: #0C0E13;
+  --md-sys-color-surface-container-low: #191C20;
+  --md-sys-color-surface-container: #1D2024;
+  --md-sys-color-surface-container-high: #282A2F;
+  --md-sys-color-surface-container-highest: #33353A;
+
+  --md-sys-color-on-surface: #E2E2E9;
+  --md-sys-color-on-surface-variant: #C4C6D0;
+  --md-sys-color-outline: #8E9099;
+  --md-sys-color-outline-variant: #44474F;
+
+  --md-sys-color-inverse-surface: #E2E2E9;
+  --md-sys-color-inverse-on-surface: #2E3036;
+  --md-sys-color-inverse-primary: #2B5BB5;
+  --md-sys-color-scrim: rgba(0, 0, 0, 0.56);
+
+  /* Elevation Shadows (Dark) */
+  --md-sys-elevation-level1:
+    0 1px 3px 1px rgba(0, 0, 0, 0.28),
+    0 1px 2px rgba(0, 0, 0, 0.40);
+  --md-sys-elevation-level2:
+    0 2px 6px 2px rgba(0, 0, 0, 0.32),
+    0 1px 2px rgba(0, 0, 0, 0.44);
+  --md-sys-elevation-level3:
+    0 4px 8px 3px rgba(0, 0, 0, 0.36),
+    0 1px 3px rgba(0, 0, 0, 0.48);
+
+  /* 深色端兼容含固定白字（text-white）的既有工具按钮，保证白字对比度 >= 6.0:1 */
+  --lg-accent-hover: #C8D9FF;
+  --lg-accent-fill: #144496;
+  --lg-red-fill: #B3261E;
+  --lg-print-stage-bg: #0C0E13;
+}
+
+/* Android 端字体系统（Roboto / Noto Sans CJK）与画布 */
+:root[data-platform='android'],
+:root[data-platform='android'] body {
+  background-color: var(--md-sys-color-surface);
+  color: var(--md-sys-color-on-surface);
+  font-family:
+    'Roboto',
+    'Noto Sans SC',
+    'Noto Sans CJK SC',
+    'Droid Sans Fallback',
+    system-ui,
+    -apple-system,
+    sans-serif;
+  letter-spacing: 0.005em;
+}
+
+/* ==========================================================================
+   Android M3 响应式布局容器（< 600px 底部 80dp Navigation Bar；>= 600px 左侧 80dp Navigation Rail）
+   ========================================================================== */
+:root[data-platform='android'] .m3-app-shell {
+  max-width: none;
+  margin-left: 0;
+  margin-right: 0;
+}
+
+:root[data-platform='android'] .m3-main-content {
+  width: 100%;
+  max-width: 720px;
+  margin-left: auto;
+  margin-right: auto;
+  padding-bottom: calc(96px + var(--safe-bottom));
+}
+
+:root[data-platform='android'] .m3-nav-rail {
+  display: none;
+}
+
+:root[data-platform='android'] .m3-nav-bar {
+  display: flex;
+}
+
+:root[data-platform='android'] .m3-floating-above-nav {
+  bottom: calc(88px + var(--safe-bottom));
+}
+
+@media (min-width: 600px) {
+  :root[data-platform='android'] .m3-app-shell:not(.print-mode-shell) {
+    padding-left: calc(80px + var(--safe-left));
+  }
+
+  :root[data-platform='android'] .m3-main-content {
+    padding-bottom: calc(32px + var(--safe-bottom));
+  }
+
+  :root[data-platform='android'] .m3-nav-bar {
+    display: none;
+  }
+
+  :root[data-platform='android'] .m3-nav-rail {
+    display: flex;
+  }
+
+  :root[data-platform='android'] .m3-top-app-bar-rail-aware {
+    left: calc(80px + var(--safe-left));
+  }
+
+  :root[data-platform='android'] .m3-floating-above-nav {
+    left: calc(80px + var(--safe-left) + 16px);
+    right: 16px;
+    bottom: calc(20px + var(--safe-bottom));
+  }
+}
+
+/* ==========================================================================
+   彻底移除 iOS 端边缘模糊渐隐层与所有 backdrop-filter 毛玻璃
+   ========================================================================== */
+:root[data-platform='android'] .lg-fade-top,
+:root[data-platform='android'] .lg-fade-bottom,
+:root[data-platform='android'] .ios-scroll-edge-top,
+:root[data-platform='android'] .ios-scroll-edge-bottom {
+  display: none !important;
+}
+
+:root[data-platform='android'] .lg-bar,
+:root[data-platform='android'] .lg-capsule,
+:root[data-platform='android'] .lg-sheet,
+:root[data-platform='android'] .lg-popover,
+:root[data-platform='android'] .lg-subpage-header {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+
+/* ==========================================================================
+   M3 Navigation Bar（底部 80dp 不透明 surfaceContainer + 64x32dp secondaryContainer 药丸指示器）
+   ========================================================================== */
+:root[data-platform='android'] .m3-nav-bar {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 30;
+  align-items: stretch;
+  justify-content: center;
+  background-color: var(--md-sys-color-surface-container);
+  border-top: 1px solid color-mix(in srgb, var(--md-sys-color-outline-variant) 45%, transparent);
+  padding-bottom: var(--safe-bottom);
+  padding-left: var(--safe-left);
+  padding-right: var(--safe-right);
+}
+
+:root[data-platform='android'] .m3-nav-bar-inner {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  width: 100%;
+  max-width: 520px;
+  height: 80px;
+}
+
+:root[data-platform='android'] .m3-nav-item {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-width: 64px;
+  min-height: 64px;
+  padding: 12px 4px 16px;
+  color: var(--md-sys-color-on-surface-variant);
+  background: transparent;
+  border: 0;
+  cursor: pointer;
+  user-select: none;
+  transition: color 180ms var(--md-sys-motion-easing-standard);
+}
+
+:root[data-platform='android'] .m3-nav-item[data-active='true'] {
+  color: var(--md-sys-color-on-surface);
+}
+
+:root[data-platform='android'] .m3-nav-pill {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 64px;
+  height: 32px;
+  border-radius: var(--md-sys-shape-corner-full);
+  color: var(--md-sys-color-on-surface-variant);
+  transition:
+    background-color 200ms var(--md-sys-motion-easing-emphasized),
+    color 200ms var(--md-sys-motion-easing-emphasized);
+}
+
+:root[data-platform='android'] .m3-nav-pill::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background-color: var(--md-sys-color-secondary-container);
+  opacity: 0;
+  transform: scaleX(0.45);
+  transition:
+    transform 220ms var(--md-sys-motion-easing-emphasized),
+    opacity 180ms ease;
+}
+
+:root[data-platform='android'] .m3-nav-item[data-active='true'] .m3-nav-pill {
+  color: var(--md-sys-color-on-secondary-container);
+}
+
+:root[data-platform='android'] .m3-nav-item[data-active='true'] .m3-nav-pill::before {
+  opacity: 1;
+  transform: scaleX(1);
+}
+
+:root[data-platform='android'] .m3-nav-item:active .m3-nav-pill::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background-color: var(--md-sys-color-on-surface);
+  opacity: var(--md-sys-state-pressed-opacity);
+}
+
+:root[data-platform='android'] .m3-nav-pill > svg {
+  position: relative;
+  z-index: 1;
+  width: 24px;
+  height: 24px;
+}
+
+:root[data-platform='android'] .m3-nav-label {
+  font-size: 12px;
+  line-height: 16px;
+  font-weight: 500;
+  letter-spacing: 0.03em;
+  white-space: nowrap;
+}
+
+:root[data-platform='android'] .m3-nav-item[data-active='true'] .m3-nav-label {
+  font-weight: 600;
+}
+
+/* ==========================================================================
+   M3 Navigation Rail（宽屏平板 >= 600px 左侧 80dp 导航轨）
+   ========================================================================== */
+:root[data-platform='android'] .m3-nav-rail {
+  position: fixed;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  z-index: 30;
+  width: calc(80px + var(--safe-left));
+  padding-left: var(--safe-left);
+  padding-top: calc(var(--safe-top) + 16px);
+  padding-bottom: calc(var(--safe-bottom) + 16px);
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  background-color: var(--md-sys-color-surface-container);
+  border-right: 1px solid color-mix(in srgb, var(--md-sys-color-outline-variant) 45%, transparent);
+}
+
+:root[data-platform='android'] .m3-nav-rail .m3-nav-item {
+  width: 72px;
+  min-height: 56px;
+  padding: 6px 4px;
+}
+
+:root[data-platform='android'] .m3-nav-rail .m3-nav-pill {
+  width: 56px;
+  height: 32px;
+}
+
+/* ==========================================================================
+   M3 Top App Bar（64dp 高度，滚动时平滑切换至 surfaceContainer 提亮色）
+   ========================================================================== */
+:root[data-platform='android'] .m3-top-app-bar {
+  position: sticky;
+  top: 0;
+  z-index: 35;
+  width: 100%;
+  padding-top: var(--safe-top);
+  padding-left: max(4px, var(--safe-left));
+  padding-right: max(8px, var(--safe-right));
+  background-color: var(--md-sys-color-surface);
+  color: var(--md-sys-color-on-surface);
+  transition: background-color 200ms var(--md-sys-motion-easing-standard);
+}
+
+:root[data-platform='android'] .m3-top-app-bar[data-scrolled='true'] {
+  background-color: var(--md-sys-color-surface-container);
+}
+
+:root[data-platform='android'] .m3-top-app-bar[data-contextual='true'] {
+  background-color: var(--md-sys-color-surface-container-high);
+}
+
+:root[data-platform='android'] .m3-top-app-bar-row {
+  display: flex;
+  align-items: center;
+  min-height: 64px;
+  gap: 4px;
+  max-width: 720px;
+  margin-left: auto;
+  margin-right: auto;
+  padding-left: 8px;
+  padding-right: 4px;
+}
+
+:root[data-platform='android'] .m3-top-app-bar-row[data-has-leading='true'] {
+  padding-left: 0;
+}
+
+:root[data-platform='android'] .m3-top-app-bar-title {
+  min-width: 0;
+  flex: 1 1 auto;
+  font-size: 22px;
+  line-height: 28px;
+  font-weight: 500;
+  letter-spacing: 0;
+  color: var(--md-sys-color-on-surface);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* ==========================================================================
+   M3 State Layer 通用按压反馈与 48x48dp 触控热区组件
+   ========================================================================== */
+:root[data-platform='android'] .m3-state-layer {
+  position: relative;
+  overflow: hidden;
+  isolation: isolate;
+}
+
+:root[data-platform='android'] .m3-state-layer::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background-color: currentColor;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 150ms ease;
+}
+
+@media (hover: hover) {
+  :root[data-platform='android'] .m3-state-layer:hover:not(:disabled)::after {
+    opacity: var(--md-sys-state-hover-opacity);
+  }
+}
+
+:root[data-platform='android'] .m3-state-layer:focus-visible:not(:disabled)::after {
+  opacity: var(--md-sys-state-focus-opacity);
+}
+
+:root[data-platform='android'] .m3-state-layer:active:not(:disabled)::after {
+  opacity: var(--md-sys-state-pressed-opacity);
+}
+
+/* M3 48x48dp 圆形图标按钮 */
+:root[data-platform='android'] .m3-icon-btn {
+  position: relative;
+  overflow: hidden;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 48px;
+  height: 48px;
+  flex-shrink: 0;
+  border-radius: var(--md-sys-shape-corner-full);
+  color: var(--md-sys-color-on-surface-variant);
+  background-color: transparent;
+  transition: background-color 150ms ease, color 150ms ease;
+}
+
+:root[data-platform='android'] .m3-icon-btn[data-tone='primary'] {
+  color: var(--md-sys-color-primary);
+}
+
+:root[data-platform='android'] .m3-icon-btn[data-tone='tonal'] {
+  background-color: var(--md-sys-color-secondary-container);
+  color: var(--md-sys-color-on-secondary-container);
+}
+
+:root[data-platform='android'] .m3-icon-btn[data-tone='error'] {
+  color: var(--md-sys-color-error);
+}
+
+:root[data-platform='android'] .m3-icon-btn:active:not(:disabled) {
+  background-color: color-mix(in srgb, currentColor 12%, transparent);
+}
+
+:root[data-platform='android'] .m3-icon-btn:disabled {
+  opacity: 0.38;
+}
+
+/* M3 Extended FAB（56dp 高度，16dp 圆角，primaryContainer + Level 3 阴影） */
+:root[data-platform='android'] .m3-extended-fab {
+  position: relative;
+  overflow: hidden;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  min-height: 56px;
+  padding: 0 20px;
+  border-radius: var(--md-sys-shape-corner-large);
+  background-color: var(--md-sys-color-primary-container);
+  color: var(--md-sys-color-on-primary-container);
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  box-shadow: var(--md-sys-elevation-level3);
+  transition:
+    box-shadow 180ms var(--md-sys-motion-easing-standard),
+    background-color 180ms ease;
+}
+
+:root[data-platform='android'] .m3-extended-fab[data-emphasis='primary'] {
+  background-color: var(--md-sys-color-primary);
+  color: var(--md-sys-color-on-primary);
+}
+
+:root[data-platform='android'] .m3-extended-fab::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background-color: currentColor;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 150ms ease;
+}
+
+:root[data-platform='android'] .m3-extended-fab:active:not(:disabled)::after {
+  opacity: var(--md-sys-state-pressed-opacity);
+}
+
+:root[data-platform='android'] .m3-extended-fab:active:not(:disabled) {
+  box-shadow: var(--md-sys-elevation-level2);
+}
+
+:root[data-platform='android'] .m3-extended-fab:disabled {
+  background-color: color-mix(in srgb, var(--md-sys-color-on-surface) 12%, transparent);
+  color: color-mix(in srgb, var(--md-sys-color-on-surface) 38%, transparent);
+  box-shadow: none;
+}
+
+/* M3 Filled Button / Filled Tonal Button / Outlined Button / Text Button（统一 >= 48dp 触控热区） */
+:root[data-platform='android'] .m3-btn-filled,
+:root[data-platform='android'] .m3-btn-tonal,
+:root[data-platform='android'] .m3-btn-outlined,
+:root[data-platform='android'] .m3-btn-text {
+  position: relative;
+  overflow: hidden;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 48px;
+  padding: 0 20px;
+  border-radius: var(--md-sys-shape-corner-full);
+  font-size: 14px;
+  line-height: 20px;
+  font-weight: 500;
+  letter-spacing: 0.01em;
+  transition:
+    background-color 160ms ease,
+    border-color 160ms ease,
+    color 160ms ease,
+    box-shadow 160ms ease;
+}
+
+:root[data-platform='android'] .m3-btn-filled {
+  background-color: var(--md-sys-color-primary);
+  color: var(--md-sys-color-on-primary);
+  border: 0;
+}
+
+:root[data-platform='android'] .m3-btn-tonal {
+  background-color: var(--md-sys-color-secondary-container);
+  color: var(--md-sys-color-on-secondary-container);
+  border: 0;
+}
+
+:root[data-platform='android'] .m3-btn-tonal[data-tone='error'] {
+  background-color: var(--md-sys-color-error-container);
+  color: var(--md-sys-color-on-error-container);
+}
+
+:root[data-platform='android'] .m3-btn-outlined {
+  background-color: transparent;
+  color: var(--md-sys-color-primary);
+  border: 1px solid var(--md-sys-color-outline);
+}
+
+:root[data-platform='android'] .m3-btn-text {
+  background-color: transparent;
+  color: var(--md-sys-color-primary);
+  padding: 0 14px;
+  border: 0;
+}
+
+:root[data-platform='android'] .m3-btn-text[data-tone='error'] {
+  color: var(--md-sys-color-error);
+}
+
+:root[data-platform='android'] .m3-btn-filled::after,
+:root[data-platform='android'] .m3-btn-tonal::after,
+:root[data-platform='android'] .m3-btn-outlined::after,
+:root[data-platform='android'] .m3-btn-text::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background-color: currentColor;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 140ms ease;
+}
+
+:root[data-platform='android'] .m3-btn-filled:active:not(:disabled)::after,
+:root[data-platform='android'] .m3-btn-tonal:active:not(:disabled)::after,
+:root[data-platform='android'] .m3-btn-outlined:active:not(:disabled)::after,
+:root[data-platform='android'] .m3-btn-text:active:not(:disabled)::after {
+  opacity: var(--md-sys-state-pressed-opacity);
+}
+
+:root[data-platform='android'] .m3-btn-filled:disabled,
+:root[data-platform='android'] .m3-btn-tonal:disabled {
+  background-color: color-mix(in srgb, var(--md-sys-color-on-surface) 12%, transparent);
+  color: color-mix(in srgb, var(--md-sys-color-on-surface) 38%, transparent);
+}
+
+:root[data-platform='android'] .m3-btn-outlined:disabled,
+:root[data-platform='android'] .m3-btn-text:disabled {
+  opacity: 0.38;
+}
+
+/* ==========================================================================
+   M3 Filter Chip & Assist Chip（8dp 圆角，视觉 32–36dp，内嵌 48dp 触控区）
+   ========================================================================== */
+:root[data-platform='android'] .m3-filter-chip,
+:root[data-platform='android'] .m3-assist-chip {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 36px;
+  min-width: 48px;
+  padding: 0 14px;
+  border-radius: var(--md-sys-shape-corner-small);
+  font-size: 13px;
+  line-height: 18px;
+  font-weight: 500;
+  letter-spacing: 0.01em;
+  border: 1px solid var(--md-sys-color-outline);
+  background-color: transparent;
+  color: var(--md-sys-color-on-surface-variant);
+  transition:
+    background-color 160ms ease,
+    border-color 160ms ease,
+    color 160ms ease;
+}
+
+/* M3 48dp 垂直触控热区扩展（不挤压视觉排版） */
+:root[data-platform='android'] .m3-filter-chip::before,
+:root[data-platform='android'] .m3-assist-chip::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: -6px;
+  bottom: -6px;
+}
+
+:root[data-platform='android'] .m3-assist-chip {
+  color: var(--md-sys-color-on-surface);
+  border-color: var(--md-sys-color-outline-variant);
+  background-color: var(--md-sys-color-surface-container-low);
+}
+
+:root[data-platform='android'] .m3-filter-chip[data-active='true'] {
+  background-color: var(--md-sys-color-secondary-container);
+  border-color: transparent;
+  color: var(--md-sys-color-on-secondary-container);
+  padding-left: 10px;
+}
+
+:root[data-platform='android'] .m3-filter-chip:active:not(:disabled),
+:root[data-platform='android'] .m3-assist-chip:active:not(:disabled) {
+  background-color: color-mix(in srgb, var(--md-sys-color-on-surface) 10%, var(--md-sys-color-secondary-container));
+}
+
+:root[data-platform='android'] .m3-filter-chip:disabled,
+:root[data-platform='android'] .m3-assist-chip:disabled {
+  opacity: 0.38;
+}
+
+/* ==========================================================================
+   M3 Docked Search Bar（56dp 高度，28dp 圆角药丸，surfaceContainerHigh）
+   ========================================================================== */
+:root[data-platform='android'] .m3-search-bar,
+:root[data-platform='android'] .lg-search {
+  display: flex;
+  align-items: center;
+  min-height: 52px;
+  height: 52px;
+  gap: 10px;
+  padding: 0 8px 0 16px;
+  border-radius: var(--md-sys-shape-corner-extra-large);
+  background-color: var(--md-sys-color-surface-container-high);
+  color: var(--md-sys-color-on-surface-variant);
+  border: 1px solid transparent;
+  box-shadow: none;
+  transition: background-color 160ms ease, border-color 160ms ease;
+}
+
+:root[data-platform='android'] .m3-search-bar:focus-within,
+:root[data-platform='android'] .lg-search:focus-within {
+  box-shadow: none;
+  border-color: var(--md-sys-color-primary);
+  background-color: var(--md-sys-color-surface-container-highest);
+}
+
+:root[data-platform='android'] .m3-search-bar input,
+:root[data-platform='android'] .lg-search input {
+  min-width: 0;
+  flex: 1 1 auto;
+  height: 100%;
+  border: 0;
+  background: transparent;
+  outline: none;
+  color: var(--md-sys-color-on-surface);
+  font-size: 16px;
+  line-height: 24px;
+}
+
+:root[data-platform='android'] .m3-search-bar input::placeholder,
+:root[data-platform='android'] .lg-search input::placeholder {
+  color: var(--md-sys-color-on-surface-variant);
+}
+
+/* ==========================================================================
+   M3 Segmented Button（外框 1px outline + 分段分隔线 + secondaryContainer 选中底色）
+   ========================================================================== */
+:root[data-platform='android'] .m3-segmented {
+  display: grid;
+  align-items: stretch;
+  border-radius: var(--md-sys-shape-corner-full);
+  border: 1px solid var(--md-sys-color-outline);
+  background-color: transparent;
+  overflow: hidden;
+  user-select: none;
+}
+
+:root[data-platform='android'] .m3-segmented-btn {
+  position: relative;
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  min-height: 44px;
+  padding: 6px 10px;
+  font-size: 13px;
+  line-height: 18px;
+  font-weight: 500;
+  color: var(--md-sys-color-on-surface);
+  background-color: transparent;
+  border: 0;
+  transition: background-color 160ms ease, color 160ms ease;
+}
+
+:root[data-platform='android'] .m3-segmented[data-size='xs'] .m3-segmented-btn {
+  min-height: 40px;
+  padding: 4px 8px;
+  font-size: 12px;
+}
+
+:root[data-platform='android'] .m3-segmented-btn + .m3-segmented-btn {
+  border-left: 1px solid var(--md-sys-color-outline);
+}
+
+:root[data-platform='android'] .m3-segmented-btn[aria-checked='true'] {
+  background-color: var(--md-sys-color-secondary-container);
+  color: var(--md-sys-color-on-secondary-container);
+  font-weight: 600;
+}
+
+:root[data-platform='android'] .m3-segmented-btn:active:not(:disabled) {
+  background-color: color-mix(in srgb, var(--md-sys-color-on-surface) 10%, transparent);
+}
+
+:root[data-platform='android'] .m3-segmented-btn[aria-checked='true']:active:not(:disabled) {
+  background-color: color-mix(in srgb, var(--md-sys-color-on-secondary-container) 12%, var(--md-sys-color-secondary-container));
+}
+
+:root[data-platform='android'] .m3-segmented-btn:disabled {
+  opacity: 0.38;
+  cursor: not-allowed;
+}
+
+/* ==========================================================================
+   M3 Switch（52x32dp 轨道 + 16dp→24dp 拇指变化 + 48dp 触控包装）
+   ========================================================================== */
+:root[data-platform='android'] .m3-switch {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 52px;
+  min-height: 48px;
+  flex-shrink: 0;
+  background: transparent;
+  border: 0;
+  padding: 0;
+  cursor: pointer;
+}
+
+:root[data-platform='android'] .m3-switch-track {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  width: 52px;
+  height: 32px;
+  border-radius: var(--md-sys-shape-corner-full);
+  background-color: var(--md-sys-color-surface-container-highest);
+  border: 2px solid var(--md-sys-color-outline);
+  transition:
+    background-color 180ms var(--md-sys-motion-easing-standard),
+    border-color 180ms var(--md-sys-motion-easing-standard);
+}
+
+:root[data-platform='android'] .m3-switch[aria-checked='true'] .m3-switch-track {
+  background-color: var(--md-sys-color-primary);
+  border-color: var(--md-sys-color-primary);
+}
+
+:root[data-platform='android'] .m3-switch-thumb {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  border-radius: var(--md-sys-shape-corner-full);
+  background-color: var(--md-sys-color-outline);
+  color: var(--md-sys-color-primary);
+  transform: translateX(6px);
+  transition:
+    transform 200ms var(--md-sys-motion-easing-emphasized),
+    width 180ms var(--md-sys-motion-easing-emphasized),
+    height 180ms var(--md-sys-motion-easing-emphasized),
+    background-color 180ms ease;
+}
+
+:root[data-platform='android'] .m3-switch[aria-checked='true'] .m3-switch-thumb {
+  width: 24px;
+  height: 24px;
+  background-color: var(--md-sys-color-on-primary);
+  color: var(--md-sys-color-primary);
+  transform: translateX(22px);
+}
+
+:root[data-platform='android'] .m3-switch:disabled {
+  opacity: 0.38;
+  cursor: not-allowed;
+}
+
+/* ==========================================================================
+   既有共享组件类名在 [data-platform='android'] 下的 Material 3 重映射
+   ========================================================================== */
+
+/* 卡片：M3 Filled Card（色调表面层级，零发丝框） */
+:root[data-platform='android'] .lg-card,
+:root[data-platform='android'] .lg-surface {
+  border-radius: var(--md-sys-shape-corner-large);
+  background-color: var(--md-sys-color-surface-container-low);
+  border: 0;
+  box-shadow: none;
+  color: var(--md-sys-color-on-surface);
+}
+
+:root[data-platform='android'] .m3-card-elevated {
+  border-radius: var(--md-sys-shape-corner-large);
+  background-color: var(--md-sys-color-surface-container-lowest);
+  border: 0;
+  box-shadow: var(--md-sys-elevation-level1);
+  color: var(--md-sys-color-on-surface);
+}
+
+:root[data-platform='android'] .lg-inset-group {
+  border-radius: var(--md-sys-shape-corner-large);
+  background-color: var(--md-sys-color-surface-container-low);
+  border: 0;
+  box-shadow: none;
+}
+
+/* 按钮回退：统一升级至 M3 Filled / Filled Tonal + 最小 48dp 触控热区 + State Layer */
+:root[data-platform='android'] .lg-primary-pill {
+  position: relative;
+  overflow: hidden;
+  min-height: 48px;
+  min-width: 48px;
+  border-radius: var(--md-sys-shape-corner-full);
+  background-color: var(--md-sys-color-primary);
+  color: var(--md-sys-color-on-primary);
+  border: 0;
+  box-shadow: none;
+  font-weight: 500;
+  letter-spacing: 0.01em;
+}
+
+:root[data-platform='android'] .lg-primary-pill:active:not(:disabled) {
+  transform: none;
+  filter: none;
+  background-color: color-mix(in srgb, var(--md-sys-color-on-primary) 12%, var(--md-sys-color-primary));
+}
+
+:root[data-platform='android'] .lg-primary-pill:disabled {
+  opacity: 1;
+  background-color: color-mix(in srgb, var(--md-sys-color-on-surface) 12%, transparent);
+  border-color: transparent;
+  color: color-mix(in srgb, var(--md-sys-color-on-surface) 38%, transparent);
+}
+
+:root[data-platform='android'] .lg-pill-btn {
+  position: relative;
+  overflow: hidden;
+  min-height: 48px;
+  min-width: 48px;
+  border-radius: var(--md-sys-shape-corner-full);
+  background-color: var(--md-sys-color-secondary-container);
+  color: var(--md-sys-color-on-secondary-container);
+  border: 0;
+  box-shadow: none;
+  font-weight: 500;
+}
+
+:root[data-platform='android'] .lg-pill-btn:active:not(:disabled) {
+  transform: none;
+  opacity: 1;
+  background-color: color-mix(in srgb, var(--md-sys-color-on-secondary-container) 12%, var(--md-sys-color-secondary-container));
+}
+
+:root[data-platform='android'] .lg-pill-btn:disabled {
+  opacity: 1;
+  background-color: color-mix(in srgb, var(--md-sys-color-on-surface) 12%, transparent);
+  border-color: transparent;
+  color: color-mix(in srgb, var(--md-sys-color-on-surface) 38%, transparent);
+}
+
+/* 共享 Chip 类在 Android 端自动呈现 M3 Filter Chip 外观 */
+:root[data-platform='android'] .lg-chip {
+  position: relative;
+  min-height: 36px;
+  min-width: 48px;
+  border-radius: var(--md-sys-shape-corner-small);
+  background-color: transparent;
+  border: 1px solid var(--md-sys-color-outline);
+  color: var(--md-sys-color-on-surface-variant);
+}
+
+:root[data-platform='android'] .lg-chip::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: -6px;
+  bottom: -6px;
+}
+
+:root[data-platform='android'] .lg-chip:active {
+  transform: none;
+}
+
+:root[data-platform='android'] .lg-chip[data-active='true'] {
+  background-color: var(--md-sys-color-secondary-container);
+  border-color: transparent;
+  color: var(--md-sys-color-on-secondary-container);
+}
+
+/* 图标按钮：统一保证 48x48dp 最小触控热区 */
+:root[data-platform='android'] .lg-icon-btn {
+  min-width: 48px;
+  min-height: 48px;
+  width: 48px;
+  height: 48px;
+  background-color: transparent;
+  color: var(--md-sys-color-on-surface-variant);
+}
+
+:root[data-platform='android'] .lg-icon-btn:active:not(:disabled) {
+  transform: none;
+  background-color: color-mix(in srgb, var(--md-sys-color-on-surface) 12%, transparent);
+}
+
+/* 勾选控件：M3 圆形/圆角复选热区（48dp 触控扩展） */
+:root[data-platform='android'] .lg-check {
+  position: relative;
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  border: 2px solid var(--md-sys-color-on-surface-variant);
+}
+
+:root[data-platform='android'] .lg-check::before {
+  content: '';
+  position: absolute;
+  inset: -13px;
+}
+
+:root[data-platform='android'] .lg-check[data-checked='true'] {
+  border-color: transparent;
+  background-color: var(--md-sys-color-primary);
+  color: var(--md-sys-color-on-primary);
+}
+
+:root[data-platform='android'] .lg-check:active {
+  transform: none;
+}
+
+/* M3 列表与分组 */
+:root[data-platform='android'] .lg-group-header {
+  padding: 0 16px 8px;
+  font-size: 14px;
+  line-height: 20px;
+  font-weight: 500;
+  letter-spacing: 0.01em;
+  color: var(--md-sys-color-primary);
+}
+
+:root[data-platform='android'] .lg-group-footer {
+  padding: 8px 16px 0;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--md-sys-color-on-surface-variant);
+}
+
+:root[data-platform='android'] .lg-list-row {
+  --lg-row-inset: 16px;
+  min-height: 56px;
+  padding: 12px 16px;
+  gap: 16px;
+  color: var(--md-sys-color-on-surface);
+  transition: background-color 140ms ease;
+}
+
+:root[data-platform='android'] .lg-list-row[data-has-icon='true'] {
+  --lg-row-inset: 72px;
+}
+
+:root[data-platform='android'] .lg-list-row + .lg-list-row::before {
+  height: 1px;
+  background: color-mix(in srgb, var(--md-sys-color-outline-variant) 55%, transparent);
+}
+
+:root[data-platform='android'] button.lg-list-row:active:not(:disabled) {
+  background-color: color-mix(in srgb, var(--md-sys-color-on-surface) 10%, transparent);
+}
+
+/* 设置列表左侧图标：M3 40x40dp 色调圆形容器替代 iOS 彩色圆角方块 */
+:root[data-platform='android'] .lg-row-icon {
+  width: 40px;
+  height: 40px;
+  border-radius: var(--md-sys-shape-corner-full);
+  background: var(--md-sys-color-secondary-container) !important;
+  color: var(--md-sys-color-on-secondary-container);
+}
+
+:root[data-platform='android'] .lg-row-title {
+  font-size: 16px;
+  line-height: 24px;
+  font-weight: 400;
+  letter-spacing: 0.005em;
+}
+
+:root[data-platform='android'] .lg-row-value {
+  font-size: 14px;
+  line-height: 20px;
+  color: var(--md-sys-color-on-surface-variant);
+}
+
+/* M3 输入框（Outlined / Filled 容器 + 2dp primary 聚焦描边，无 iOS 蓝光晕） */
+:root[data-platform='android'] .lg-input {
+  min-height: 48px;
+  border-radius: var(--md-sys-shape-corner-medium);
+  background-color: var(--md-sys-color-surface-container-highest);
+  border: 1px solid var(--md-sys-color-outline-variant);
+  color: var(--md-sys-color-on-surface);
+  font-size: 15px;
+}
+
+:root[data-platform='android'] .lg-input::placeholder {
+  color: var(--md-sys-color-on-surface-variant);
+}
+
+:root[data-platform='android'] .lg-input:focus {
+  border-color: var(--md-sys-color-primary);
+  background-color: var(--md-sys-color-surface-container-lowest);
+  box-shadow: inset 0 0 0 1px var(--md-sys-color-primary);
+}
+
+/* M3 Modal Bottom Sheet（顶部 28dp 圆角 + 底部贴边 + 32x4dp 居中拖拽手柄） */
+:root[data-platform='android'] .lg-sheet {
+  border-radius: 28px 28px 0 0;
+  background-color: var(--md-sys-color-surface-container-low);
+  border: 0;
+  box-shadow: var(--md-sys-elevation-level3);
+  --lg-surface: var(--md-sys-color-surface-container-lowest);
+}
+
+:root[data-platform='android'] .m3-sheet-backdrop {
+  padding: 0 !important;
+  background-color: var(--md-sys-color-scrim) !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+
+:root[data-platform='android'] .m3-sheet-container {
+  max-width: 640px !important;
+  width: 100%;
+  border-radius: 28px 28px 0 0 !important;
+  padding-bottom: var(--safe-bottom);
+}
+
+:root[data-platform='android'] .lg-sheet-grabber {
+  width: 32px;
+  height: 4px;
+  border-radius: 9999px;
+  background-color: color-mix(in srgb, var(--md-sys-color-outline) 45%, transparent);
+}
+
+/* M3 对话框 / 菜单浮层（28dp 圆角 + surfaceContainerHigh + Level 3 阴影） */
+:root[data-platform='android'] .lg-popover {
+  border-radius: var(--md-sys-shape-corner-extra-large);
+  background-color: var(--md-sys-color-surface-container-high);
+  border: 0;
+  box-shadow: var(--md-sys-elevation-level3);
+  --lg-surface: var(--md-sys-color-surface-container-lowest);
+}
+
+:root[data-platform='android'] .m3-menu-surface {
+  border-radius: var(--md-sys-shape-corner-medium) !important;
+  background-color: var(--md-sys-color-surface-container);
+  box-shadow: var(--md-sys-elevation-level2);
+}
+
+/* M3 悬浮条 / 工具条与提示条 */
+:root[data-platform='android'] .lg-bar {
+  background-color: var(--md-sys-color-surface-container-high);
+  border: 0;
+  box-shadow: var(--md-sys-elevation-level2);
+}
+
+:root[data-platform='android'] .lg-capsule {
+  border-radius: var(--md-sys-shape-corner-large);
+  background-color: var(--md-sys-color-surface-container-high);
+  border: 0;
+  box-shadow: var(--md-sys-elevation-level3);
+}
+
+:root[data-platform='android'] .m3-snackbar {
+  border-radius: var(--md-sys-shape-corner-extra-small);
+  background-color: var(--md-sys-color-inverse-surface);
+  color: var(--md-sys-color-inverse-on-surface);
+  box-shadow: var(--md-sys-elevation-level3);
+  padding: 12px 16px;
+  font-size: 14px;
+  line-height: 20px;
+}
+
+/* M3 提示条（容器色 + 对应 on-*-container 高对比正文） */
+:root[data-platform='android'] .lg-banner {
+  border-radius: var(--md-sys-shape-corner-medium);
+  background-color: var(--md-sys-color-surface-container-high);
+  color: var(--md-sys-color-on-surface);
+  padding: 12px 16px;
+}
+
+:root[data-platform='android'] .lg-banner[data-tone='info'] {
+  background-color: var(--md-sys-color-primary-container);
+  color: var(--md-sys-color-on-primary-container);
+}
+
+:root[data-platform='android'] .lg-banner[data-tone='info'] .lg-banner-icon {
+  color: var(--md-sys-color-on-primary-container);
+}
+
+:root[data-platform='android'] .lg-banner[data-tone='success'] {
+  background-color: var(--md-sys-color-success-container);
+  color: var(--md-sys-color-on-success-container);
+}
+
+:root[data-platform='android'] .lg-banner[data-tone='success'] .lg-banner-icon {
+  color: var(--md-sys-color-on-success-container);
+}
+
+:root[data-platform='android'] .lg-banner[data-tone='warning'] {
+  background-color: var(--md-sys-color-warning-container);
+  color: var(--md-sys-color-on-warning-container);
+}
+
+:root[data-platform='android'] .lg-banner[data-tone='warning'] .lg-banner-icon {
+  color: var(--md-sys-color-on-warning-container);
+}
+
+:root[data-platform='android'] .lg-banner[data-tone='error'] {
+  background-color: var(--md-sys-color-error-container);
+  color: var(--md-sys-color-on-error-container);
+}
+
+:root[data-platform='android'] .lg-banner[data-tone='error'] .lg-banner-icon {
+  color: var(--md-sys-color-on-error-container);
+}
+
+/* M3 标签微标 */
+:root[data-platform='android'] .lg-tag {
+  height: 24px;
+  padding: 0 10px;
+  border-radius: var(--md-sys-shape-corner-small);
+  background-color: var(--md-sys-color-surface-container-highest);
+  color: var(--md-sys-color-on-surface-variant);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+:root[data-platform='android'] .lg-tag[data-tone='accent'] {
+  background-color: var(--md-sys-color-primary-container);
+  color: var(--md-sys-color-on-primary-container);
+}
+
+:root[data-platform='android'] .lg-tag[data-tone='orange'] {
+  background-color: var(--md-sys-color-warning-container);
+  color: var(--md-sys-color-on-warning-container);
+}
+
+:root[data-platform='android'] .lg-tag[data-tone='green'] {
+  background-color: var(--md-sys-color-success-container);
+  color: var(--md-sys-color-on-success-container);
+}
+
+:root[data-platform='android'] .lg-tag[data-tone='red'] {
+  background-color: var(--md-sys-color-error-container);
+  color: var(--md-sys-color-on-error-container);
+}
+
+/* M3 线性进度条（4dp 高度，secondaryContainer 轨道 + primary 指示器） */
+:root[data-platform='android'] .lg-progress {
+  height: 4px;
+  background-color: var(--md-sys-color-secondary-container);
+}
+
+:root[data-platform='android'] .lg-progress > span {
+  background-color: var(--md-sys-color-primary);
+}
+
+/* 二级子页顶栏（非毛玻璃 M3 Top App Bar） */
+:root[data-platform='android'] .lg-subpage-header {
+  background-color: var(--md-sys-color-surface);
+  border-bottom: 0;
+  box-shadow: none;
+  transition: background-color 200ms var(--md-sys-motion-easing-standard);
+}
+
+:root[data-platform='android'] .lg-subpage-header[data-scrolled='true'] {
+  background-color: var(--md-sys-color-surface-container);
+}
+
+/* M3 减弱动态效果适配 */
+@media (prefers-reduced-motion: reduce) {
+  :root[data-platform='android'] .m3-nav-pill,
+  :root[data-platform='android'] .m3-nav-pill::before,
+  :root[data-platform='android'] .m3-top-app-bar,
+  :root[data-platform='android'] .m3-switch-track,
+  :root[data-platform='android'] .m3-switch-thumb,
+  :root[data-platform='android'] .m3-extended-fab,
+  :root[data-platform='android'] .m3-filter-chip,
+  :root[data-platform='android'] .m3-assist-chip {
+    transition-duration: 0.01ms !important;
+  }
+}
+
+/* 打印模式彻底清除 M3 导航与非纸张装饰 */
+@media print {
+  :root[data-platform='android'] .m3-nav-bar,
+  :root[data-platform='android'] .m3-nav-rail,
+  :root[data-platform='android'] .m3-top-app-bar,
+  :root[data-platform='android'] .m3-snackbar {
+    display: none !important;
+  }
+
+  :root[data-platform='android'] .m3-app-shell {
+    padding-left: 0 !important;
+  }
+}

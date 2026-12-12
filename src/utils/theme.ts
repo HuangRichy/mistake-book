@@ -7,6 +7,7 @@ import {
   type SystemGlassPreferences,
 } from 'native-ios-kit';
 import { harmonySetSystemBarStyle, isNativeHarmonyPlatform } from './harmonyBridge';
+import { isAndroidDesignPlatform } from './platform';
 
 export type ThemeMode = 'system' | 'light' | 'dark';
 export type ResolvedTheme = 'light' | 'dark';
@@ -50,6 +51,19 @@ function resolveTheme(mode: ThemeMode): ResolvedTheme {
 
 let lastAppliedNativeTheme: ResolvedTheme | null = null;
 
+function syncAndroidSystemBars(resolved: ResolvedTheme, force = false): void {
+  if (!(Capacitor.isNativePlatform() && Capacitor.getPlatform() === 'android')) {
+    return;
+  }
+  if (!force && lastAppliedNativeTheme === resolved) {
+    return;
+  }
+  lastAppliedNativeTheme = resolved;
+  const style = resolved === 'dark' ? SystemBarsStyle.Dark : SystemBarsStyle.Light;
+  // 同时同步状态栏与手势导航条图标明暗，确保 Android 11–16 Edge-to-Edge 深浅反色一致
+  void SystemBars.setStyle({ style }).catch(() => undefined);
+}
+
 /**
  * 将主题状态无闪烁同步至根节点与状态栏 meta（原生状态栏桥接按值去重，避免重复跨桥调用）
  */
@@ -63,22 +77,19 @@ function applyThemeMode(mode: ThemeMode): ResolvedTheme {
 
     const meta = document.querySelector('meta[name="theme-color"]');
     if (meta) {
-      meta.setAttribute('content', resolved === 'dark' ? '#000000' : '#F2F2F7');
+      if (isAndroidDesignPlatform()) {
+        meta.setAttribute('content', resolved === 'dark' ? '#111318' : '#F8F9FF');
+      } else {
+        meta.setAttribute('content', resolved === 'dark' ? '#000000' : '#F2F2F7');
+      }
     }
   }
   // HarmonyOS / Android 端同步系统状态栏与手势条图标明暗，仅在实际变更时调用原生桥接
   if (isNativeHarmonyPlatform() && lastAppliedNativeTheme !== resolved) {
     lastAppliedNativeTheme = resolved;
     harmonySetSystemBarStyle(resolved === 'dark');
-  } else if (
-    Capacitor.isNativePlatform() &&
-    Capacitor.getPlatform() === 'android' &&
-    lastAppliedNativeTheme !== resolved
-  ) {
-    lastAppliedNativeTheme = resolved;
-    void SystemBars.setStyle({
-      style: resolved === 'dark' ? SystemBarsStyle.Dark : SystemBarsStyle.Light,
-    }).catch(() => undefined);
+  } else {
+    syncAndroidSystemBars(resolved);
   }
   return resolved;
 }
@@ -134,9 +145,22 @@ function startThemeBridge(): () => void {
     }
   };
 
+  const handleVisibilityChange = () => {
+    if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+      const resolved = resolveTheme(themeSnapshot.mode);
+      syncAndroidSystemBars(resolved, true);
+    }
+  };
+
   media?.addEventListener?.('change', handleMediaChange);
+  if (typeof document !== 'undefined') {
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+  }
   return () => {
     media?.removeEventListener?.('change', handleMediaChange);
+    if (typeof document !== 'undefined') {
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+    }
   };
 }
 
@@ -246,7 +270,11 @@ let teardownGlassBridge: (() => void) | null = null;
 function applyGlassPreferencesToDom(snapshot: GlassPreferencesSnapshot): void {
   if (typeof document === 'undefined') return;
   const root = document.documentElement;
-  root.dataset.glassStyle = snapshot.glassStyle;
+  if (!isAndroidDesignPlatform()) {
+    root.dataset.glassStyle = snapshot.glassStyle;
+  } else {
+    delete root.dataset.glassStyle;
+  }
   root.classList.toggle('reduce-transparency', snapshot.reduceTransparency);
   root.classList.toggle('increase-contrast', snapshot.increaseContrast);
 }

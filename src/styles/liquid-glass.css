@@ -198,17 +198,17 @@
 }
 
 /* ==========================================================================
-   Web / Android 端「标准」磨砂变体（仅调节悬浮控制层，绝不污染实体内容层）
+   iOS / Web 端「标准」磨砂变体（仅调节悬浮控制层，严格与 Android Material 3 隔离）
    ========================================================================== */
-:root[data-glass-style='regular'] {
+:root:not([data-platform='android'])[data-glass-style='regular'] {
   --lg-glass-bg: rgba(255, 255, 255, 0.88);
   --lg-glass-bg-strong: rgba(255, 255, 255, 0.95);
   --lg-glass-backdrop: blur(22px) saturate(170%);
   --lg-glass-sheet-backdrop: blur(24px) saturate(170%);
 }
 
-:root[data-theme='dark'][data-glass-style='regular'],
-:root.dark[data-glass-style='regular'] {
+:root:not([data-platform='android'])[data-theme='dark'][data-glass-style='regular'],
+:root:not([data-platform='android']).dark[data-glass-style='regular'] {
   --lg-glass-bg: rgba(28, 28, 30, 0.90);
   --lg-glass-bg-strong: rgba(28, 28, 30, 0.96);
   --lg-glass-backdrop: blur(22px) saturate(170%);
@@ -1094,8 +1094,8 @@ body {
    系统无障碍联动：「降低透明度」高对比度不透明回退 + 「增强对比度」描边强化
    支持原生 UIAccessibility 桥接（.reduce-transparency / .increase-contrast）与 CSS 媒体查询双保险
    ========================================================================== */
-:root.reduce-transparency,
-:root[data-glass-style].reduce-transparency {
+:root:not([data-platform='android']).reduce-transparency,
+:root:not([data-platform='android'])[data-glass-style].reduce-transparency {
   --lg-nav-glass-bg: #F2F2F7;
   --lg-nav-glass-border: rgba(15, 23, 42, 0.20);
   --lg-glass-bg: #FFFFFF;
@@ -1120,10 +1120,10 @@ body {
   --lg-track-border: rgba(15, 23, 42, 0.16);
 }
 
-:root[data-theme='dark'].reduce-transparency,
-:root.dark.reduce-transparency,
-:root[data-theme='dark'][data-glass-style].reduce-transparency,
-:root.dark[data-glass-style].reduce-transparency {
+:root:not([data-platform='android'])[data-theme='dark'].reduce-transparency,
+:root:not([data-platform='android']).dark.reduce-transparency,
+:root:not([data-platform='android'])[data-theme='dark'][data-glass-style].reduce-transparency,
+:root:not([data-platform='android']).dark[data-glass-style].reduce-transparency {
   --lg-nav-glass-bg: #000000;
   --lg-nav-glass-border: rgba(255, 255, 255, 0.24);
   --lg-glass-bg: #1C1C1E;
@@ -1162,8 +1162,8 @@ body {
 }
 
 @media (prefers-reduced-transparency: reduce) {
-  :root,
-  :root[data-glass-style] {
+  :root:not([data-platform='android']),
+  :root:not([data-platform='android'])[data-glass-style] {
     --lg-nav-glass-bg: #F2F2F7;
     --lg-nav-glass-border: rgba(15, 23, 42, 0.20);
     --lg-glass-bg: #FFFFFF;
@@ -1188,10 +1188,10 @@ body {
     --lg-track-border: rgba(15, 23, 42, 0.16);
   }
 
-  :root[data-theme='dark'],
-  :root.dark,
-  :root[data-theme='dark'][data-glass-style],
-  :root.dark[data-glass-style] {
+  :root:not([data-platform='android'])[data-theme='dark'],
+  :root:not([data-platform='android']).dark,
+  :root:not([data-platform='android'])[data-theme='dark'][data-glass-style],
+  :root:not([data-platform='android']).dark[data-glass-style] {
     --lg-nav-glass-bg: #000000;
     --lg-nav-glass-border: rgba(255, 255, 255, 0.24);
     --lg-glass-bg: #1C1C1E;
@@ -1230,18 +1230,18 @@ body {
   }
 }
 
-:root.increase-contrast,
-:root[data-glass-style].increase-contrast {
+:root:not([data-platform='android']).increase-contrast,
+:root:not([data-platform='android'])[data-glass-style].increase-contrast {
   --lg-card-border: rgba(15, 23, 42, 0.24);
   --lg-separator: rgba(15, 23, 42, 0.22);
   --lg-glass-border: rgba(15, 23, 42, 0.26);
   --lg-chip-border: rgba(15, 23, 42, 0.24);
 }
 
-:root[data-theme='dark'].increase-contrast,
-:root.dark.increase-contrast,
-:root[data-theme='dark'][data-glass-style].increase-contrast,
-:root.dark[data-glass-style].increase-contrast {
+:root:not([data-platform='android'])[data-theme='dark'].increase-contrast,
+:root:not([data-platform='android']).dark.increase-contrast,
+:root:not([data-platform='android'])[data-theme='dark'][data-glass-style].increase-contrast,
+:root:not([data-platform='android']).dark[data-glass-style].increase-contrast {
   --lg-card-border: rgba(255, 255, 255, 0.30);
   --lg-separator: rgba(255, 255, 255, 0.26);
   --lg-glass-border: rgba(255, 255, 255, 0.34);
@@ -1249,18 +1249,18 @@ body {
 }
 
 @media (prefers-contrast: more) {
-  :root,
-  :root[data-glass-style] {
+  :root:not([data-platform='android']),
+  :root:not([data-platform='android'])[data-glass-style] {
     --lg-card-border: rgba(15, 23, 42, 0.24);
     --lg-separator: rgba(15, 23, 42, 0.22);
     --lg-glass-border: rgba(15, 23, 42, 0.26);
     --lg-chip-border: rgba(15, 23, 42, 0.24);
   }
 
-  :root[data-theme='dark'],
-  :root.dark,
-  :root[data-theme='dark'][data-glass-style],
-  :root.dark[data-glass-style] {
+  :root:not([data-platform='android'])[data-theme='dark'],
+  :root:not([data-platform='android']).dark,
+  :root:not([data-platform='android'])[data-theme='dark'][data-glass-style],
+  :root:not([data-platform='android']).dark[data-glass-style] {
     --lg-card-border: rgba(255, 255, 255, 0.30);
     --lg-separator: rgba(255, 255, 255, 0.26);
     --lg-glass-border: rgba(255, 255, 255, 0.34);
