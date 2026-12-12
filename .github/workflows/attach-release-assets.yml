@@ -114,6 +114,13 @@ jobs:
             echo "已校验三端构建 Run 均成功且 headSha 一致：${IOS_SHA}"
           fi
 
+          TAG_SHA=$(gh api "repos/${GITHUB_REPOSITORY}/commits/${TARGET_TAG}" --jq .sha)
+          if [ -z "$TAG_SHA" ] || [ "$IOS_SHA" != "$TAG_SHA" ]; then
+            echo "::error::构建产物提交（${IOS_SHA}）与目标标签 ${TARGET_TAG} 指向提交（${TAG_SHA}）不一致，已中止上传"
+            exit 1
+          fi
+          echo "已校验构建产物提交与目标标签 ${TARGET_TAG} 一致：${TAG_SHA}"
+
           mkdir -p dl/ios dl/android dl/setup final
 
           gh run download "$IOS_RUN_ID" -D dl/ios

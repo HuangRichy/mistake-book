@@ -5,7 +5,7 @@ import { camera, cameraPicker } from '@kit.CameraKit';
 import { picker } from '@kit.CoreFileKit';
 import { photoAccessHelper } from '@kit.MediaLibraryKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
-import { NativeHarmonyBridge } from '../bridge/NativeHarmonyBridge';
+import { NativeHarmonyBridge, sliceUint8ArrayBuffer } from '../bridge/NativeHarmonyBridge';
 
 const LOG_DOMAIN = 0x0000;
 const LOG_TAG = 'MistakeBookWeb';
@@ -71,8 +71,21 @@ function guessMimeType(path: string): string {
   return MIME_MAP[ext] ?? 'application/octet-stream';
 }
 
+function isTextMimeType(mimeType: string): boolean {
+  return (
+    mimeType.startsWith('text/') ||
+    mimeType === 'application/javascript' ||
+    mimeType === 'application/json' ||
+    mimeType === 'image/svg+xml'
+  );
+}
+
+function isVirtualOriginUrl(url: string): boolean {
+  return url === VIRTUAL_ORIGIN || url.startsWith(`${VIRTUAL_ORIGIN}/`);
+}
+
 function resolveRawfileSubPath(requestUrl: string): string | null {
-  if (!requestUrl.startsWith(VIRTUAL_ORIGIN)) {
+  if (!isVirtualOriginUrl(requestUrl)) {
     return null;
   }
   let rawPath = requestUrl.slice(VIRTUAL_ORIGIN.length);
@@ -87,7 +100,7 @@ function resolveRawfileSubPath(requestUrl: string): string | null {
   let decoded = rawPath;
   try {
     decoded = decodeURIComponent(rawPath);
-  } catch {
+  } catch (_e) {
     return null;
   }
   if (decoded.includes('..') || decoded.includes('\\')) {
@@ -111,7 +124,7 @@ struct Index {
   aboutToDisappear(): void {
     try {
       this.controller.deleteJavaScriptRegister('NativeHarmonyKit');
-    } catch {
+    } catch (_e) {
       // 忽略页面退出时的清理异常
     }
   }
@@ -126,9 +139,25 @@ struct Index {
     if (!this.isPageReady) {
       return false;
     }
+    let currentUrl = '';
+    try {
+      currentUrl = this.controller.getUrl() ?? '';
+    } catch (_e) {
+      return false;
+    }
+    if (!isVirtualOriginUrl(currentUrl)) {
+      return false;
+    }
     this.controller.runJavaScript(
-      'typeof window.__MISTAKE_BOOK_HARMONY_BACK__ === "function" ? window.__MISTAKE_BOOK_HARMONY_BACK__() : false',
-    ).catch(() => undefined);
+      'typeof window.__MISTAKE_BOOK_HARMONY_BACK__ === "function" ? String(Boolean(window.__MISTAKE_BOOK_HARMONY_BACK__())) : "false"',
+    ).then((res: string) => {
+      const normalized = (res ?? '').replace(/^"|"$/g, '').trim().toLowerCase();
+      if (normalized !== 'true') {
+        this.bridge.exitApp();
+      }
+    }).catch(() => {
+      this.bridge.exitApp();
+    });
     return true;
   }
 
@@ -158,27 +187,30 @@ struct Index {
     const rawfilePath = `web/${subPath}`;
     try {
       const content: Uint8Array = ctx.resourceManager.getRawFileContentSync(rawfilePath);
+      const mimeType = guessMimeType(subPath);
       const response = new WebResourceResponse();
-      response.setResponseData(content.buffer);
-      response.setResponseEncoding('utf-8');
-      response.setResponseMimeType(guessMimeType(subPath));
+      response.setResponseData(sliceUint8ArrayBuffer(content));
+      if (isTextMimeType(mimeType)) {
+        response.setResponseEncoding('utf-8');
+      }
+      response.setResponseMimeType(mimeType);
       response.setResponseCode(200);
       response.setReasonMessage('OK');
       response.setResponseIsReady(true);
       return response;
-    } catch {
+    } catch (_e) {
       if (!subPath.includes('.')) {
         try {
           const fallback: Uint8Array = ctx.resourceManager.getRawFileContentSync('web/index.html');
           const response = new WebResourceResponse();
-          response.setResponseData(fallback.buffer);
+          response.setResponseData(sliceUint8ArrayBuffer(fallback));
           response.setResponseEncoding('utf-8');
           response.setResponseMimeType('text/html');
           response.setResponseCode(200);
           response.setReasonMessage('OK');
           response.setResponseIsReady(true);
           return response;
-        } catch {
+        } catch (_fallbackErr) {
           return null;
         }
       }
@@ -254,7 +286,10 @@ struct Index {
         .databaseAccess(true)
         .fileAccess(true)
         .imageAccess(true)
-        .mixedMode(MixedMode.Compatible)
+        .mixedMode(MixedMode.None)
+        .geolocationAccess(false)
+        .multiWindowAccess(false)
+        .darkMode(WebDarkMode.Auto)
         .overviewModeAccess(true)
         .zoomAccess(false)
         .javaScriptProxy({
@@ -277,6 +312,36 @@ struct Index {
           ],
           controller: this.controller,
           permission: JS_BRIDGE_PERMISSION,
+        })
+        .onLoadIntercept((event) => {
+          if (!event) {
+            return false;
+          }
+          const url = event.data.getRequestUrl();
+          if (!url) {
+            return true;
+          }
+          if (isVirtualOriginUrl(url)) {
+            return false;
+          }
+          const lower = url.toLowerCase();
+          if (
+            lower.startsWith('file://') ||
+            lower.startsWith('javascript:') ||
+            lower.startsWith('data:')
+          ) {
+            return true;
+          }
+          if (lower.startsWith('https://') || lower.startsWith('http://')) {
+            const ctx = AppStorage.get<common.UIAbilityContext>('abilityContext');
+            if (ctx && event.data.isMainFrame()) {
+              ctx.openLink(url, { appLinkingOnly: false }).catch((err: BusinessError) => {
+                hilog.warn(LOG_DOMAIN, LOG_TAG, 'openLink failed: %{public}s', err.message ?? String(err));
+              });
+            }
+            return true;
+          }
+          return true;
         })
         .onInterceptRequest((event) => {
           if (!event) {

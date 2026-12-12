@@ -79,6 +79,8 @@ public class NativeIOSKitPlugin: CAPPlugin, CAPBridgedPlugin {
         }
 
         Task { @MainActor [weak self] in
+            BackgroundKeepAliveManager.shared.forceStop()
+            await CaptureLiveActivityController.shared.endAllOrphanedActivities()
             CaptureLiveActivityController.shared.bindDeepLinkHandler { [weak self] _ in
                 Task { @MainActor [weak self] in
                     self?.emitCaptureDeepLinkFromNotification()
@@ -152,13 +154,26 @@ public class NativeIOSKitPlugin: CAPPlugin, CAPBridgedPlugin {
                 plugin.syncLiveSafeAreaInsets()
             }
         }
+        let willTerminateObserver = center.addObserver(
+            forName: UIApplication.willTerminateNotification,
+            object: nil,
+            queue: .main
+        ) { _ in
+            MainActor.assumeIsolated {
+                BackgroundKeepAliveManager.shared.forceStop()
+            }
+            Task { @MainActor in
+                await CaptureLiveActivityController.shared.endAllOrphanedActivities()
+            }
+        }
         accessibilityObservers = [
             reduceTransparencyObserver,
             darkerColorsObserver,
             openUrlObserver,
             viewDidAppearObserver,
             viewWillTransitionObserver,
-            didBecomeActiveObserver
+            didBecomeActiveObserver,
+            willTerminateObserver
         ]
     }
 
@@ -202,10 +217,6 @@ public class NativeIOSKitPlugin: CAPPlugin, CAPBridgedPlugin {
             defaults.set(Double(clampedTop), forKey: Self.safeTopDefaultsPrefix + sizeKey)
             defaults.set(Double(clampedBottom), forKey: Self.safeBottomDefaultsPrefix + sizeKey)
         }
-        if size.height >= size.width && clampedTop > 0 {
-            defaults.set(Double(clampedTop), forKey: Self.safeTopDefaultsPrefix + "lastPortrait")
-            defaults.set(Double(clampedBottom), forKey: Self.safeBottomDefaultsPrefix + "lastPortrait")
-        }
     }
 
     @MainActor
@@ -229,13 +240,6 @@ public class NativeIOSKitPlugin: CAPPlugin, CAPBridgedPlugin {
             return (max(0, min(120, savedTop)), max(0, min(120, savedBottom)))
         }
 
-        if (size.height >= size.width || size == .zero),
-           defaults.object(forKey: Self.safeTopDefaultsPrefix + "lastPortrait") != nil {
-            let savedTop = CGFloat(defaults.double(forKey: Self.safeTopDefaultsPrefix + "lastPortrait"))
-            let savedBottom = CGFloat(defaults.double(forKey: Self.safeBottomDefaultsPrefix + "lastPortrait"))
-            return (max(0, min(120, savedTop)), max(0, min(120, savedBottom)))
-        }
-
         if let statusBarHeight = scene?.statusBarManager?.statusBarFrame.height,
            statusBarHeight > 0 {
             let estimatedBottom: CGFloat = statusBarHeight >= 44 ? 34 : 0
@@ -256,6 +260,7 @@ public class NativeIOSKitPlugin: CAPPlugin, CAPBridgedPlugin {
         let source = """
         (function(){
           var apply=function(){
+            if(window.innerWidth>window.innerHeight)return;
             var r=document.documentElement;
             if(!r)return;
             r.style.setProperty('--ios-safe-top-fallback','\(topCss)');
@@ -560,9 +565,9 @@ public class NativeIOSKitPlugin: CAPPlugin, CAPBridgedPlugin {
                     return
                 }
 
-                let buttonTitle = (rawButtonTitle?.isEmpty == false)
-                    ? (rawButtonTitle ?? self.defaultSaveButtonTitle)
-                    : self.defaultSaveButtonTitle
+                let trimmedButtonTitle = rawButtonTitle?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                let isDefaultButtonTitle = trimmedButtonTitle.isEmpty
+                let buttonTitle = isDefaultButtonTitle ? self.defaultSaveButtonTitle : trimmedButtonTitle
                 let coordinator = self.ensureTabBarCoordinator()
                 coordinator.showFloatingActionBar(
                     in: parentVC,
@@ -571,6 +576,7 @@ public class NativeIOSKitPlugin: CAPPlugin, CAPBridgedPlugin {
                     subtitle: subtitle,
                     subtitleMenu: subtitleMenu,
                     buttonTitle: buttonTitle,
+                    isDefaultButtonTitle: isDefaultButtonTitle,
                     disabled: disabled,
                     loading: loading,
                     actions: actions
@@ -1424,6 +1430,7 @@ private final class FloatingActionBarModel: ObservableObject {
     @Published var subtitle: String = ""
     @Published var subtitleMenu: [NativeTopBarMenuOptionSpec] = []
     @Published var buttonTitle: String = "存入错题本"
+    var isUsingDefaultSaveButtonTitle: Bool = true
     @Published var disabled: Bool = false
     @Published var loading: Bool = false
     @Published var actions: [NativeFloatingActionSpec] = []
@@ -1623,6 +1630,7 @@ private final class NativeTabBarCoordinator: NSObject, UITabBarControllerDelegat
     private var isTabBarVisible = false
     private var visibilityTransitionToken = 0
     private var isFloatingBarVisible = false
+    private var currentDefaultSaveButtonTitle: String = "存入错题本"
     private var floatingBarTransitionToken = 0
     private var isTopBarVisible = false
     private var topBarTransitionToken = 0
@@ -1709,8 +1717,14 @@ private final class NativeTabBarCoordinator: NSObject, UITabBarControllerDelegat
             }
         }
 
-        if floatingBarModel.buttonTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+        let previousDefault = currentDefaultSaveButtonTitle
+        currentDefaultSaveButtonTitle = defaultSaveButtonTitle
+        let currentTitle = floatingBarModel.buttonTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        if floatingBarModel.isUsingDefaultSaveButtonTitle
+            || currentTitle.isEmpty
+            || currentTitle == previousDefault {
             floatingBarModel.buttonTitle = defaultSaveButtonTitle
+            floatingBarModel.isUsingDefaultSaveButtonTitle = true
         }
 
         if let caches = tabTopBarCaches {
@@ -2032,13 +2046,17 @@ private final class NativeTabBarCoordinator: NSObject, UITabBarControllerDelegat
             return
         }
 
-        updateModelsAndLayout()
+        performWithoutImplicitAnimation {
+            updateModelsAndLayout()
+            overlay.layoutIfNeeded()
+        }
 
         let applySlot: (UIView, Bool, Bool) -> Void = { view, visible, interactive in
             if visible {
                 view.isHidden = false
                 view.isUserInteractionEnabled = interactive
                 if wasHidden || view.alpha < 0.05 {
+                    view.layer.removeAllAnimations()
                     view.alpha = 0
                     view.transform = CGAffineTransform(translationX: 0, y: -6)
                     UIView.animate(
@@ -2054,6 +2072,7 @@ private final class NativeTabBarCoordinator: NSObject, UITabBarControllerDelegat
                     view.transform = .identity
                 }
             } else {
+                view.layer.removeAllAnimations()
                 view.isUserInteractionEnabled = false
                 view.alpha = 0
                 view.isHidden = true
@@ -2278,6 +2297,7 @@ private final class NativeTabBarCoordinator: NSObject, UITabBarControllerDelegat
         subtitle: String,
         subtitleMenu: [NativeTopBarMenuOptionSpec],
         buttonTitle: String,
+        isDefaultButtonTitle: Bool = false,
         disabled: Bool,
         loading: Bool,
         actions: [NativeFloatingActionSpec]
@@ -2290,6 +2310,7 @@ private final class NativeTabBarCoordinator: NSObject, UITabBarControllerDelegat
         floatingBarModel.subtitle = subtitle
         floatingBarModel.subtitleMenu = subtitleMenu
         floatingBarModel.buttonTitle = buttonTitle
+        floatingBarModel.isUsingDefaultSaveButtonTitle = isDefaultButtonTitle || buttonTitle == currentDefaultSaveButtonTitle
         floatingBarModel.disabled = disabled
         floatingBarModel.loading = loading
         floatingBarModel.actions = actions
@@ -2443,7 +2464,8 @@ private final class NativeTabBarCoordinator: NSObject, UITabBarControllerDelegat
         duration: Double,
         curveRawValue: UInt
     ) {
-        guard let overlay = tabBarOverlayView,
+        guard isFloatingBarVisible,
+              let overlay = tabBarOverlayView,
               let bottomConstraint = floatingBarBottomConstraint else {
             return
         }

@@ -136,7 +136,21 @@ pub fn atomic_write_private(path: &Path, data: &[u8]) -> Result<(), String> {
         .unwrap_or("state.json");
     let tmp = parent.join(format!(".{file_name}.{}.tmp", uuid::Uuid::new_v4()));
 
-    if let Err(e) = std::fs::write(&tmp, data) {
+    #[cfg(unix)]
+    let write_res: std::io::Result<()> = (|| {
+        use std::io::Write;
+        use std::os::unix::fs::OpenOptionsExt;
+        let mut f = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&tmp)?;
+        f.write_all(data)
+    })();
+    #[cfg(not(unix))]
+    let write_res: std::io::Result<()> = std::fs::write(&tmp, data);
+
+    if let Err(e) = write_res {
         let _ = std::fs::remove_file(&tmp);
         return Err(format!("写入临时文件失败：{e}"));
     }

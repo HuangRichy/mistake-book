@@ -514,12 +514,21 @@ pub async fn sign_in(
     let mut account = login_res
         .map_err(|e| ApiError::msg(humanize_sideload_error(&format!("Apple 账户登录失败：{e}"))))?;
 
-    let mut dev_session = DeveloperSession::from_account(&mut account)
-        .await
-        .map_err(|e| ApiError::msg(humanize_sideload_error(&format!("获取 Apple 开发者会话失败：{e}"))))?;
+    let mut dev_session = tokio::time::timeout(
+        Duration::from_secs(40),
+        DeveloperSession::from_account(&mut account),
+    )
+    .await
+    .map_err(|_| ApiError::msg("获取 Apple 开发者会话超时，请检查网络连接后重试。"))?
+    .map_err(|e| ApiError::msg(humanize_sideload_error(&format!("获取 Apple 开发者会话失败：{e}"))))?;
 
-    let (team_id, paid_team) = match dev_session.list_teams().await {
-        Ok(teams) => {
+    let (team_id, paid_team) = match tokio::time::timeout(
+        Duration::from_secs(40),
+        dev_session.list_teams(),
+    )
+    .await
+    {
+        Ok(Ok(teams)) => {
             if let Some(t) = teams.first() {
                 let is_paid = t
                     .r#type
@@ -531,7 +540,10 @@ pub async fn sign_in(
                 (None, false)
             }
         }
-        Err(_) => (None, false),
+        Ok(Err(_)) => (None, false),
+        Err(_) => {
+            return Err(ApiError::msg("获取 Apple 开发者团队列表超时，请检查网络连接后重试。"));
+        }
     };
 
     // 当账户开发证书达上限时弹窗征得用户确认，严禁静默吊销 SideStore/AltStore 等第三方证书
@@ -596,7 +608,7 @@ pub async fn sign_in(
     )
     .team_selection(TeamSelection::First)
     .max_certs_behavior(MaxCertsBehavior::Prompt(max_certs_cb))
-    .extensions_behavior(ExtensionsBehaviorSelection::Fixed(ExtensionsBehavior::ReuseMain))
+    .extensions_behavior(ExtensionsBehaviorSelection::Fixed(ExtensionsBehavior::RegisterAll))
     .storage(Box::new(KeyringStorage::new(KEYRING_SERVICE.to_string())))
     .machine_name("MistakeBook Setup".to_string())
     .build();

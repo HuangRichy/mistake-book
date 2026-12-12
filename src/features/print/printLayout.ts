@@ -191,7 +191,12 @@ export function loadPrintSettings(): PersistedPrintSettings {
       typeof parsed.docTitle === 'string'
         ? parsed.docTitle
         : DEFAULT_PRINT_SETTINGS.docTitle;
-    const docTitle = rawTitle === '错题巩固练习卷' ? '' : rawTitle;
+    const defaultPrintTitles = new Set([
+      '错题巩固练习卷',
+      '錯題鞏固練習卷',
+      'Mistake Practice Sheet',
+    ]);
+    const docTitle = defaultPrintTitles.has(rawTitle) ? '' : rawTitle;
 
     return {
       paperType,

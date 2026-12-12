@@ -13,88 +13,112 @@
     <script>
       // 启动前同步应用主题、液态玻璃质感与系统降低透明度设置，避免首屏闪烁
       (function () {
-        try {
-          var mode = localStorage.getItem('mistake_book_theme_mode') || 'system';
-          var prefersDark =
-            window.matchMedia &&
-            window.matchMedia('(prefers-color-scheme: dark)').matches;
-          var isDark = mode === 'dark' || (mode === 'system' && prefersDark);
-          var glassStyle =
-            localStorage.getItem('mistake_book_glass_style') === 'regular'
-              ? 'regular'
-              : 'clear';
-          var reduceTransparency = Boolean(
-            window.matchMedia &&
-              window.matchMedia('(prefers-reduced-transparency: reduce)').matches,
-          );
-          var increaseContrast = Boolean(
-            window.matchMedia &&
-              window.matchMedia('(prefers-contrast: more)').matches,
-          );
-          var root = document.documentElement;
-          root.dataset.theme = isDark ? 'dark' : 'light';
-          root.dataset.themeMode = mode;
-          root.dataset.glassStyle = glassStyle;
-          root.classList.toggle('dark', isDark);
-          root.classList.toggle('reduce-transparency', reduceTransparency);
-          root.classList.toggle('increase-contrast', increaseContrast);
-          var savedLocale = localStorage.getItem('mistake_book_locale') || 'auto';
-          var resolvedLocale = 'zh-CN';
-          if (
-            savedLocale === 'zh-CN' ||
-            savedLocale === 'zh-HK' ||
-            savedLocale === 'zh-TW' ||
-            savedLocale === 'en-US'
-          ) {
-            resolvedLocale = savedLocale;
-          } else {
-            var langs = (navigator.languages && navigator.languages.length
+        function safeGetItem(k) {
+          try {
+            return localStorage.getItem(k);
+          } catch (e) {
+            return null;
+          }
+        }
+        function safeParseJson(s) {
+          if (!s) return null;
+          try {
+            return JSON.parse(s);
+          } catch (e) {
+            return null;
+          }
+        }
+        var mode = safeGetItem('mistake_book_theme_mode') || 'system';
+        var prefersDark = Boolean(
+          window.matchMedia &&
+            window.matchMedia('(prefers-color-scheme: dark)').matches,
+        );
+        var isDark = mode === 'dark' || (mode === 'system' && prefersDark);
+        var glassStyle =
+          safeGetItem('mistake_book_glass_style') === 'regular'
+            ? 'regular'
+            : 'clear';
+        var reduceTransparency = Boolean(
+          window.matchMedia &&
+            window.matchMedia('(prefers-reduced-transparency: reduce)').matches,
+        );
+        var increaseContrast = Boolean(
+          window.matchMedia &&
+            window.matchMedia('(prefers-contrast: more)').matches,
+        );
+        var root = document.documentElement;
+        root.dataset.theme = isDark ? 'dark' : 'light';
+        root.dataset.themeMode = mode;
+        root.dataset.glassStyle = glassStyle;
+        root.classList.toggle('dark', isDark);
+        root.classList.toggle('reduce-transparency', reduceTransparency);
+        root.classList.toggle('increase-contrast', increaseContrast);
+        var savedLocale = safeGetItem('mistake_book_locale') || 'auto';
+        var resolvedLocale = 'zh-CN';
+        if (
+          savedLocale === 'zh-CN' ||
+          savedLocale === 'zh-HK' ||
+          savedLocale === 'zh-TW' ||
+          savedLocale === 'en-US'
+        ) {
+          resolvedLocale = savedLocale;
+        } else {
+          var langs =
+            navigator.languages && navigator.languages.length
               ? navigator.languages
-              : [navigator.language || '']
-            );
-            for (var i = 0; i < langs.length; i++) {
-              var l = String(langs[i] || '').toLowerCase().replace(/_/g, '-');
-              if (l === 'zh-hk' || l === 'zh-mo' || l.indexOf('zh-hant-hk') === 0 || l.indexOf('zh-hant-mo') === 0) {
-                resolvedLocale = 'zh-HK';
-                break;
-              }
-              if (l === 'zh-tw' || l === 'zh-hant' || l.indexOf('zh-hant-') === 0) {
-                resolvedLocale = 'zh-TW';
-                break;
-              }
-              if (l.indexOf('zh') === 0) {
-                resolvedLocale = 'zh-CN';
-                break;
-              }
-              if (l.indexOf('en') === 0) {
-                resolvedLocale = 'en-US';
-                break;
-              }
+              : [navigator.language || ''];
+          for (var i = 0; i < langs.length; i++) {
+            var l = String(langs[i] || '').toLowerCase().replace(/_/g, '-');
+            if (l === 'zh-hk' || l === 'zh-mo' || l.indexOf('zh-hant-hk') === 0 || l.indexOf('zh-hant-mo') === 0) {
+              resolvedLocale = 'zh-HK';
+              break;
+            }
+            if (l === 'zh-tw' || l === 'zh-hant' || l.indexOf('zh-hant-') === 0) {
+              resolvedLocale = 'zh-TW';
+              break;
+            }
+            if (l.indexOf('zh') === 0) {
+              resolvedLocale = 'zh-CN';
+              break;
+            }
+            if (l.indexOf('en') === 0) {
+              resolvedLocale = 'en-US';
+              break;
             }
           }
-          root.lang = resolvedLocale;
-          root.dataset.locale = resolvedLocale;
-          if (!root.style.getPropertyValue('--ios-safe-top-fallback')) {
-            var rawInsets = localStorage.getItem('mistake_book_safe_insets');
-            if (rawInsets) {
-              var parsedInsets = JSON.parse(rawInsets);
-              var sw = window.screen ? window.screen.width : 0;
-              var sh = window.screen ? window.screen.height : 0;
-              if (parsedInsets && parsedInsets.w === sw && parsedInsets.h === sh) {
-                if (typeof parsedInsets.t === 'number' && parsedInsets.t >= 0 && parsedInsets.t <= 120) {
-                  root.style.setProperty('--ios-safe-top-fallback', parsedInsets.t + 'px');
-                }
-                if (typeof parsedInsets.b === 'number' && parsedInsets.b >= 0 && parsedInsets.b <= 120) {
-                  root.style.setProperty('--ios-safe-bottom-fallback', parsedInsets.b + 'px');
-                }
-              }
+        }
+        root.lang = resolvedLocale;
+        root.dataset.locale = resolvedLocale;
+        var localeTitleMap = {
+          'zh-CN': '错题整理',
+          'zh-TW': '錯題整理',
+          'zh-HK': '錯題整理',
+          'en-US': 'Mistake Book',
+        };
+        document.title = localeTitleMap[resolvedLocale] || '错题整理';
+        if (!root.style.getPropertyValue('--ios-safe-top-fallback')) {
+          var parsedInsets = safeParseJson(safeGetItem('mistake_book_safe_insets'));
+          var sw = window.screen ? window.screen.width : 0;
+          var sh = window.screen ? window.screen.height : 0;
+          var orient = window.innerWidth > window.innerHeight ? 'L' : 'P';
+          if (
+            parsedInsets &&
+            parsedInsets.w === sw &&
+            parsedInsets.h === sh &&
+            parsedInsets.o === orient
+          ) {
+            if (typeof parsedInsets.t === 'number' && parsedInsets.t >= 0 && parsedInsets.t <= 120) {
+              root.style.setProperty('--ios-safe-top-fallback', parsedInsets.t + 'px');
+            }
+            if (typeof parsedInsets.b === 'number' && parsedInsets.b >= 0 && parsedInsets.b <= 120) {
+              root.style.setProperty('--ios-safe-bottom-fallback', parsedInsets.b + 'px');
             }
           }
-          var meta = document.querySelector('meta[name="theme-color"]');
-          if (meta) {
-            meta.setAttribute('content', isDark ? '#05070B' : '#F2F4F8');
-          }
-        } catch (e) {}
+        }
+        var meta = document.querySelector('meta[name="theme-color"]');
+        if (meta) {
+          meta.setAttribute('content', isDark ? '#05070B' : '#F2F4F8');
+        }
       })();
     </script>
   </head>

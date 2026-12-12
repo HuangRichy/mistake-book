@@ -197,7 +197,13 @@ export function notifyNativeTabSwitched(_nextTabIndex?: number): void {
 export function clearNativeTabTopBarCache(tabIndex: number): void {
   if (!isNativeIOSPlatform()) return;
   lastPushedTopBarSig = null;
-  void NativeIOSKit.hideTopBar({ clearTabIndex: tabIndex, animated: false }).catch(() => undefined);
+  void NativeIOSKit.setTopBar({
+    tabIndex,
+    leftItems: [],
+    rightItems: [],
+    animated: false,
+    cacheOnly: true,
+  }).catch(() => undefined);
 }
 
 /**

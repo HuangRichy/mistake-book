@@ -1,5 +1,5 @@
 import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { dirname, resolve } from 'node:path';
+import { basename, dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -16,18 +16,27 @@ const targetDir = resolve(
   'web',
 );
 
-if (!existsSync(distDir)) {
-  console.error('[harmony:sync] 未找到 dist/ 目录，请先执行 npm run build');
+if (!existsSync(distDir) || !existsSync(resolve(distDir, 'index.html'))) {
+  console.error('[harmony:sync] 未找到有效的 dist/index.html，请先执行 npm run build');
   process.exit(1);
 }
 
 // 1. 同步 package.json 版本号到鸿蒙 app.json5 与 entry/oh-package.json5
 const pkg = JSON.parse(readFileSync(resolve(repoRoot, 'package.json'), 'utf8'));
-const versionName = String(pkg.version || '0.3.0').trim();
-const match = versionName.match(/^(\d+)\.(\d+)\.(\d+)/);
-const versionCode = match
-  ? Number(match[1]) * 1000000 + Number(match[2]) * 10000 + Number(match[3]) * 100
-  : 30000;
+const versionName = String(pkg.version || '').trim();
+const match = versionName.match(/^(\d+)\.(\d+)\.(\d+)(?:[-+].*)?$/);
+if (!match) {
+  throw new Error(`[harmony:sync] 无效的语义化版本号: "${versionName}"`);
+}
+const major = Number(match[1]);
+const minor = Number(match[2]);
+const patch = Number(match[3]);
+if (minor >= 100 || patch >= 100) {
+  throw new Error(
+    `[harmony:sync] 版本号次版本或修订号超出 versionCode 编码上限 (< 100): "${versionName}"`,
+  );
+}
+const versionCode = major * 1000000 + minor * 10000 + patch * 100;
 
 const appJsonPath = resolve(repoRoot, 'harmony', 'AppScope', 'app.json5');
 if (existsSync(appJsonPath)) {
@@ -45,10 +54,19 @@ if (existsSync(entryOhPkgPath)) {
   writeFileSync(entryOhPkgPath, entryPkg, 'utf8');
 }
 
-// 2. 清空并同步 Vite 离线产物到 rawfile/web/
+// 2. 清空并同步 Vite 离线产物到 rawfile/web/（过滤 sourcemap 与隐藏文件）
 rmSync(targetDir, { recursive: true, force: true });
 mkdirSync(targetDir, { recursive: true });
-cpSync(distDir, targetDir, { recursive: true });
+cpSync(distDir, targetDir, {
+  recursive: true,
+  filter: (src) => {
+    if (src === distDir) return true;
+    const name = basename(src);
+    if (name.startsWith('.')) return false;
+    if (name.endsWith('.map')) return false;
+    return true;
+  },
+});
 
 console.log(
   `[harmony:sync] 已同步版本 ${versionName} (${versionCode}) 及 dist/ -> ${targetDir}`,

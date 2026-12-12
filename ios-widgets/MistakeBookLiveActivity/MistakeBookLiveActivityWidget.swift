@@ -7,6 +7,7 @@ import ActivityKit
 private struct CaptureStatusPresentation {
     let isCompleted: Bool
     let isFailed: Bool
+    let isStale: Bool
     let safeTotal: Int
     let safeCompleted: Int
     let progressValue: Double
@@ -17,14 +18,16 @@ private struct CaptureStatusPresentation {
     let lockScreenCountText: String
     let expandedCountText: String
 
-    init(state: CaptureActivityAttributes.ContentState) {
+    init(state: CaptureActivityAttributes.ContentState, isStale: Bool = false) {
         let completed = state.status == "completed"
         let failed = state.status == "failed"
+        let staleMuted = isStale && !completed
         let total = max(1, state.totalPages)
         let done = min(max(0, state.completedPages), total)
 
         self.isCompleted = completed
         self.isFailed = failed
+        self.isStale = staleMuted
         self.safeTotal = total
         self.safeCompleted = done
         self.progressValue = completed ? 1.0 : Double(done) / Double(total)
@@ -36,6 +39,11 @@ private struct CaptureStatusPresentation {
             self.statusSymbol = "checkmark.circle.fill"
             fallbackBadge = "已完成"
             fallbackCompact = "\(state.recognizedCount)题"
+        } else if staleMuted {
+            self.tintColor = .secondary
+            self.statusSymbol = "clock.badge.exclamationmark"
+            fallbackBadge = failed ? "需处理" : "\(done)/\(total) 页"
+            fallbackCompact = "\(done)/\(total)"
         } else if failed {
             self.tintColor = .orange
             self.statusSymbol = "exclamationmark.triangle.fill"
@@ -69,7 +77,7 @@ private struct CaptureLockScreenLiveActivityView: View {
     let context: ActivityViewContext<CaptureActivityAttributes>
 
     var body: some View {
-        let model = CaptureStatusPresentation(state: context.state)
+        let model = CaptureStatusPresentation(state: context.state, isStale: context.isStale)
 
         VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .center, spacing: 8) {
@@ -79,17 +87,23 @@ private struct CaptureLockScreenLiveActivityView: View {
 
                 Text(context.attributes.title)
                     .font(.headline)
-                    .foregroundStyle(.primary)
+                    .foregroundStyle(model.isStale ? .secondary : .primary)
                     .lineLimit(1)
 
                 Spacer(minLength: 8)
 
-                Text(model.statusBadgeText)
-                    .font(.caption.weight(.semibold).monospacedDigit())
-                    .foregroundStyle(model.tintColor)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 3)
-                    .background(model.tintColor.opacity(0.16), in: Capsule())
+                HStack(spacing: 4) {
+                    if model.isStale {
+                        Image(systemName: "clock")
+                            .font(.caption2.weight(.semibold))
+                    }
+                    Text(model.statusBadgeText)
+                        .font(.caption.weight(.semibold).monospacedDigit())
+                }
+                .foregroundStyle(model.tintColor)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 3)
+                .background(model.tintColor.opacity(0.16), in: Capsule())
             }
 
             ProgressView(value: model.progressValue, total: 1.0)
@@ -123,7 +137,7 @@ struct MistakeBookLiveActivityWidget: Widget {
             CaptureLockScreenLiveActivityView(context: context)
                 .activitySystemActionForegroundColor(.primary)
         } dynamicIsland: { context in
-            let model = CaptureStatusPresentation(state: context.state)
+            let model = CaptureStatusPresentation(state: context.state, isStale: context.isStale)
             let captureURL = URL(string: "mistakebook://capture")
 
             return DynamicIsland {
@@ -140,13 +154,19 @@ struct MistakeBookLiveActivityWidget: Widget {
                 }
 
                 DynamicIslandExpandedRegion(.trailing) {
-                    Text(model.statusBadgeText)
-                        .font(.caption.weight(.semibold).monospacedDigit())
-                        .foregroundStyle(model.tintColor)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 3)
-                        .background(model.tintColor.opacity(0.18), in: Capsule())
-                        .padding(.trailing, 4)
+                    HStack(spacing: 4) {
+                        if model.isStale {
+                            Image(systemName: "clock")
+                                .font(.caption2.weight(.semibold))
+                        }
+                        Text(model.statusBadgeText)
+                            .font(.caption.weight(.semibold).monospacedDigit())
+                    }
+                    .foregroundStyle(model.tintColor)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(model.tintColor.opacity(0.18), in: Capsule())
+                    .padding(.trailing, 4)
                 }
 
                 DynamicIslandExpandedRegion(.bottom) {

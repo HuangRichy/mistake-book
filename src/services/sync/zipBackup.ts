@@ -221,8 +221,9 @@ function validateBackupQuestion(raw: unknown, index: number): MistakeQuestion {
   return normalized;
 }
 
-// 原生端分片写入 Base64 的单块原始字节数：严格取 3 的整数倍（3MB），避免中间分片产生 `=` 填充符破坏 ZIP 结构
+// 原生端分片写入 Base64 的单块原始字节数：均严格取 3 的整数倍避免中间分片产生 `=` 填充符（Capacitor 取 3MB，鸿蒙 ArkWeb IPC 取 576KB 避免主线程卡顿与 OOM）
 const NATIVE_ZIP_CHUNK_BYTES = 3 * 1024 * 1024;
+const HARMONY_ZIP_CHUNK_BYTES = 576 * 1024;
 
 /**
  * 将 Uint8Array 安全分块编码为纯 Base64（避免超长 apply 参数栈溢出）
@@ -384,10 +385,13 @@ export async function exportBackupZip(
     if (zipBytes.byteLength === 0) {
       await harmonyWriteCacheFileChunk(fileName, '', false);
     } else {
-      for (let offset = 0; offset < zipBytes.byteLength; offset += NATIVE_ZIP_CHUNK_BYTES) {
+      const harmonyChunkBytes = isNativeHarmonyPlatform()
+        ? HARMONY_ZIP_CHUNK_BYTES
+        : NATIVE_ZIP_CHUNK_BYTES;
+      for (let offset = 0; offset < zipBytes.byteLength; offset += harmonyChunkBytes) {
         const chunk = zipBytes.subarray(
           offset,
-          Math.min(offset + NATIVE_ZIP_CHUNK_BYTES, zipBytes.byteLength),
+          Math.min(offset + harmonyChunkBytes, zipBytes.byteLength),
         );
         const base64Chunk = uint8ArrayToBase64(chunk);
         await harmonyWriteCacheFileChunk(fileName, base64Chunk, offset > 0);

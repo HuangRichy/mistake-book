@@ -20,17 +20,23 @@ final class BackgroundKeepAliveManager {
     private var routeChangeObserver: NSObjectProtocol?
     private var activeReason: String?
     private var isRunning = false
+    private var activeCount: Int = 0
+
+    var isActive: Bool {
+        isRunning && activeCount > 0
+    }
 
     private init() {}
 
-    /// 生成 1 秒 8 kHz / 16-bit / 单声道全零静默 WAV（约 16 KB，零磁盘 I/O，极低 CPU 占用）。
+    /// 生成 10 秒 8 kHz / 16-bit / 单声道全零静默 WAV（约 160 KB，零磁盘 I/O，减少循环边界唤醒）。
     private static func makeSilentWavData() -> Data {
         let sampleRate: UInt32 = 8_000
         let channels: UInt16 = 1
         let bitsPerSample: UInt16 = 16
         let byteRate: UInt32 = sampleRate * UInt32(channels) * UInt32(bitsPerSample / 8)
         let blockAlign: UInt16 = channels * (bitsPerSample / 8)
-        let dataSize: UInt32 = byteRate // 1 second of silence
+        let durationSeconds: UInt32 = 10
+        let dataSize: UInt32 = byteRate * durationSeconds // 10 seconds of silence
         let riffSize: UInt32 = 36 + dataSize
 
         var data = Data(capacity: Int(44 + dataSize))
@@ -82,9 +88,10 @@ final class BackgroundKeepAliveManager {
                 forName: AVAudioSession.routeChangeNotification,
                 object: nil,
                 queue: .main
-            ) { [weak self] _ in
+            ) { [weak self] notification in
+                let reasonRaw = notification.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt
                 Task { @MainActor [weak self] in
-                    self?.resumePlaybackIfNeeded()
+                    self?.handleRouteChange(reasonRaw: reasonRaw)
                 }
             }
         }
@@ -110,10 +117,28 @@ final class BackgroundKeepAliveManager {
         case .began:
             audioPlayer?.pause()
         case .ended:
-            // 系统通话 / 闹钟中断结束后恢复静默混音保活
-            let _ = optionsRaw
-            resumePlaybackIfNeeded()
+            // 仅当系统明确指示应恢复播放时才重新激活静默混音保活
+            guard let optionsRaw else { return }
+            let options = AVAudioSession.InterruptionOptions(rawValue: optionsRaw)
+            if options.contains(.shouldResume) {
+                resumePlaybackIfNeeded()
+            }
         @unknown default:
+            break
+        }
+    }
+
+    private func handleRouteChange(reasonRaw: UInt?) {
+        guard isRunning,
+              let reasonRaw,
+              let reason = AVAudioSession.RouteChangeReason(rawValue: reasonRaw) else {
+            return
+        }
+        switch reason {
+        case .oldDeviceUnavailable, .newDeviceAvailable:
+            resumePlaybackIfNeeded()
+        default:
+            // 绝不在 .categoryChange / .override 等非设备插拔事件中强行重新激活 .playback
             break
         }
     }
@@ -127,7 +152,8 @@ final class BackgroundKeepAliveManager {
                 player.play()
             }
         } catch {
-            // 忽略瞬时音频会话冲突，看门狗仍会兜底释放
+            // 音频会话激活失败时如实标记停止状态，避免静默保持 isRunning = true
+            isRunning = false
         }
     }
 
@@ -150,6 +176,7 @@ final class BackgroundKeepAliveManager {
             if let player = audioPlayer, !player.isPlaying {
                 player.play()
             }
+            activeCount += 1
             isRunning = true
             ensureObserversRegistered()
 
@@ -159,16 +186,29 @@ final class BackgroundKeepAliveManager {
             watchdogTask = Task { @MainActor [weak self] in
                 try? await Task.sleep(nanoseconds: nanos)
                 guard !Task.isCancelled else { return }
-                self?.stop()
+                self?.forceStop()
             }
             return (true, Int(clampedSeconds))
         } catch {
-            stop()
+            if activeCount == 0 {
+                forceStop()
+            } else {
+                isRunning = false
+            }
             return (false, Int(clampedSeconds))
         }
     }
 
     func stop() {
+        activeCount = max(0, activeCount - 1)
+        if activeCount > 0 {
+            return
+        }
+        forceStop()
+    }
+
+    func forceStop() {
+        activeCount = 0
         watchdogTask?.cancel()
         watchdogTask = nil
         isRunning = false
@@ -204,7 +244,7 @@ extension NativeIOSKitPlugin {
     @objc public func stopBackgroundKeepAlive(_ call: CAPPluginCall) {
         Task { @MainActor in
             BackgroundKeepAliveManager.shared.stop()
-            call.resolve(["active": false])
+            call.resolve(["active": BackgroundKeepAliveManager.shared.isActive])
         }
     }
 }

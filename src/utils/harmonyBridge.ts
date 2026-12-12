@@ -65,6 +65,21 @@ function getProxy(): NativeHarmonyKitProxy | null {
   return window.NativeHarmonyKit ?? null;
 }
 
+function parseBridgeJson<T>(raw: string, fallbackError: string): T {
+  try {
+    const parsed = JSON.parse(raw) as T;
+    if (parsed === null || typeof parsed !== 'object') {
+      throw new Error(fallbackError);
+    }
+    return parsed;
+  } catch (err) {
+    if (err instanceof Error && err.message === fallbackError) {
+      throw err;
+    }
+    throw new Error(fallbackError);
+  }
+}
+
 /**
  * 判断当前是否运行在原生鸿蒙（HarmonyOS NEXT ArkWeb）宿主容器中
  */
@@ -118,13 +133,12 @@ export function harmonyExitApp(): void {
   }
 }
 
-export function registerHarmonyBackHandler(handler: () => void): () => void {
+export function registerHarmonyBackHandler(handler: () => boolean | void): () => void {
   if (typeof window === 'undefined') {
     return () => undefined;
   }
   window.__MISTAKE_BOOK_HARMONY_BACK__ = () => {
-    handler();
-    return true;
+    return handler() !== false;
   };
   return () => {
     if (window.__MISTAKE_BOOK_HARMONY_BACK__) {
@@ -141,7 +155,7 @@ export async function harmonyExportPdf(
     throw new Error('当前鸿蒙容器未提供 PDF 导出桥接');
   }
   const raw = await proxy.exportPdf(JSON.stringify(options));
-  const parsed = JSON.parse(raw) as HarmonyExportPdfResult;
+  const parsed = parseBridgeJson<HarmonyExportPdfResult>(raw, '鸿蒙原生 PDF 导出返回数据异常');
   if (!parsed.ok) {
     throw new Error(parsed.error || '鸿蒙原生 PDF 导出失败');
   }
@@ -158,7 +172,10 @@ export async function harmonyWriteCacheFileChunk(
     throw new Error('当前鸿蒙容器未提供缓存写入桥接');
   }
   const raw = await proxy.writeCacheFileChunk(fileName, base64Data, append);
-  const parsed = JSON.parse(raw) as { ok: boolean; error?: string };
+  const parsed = parseBridgeJson<{ ok: boolean; error?: string }>(
+    raw,
+    '写入鸿蒙缓存文件返回数据异常',
+  );
   if (!parsed.ok) {
     throw new Error(parsed.error || '写入鸿蒙缓存文件失败');
   }
@@ -173,7 +190,10 @@ export async function harmonyWriteCacheTextFile(
     throw new Error('当前鸿蒙容器未提供文本缓存写入桥接');
   }
   const raw = await proxy.writeCacheTextFile(fileName, textContent);
-  const parsed = JSON.parse(raw) as { ok: boolean; error?: string };
+  const parsed = parseBridgeJson<{ ok: boolean; error?: string }>(
+    raw,
+    '写入鸿蒙文本缓存返回数据异常',
+  );
   if (!parsed.ok) {
     throw new Error(parsed.error || '写入鸿蒙文本缓存失败');
   }
@@ -189,7 +209,10 @@ export async function harmonyShareCacheFile(
     throw new Error('当前鸿蒙容器未提供系统分享桥接');
   }
   const raw = await proxy.shareCacheFile(fileName, mimeType, title);
-  const parsed = JSON.parse(raw) as { ok: boolean; error?: string };
+  const parsed = parseBridgeJson<{ ok: boolean; error?: string }>(
+    raw,
+    '拉起鸿蒙系统分享返回数据异常',
+  );
   if (!parsed.ok) {
     throw new Error(parsed.error || '拉起鸿蒙系统分享失败');
   }
@@ -216,7 +239,7 @@ export async function harmonyHttpRequest(
     throw new Error('当前鸿蒙容器未提供原生网络桥接');
   }
   const raw = await proxy.httpRequest(JSON.stringify(options));
-  const parsed = JSON.parse(raw) as HarmonyHttpResponse;
+  const parsed = parseBridgeJson<HarmonyHttpResponse>(raw, '鸿蒙原生网络请求返回数据异常');
   if (!parsed.ok) {
     throw new Error(parsed.error || '鸿蒙原生网络请求失败');
   }

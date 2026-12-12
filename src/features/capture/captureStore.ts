@@ -421,7 +421,7 @@ function syncCaptureNativeSession(options?: {
 
 function emitChange(): void {
   listeners.forEach((listener) => listener());
-  if (nativeCaptureSession.active) {
+  if (nativeCaptureSession.active && hasAnyActiveCaptureWork()) {
     flushThrottledLiveActivityUpdate(false);
   }
 }
@@ -1378,6 +1378,7 @@ export function removeCapturePage(pageId: string): void {
   }
   abortSingleRecForPage(pageId);
   inFlightPageIds.delete(pageId);
+  nativeCaptureSession.trackedPageIds.delete(pageId);
 
   const prevPages = state.pages;
   const idx = prevPages.findIndex((p) => p.id === pageId);
@@ -1516,10 +1517,6 @@ export function updateQuestionBBoxInPage(pageId: string, tempId: string, bbox: B
     singleRecControllers.has(lockKey) ||
     pendingOcrQueue.some((t) => t.pageId === pageId && t.tempId === tempId);
 
-  if (wasOcrActive) {
-    cancelQuestionOcr(pageId, tempId);
-  }
-
   const shouldRequeueOcr =
     Boolean(pageBefore?.normalizedImage) &&
     qBefore.renderMode !== 'crop_only' &&
@@ -1528,6 +1525,10 @@ export function updateQuestionBBoxInPage(pageId: string, tempId: string, bbox: B
       (pageBefore?.pipelineMode === 'two_stage' &&
         !qBefore.isManual &&
         !qBefore.markdownContent.trim()));
+
+  if (wasOcrActive) {
+    cancelQuestionOcr(pageId, tempId, { deferSessionSync: shouldRequeueOcr });
+  }
 
   updatePageQuestions(pageId, (prev) => ({
     questions: prev.map((q) =>
@@ -1553,7 +1554,11 @@ export function updateQuestionBBoxInPage(pageId: string, tempId: string, bbox: B
   }
 }
 
-function cancelQuestionOcr(pageId: string, tempId: string): void {
+function cancelQuestionOcr(
+  pageId: string,
+  tempId: string,
+  options?: { deferSessionSync?: boolean },
+): void {
   removePendingOcrForQuestion(pageId, tempId);
   const lockKey = `${pageId}:${tempId}`;
   const existingController = singleRecControllers.get(lockKey);
@@ -1561,13 +1566,13 @@ function cancelQuestionOcr(pageId: string, tempId: string): void {
     existingController.abort();
     singleRecControllers.delete(lockKey);
   }
-  if (inFlightOcrKeys.delete(lockKey)) {
-    checkPageOcrBatchSettled(pageId);
+  const wasInFlight = inFlightOcrKeys.delete(lockKey);
+  checkPageOcrBatchSettled(pageId);
+  if (!options?.deferSessionSync) {
     syncCaptureNativeSession({ suppressAlertIfEnded: true });
+  }
+  if (wasInFlight) {
     pumpOcrQueue();
-  } else {
-    checkPageOcrBatchSettled(pageId);
-    syncCaptureNativeSession({ suppressAlertIfEnded: true });
   }
 }
 

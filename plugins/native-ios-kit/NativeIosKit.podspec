@@ -25,5 +25,7 @@ Pod::Spec.new do |s|
     s.pod_target_xcconfig = {
       'SWIFT_ACTIVE_COMPILATION_CONDITIONS' => '$(inherited) REQUIRE_RUST_SIGNER'
     }
+  elsif ENV['REQUIRE_RUST_SIGNER'] == '1'
+    raise "REQUIRE_RUST_SIGNER=1 is set, but #{xcframework_path} does not exist. Build MistakeBookSigner.xcframework before running pod install."
   end
 end

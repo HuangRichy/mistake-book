@@ -193,6 +193,10 @@ jobs:
           /usr/libexec/PlistBuddy -c "Delete :CFBundleLocalizations" "$PLIST" 2>/dev/null || true
           /usr/libexec/PlistBuddy -c "Add :CFBundleLocalizations array" "$PLIST"
           /usr/libexec/PlistBuddy -c "Add :CFBundleLocalizations:0 string zh_CN" "$PLIST"
+          /usr/libexec/PlistBuddy -c "Add :CFBundleLocalizations:1 string zh-Hans" "$PLIST"
+          /usr/libexec/PlistBuddy -c "Add :CFBundleLocalizations:2 string zh-Hant" "$PLIST"
+          /usr/libexec/PlistBuddy -c "Add :CFBundleLocalizations:3 string zh-HK" "$PLIST"
+          /usr/libexec/PlistBuddy -c "Add :CFBundleLocalizations:4 string en" "$PLIST"
           set_plist_string CFBundleDisplayName "错题本"
 
           # 注册 mistakebook:// 自定义 URL Scheme（用于配对文件导入兜底）
@@ -293,7 +297,7 @@ jobs:
           export GEM_PATH="$GEM_HOME:$(gem env gempath)"
           export PATH="$GEM_HOME/bin:$PATH"
           if ! ruby -e 'require "xcodeproj"' >/dev/null 2>&1; then
-            gem install --no-document -i "$GEM_HOME" xcodeproj
+            gem install --no-document -i "$GEM_HOME" xcodeproj -v '~> 1.27.0'
           fi
           ruby scripts/inject-ios-live-activity.rb
 

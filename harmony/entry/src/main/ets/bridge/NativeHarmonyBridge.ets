@@ -12,6 +12,9 @@ import { util } from '@kit.ArkTS';
 
 const LOG_DOMAIN = 0x0000;
 const LOG_TAG = 'NativeHarmonyBridge';
+const MAX_HTTP_RESPONSE_BYTES = 20 * 1024 * 1024;
+
+export const PENDING_SYSTEM_BAR_DARK_KEY = 'pendingSystemBarDark';
 
 interface ExportPdfRequest {
   filename?: string;
@@ -64,6 +67,23 @@ interface PaperDimensionInches {
   height: number;
 }
 
+interface ParsedHttpUrl {
+  scheme: 'http' | 'https';
+  host: string;
+}
+
+export function applySystemBarStyle(win: window.Window, isDark: boolean): void {
+  const contentColor = isDark ? '#FFFFFF' : '#111827';
+  win.setWindowSystemBarProperties({
+    statusBarColor: '#00000000',
+    navigationBarColor: '#00000000',
+    statusBarContentColor: contentColor,
+    navigationBarContentColor: contentColor,
+  }).catch((err: BusinessError) => {
+    hilog.warn(LOG_DOMAIN, LOG_TAG, 'setWindowSystemBarProperties failed: %{public}s', err.message);
+  });
+}
+
 /**
  * 将错题本纸张规格（a4 / b5 / thermal80 / thermal58）换算为 ArkWeb createPdf 所需的英寸尺寸
  */
@@ -103,29 +123,108 @@ function sanitizeFileName(rawName: string, fallback: string): string {
   return cleaned.slice(0, 120);
 }
 
+export function sliceUint8ArrayBuffer(bytes: Uint8Array): ArrayBuffer {
+  const out = new ArrayBuffer(bytes.byteLength);
+  new Uint8Array(out).set(bytes);
+  return out;
+}
+
 function resolveHttpMethod(rawMethod?: string): http.RequestMethod {
-  const upper = (rawMethod ?? 'GET').toUpperCase();
+  const upper = (rawMethod ?? 'GET').trim().toUpperCase();
   switch (upper) {
+    case 'GET':
+      return http.RequestMethod.GET;
+    case 'HEAD':
+      return http.RequestMethod.HEAD;
     case 'POST':
       return http.RequestMethod.POST;
     case 'PUT':
       return http.RequestMethod.PUT;
     case 'DELETE':
       return http.RequestMethod.DELETE;
-    case 'HEAD':
-      return http.RequestMethod.HEAD;
     case 'OPTIONS':
       return http.RequestMethod.OPTIONS;
-    case 'TRACE':
-      return http.RequestMethod.TRACE;
-    case 'CONNECT':
-      return http.RequestMethod.CONNECT;
-    case 'GET':
-      return http.RequestMethod.GET;
-    default:
+    case 'PROPFIND':
+    case 'MKCOL':
       // API 23+ 支持 WebDAV 扩展方法；低版本抛错由前端安全降级处理
       return upper as http.RequestMethod;
+    default:
+      throw new Error(`不允许的 HTTP 请求方法：${upper}`);
   }
+}
+
+function parseAndValidateHttpUrl(rawUrl: string): ParsedHttpUrl {
+  const trimmed = (rawUrl ?? '').trim();
+  const match = /^(https?):\/\/([^/?#]+)/i.exec(trimmed);
+  if (!match) {
+    throw new Error('仅允许 http:// 或 https:// 协议的请求地址');
+  }
+  const scheme = match[1].toLowerCase() as 'http' | 'https';
+  const authority = match[2];
+  const atIdx = authority.lastIndexOf('@');
+  const hostPort = atIdx >= 0 ? authority.slice(atIdx + 1) : authority;
+  let host = '';
+  if (hostPort.startsWith('[')) {
+    const endBracket = hostPort.indexOf(']');
+    if (endBracket < 0) {
+      throw new Error('无效的 IPv6 主机地址');
+    }
+    host = hostPort.slice(1, endBracket).toLowerCase();
+  } else {
+    const colonIdx = hostPort.indexOf(':');
+    host = (colonIdx >= 0 ? hostPort.slice(0, colonIdx) : hostPort).toLowerCase();
+  }
+  if (!host) {
+    throw new Error('请求地址缺少有效主机名');
+  }
+
+  // 禁止回环地址与链路本地 / 云元数据地址
+  if (
+    host === 'localhost' ||
+    host.endsWith('.localhost') ||
+    host === '0.0.0.0' ||
+    host.startsWith('127.') ||
+    host === '::1' ||
+    host === '0:0:0:0:0:0:0:1' ||
+    host === '::' ||
+    host.startsWith('::ffff:127.') ||
+    host.startsWith('::ffff:169.254.') ||
+    host === '::ffff:0.0.0.0' ||
+    host.startsWith('169.254.') ||
+    host.startsWith('fe80:') ||
+    /^fe[89ab][0-9a-f]:/.test(host)
+  ) {
+    throw new Error('已拦截访问本机回环或链路本地地址的请求');
+  }
+
+  return { scheme, host };
+}
+
+function isRfc1918OrPrivateHost(host: string): boolean {
+  if (/^10\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(host)) {
+    return true;
+  }
+  if (/^172\.(1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}$/.test(host)) {
+    return true;
+  }
+  if (/^192\.168\.\d{1,3}\.\d{1,3}$/.test(host)) {
+    return true;
+  }
+  if (/^f[cd][0-9a-f]{2}:/.test(host)) {
+    return true;
+  }
+  return false;
+}
+
+function hasAuthorizationHeader(headers: Record<string, string>): boolean {
+  const keys = Object.keys(headers);
+  for (const key of keys) {
+    const lower = key.toLowerCase();
+    if (lower === 'authorization' || lower === 'proxy-authorization') {
+      return true;
+    }
+  }
+  return false;
 }
 
 export class NativeHarmonyBridge {
@@ -228,17 +327,11 @@ export class NativeHarmonyBridge {
   setSystemBarStyle(isDark: boolean): void {
     const win = this.getMainWindow();
     if (!win) {
+      AppStorage.setOrCreate(PENDING_SYSTEM_BAR_DARK_KEY, isDark);
       return;
     }
-    const contentColor = isDark ? '#FFFFFF' : '#111827';
-    win.setWindowSystemBarProperties({
-      statusBarColor: '#00000000',
-      navigationBarColor: '#00000000',
-      statusBarContentColor: contentColor,
-      navigationBarContentColor: contentColor,
-    }).catch((err: BusinessError) => {
-      hilog.warn(LOG_DOMAIN, LOG_TAG, 'setWindowSystemBarProperties failed: %{public}s', err.message);
-    });
+    AppStorage.delete(PENDING_SYSTEM_BAR_DARK_KEY);
+    applySystemBarStyle(win, isDark);
   }
 
   exitApp(): void {
@@ -290,7 +383,7 @@ export class NativeHarmonyBridge {
         fileIo.OpenMode.READ_WRITE | fileIo.OpenMode.CREATE | fileIo.OpenMode.TRUNC,
       );
       try {
-        fileIo.writeSync(file.fd, pdfBytes.buffer);
+        fileIo.writeSync(file.fd, sliceUint8ArrayBuffer(pdfBytes));
       } finally {
         fileIo.closeSync(file);
       }
@@ -300,7 +393,6 @@ export class NativeHarmonyBridge {
       const okRes: ExportPdfResponse = {
         ok: true,
         fileName,
-        filePath,
       };
       return JSON.stringify(okRes);
     } catch (err) {
@@ -331,7 +423,7 @@ export class NativeHarmonyBridge {
       try {
         if (base64Data.length > 0) {
           const bytes: Uint8Array = this.base64Helper.decodeSync(base64Data);
-          fileIo.writeSync(file.fd, bytes.buffer);
+          fileIo.writeSync(file.fd, sliceUint8ArrayBuffer(bytes));
         }
       } finally {
         fileIo.closeSync(file);
@@ -385,6 +477,10 @@ export class NativeHarmonyBridge {
     try {
       const safeName = sanitizeFileName(fileName, 'export.bin');
       const filePath = `${ctx.cacheDir}/${safeName}`;
+      if (!fileIo.accessSync(filePath)) {
+        const missing: GenericBridgeResponse = { ok: false, error: '待分享的缓存文件不存在' };
+        return JSON.stringify(missing);
+      }
       await this.presentShareSheet(ctx, filePath, mimeType, title || safeName);
       const res: GenericBridgeResponse = { ok: true, fileName: safeName };
       return JSON.stringify(res);
@@ -402,6 +498,21 @@ export class NativeHarmonyBridge {
       return JSON.stringify(fail);
     }
 
+    if (
+      !prefix ||
+      prefix.length < 4 ||
+      prefix.includes('/') ||
+      prefix.includes('\\') ||
+      prefix.includes('..')
+    ) {
+      const invalidPrefix: GenericBridgeResponse = { ok: false, error: '非法的缓存清理前缀' };
+      return JSON.stringify(invalidPrefix);
+    }
+    if (!Number.isFinite(maxAgeMs)) {
+      const invalidAge: GenericBridgeResponse = { ok: false, error: '非法的缓存清理时长' };
+      return JSON.stringify(invalidAge);
+    }
+
     let deletedCount = 0;
     try {
       const files: string[] = fileIo.listFileSync(ctx.cacheDir);
@@ -414,7 +525,7 @@ export class NativeHarmonyBridge {
         const fullPath = `${ctx.cacheDir}/${name}`;
         try {
           const stat = fileIo.statSync(fullPath);
-          if (nowSec - stat.mtime >= maxAgeSec) {
+          if (stat.isFile() && nowSec - stat.mtime >= maxAgeSec) {
             fileIo.unlinkSync(fullPath);
             deletedCount += 1;
           }
@@ -449,17 +560,26 @@ export class NativeHarmonyBridge {
 
     const client = http.createHttp();
     try {
+      const parsedUrl = parseAndValidateHttpUrl(req.url);
+      const requestHeaders: Record<string, string> = req.headers ?? {};
+      if (
+        parsedUrl.scheme === 'http' &&
+        hasAuthorizationHeader(requestHeaders) &&
+        !isRfc1918OrPrivateHost(parsedUrl.host)
+      ) {
+        throw new Error('禁止通过明文 http:// 向公网主机发送 Authorization 凭据');
+      }
+
       const wantBinary = req.responseType === 'blob';
       let extraData: string | ArrayBuffer | undefined = undefined;
       if (req.body !== undefined) {
         if (req.isBase64Body) {
-          extraData = this.base64Helper.decodeSync(req.body).buffer;
+          extraData = sliceUint8ArrayBuffer(this.base64Helper.decodeSync(req.body));
         } else {
           extraData = req.body;
         }
       }
 
-      const requestHeaders: Record<string, string> = req.headers ?? {};
       const options: http.HttpRequestOptions = {
         method: resolveHttpMethod(req.method),
         header: requestHeaders,
@@ -467,6 +587,8 @@ export class NativeHarmonyBridge {
         expectDataType: wantBinary ? http.HttpDataType.ARRAY_BUFFER : http.HttpDataType.STRING,
         connectTimeout: req.connectTimeout ?? 20000,
         readTimeout: req.readTimeout ?? 60000,
+        maxLimit: MAX_HTTP_RESPONSE_BYTES,
+        usingCache: false,
       };
 
       const resp = await client.request(req.url, options);

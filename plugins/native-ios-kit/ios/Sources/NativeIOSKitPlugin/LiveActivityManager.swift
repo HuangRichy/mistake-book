@@ -13,7 +13,7 @@ private final class CaptureNotificationDelegate: NSObject, UNUserNotificationCen
     static let captureDeepLink = "mistakebook://capture"
 
     private let lock = NSLock()
-    private weak var previousDelegate: UNUserNotificationCenterDelegate?
+    private var previousDelegate: UNUserNotificationCenterDelegate?
     private var onOpenCapture: (@Sendable (String) -> Void)?
 
     func installIfNeeded(onOpenCapture: @escaping @Sendable (String) -> Void) {
@@ -110,16 +110,111 @@ final class CaptureLiveActivityController {
     private static let staleWindowSeconds: TimeInterval = 15 * 60
     private static let completedAlertKeepSeconds: TimeInterval = 25
     private static let completedForegroundKeepSeconds: TimeInterval = 6
+    private static let maxTitleOrBadgeChars = 64
+    private static let maxSummaryChars = 160
+
+    @MainActor
+    private final class OperationGate {
+        private var isCompleted = false
+        private var continuation: CheckedContinuation<Void, Never>?
+
+        func wait() async {
+            guard !isCompleted else { return }
+            await withCheckedContinuation { cont in
+                if isCompleted {
+                    cont.resume()
+                } else {
+                    continuation = cont
+                }
+            }
+        }
+
+        func complete() {
+            guard !isCompleted else { return }
+            isCompleted = true
+            let cont = continuation
+            continuation = nil
+            cont?.resume()
+        }
+    }
+
+    private struct LastActivityState {
+        var completedPages: Int
+        var totalPages: Int
+        var recognizedCount: Int
+        var status: String
+        var summaryText: String
+        var usedDefaultSummary: Bool
+    }
 
     private let notificationDelegate = CaptureNotificationDelegate()
     private var activeActivityBox: Any?
     private var notificationFallbackActive = false
     private var localeStrings = NativeLiveActivityLocaleStrings()
+    private var sessionEpoch: UInt64 = 0
+    private var lastOperationTask: Task<Void, Never>?
+    private var lastKnownState: LastActivityState?
 
     private init() {}
 
+    private static func clamped(_ text: String, maxChars: Int) -> String {
+        guard maxChars > 0, text.count > maxChars else { return text }
+        if maxChars == 1 {
+            return String(text.prefix(1))
+        }
+        return String(text.prefix(maxChars - 1)) + "…"
+    }
+
+    private func enqueueOperation<T>(
+        _ operation: @MainActor () async -> T
+    ) async -> T {
+        let previousTask = lastOperationTask
+        let gate = OperationGate()
+        let currentTask = Task<Void, Never> { @MainActor in
+            await gate.wait()
+        }
+        lastOperationTask = currentTask
+        await previousTask?.value
+        defer {
+            gate.complete()
+            if lastOperationTask == currentTask {
+                lastOperationTask = nil
+            }
+        }
+        return await operation()
+    }
+
     func applyLocaleStrings(_ strings: NativeLiveActivityLocaleStrings) {
         self.localeStrings = strings
+        #if canImport(ActivityKit)
+        if #available(iOS 16.2, *),
+           let state = self.lastKnownState,
+           self.resolveCurrentActivity() != nil {
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                _ = await self.update(
+                    completedPages: state.completedPages,
+                    totalPages: state.totalPages,
+                    recognizedCount: state.recognizedCount,
+                    status: state.status,
+                    summaryText: state.usedDefaultSummary ? "" : state.summaryText
+                )
+            }
+        }
+        #endif
+    }
+
+    func endAllOrphanedActivities() async {
+        sessionEpoch &+= 1
+        await enqueueOperation {
+            self.notificationFallbackActive = false
+            self.lastKnownState = nil
+            #if canImport(ActivityKit)
+            if #available(iOS 16.2, *) {
+                await self.endAllActiveLiveActivities(immediate: true)
+            }
+            #endif
+        }
     }
 
     func bindDeepLinkHandler(_ handler: @escaping @Sendable (String) -> Void) {
@@ -157,69 +252,96 @@ final class CaptureLiveActivityController {
             totalPages: totalPages,
             recognizedCount: recognizedCount,
             status: status,
-            summaryText: summaryText,
-            statusBadgeText: badge,
-            compactProgressText: compact,
-            lockScreenCountText: localeStrings.format(localeStrings.lockScreenCount, count: recognizedCount),
-            expandedCountText: localeStrings.format(localeStrings.expandedCount, count: recognizedCount)
+            summaryText: Self.clamped(summaryText, maxChars: Self.maxSummaryChars),
+            statusBadgeText: Self.clamped(badge, maxChars: Self.maxTitleOrBadgeChars),
+            compactProgressText: Self.clamped(compact, maxChars: Self.maxTitleOrBadgeChars),
+            lockScreenCountText: Self.clamped(
+                localeStrings.format(localeStrings.lockScreenCount, count: recognizedCount),
+                maxChars: Self.maxTitleOrBadgeChars
+            ),
+            expandedCountText: Self.clamped(
+                localeStrings.format(localeStrings.expandedCount, count: recognizedCount),
+                maxChars: Self.maxTitleOrBadgeChars
+            )
         )
     }
     #endif
 
     func start(totalPages: Int, title: String) async -> [String: Any] {
-        let safeTotal = max(1, totalPages)
-        let resolvedTitle = title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            ? (safeTotal > 1 ? localeStrings.defaultBatchTitle : localeStrings.defaultSingleTitle)
-            : title.trimmingCharacters(in: .whitespacesAndNewlines)
+        sessionEpoch &+= 1
+        let myEpoch = sessionEpoch
+        return await enqueueOperation {
+            guard self.sessionEpoch == myEpoch else {
+                return ["started": false, "mode": "cancelled"]
+            }
 
-        #if canImport(ActivityKit)
-        if #available(iOS 16.2, *) {
-            // 先清理可能残留的旧实时活动，避免灵动岛重复叠加
-            await endAllActiveLiveActivities(immediate: true)
+            let safeTotal = max(1, totalPages)
+            let rawResolvedTitle = title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                ? (safeTotal > 1 ? self.localeStrings.defaultBatchTitle : self.localeStrings.defaultSingleTitle)
+                : title.trimmingCharacters(in: .whitespacesAndNewlines)
+            let resolvedTitle = Self.clamped(rawResolvedTitle, maxChars: Self.maxTitleOrBadgeChars)
 
-            let authInfo = ActivityAuthorizationInfo()
-            if authInfo.areActivitiesEnabled {
-                let attributes = CaptureActivityAttributes(title: resolvedTitle, startedAt: Date())
-                let initialSummary = safeTotal > 1
-                    ? localeStrings.format(localeStrings.runningBatchSummary, completed: 0, total: safeTotal)
-                    : localeStrings.runningSingleSummary
-                let initialState = makeContentState(
-                    completedPages: 0,
-                    totalPages: safeTotal,
-                    recognizedCount: 0,
-                    status: "running",
-                    summaryText: initialSummary
-                )
-                let content = ActivityContent(
-                    state: initialState,
-                    staleDate: Date().addingTimeInterval(Self.staleWindowSeconds)
-                )
-                do {
-                    let activity = try Activity<CaptureActivityAttributes>.request(
-                        attributes: attributes,
-                        content: content,
-                        pushType: nil
+            #if canImport(ActivityKit)
+            if #available(iOS 16.2, *) {
+                // 先清理可能残留的旧实时活动，避免灵动岛重复叠加
+                await self.endAllActiveLiveActivities(immediate: true)
+                guard self.sessionEpoch == myEpoch else {
+                    return ["started": false, "mode": "cancelled"]
+                }
+
+                let authInfo = ActivityAuthorizationInfo()
+                if authInfo.areActivitiesEnabled {
+                    let attributes = CaptureActivityAttributes(title: resolvedTitle, startedAt: Date())
+                    let initialSummary = safeTotal > 1
+                        ? self.localeStrings.format(self.localeStrings.runningBatchSummary, completed: 0, total: safeTotal)
+                        : self.localeStrings.runningSingleSummary
+                    let initialState = self.makeContentState(
+                        completedPages: 0,
+                        totalPages: safeTotal,
+                        recognizedCount: 0,
+                        status: "running",
+                        summaryText: initialSummary
                     )
-                    activeActivityBox = activity
-                    notificationFallbackActive = false
-                    return [
-                        "started": true,
-                        "mode": "live_activity",
-                        "activityId": activity.id
-                    ]
-                } catch {
-                    // 实时活动启动失败（例如达到系统并发上限或权限受限），自动降级为本地通知
+                    let content = ActivityContent(
+                        state: initialState,
+                        staleDate: Date().addingTimeInterval(Self.staleWindowSeconds)
+                    )
+                    do {
+                        let activity = try Activity<CaptureActivityAttributes>.request(
+                            attributes: attributes,
+                            content: content,
+                            pushType: nil
+                        )
+                        self.activeActivityBox = activity
+                        self.notificationFallbackActive = false
+                        self.lastKnownState = LastActivityState(
+                            completedPages: 0,
+                            totalPages: safeTotal,
+                            recognizedCount: 0,
+                            status: "running",
+                            summaryText: initialSummary,
+                            usedDefaultSummary: true
+                        )
+                        return [
+                            "started": true,
+                            "mode": "live_activity",
+                            "activityId": activity.id
+                        ]
+                    } catch {
+                        // 实时活动启动失败（例如达到系统并发上限或权限受限），自动降级为本地通知
+                    }
                 }
             }
-        }
-        #endif
+            #endif
 
-        notificationFallbackActive = true
-        await requestNotificationPermissionQuietly()
-        return [
-            "started": true,
-            "mode": "notification_fallback"
-        ]
+            self.lastKnownState = nil
+            self.notificationFallbackActive = true
+            await self.requestNotificationPermissionQuietly()
+            return [
+                "started": true,
+                "mode": "notification_fallback"
+            ]
+        }
     }
 
     func update(
@@ -229,40 +351,61 @@ final class CaptureLiveActivityController {
         status: String,
         summaryText: String
     ) async -> [String: Any] {
-        #if canImport(ActivityKit)
-        if #available(iOS 16.2, *) {
-            let safeTotal = max(1, totalPages)
-            let safeCompleted = min(max(0, completedPages), safeTotal)
-            let safeRecognized = max(0, recognizedCount)
-            let safeStatus = normalizeStatus(status)
-            let safeSummary = summaryText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                ? localeStrings.format(
-                    localeStrings.progressSummary,
-                    completed: safeCompleted,
-                    total: safeTotal,
-                    count: safeRecognized
-                )
-                : summaryText.trimmingCharacters(in: .whitespacesAndNewlines)
+        return await enqueueOperation {
+            #if canImport(ActivityKit)
+            if #available(iOS 16.2, *) {
+                let safeTotal = max(1, totalPages)
+                let safeCompleted = min(max(0, completedPages), safeTotal)
+                let safeRecognized = max(0, recognizedCount)
+                let safeStatus = self.normalizeStatus(status)
+                let trimmedSummary = summaryText.trimmingCharacters(in: .whitespacesAndNewlines)
+                let usedDefaultSummary = trimmedSummary.isEmpty
+                let safeSummary: String
+                if usedDefaultSummary {
+                    if safeCompleted == 0 && safeStatus == "running" {
+                        safeSummary = safeTotal > 1
+                            ? self.localeStrings.format(self.localeStrings.runningBatchSummary, completed: 0, total: safeTotal)
+                            : self.localeStrings.runningSingleSummary
+                    } else {
+                        safeSummary = self.localeStrings.format(
+                            self.localeStrings.progressSummary,
+                            completed: safeCompleted,
+                            total: safeTotal,
+                            count: safeRecognized
+                        )
+                    }
+                } else {
+                    safeSummary = trimmedSummary
+                }
 
-            if let activity = resolveCurrentActivity() {
-                let nextState = makeContentState(
-                    completedPages: safeCompleted,
-                    totalPages: safeTotal,
-                    recognizedCount: safeRecognized,
-                    status: safeStatus,
-                    summaryText: safeSummary
-                )
-                let content = ActivityContent(
-                    state: nextState,
-                    staleDate: Date().addingTimeInterval(Self.staleWindowSeconds)
-                )
-                await activity.update(content)
-                return ["updated": true]
+                if let activity = self.resolveCurrentActivity() {
+                    let nextState = self.makeContentState(
+                        completedPages: safeCompleted,
+                        totalPages: safeTotal,
+                        recognizedCount: safeRecognized,
+                        status: safeStatus,
+                        summaryText: safeSummary
+                    )
+                    let content = ActivityContent(
+                        state: nextState,
+                        staleDate: Date().addingTimeInterval(Self.staleWindowSeconds)
+                    )
+                    self.lastKnownState = LastActivityState(
+                        completedPages: safeCompleted,
+                        totalPages: safeTotal,
+                        recognizedCount: safeRecognized,
+                        status: safeStatus,
+                        summaryText: safeSummary,
+                        usedDefaultSummary: usedDefaultSummary
+                    )
+                    await activity.update(content)
+                    return ["updated": true]
+                }
             }
-        }
-        #endif
+            #endif
 
-        return ["updated": false]
+            return ["updated": false]
+        }
     }
 
     func end(
@@ -273,90 +416,94 @@ final class CaptureLiveActivityController {
         alertTitle: String?,
         alertBody: String?
     ) async -> [String: Any] {
-        let safeTotal = max(1, totalPages)
-        let safeCompleted = min(max(0, completedPages), safeTotal)
-        let safeRecognized = max(0, recognizedCount)
-        let safeStatus = normalizeStatus(status)
-        let trimmedAlertTitle = alertTitle?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        let trimmedAlertBody = alertBody?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        let isInBackground = UIApplication.shared.applicationState != .active
-        let shouldPresentAlert = isInBackground
-            && (safeStatus == "completed" || safeStatus == "failed")
-            && !trimmedAlertTitle.isEmpty
+        sessionEpoch &+= 1
+        return await enqueueOperation {
+            let safeTotal = max(1, totalPages)
+            let safeCompleted = min(max(0, completedPages), safeTotal)
+            let safeRecognized = max(0, recognizedCount)
+            let safeStatus = self.normalizeStatus(status)
+            let trimmedAlertTitle = alertTitle?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let trimmedAlertBody = alertBody?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let isInBackground = UIApplication.shared.applicationState != .active
+            let shouldPresentAlert = isInBackground
+                && (safeStatus == "completed" || safeStatus == "failed")
+                && !trimmedAlertTitle.isEmpty
 
-        let finalSummary: String
-        if !trimmedAlertBody.isEmpty {
-            finalSummary = trimmedAlertBody
-        } else if safeStatus == "completed" {
-            finalSummary = localeStrings.format(
-                localeStrings.completedSummary,
-                completed: safeCompleted,
-                total: safeTotal,
-                count: safeRecognized
-            )
-        } else if safeStatus == "failed" {
-            finalSummary = localeStrings.failedSummary
-        } else {
-            finalSummary = localeStrings.endedSummary
-        }
-
-        var endedLiveActivity = false
-        var endedActivityId: String?
-        #if canImport(ActivityKit)
-        if #available(iOS 16.2, *) {
-            if let activity = resolveCurrentActivity() {
-                endedActivityId = activity.id
-                let finalState = makeContentState(
-                    completedPages: safeCompleted,
-                    totalPages: safeTotal,
-                    recognizedCount: safeRecognized,
-                    status: safeStatus,
-                    summaryText: finalSummary
+            let finalSummary: String
+            if !trimmedAlertBody.isEmpty {
+                finalSummary = trimmedAlertBody
+            } else if safeStatus == "completed" {
+                finalSummary = self.localeStrings.format(
+                    self.localeStrings.completedSummary,
+                    completed: safeCompleted,
+                    total: safeTotal,
+                    count: safeRecognized
                 )
-                let finalContent = ActivityContent(state: finalState, staleDate: nil)
-
-                if shouldPresentAlert {
-                    let alertConfig = AlertConfiguration(
-                        title: LocalizedStringResource(stringLiteral: trimmedAlertTitle),
-                        body: LocalizedStringResource(stringLiteral: trimmedAlertBody.isEmpty ? finalSummary : trimmedAlertBody),
-                        sound: .default
-                    )
-                    // 先以 AlertConfiguration 触发灵动岛大弹窗 / 刘海屏顶部横幅，再按保留策略收起
-                    await activity.update(finalContent, alertConfiguration: alertConfig)
-                    await activity.end(
-                        finalContent,
-                        dismissalPolicy: .after(Date().addingTimeInterval(Self.completedAlertKeepSeconds))
-                    )
-                } else if safeStatus == "completed" {
-                    await activity.end(
-                        finalContent,
-                        dismissalPolicy: .after(Date().addingTimeInterval(Self.completedForegroundKeepSeconds))
-                    )
-                } else {
-                    await activity.end(finalContent, dismissalPolicy: .immediate)
-                }
-                endedLiveActivity = true
-                activeActivityBox = nil
+            } else if safeStatus == "failed" {
+                finalSummary = self.localeStrings.failedSummary
+            } else {
+                finalSummary = self.localeStrings.endedSummary
             }
-            // 兜底收尾任何其他残留活动（绝不覆盖刚刚按保留策略结束的活动）
-            await endAllActiveLiveActivities(immediate: true, excludingId: endedActivityId)
-        }
-        #endif
 
-        var deliveredFallbackNotification = false
-        if !endedLiveActivity && shouldPresentAlert {
-            deliveredFallbackNotification = await deliverFallbackLocalNotification(
-                title: trimmedAlertTitle,
-                body: trimmedAlertBody.isEmpty ? finalSummary : trimmedAlertBody
-            )
-        }
-        notificationFallbackActive = false
+            var endedLiveActivity = false
+            var endedActivityId: String?
+            #if canImport(ActivityKit)
+            if #available(iOS 16.2, *) {
+                if let activity = self.resolveCurrentActivity() {
+                    endedActivityId = activity.id
+                    let finalState = self.makeContentState(
+                        completedPages: safeCompleted,
+                        totalPages: safeTotal,
+                        recognizedCount: safeRecognized,
+                        status: safeStatus,
+                        summaryText: finalSummary
+                    )
+                    let finalContent = ActivityContent(state: finalState, staleDate: nil)
 
-        return [
-            "ended": true,
-            "mode": endedLiveActivity ? "live_activity" : (deliveredFallbackNotification ? "notification_fallback" : "none"),
-            "alertTriggered": shouldPresentAlert && (endedLiveActivity || deliveredFallbackNotification)
-        ]
+                    if shouldPresentAlert {
+                        let alertConfig = AlertConfiguration(
+                            title: LocalizedStringResource(stringLiteral: Self.clamped(trimmedAlertTitle, maxChars: Self.maxTitleOrBadgeChars)),
+                            body: LocalizedStringResource(stringLiteral: Self.clamped(trimmedAlertBody.isEmpty ? finalSummary : trimmedAlertBody, maxChars: Self.maxSummaryChars)),
+                            sound: .default
+                        )
+                        // 先以 AlertConfiguration 触发灵动岛大弹窗 / 刘海屏顶部横幅，再按保留策略收起
+                        await activity.update(finalContent, alertConfiguration: alertConfig)
+                        await activity.end(
+                            finalContent,
+                            dismissalPolicy: .after(Date().addingTimeInterval(Self.completedAlertKeepSeconds))
+                        )
+                    } else if safeStatus == "completed" {
+                        await activity.end(
+                            finalContent,
+                            dismissalPolicy: .after(Date().addingTimeInterval(Self.completedForegroundKeepSeconds))
+                        )
+                    } else {
+                        await activity.end(finalContent, dismissalPolicy: .immediate)
+                    }
+                    endedLiveActivity = true
+                    self.activeActivityBox = nil
+                }
+                // 兜底收尾任何其他残留活动（绝不覆盖刚刚按保留策略结束的活动）
+                await self.endAllActiveLiveActivities(immediate: true, excludingId: endedActivityId)
+            }
+            #endif
+
+            self.lastKnownState = nil
+            var deliveredFallbackNotification = false
+            if !endedLiveActivity && shouldPresentAlert {
+                deliveredFallbackNotification = await self.deliverFallbackLocalNotification(
+                    title: trimmedAlertTitle,
+                    body: trimmedAlertBody.isEmpty ? finalSummary : trimmedAlertBody
+                )
+            }
+            self.notificationFallbackActive = false
+
+            return [
+                "ended": true,
+                "mode": endedLiveActivity ? "live_activity" : (deliveredFallbackNotification ? "notification_fallback" : "none"),
+                "alertTriggered": shouldPresentAlert && (endedLiveActivity || deliveredFallbackNotification)
+            ]
+        }
     }
 
     private func normalizeStatus(_ raw: String) -> String {
@@ -395,7 +542,7 @@ final class CaptureLiveActivityController {
             if let excludingId, activity.id == excludingId {
                 continue
             }
-            if activity.activityState == .active || activity.activityState == .stale {
+            if activity.activityState != .dismissed {
                 await activity.end(nil, dismissalPolicy: policy)
             }
         }

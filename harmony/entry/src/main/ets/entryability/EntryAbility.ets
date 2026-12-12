@@ -1,8 +1,9 @@
 import { AbilityConstant, ConfigurationConstant, UIAbility, Want } from '@kit.AbilityKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
-import { window } from '@kit.ArkUI';
+import { KeyboardAvoidMode, window } from '@kit.ArkUI';
 import { webview } from '@kit.ArkWeb';
 import { BusinessError } from '@kit.BasicServicesKit';
+import { applySystemBarStyle, PENDING_SYSTEM_BAR_DARK_KEY } from '../bridge/NativeHarmonyBridge';
 
 const LOG_DOMAIN = 0x0000;
 const LOG_TAG = 'MistakeBookAbility';
@@ -37,6 +38,12 @@ export default class EntryAbility extends UIAbility {
       this.mainWindow = win;
       AppStorage.setOrCreate('mainWindow', win);
 
+      const pendingDark = AppStorage.get<boolean>(PENDING_SYSTEM_BAR_DARK_KEY);
+      if (typeof pendingDark === 'boolean') {
+        applySystemBarStyle(win, pendingDark);
+        AppStorage.delete(PENDING_SYSTEM_BAR_DARK_KEY);
+      }
+
       win.setWindowLayoutFullScreen(true).catch((e: BusinessError) => {
         hilog.warn(LOG_DOMAIN, LOG_TAG, 'setWindowLayoutFullScreen failed: %{public}s', e.message);
       });
@@ -45,6 +52,7 @@ export default class EntryAbility extends UIAbility {
       win.on('avoidAreaChange', (data: window.AvoidAreaOptions) => {
         if (
           data.type === window.AvoidAreaType.TYPE_SYSTEM ||
+          data.type === window.AvoidAreaType.TYPE_CUTOUT ||
           data.type === window.AvoidAreaType.TYPE_NAVIGATION_INDICATOR
         ) {
           this.syncAvoidArea(win);
@@ -57,6 +65,20 @@ export default class EntryAbility extends UIAbility {
         hilog.error(LOG_DOMAIN, LOG_TAG, 'Failed to load pages/Index: %{public}s', err.message);
         return;
       }
+      try {
+        const uiContext = this.mainWindow?.getUIContext();
+        if (uiContext) {
+          uiContext.setKeyboardAvoidMode(KeyboardAvoidMode.RESIZE);
+        }
+      } catch (e) {
+        const errObj = e as BusinessError;
+        hilog.warn(
+          LOG_DOMAIN,
+          LOG_TAG,
+          'setKeyboardAvoidMode failed: %{public}s',
+          errObj.message ?? String(e),
+        );
+      }
       hilog.info(LOG_DOMAIN, LOG_TAG, 'Succeeded in loading pages/Index');
     });
   }
@@ -64,8 +86,11 @@ export default class EntryAbility extends UIAbility {
   private syncAvoidArea(win: window.Window): void {
     try {
       const systemArea = win.getWindowAvoidArea(window.AvoidAreaType.TYPE_SYSTEM);
+      const cutoutArea = win.getWindowAvoidArea(window.AvoidAreaType.TYPE_CUTOUT);
       const navArea = win.getWindowAvoidArea(window.AvoidAreaType.TYPE_NAVIGATION_INDICATOR);
-      const topVp = Math.max(0, Math.round(px2vp(systemArea.topRect.height)));
+      const systemTop = Math.max(0, Math.round(px2vp(systemArea.topRect.height)));
+      const cutoutTop = Math.max(0, Math.round(px2vp(cutoutArea.topRect.height)));
+      const topVp = Math.max(systemTop, cutoutTop);
       const bottomVp = Math.max(0, Math.round(px2vp(navArea.bottomRect.height)));
       AppStorage.setOrCreate('safeTopVp', topVp);
       AppStorage.setOrCreate('safeBottomVp', bottomVp);
@@ -84,5 +109,10 @@ export default class EntryAbility extends UIAbility {
       }
       this.mainWindow = null;
     }
+    AppStorage.delete('mainWindow');
+  }
+
+  onDestroy(): void {
+    AppStorage.delete('abilityContext');
   }
 }

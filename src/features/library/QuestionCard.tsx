@@ -4,6 +4,7 @@ import { useI18n } from '../../i18n';
 import type { FolderItem, MistakeQuestion } from '../../types/schema';
 import { useBlobUrls } from '../../utils/blobUrlPool';
 import { renderMistakeHtml } from '../../utils/markdown';
+import { useIsTabActive } from '../../utils/tabActive';
 
 function formatShortDate(ts: number): string {
   const date = new Date(ts);
@@ -67,6 +68,7 @@ export const QuestionCard = memo(function QuestionCard({
       : undefined;
 
   // 仅当图文内容真实超出 max-h-64 时显示底部渐隐遮罩，短题卡片保持清爽
+  const isTabActive = useIsTabActive();
   const contentContainerRef = useRef<HTMLDivElement | null>(null);
   const [isContentOverflowing, setIsContentOverflowing] = useState(false);
 
@@ -75,10 +77,12 @@ export const QuestionCard = memo(function QuestionCard({
       setIsContentOverflowing(false);
       return;
     }
+    if (!isTabActive) return;
     const el = contentContainerRef.current;
     if (!el) return;
 
     const checkOverflow = () => {
+      if (el.clientWidth === 0 && el.clientHeight === 0) return;
       setIsContentOverflowing(el.scrollHeight > el.clientHeight + 2);
     };
     checkOverflow();
@@ -92,7 +96,7 @@ export const QuestionCard = memo(function QuestionCard({
       observer.observe(el.firstElementChild);
     }
     return () => observer.disconnect();
-  }, [question.renderMode, renderedHtml]);
+  }, [question.renderMode, renderedHtml, isTabActive]);
 
   const userNote = question.userNote?.trim();
 

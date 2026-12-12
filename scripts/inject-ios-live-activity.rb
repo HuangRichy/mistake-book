@@ -172,9 +172,6 @@ def inject_xcode_target!(app_version, build_number)
   widget_ref = ensure_file_ref(widget_group, 'MistakeBookLiveActivityWidget.swift')
   ensure_file_ref(widget_group, 'Info.plist')
 
-  # 将共享模型加入主 App Target 编译源（幂等）
-  ensure_source_in_target(app_target, attrs_ref)
-
   # 创建或复用 MistakeBookLiveActivity Extension Target
   ext_target = project.targets.find { |t| t.name == EXT_TARGET_NAME }
   unless ext_target
@@ -206,9 +203,6 @@ def inject_xcode_target!(app_version, build_number)
       '@executable_path/Frameworks',
       '@executable_path/../../Frameworks'
     ]
-    settings['CODE_SIGNING_ALLOWED'] = 'NO'
-    settings['CODE_SIGNING_REQUIRED'] = 'NO'
-    settings['CODE_SIGN_IDENTITY'] = ''
     settings['CODE_SIGN_STYLE'] = 'Automatic'
     settings['DEBUG_INFORMATION_FORMAT'] = cfg.name == 'Release' ? 'dwarf-with-dsym' : 'dwarf'
   end

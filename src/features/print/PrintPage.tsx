@@ -1156,16 +1156,16 @@ export function PrintPage({ questionIds, onBack }: PrintPageProps) {
               <p style={{ color: '#64748b' }}>{t('print.cropImageMissing')}</p>
             )}
           </div>
-        ) : (
+        ) : rendered?.bodyHtml ? (
           <div
             className="print-question-body"
             onLoadCapture={options.isMeasuring ? bumpMeasureVersion : undefined}
-            dangerouslySetInnerHTML={{
-              __html:
-                rendered?.bodyHtml ||
-                `<p style="color:#64748b;">${t('print.emptyStemPrint')}</p>`,
-            }}
+            dangerouslySetInnerHTML={{ __html: rendered.bodyHtml }}
           />
+        ) : (
+          <div className="print-question-body">
+            <p style={{ color: '#64748b' }}>{t('print.emptyStemPrint')}</p>
+          </div>
         )}
 
         {/* 纯净作答留白区（固定 8.5mm 物理行距，始终完整保留 min-height 物理留白） */}

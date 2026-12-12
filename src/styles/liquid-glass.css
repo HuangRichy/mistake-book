@@ -11,8 +11,8 @@
   color-scheme: light;
 
   /* iOS 冷启动首帧安全区兜底（原生 WKUserScript / boot 脚本同步写入，消除首帧状态栏下移跳动） */
-  --safe-top: max(env(safe-area-inset-top, 0px), var(--ios-safe-top-fallback, 0px));
-  --safe-bottom: max(env(safe-area-inset-bottom, 0px), var(--ios-safe-bottom-fallback, 0px));
+  --safe-top: max(env(safe-area-inset-top, 0px), var(--ios-safe-top-fallback, 0px), var(--harmony-safe-top, 0px));
+  --safe-bottom: max(env(safe-area-inset-bottom, 0px), var(--ios-safe-bottom-fallback, 0px), var(--harmony-safe-bottom, 0px));
 
   /* 纯正 iOS 系统分组画布与内容实体表面 */
   --lg-bg: #F2F2F7;

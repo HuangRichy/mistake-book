@@ -45,6 +45,7 @@ import {
   type SigningStatusChangedDetail,
 } from '../../../components/SelfSigningGlobalOverlays';
 import { haptics } from '../../../utils/haptics';
+import { useIsTabActive } from '../../../utils/tabActive';
 import {
   presentNativeAlert,
   type LoopbackCheckResult,
@@ -84,6 +85,7 @@ function formatCountdown(remainingSec: number | null): string {
 export function SigningUpdateSubpage({ onBack }: SigningUpdateSubpageProps) {
   const { t } = useI18n();
   const isNativeIOS = isNativeIOSPlatform();
+  const isTabActive = useIsTabActive();
   const mountedRef = useRef(true);
 
   const [config, setConfig] = useState<SelfSigningConfig>({ ...DEFAULT_SELF_SIGNING_CONFIG });
@@ -120,7 +122,6 @@ export function SigningUpdateSubpage({ onBack }: SigningUpdateSubpageProps) {
     InstalledThirdPartyAppRecord[]
   >([]);
   const activeStagedPathRef = useRef<string | null>(null);
-  activeStagedPathRef.current = pickedIpa?.stagedPath ?? null;
 
   // Apple 账号登录状态（2FA 与 DeepLink 配对确认已提升至 App.tsx 根级浮层）
   const [appleIdInput, setAppleIdInput] = useState('');
@@ -242,13 +243,15 @@ export function SigningUpdateSubpage({ onBack }: SigningUpdateSubpageProps) {
     };
   }, [isNativeIOS, refreshLatestRelease, refreshStatus]);
 
-  // 实时倒计时刷新（每 30 秒更新一次显示）
+  // 实时倒计时刷新（每 30 秒更新一次显示，仅在当前 Tab 激活时运行）
   useEffect(() => {
+    if (!isTabActive) return;
+    setNowSec(Math.floor(Date.now() / 1000));
     const timer = setInterval(() => {
       setNowSec(Math.floor(Date.now() / 1000));
     }, 30_000);
     return () => clearInterval(timer);
-  }, []);
+  }, [isTabActive]);
 
   // 监听 App 根级浮层完成的配对文件导入事件，实时刷新当前子页状态
   useEffect(() => {
@@ -686,6 +689,7 @@ export function SigningUpdateSubpage({ onBack }: SigningUpdateSubpageProps) {
       if (prevStaged && prevStaged !== result.stagedPath) {
         void selfSigningService.discardStagedIpa(prevStaged).catch(() => undefined);
       }
+      activeStagedPathRef.current = result.stagedPath;
       setPickedIpa(result);
       setRemoveExtensionsOpt(result.extensions.length > 0);
       setCacheForRenewalOpt(true);
@@ -705,6 +709,7 @@ export function SigningUpdateSubpage({ onBack }: SigningUpdateSubpageProps) {
 
   const handleCancelPickedIpa = async () => {
     const staged = pickedIpa?.stagedPath;
+    activeStagedPathRef.current = null;
     setPickedIpa(null);
     if (staged) {
       await selfSigningService.discardStagedIpa(staged).catch(() => undefined);

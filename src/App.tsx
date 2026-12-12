@@ -13,7 +13,6 @@ import { buildNativeLocaleConfig, useI18n } from './i18n';
 import { maybeRunAutoPrepareOnForeground } from './services/update/selfSigningService';
 import { dispatchBackPress } from './utils/androidBack';
 import {
-  harmonyExitApp,
   isNativeHarmonyPlatform,
   registerHarmonyBackHandler,
 } from './utils/harmonyBridge';
@@ -91,6 +90,10 @@ export function App() {
   // 记录真实 env(safe-area-inset-*) 至 localStorage，作为 Web / PWA 冷启动首帧兜底
   useEffect(() => {
     if (typeof document === 'undefined' || typeof window === 'undefined') return;
+    const clearFallbackInsets = () => {
+      document.documentElement.style.removeProperty('--ios-safe-top-fallback');
+      document.documentElement.style.removeProperty('--ios-safe-bottom-fallback');
+    };
     const measureAndPersist = () => {
       try {
         const probe = document.createElement('div');
@@ -101,7 +104,9 @@ export function App() {
         const topVal = Math.round(parseFloat(cs.paddingTop) || 0);
         const bottomVal = Math.round(parseFloat(cs.paddingBottom) || 0);
         probe.remove();
+        const orient = window.innerWidth > window.innerHeight ? 'L' : 'P';
         if (topVal > 0 || bottomVal > 0) {
+          clearFallbackInsets();
           window.localStorage.setItem(
             'mistake_book_safe_insets',
             JSON.stringify({
@@ -109,20 +114,31 @@ export function App() {
               b: Math.min(120, Math.max(0, bottomVal)),
               w: window.screen?.width ?? 0,
               h: window.screen?.height ?? 0,
+              o: orient,
             }),
           );
+        } else if (!isNativeIOS) {
+          clearFallbackInsets();
         }
       } catch {
         // 忽略存储受限
       }
     };
+    const handleOrientationChange = () => {
+      if (!isNativeIOS) {
+        clearFallbackInsets();
+      }
+      measureAndPersist();
+    };
     const timer = window.setTimeout(measureAndPersist, 250);
     window.addEventListener('resize', measureAndPersist);
+    window.addEventListener('orientationchange', handleOrientationChange);
     return () => {
       window.clearTimeout(timer);
       window.removeEventListener('resize', measureAndPersist);
+      window.removeEventListener('orientationchange', handleOrientationChange);
     };
-  }, []);
+  }, [isNativeIOS]);
 
   const isPrintPreview = activeTab === 'print';
   // iOS 原生端拍题工作台与错题本已接入原生液态玻璃顶栏，不再叠加网页悬浮标题胶囊
@@ -150,16 +166,28 @@ export function App() {
     setNativeOverlaysSuppressed(isOverlayOpen);
   }, [isNativeIOS, isOverlayOpen]);
 
-  // 监听文档滚动以驱动顶部渐隐遮罩与 iOS 动态收敛大标题（用 useLayoutEffect 消除切 Tab 首帧标题闪烁）
+  const scrollPositionsRef = useRef<Record<TabKey, number>>({
+    capture: 0,
+    library: 0,
+    print: 0,
+    settings: 0,
+  });
+
+  // 监听文档滚动以驱动顶部渐隐遮罩与 iOS 动态收敛大标题，并在切 Tab 时恢复常驻页滚动位置
   useLayoutEffect(() => {
     if (isPrintPreview) {
+      window.scrollTo({ top: 0, behavior: 'auto' });
       setIsScrolled(false);
       setIsAtTop(true);
       return;
     }
 
+    const savedY = scrollPositionsRef.current[activeTab] ?? 0;
+    window.scrollTo({ top: savedY, behavior: 'auto' });
+
     const handleScroll = () => {
       const y = window.scrollY;
+      scrollPositionsRef.current[activeTab] = y;
       setIsAtTop(y <= 8);
       setIsScrolled(y > 34);
     };
@@ -171,7 +199,7 @@ export function App() {
     };
   }, [isPrintPreview, activeTab]);
 
-  // 切换 Tab 时同步滚回顶部并重置滚动态，保持零跳动、零闪烁的 iOS 入场
+  // 切换 Tab 时保存当前页滚动位置并在切回时恢复，再次点击当前 Tab 平滑滚回顶部
   const switchTab = useCallback(
     (nextTab: TabKey, options?: { skipHaptics?: boolean }) => {
       if (nextTab === activeTab) {
@@ -179,10 +207,12 @@ export function App() {
           if (!options?.skipHaptics) {
             void haptics.impactLight();
           }
+          scrollPositionsRef.current[activeTab] = 0;
           window.scrollTo({ top: 0, behavior: 'smooth' });
         }
         return;
       }
+      scrollPositionsRef.current[activeTab] = window.scrollY;
       if (!options?.skipHaptics) {
         void haptics.selection();
       }
@@ -190,10 +220,7 @@ export function App() {
       if (nextNavIdx >= 0) {
         notifyNativeTabSwitched(nextNavIdx);
       }
-      setIsScrolled(false);
-      setIsAtTop(true);
       setActiveTab(nextTab);
-      window.scrollTo({ top: 0, behavior: 'auto' });
     },
     [activeTab, isPrintPreview],
   );
@@ -221,24 +248,21 @@ export function App() {
       return;
     }
 
-    const handleNativeBack = () => {
+    const handleNativeBack = (): boolean => {
       if (dispatchBackPress()) {
-        return;
+        return true;
       }
 
       const currentTab = activeTabRef.current;
       if (currentTab === 'print') {
         void haptics.impactLight();
-        setIsScrolled(false);
-        setIsAtTop(true);
         setActiveTab('library');
-        window.scrollTo({ top: 0, behavior: 'auto' });
-        return;
+        return true;
       }
 
       if (currentTab === 'library' || currentTab === 'settings') {
         switchTabRef.current('capture');
-        return;
+        return true;
       }
 
       const now = Date.now();
@@ -246,11 +270,10 @@ export function App() {
         lastBackPressAtRef.current = 0;
         setExitToastVisible(false);
         if (isHarmony) {
-          harmonyExitApp();
-        } else {
-          void CapacitorApp.exitApp();
+          return false;
         }
-        return;
+        void CapacitorApp.exitApp();
+        return false;
       }
 
       lastBackPressAtRef.current = now;
@@ -263,10 +286,18 @@ export function App() {
         setExitToastVisible(false);
         exitToastTimerRef.current = null;
       }, 2000);
+      return true;
     };
 
     if (isHarmony) {
-      return registerHarmonyBackHandler(handleNativeBack);
+      const unregisterHarmonyBack = registerHarmonyBackHandler(handleNativeBack);
+      return () => {
+        if (exitToastTimerRef.current !== null) {
+          window.clearTimeout(exitToastTimerRef.current);
+          exitToastTimerRef.current = null;
+        }
+        unregisterHarmonyBack();
+      };
     }
 
     let disposed = false;
@@ -481,11 +512,10 @@ export function App() {
     if (ids.length > 0) {
       setSelectedPrintIds((prev) => Array.from(new Set([...prev, ...ids])));
     }
+    scrollPositionsRef.current[activeTabRef.current] = window.scrollY;
+    scrollPositionsRef.current.library = 0;
     notifyNativeTabSwitched(1);
-    setIsScrolled(false);
-    setIsAtTop(true);
     setActiveTab('library');
-    window.scrollTo({ top: 0, behavior: 'auto' });
   };
 
   const handleToggleSelect = useCallback((id: string) => {
@@ -497,20 +527,16 @@ export function App() {
 
   const handleGoPrint = (ids: string[]) => {
     void haptics.impactMedium();
+    scrollPositionsRef.current[activeTabRef.current] = window.scrollY;
+    scrollPositionsRef.current.print = 0;
     setSelectedPrintIds(ids);
-    setIsScrolled(false);
-    setIsAtTop(true);
     setActiveTab('print');
-    window.scrollTo({ top: 0, behavior: 'auto' });
   };
 
   const handleBackFromPrint = () => {
     void haptics.impactLight();
     notifyNativeTabSwitched(1);
-    setIsScrolled(false);
-    setIsAtTop(true);
     setActiveTab('library');
-    window.scrollTo({ top: 0, behavior: 'auto' });
   };
 
   return (

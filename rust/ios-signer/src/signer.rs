@@ -571,15 +571,15 @@ where
     .map_err(|e| humanize_apple_error(&format!("注册当前 iPhone 到开发者账号失败：{e}")))?;
 
     let work_dir = cache_dir.join(format!("work-{}", uuid::Uuid::new_v4()));
+    let _work_guard = TempDirGuard(work_dir.clone());
     let ipa_for_norm = ipa_path.to_path_buf();
     let team_id_for_norm = team.team_id.clone();
     let work_for_norm = work_dir.clone();
-    let (normalized_input, cleanup_work_dir) = tokio::task::spawn_blocking(move || {
+    let (normalized_input, _cleanup_work_dir) = tokio::task::spawn_blocking(move || {
         normalize_input_for_signing(&ipa_for_norm, &team_id_for_norm, &work_for_norm)
     })
     .await
     .map_err(|e| format!("预处理安装包异常中断：{e}"))??;
-    let _work_guard = cleanup_work_dir.map(TempDirGuard);
 
     progress_cb("sign", "正在申请个人证书并执行离线重签名…", 25);
     let cb_for_sign = progress_cb.clone();

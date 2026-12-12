@@ -1014,6 +1014,10 @@ private let mbKeychainFreeTrampoline: @convention(c) (
     UnsafeMutablePointer<CChar>?
 ) -> Void = { _, ptr in
     if let ptr {
+        let len = strlen(ptr)
+        if len > 0 {
+            _ = memset_s(ptr, len, 0, len)
+        }
         free(ptr)
     }
 }
@@ -1814,6 +1818,64 @@ enum ExpiryReminderScheduler {
         }
         if let v = body12h?.trimmingCharacters(in: .whitespacesAndNewlines), !v.isEmpty {
             reminder12hBody = v
+        }
+        let updatedTitle48h = reminder48hTitle
+        let updatedBody48h = reminder48hBody
+        let updatedTitle12h = reminder12hTitle
+        let updatedBody12h = reminder12hBody
+        Task {
+            await reschedulePendingReminders(
+                title48h: updatedTitle48h,
+                body48h: updatedBody48h,
+                title12h: updatedTitle12h,
+                body12h: updatedBody12h
+            )
+        }
+    }
+
+    private static func reschedulePendingReminders(
+        title48h: String,
+        body48h: String,
+        title12h: String,
+        body12h: String
+    ) async {
+        let center = UNUserNotificationCenter.current()
+        let pending = await center.pendingNotificationRequests()
+        for request in pending {
+            let localized: (title: String, body: String)?
+            switch request.identifier {
+            case id48h:
+                localized = (title48h, body48h)
+            case id12h:
+                localized = (title12h, body12h)
+            default:
+                localized = nil
+            }
+            guard let localized else { continue }
+
+            let nextTrigger: UNNotificationTrigger?
+            if let intervalTrigger = request.trigger as? UNTimeIntervalNotificationTrigger,
+               let fireDate = intervalTrigger.nextTriggerDate() {
+                let remaining = fireDate.timeIntervalSinceNow
+                guard remaining > 1 else { continue }
+                nextTrigger = UNTimeIntervalNotificationTrigger(timeInterval: remaining, repeats: false)
+            } else {
+                nextTrigger = request.trigger
+            }
+            guard let nextTrigger else { continue }
+
+            let content = UNMutableNotificationContent()
+            content.title = localized.title
+            content.body = localized.body
+            content.sound = request.content.sound ?? .default
+            content.userInfo = request.content.userInfo
+
+            let updatedRequest = UNNotificationRequest(
+                identifier: request.identifier,
+                content: content,
+                trigger: nextTrigger
+            )
+            try? await center.add(updatedRequest)
         }
     }
 
