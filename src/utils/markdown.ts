@@ -3,6 +3,7 @@ import katex from 'katex';
 import 'katex/dist/katex.min.css';
 import 'katex/contrib/mhchem';
 import { marked } from 'marked';
+import { t } from '../i18n';
 
 // 仅允许安全协议与常见位图 Data URL（明确拒绝 data:image/svg+xml）
 function isAllowedFigureUrl(url: string): boolean {
@@ -209,7 +210,7 @@ function createFigureElement(
     figure.className = 'mistake-fig mistake-fig-missing';
     const placeholder = document.createElement('div');
     placeholder.className = 'mistake-fig-placeholder';
-    placeholder.textContent = `[插图 ${figId} 暂不可用]`;
+    placeholder.textContent = t('markdown.figureUnavailable', { figId });
     figure.appendChild(placeholder);
     return figure;
   }

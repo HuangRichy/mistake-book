@@ -7,6 +7,7 @@ import { useBackHandler } from '../../utils/androidBack';
 import { haptics } from '../../utils/haptics';
 import { canvasToBlob } from '../../utils/imageProcessor';
 import { useHideNativeTabBar } from '../../utils/nativeTabBar';
+import { useIsTabActive } from '../../utils/tabActive';
 
 export interface MaskEraserModalProps {
   open: boolean;
@@ -96,7 +97,9 @@ export function MaskEraserModal({
   onApply,
 }: MaskEraserModalProps) {
   const { t } = useI18n();
-  useHideNativeTabBar(open);
+  const isTabActive = useIsTabActive();
+  const effectiveOpen = open && isTabActive;
+  useHideNativeTabBar(effectiveOpen);
   const dialogRef = useRef<HTMLDialogElement | null>(null);
   const workspaceRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -181,13 +184,12 @@ export function MaskEraserModal({
     [],
   );
 
-  // 控制原生 <dialog> 打开与关闭，并在关闭时递增 sessionId 与释放矢量栈/Canvas 显存
+  // 控制原生 <dialog> 顶层显隐：受 useIsTabActive() 守卫，切换至后台 Tab 时立刻收起防串扰且不丢失已画笔迹
   useEffect(() => {
-    sessionIdRef.current += 1;
     const dialog = dialogRef.current;
     if (!dialog) return;
 
-    if (open) {
+    if (effectiveOpen) {
       if (!dialog.open) {
         dialog.showModal();
       }
@@ -195,6 +197,14 @@ export function MaskEraserModal({
       if (dialog.open) {
         dialog.close();
       }
+      cancelActiveStroke();
+    }
+  }, [effectiveOpen, cancelActiveStroke]);
+
+  // 仅当业务态 open 真正关闭时递增 sessionId 并彻底释放矢量栈与 Canvas 显存
+  useEffect(() => {
+    sessionIdRef.current += 1;
+    if (!open) {
       cancelActiveStroke();
       strokesRef.current = [];
       bgModeRef.current = 'initial';
@@ -213,11 +223,12 @@ export function MaskEraserModal({
 
   // 监测工作区容器尺寸，用于锁死 Canvas 等比展示宽高，防止非等比拉伸导致圆笔变椭圆与光标偏移
   useEffect(() => {
-    if (!open) return;
+    if (!effectiveOpen) return;
     const el = workspaceRef.current;
     if (!el) return;
 
     const updateSize = () => {
+      if (el.clientWidth === 0 || el.clientHeight === 0) return;
       // 预留四周内边距（p-4）及底部悬浮画笔栏空间（pb-24）
       const availW = Math.max(120, el.clientWidth - 32);
       const availH = Math.max(120, el.clientHeight - 112);
@@ -233,7 +244,7 @@ export function MaskEraserModal({
     const observer = new ResizeObserver(updateSize);
     observer.observe(el);
     return () => observer.disconnect();
-  }, [open]);
+  }, [effectiveOpen]);
 
   // 同步原生 Escape 关闭事件
   useEffect(() => {
@@ -251,7 +262,7 @@ export function MaskEraserModal({
     };
   }, [onClose]);
 
-  useBackHandler(open, () => {
+  useBackHandler(effectiveOpen, () => {
     if (!applying) {
       void haptics.impactLight();
       onClose();

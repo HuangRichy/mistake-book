@@ -1,4 +1,5 @@
 import Dexie, { type Table } from 'dexie';
+import { t } from '../i18n';
 import type {
   ActiveModelBindings,
   AdvancedCaptureConfig,
@@ -125,7 +126,7 @@ async function assertUniqueFolderName(name: string, excludeId?: string): Promise
     (f) => f.deleted !== true && f.id !== excludeId && f.name.trim() === target,
   );
   if (duplicate) {
-    throw new Error(`已存在同名文件夹「${target}」`);
+    throw new Error(t('db.folderDuplicateName', { name: target }));
   }
 }
 
@@ -138,7 +139,7 @@ export async function createFolder(
 ): Promise<FolderItem> {
   const trimmed = name.trim();
   if (!trimmed) {
-    throw new Error('文件夹名称不能为空');
+    throw new Error(t('db.folderNameEmpty'));
   }
   return db.transaction('rw', db.folders, async () => {
     await assertUniqueFolderName(trimmed);
@@ -169,7 +170,7 @@ export async function updateFolder(
     if (!existing || existing.deleted) return;
     const nextName = patch.name !== undefined ? patch.name.trim() : existing.name;
     if (!nextName) {
-      throw new Error('文件夹名称不能为空');
+      throw new Error(t('db.folderNameEmpty'));
     }
     if (nextName !== existing.name.trim()) {
       await assertUniqueFolderName(nextName, trimmedId);
@@ -249,7 +250,7 @@ export async function createFolderAndMoveQuestions(
 ): Promise<{ folder: FolderItem; movedCount: number }> {
   const trimmed = name.trim();
   if (!trimmed) {
-    throw new Error('文件夹名称不能为空');
+    throw new Error(t('db.folderNameEmpty'));
   }
 
   let createdFolder!: FolderItem;
@@ -527,14 +528,14 @@ function inferProviderDisplayName(
   if (protocol === 'gemini' || lowerUrl.includes('generativelanguage.googleapis.com')) {
     return 'Google Gemini';
   }
-  if (lowerUrl.includes('dashscope')) return '阿里云百炼';
+  if (lowerUrl.includes('dashscope')) return t('aiModels.preset.aliyun');
   if (lowerUrl.includes('deepseek')) return 'DeepSeek';
-  if (lowerUrl.includes('bigmodel.cn')) return '智谱 GLM';
+  if (lowerUrl.includes('bigmodel.cn')) return t('aiModels.preset.zhipu');
   if (lowerUrl.includes('moonshot.cn')) return 'Kimi';
   if (lowerUrl.includes('minimaxi.com') || lowerUrl.includes('minimax.chat')) return 'MiniMax';
   if (lowerUrl.includes('openrouter.ai')) return 'OpenRouter';
   if (lowerUrl.includes('api.openai.com')) return 'OpenAI';
-  if (lowerModel.startsWith('qwen')) return '阿里云百炼';
+  if (lowerModel.startsWith('qwen')) return t('aiModels.preset.aliyun');
   if (lowerModel.startsWith('deepseek')) return 'DeepSeek';
   try {
     const parsed = new URL(baseUrl.trim());
@@ -542,7 +543,7 @@ function inferProviderDisplayName(
   } catch {
     // 忽略非标准 URL
   }
-  return '自定义 OpenAI';
+  return t('aiModels.preset.customOpenai');
 }
 
 function sanitizeProviders(raw: unknown): ModelProviderProfile[] {

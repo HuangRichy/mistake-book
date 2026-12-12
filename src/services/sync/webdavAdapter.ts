@@ -4,6 +4,7 @@ import {
   harmonyHttpRequest,
   isNativeHarmonyPlatform,
 } from '../../utils/harmonyBridge';
+import { t } from '../../i18n';
 import { isValidBlobKey } from '../../utils/id';
 
 export type WebDavConfig = NonNullable<SyncConfig['webdav']>;
@@ -96,7 +97,7 @@ function dataToBlob(raw: unknown, fallbackMimeType: string): Blob {
     try {
       binary = atob(cleanBase64);
     } catch {
-      throw new Error('WebDAV 二进制响应 Base64 解码失败，远端可能返回了非图片内容');
+      throw new Error(t('syncAdapter.webdav.base64DecodeFailed'));
     }
     const bytes = new Uint8Array(binary.length);
     for (let i = 0; i < binary.length; i++) {
@@ -354,9 +355,7 @@ export class WebDavSyncProvider implements ExtendedSyncProvider {
       response = await fetch(req.url, init);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      throw new Error(
-        `网络请求失败（若在浏览器直连坚果云等 WebDAV，可能受 CORS 跨域策略拦截；在移动端 App 内可正常使用）：${msg}`,
-      );
+      throw new Error(t('syncAdapter.webdav.networkCorsFailed', { error: msg }));
     }
 
     const resHeaders: Record<string, string> = {};
@@ -419,9 +418,14 @@ export class WebDavSyncProvider implements ExtendedSyncProvider {
       return true;
     }
     if (res.status === 401 || res.status === 403) {
-      throw new Error(`WebDAV 认证或权限失败（HTTP ${res.status}），请检查账号与应用密码`);
+      throw new Error(t('syncAdapter.webdav.authFailed', { status: res.status }));
     }
-    throw new Error(`创建远端目录失败（${this.sanitizeUrlForError(url)}，HTTP ${res.status}）`);
+    throw new Error(
+      t('syncAdapter.webdav.mkcolFailed', {
+        url: this.sanitizeUrlForError(url),
+        status: res.status,
+      }),
+    );
   }
 
   /**
@@ -453,10 +457,10 @@ export class WebDavSyncProvider implements ExtendedSyncProvider {
 
   async testConnection(): Promise<{ ok: boolean; message: string }> {
     if (!this.baseUrl) {
-      return { ok: false, message: '请先填写 WebDAV 服务器地址' };
+      return { ok: false, message: t('syncAdapter.webdav.missingUrl') };
     }
     if (!this.config.username.trim() || !this.config.password) {
-      return { ok: false, message: '请填写 WebDAV 用户名与应用密码' };
+      return { ok: false, message: t('syncAdapter.webdav.missingCredentials') };
     }
 
     try {
@@ -499,7 +503,7 @@ export class WebDavSyncProvider implements ExtendedSyncProvider {
       if (probeRes.status === 401 || probeRes.status === 403) {
         return {
           ok: false,
-          message: `认证失败（HTTP ${probeRes.status}），请检查用户名或坚果云第三方应用密码`,
+          message: t('syncAdapter.webdav.testAuthFailed', { status: probeRes.status }),
         };
       }
 
@@ -510,13 +514,13 @@ export class WebDavSyncProvider implements ExtendedSyncProvider {
         if (!fallbackOk) {
           return {
             ok: false,
-            message: `服务器返回异常状态码 HTTP ${probeRes.status}，请确认 WebDAV 地址与权限正确`,
+            message: t('syncAdapter.webdav.testStatusPermError', { status: probeRes.status }),
           };
         }
       } else if (probeRes.status >= 400) {
         return {
           ok: false,
-          message: `服务器返回异常状态码 HTTP ${probeRes.status}，请确认 WebDAV 地址正确`,
+          message: t('syncAdapter.webdav.testStatusError', { status: probeRes.status }),
         };
       }
 
@@ -528,17 +532,17 @@ export class WebDavSyncProvider implements ExtendedSyncProvider {
       if (!dirsCreatedOrVerified) {
         return {
           ok: true,
-          message: `认证连接成功（请确认远端网盘已存在 ${dirLabel} 及 blobs/ 目录）`,
+          message: t('syncAdapter.webdav.testSuccessManualDirs', { dir: dirLabel }),
         };
       }
       return {
         ok: true,
-        message: `连接成功，已就绪远端目录 ${dirLabel} 及 blobs/ 子目录`,
+        message: t('syncAdapter.webdav.testSuccessReady', { dir: dirLabel }),
       };
     } catch (err) {
       return {
         ok: false,
-        message: err instanceof Error ? err.message : 'WebDAV 连接测试失败',
+        message: err instanceof Error ? err.message : t('syncAdapter.webdav.testFailedGeneric'),
       };
     }
   }
@@ -558,10 +562,10 @@ export class WebDavSyncProvider implements ExtendedSyncProvider {
       return null;
     }
     if (res.status === 401 || res.status === 403) {
-      throw new Error(`拉取清单认证失败（HTTP ${res.status}）`);
+      throw new Error(t('syncAdapter.webdav.pullManifestAuthFailed', { status: res.status }));
     }
     if (res.status < 200 || res.status >= 300) {
-      throw new Error(`拉取远端清单失败（HTTP ${res.status}）`);
+      throw new Error(t('syncAdapter.webdav.pullManifestFailed', { status: res.status }));
     }
 
     const rawText = (res.text ?? '').trim();
@@ -571,7 +575,7 @@ export class WebDavSyncProvider implements ExtendedSyncProvider {
 
     const parsed = JSON.parse(rawText) as Partial<SyncManifest>;
     if (!parsed || !Array.isArray(parsed.questions)) {
-      throw new Error('远端 manifest.json 格式无效');
+      throw new Error(t('syncAdapter.common.invalidManifestFormat'));
     }
 
     return {
@@ -596,18 +600,16 @@ export class WebDavSyncProvider implements ExtendedSyncProvider {
     });
 
     if (res.status === 404 || res.status === 409) {
-      throw new Error(
-        `上传清单 manifest.json 失败（HTTP ${res.status}），请确认远端目录已提前创建`,
-      );
+      throw new Error(t('syncAdapter.webdav.pushManifestDirMissing', { status: res.status }));
     }
     if (res.status < 200 || res.status >= 300) {
-      throw new Error(`上传清单 manifest.json 失败（HTTP ${res.status}）`);
+      throw new Error(t('syncAdapter.webdav.pushManifestFailed', { status: res.status }));
     }
   }
 
   async uploadBlob(key: string, blob: Blob): Promise<void> {
     if (!isValidBlobKey(key)) {
-      throw new Error(`非法的图片键名（已拦截）：${key}`);
+      throw new Error(t('syncAdapter.common.invalidBlobKey', { key }));
     }
     await this.ensureRemoteDirectories();
     const blobUrl = this.buildUrl(['blobs', key]);
@@ -623,17 +625,17 @@ export class WebDavSyncProvider implements ExtendedSyncProvider {
 
     if (res.status === 404 || res.status === 409) {
       throw new Error(
-        `上传图片 ${key} 失败（HTTP ${res.status}），请确认远端目录及 blobs/ 子目录已提前创建`,
+        t('syncAdapter.webdav.uploadBlobDirMissing', { key, status: res.status }),
       );
     }
     if (res.status < 200 || res.status >= 300) {
-      throw new Error(`上传图片 ${key} 失败（HTTP ${res.status}）`);
+      throw new Error(t('syncAdapter.webdav.uploadBlobFailed', { key, status: res.status }));
     }
   }
 
   async downloadBlob(key: string): Promise<Blob | null> {
     if (!isValidBlobKey(key)) {
-      throw new Error(`非法的图片键名（已拦截）：${key}`);
+      throw new Error(t('syncAdapter.common.invalidBlobKey', { key }));
     }
     const blobUrl = this.buildUrl(['blobs', key]);
     const res = await this.sendRequest({
@@ -646,14 +648,14 @@ export class WebDavSyncProvider implements ExtendedSyncProvider {
       return null;
     }
     if (res.status < 200 || res.status >= 300) {
-      throw new Error(`下载图片 ${key} 失败（HTTP ${res.status}）`);
+      throw new Error(t('syncAdapter.webdav.downloadBlobFailed', { key, status: res.status }));
     }
 
     const fallbackMime = guessMimeType(key);
     const blob = res.blob;
     // 强制校验下载体大小，避免将 0 字节损坏响应写入本地缓存导致永久裂图
     if (!blob || blob.size === 0) {
-      throw new Error(`下载图片 ${key} 返回空数据（0 字节），已拒绝写入本地缓存`);
+      throw new Error(t('syncAdapter.common.emptyBlobDownload', { key }));
     }
     if (!blob.type || blob.type === 'application/octet-stream') {
       return new Blob([blob], { type: fallbackMime });
