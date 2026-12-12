@@ -93,7 +93,7 @@
         root.dataset.platform = resolvedPlatform;
         root.dataset.theme = isDark ? 'dark' : 'light';
         root.dataset.themeMode = mode;
-        if (resolvedPlatform !== 'android') {
+        if (resolvedPlatform !== 'android' && resolvedPlatform !== 'harmony') {
           root.dataset.glassStyle = glassStyle;
         }
         root.classList.toggle('dark', isDark);
@@ -142,7 +142,11 @@
           'en-US': 'Mistake Book',
         };
         document.title = localeTitleMap[resolvedLocale] || '错题整理';
-        if (resolvedPlatform !== 'android' && !root.style.getPropertyValue('--ios-safe-top-fallback')) {
+        if (
+          resolvedPlatform !== 'android' &&
+          resolvedPlatform !== 'harmony' &&
+          !root.style.getPropertyValue('--ios-safe-top-fallback')
+        ) {
           var parsedInsets = safeParseJson(safeGetItem('mistake_book_safe_insets'));
           var sw = window.screen ? window.screen.width : 0;
           var sh = window.screen ? window.screen.height : 0;

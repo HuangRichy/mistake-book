@@ -1390,6 +1390,15 @@ const zhCN = {
   'db.folderDuplicateName': '已存在同名文件夹「{name}」',
   'db.folderNameEmpty': '文件夹名称不能为空',
   'markdown.figureUnavailable': '[插图 {figId} 暂不可用]',
+  // ---------------- HarmonyOS 版本检测 ----------------
+  'settings.harmonyUpdate.rowTitle': '检查版本更新',
+  'settings.harmonyUpdate.checking': '检查中…',
+  'settings.harmonyUpdate.latest': '已是最新 (v{version})',
+  'settings.harmonyUpdate.available': '发现新版本 {tag}',
+  'settings.harmonyUpdate.dialogTitle': '发现新版本 {tag}',
+  'settings.harmonyUpdate.dialogMessage': '当前版本 v{current}，官方最新为 {tag}。是否前往 GitHub Releases 查看并下载更新？',
+  'settings.harmonyUpdate.openReleases': '前往查看',
+  'settings.harmonyUpdate.failed': '版本检测失败，请检查网络后重试',
 } as const;
 
 export type TranslationKey = keyof typeof zhCN;

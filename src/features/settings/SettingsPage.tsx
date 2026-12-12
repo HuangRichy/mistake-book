@@ -6,7 +6,11 @@ import {
   useState,
   type ChangeEvent,
 } from 'react';
-import { getRuntimePlatform } from '../../utils/harmonyBridge';
+import {
+  getRuntimePlatform,
+  harmonyShowToast,
+  isNativeHarmonyPlatform,
+} from '../../utils/harmonyBridge';
 import {
   Archive,
   ChevronRight,
@@ -42,7 +46,12 @@ import {
   runSyncWithConfig,
   type SyncLogEntry,
 } from '../../services/sync';
-import { selfSigningService } from '../../services/update/selfSigningService';
+import {
+  GITHUB_REPO,
+  isNewerVersion,
+  normalizeVersionTag,
+  selfSigningService,
+} from '../../services/update/selfSigningService';
 import type {
   ActiveModelBindings,
   AdvancedCaptureConfig,
@@ -60,7 +69,8 @@ import {
 } from '../../utils/appLogger';
 import { useBodyScrollLock } from '../../utils/bodyScrollLock';
 import { haptics } from '../../utils/haptics';
-import { useIsAndroidM3 } from '../../utils/platform';
+import { hasNativeShellChrome, presentNativeAlert } from '../../utils/nativeIOSKit';
+import { useIsAndroidM3, useIsHarmonyDesign } from '../../utils/platform';
 import { useIsTabActive } from '../../utils/tabActive';
 import { useGlassPreferences, useThemeMode } from '../../utils/theme';
 import { refreshCaptureVlmConfig } from '../capture/captureStore';
@@ -225,6 +235,7 @@ function SettingsIndexRow({
 export function SettingsPage() {
   const { t } = useI18n();
   const isAndroidM3 = useIsAndroidM3();
+  const isHarmonyDesign = useIsHarmonyDesign();
   const isTabActive = useIsTabActive();
   const mountedRef = useRef(true);
   useEffect(() => {
@@ -1066,11 +1077,80 @@ export function SettingsPage() {
       ? t('advanced.pipeline.twoStage')
       : t('advanced.pipeline.singlePass');
 
+  const hideIosSigning = isAndroidM3 || isHarmonyDesign;
+  const currentAppVersion = normalizeVersionTag(
+    typeof __APP_VERSION__ === 'string' ? __APP_VERSION__ : '0.3.2',
+  );
+  const [harmonyCheckingUpdate, setHarmonyCheckingUpdate] = useState(false);
+  const [harmonyLatestTag, setHarmonyLatestTag] = useState<string | null>(null);
+  const [harmonyUpdateNotice, setHarmonyUpdateNotice] = useState<StatusNotice | null>(null);
+
+  const handleCheckHarmonyUpdate = useCallback(async () => {
+    if (harmonyCheckingUpdate) return;
+    void haptics.selection();
+    setHarmonyCheckingUpdate(true);
+    setHarmonyUpdateNotice(null);
+    try {
+      const release = await selfSigningService.fetchLatestRelease('', true);
+      if (!mountedRef.current) return;
+      if (isNewerVersion(currentAppVersion, release.tag)) {
+        setHarmonyLatestTag(release.tag);
+        const releaseUrl = `https://github.com/${GITHUB_REPO}/releases/tag/${encodeURIComponent(release.tag)}`;
+        if (hasNativeShellChrome()) {
+          const actionId = await presentNativeAlert({
+            title: i18nT('settings.harmonyUpdate.dialogTitle', { tag: release.tag }),
+            message: i18nT('settings.harmonyUpdate.dialogMessage', {
+              current: currentAppVersion,
+              tag: release.tag,
+            }),
+            actions: [
+              { id: 'cancel', title: i18nT('common.cancel'), style: 'cancel' },
+              { id: 'open', title: i18nT('settings.harmonyUpdate.openReleases'), style: 'default' },
+            ],
+          });
+          if (actionId === 'open') {
+            window.location.href = releaseUrl;
+          }
+        } else {
+          setHarmonyUpdateNotice({
+            type: 'info',
+            text: i18nT('settings.harmonyUpdate.available', { tag: release.tag }),
+          });
+        }
+      } else {
+        setHarmonyLatestTag(null);
+        const latestMsg = i18nT('settings.harmonyUpdate.latest', {
+          version: currentAppVersion,
+        });
+        if (!(isNativeHarmonyPlatform() && harmonyShowToast(latestMsg, 2200))) {
+          setHarmonyUpdateNotice({ type: 'success', text: latestMsg });
+        }
+      }
+    } catch {
+      if (!mountedRef.current) return;
+      void haptics.notifyWarning();
+      const errMsg = i18nT('settings.harmonyUpdate.failed');
+      if (!(isNativeHarmonyPlatform() && harmonyShowToast(errMsg, 2400))) {
+        setHarmonyUpdateNotice({ type: 'error', text: errMsg });
+      }
+    } finally {
+      if (mountedRef.current) {
+        setHarmonyCheckingUpdate(false);
+      }
+    }
+  }, [harmonyCheckingUpdate, currentAppVersion]);
+
+  const harmonyVersionSummary = harmonyCheckingUpdate
+    ? t('settings.harmonyUpdate.checking')
+    : harmonyLatestTag
+      ? t('settings.harmonyUpdate.available', { tag: harmonyLatestTag })
+      : `v${currentAppVersion}`;
+
   useEffect(() => {
-    if (isAndroidM3 && activeSubpage === 'signing_update') {
+    if (hideIosSigning && activeSubpage === 'signing_update') {
       setActiveSubpage(null);
     }
-  }, [isAndroidM3, activeSubpage]);
+  }, [hideIosSigning, activeSubpage]);
 
   return (
     <div className="space-y-6 px-4 pb-8 pt-1.5">
@@ -1088,9 +1168,13 @@ export function SettingsPage() {
         </div>
       )}
 
+      {isHarmonyDesign && harmonyUpdateNotice && (
+        <NoticeBanner notice={harmonyUpdateNotice} />
+      )}
+
       {/* 分组 1：外观与语言 */}
       <section aria-label={t('settings.group.appAndAppearance')}>
-        {isAndroidM3 && (
+        {(isAndroidM3 || isHarmonyDesign) && (
           <h2 className="lg-group-header">{t('settings.group.appAndAppearance')}</h2>
         )}
         <div className="lg-inset-group">
@@ -1106,7 +1190,7 @@ export function SettingsPage() {
 
       {/* 分组 2：AI 模型 & 云端同步 */}
       <section aria-label={t('settings.group.aiAndSync')}>
-        {isAndroidM3 && (
+        {(isAndroidM3 || isHarmonyDesign) && (
           <h2 className="lg-group-header">{t('settings.group.aiAndSync')}</h2>
         )}
         <div className="lg-inset-group">
@@ -1127,9 +1211,9 @@ export function SettingsPage() {
         </div>
       </section>
 
-      {/* 分组 3：数据与备份 & 高级与诊断（Android 端自动隐藏 iOS 专属「安装签名与更新」） */}
+      {/* 分组 3：数据与备份 & 高级与诊断（Android / HarmonyOS 端自动隐藏 iOS 专属「安装签名与更新」，HarmonyOS 保留版本检测） */}
       <section aria-label={t('settings.group.dataAndSystem')}>
-        {isAndroidM3 && (
+        {(isAndroidM3 || isHarmonyDesign) && (
           <h2 className="lg-group-header">{t('settings.group.dataAndSystem')}</h2>
         )}
         <div className="lg-inset-group">
@@ -1147,7 +1231,16 @@ export function SettingsPage() {
             iconColor="var(--lg-icon-gray)"
             onClick={() => handleOpenSubpage('advanced')}
           />
-          {!isAndroidM3 && (
+          {isHarmonyDesign && (
+            <SettingsIndexRow
+              title={t('settings.harmonyUpdate.rowTitle')}
+              value={harmonyVersionSummary}
+              icon={RefreshCw}
+              iconColor="var(--lg-icon-indigo)"
+              onClick={() => void handleCheckHarmonyUpdate()}
+            />
+          )}
+          {!hideIosSigning && (
             <SettingsIndexRow
               title={t('settings.row.signingUpdate')}
               value={signingSummary}
@@ -1245,7 +1338,7 @@ export function SettingsPage() {
         />
       )}
 
-      {!isAndroidM3 && activeSubpage === 'signing_update' && (
+      {!hideIosSigning && activeSubpage === 'signing_update' && (
         <SigningUpdateSubpage onBack={handleCloseSubpage} />
       )}
     </div>

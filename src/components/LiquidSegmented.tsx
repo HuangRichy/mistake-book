@@ -1,7 +1,7 @@
 import type { ReactNode } from 'react';
 import { Check } from 'lucide-react';
 import { haptics } from '../utils/haptics';
-import { useIsAndroidM3 } from '../utils/platform';
+import { useIsAndroidM3, useIsHarmonyDesign } from '../utils/platform';
 
 interface SegmentedOption<T extends string> {
   value: T;
@@ -22,8 +22,9 @@ export interface LiquidSegmentedProps<T extends string> {
 
 /**
  * 多平台分段控制器：
- * - iOS / Web / 鸿蒙：iOS 26 / 27 滑动滑块式分段控制器（带真实弹性平移滑块）
+ * - iOS / Web：iOS 26 / 27 滑动滑块式分段控制器（带真实弹性平移滑块）
  * - Android：Material 3 Segmented Button（1px outline 外框 + 分隔线 + secondaryContainer 选中态 + 勾选提示）
+ * - HarmonyOS：HarmonyOS Design 胶囊分段按钮（浅灰/深灰胶囊底槽 + 实体浮起胶囊滑块 + 品牌色强调）
  */
 export function LiquidSegmented<T extends string>({
   options,
@@ -34,6 +35,7 @@ export function LiquidSegmented<T extends string>({
   className = '',
 }: LiquidSegmentedProps<T>) {
   const isAndroidM3 = useIsAndroidM3();
+  const isHarmonyDesign = useIsHarmonyDesign();
   const count = Math.max(1, options.length);
   const activeIndex = Math.max(
     0,
@@ -72,6 +74,56 @@ export function LiquidSegmented<T extends string>({
                 ) : (
                   opt.icon
                 )}
+                <span className="truncate">{opt.label}</span>
+              </span>
+              {opt.subLabel && (
+                <span className="mt-0.5 max-w-full truncate text-[11px] leading-none opacity-80">
+                  {opt.subLabel}
+                </span>
+              )}
+            </button>
+          );
+        })}
+      </div>
+    );
+  }
+
+  if (isHarmonyDesign) {
+    return (
+      <div
+        role="radiogroup"
+        aria-label={ariaLabel}
+        data-size={size}
+        className={`hm-segmented ${className}`}
+        style={{ gridTemplateColumns: `repeat(${count}, minmax(0, 1fr))` }}
+      >
+        <span
+          aria-hidden="true"
+          className="hm-segmented-thumb"
+          style={{
+            width: `calc((100% - 6px) / ${count})`,
+            transform: `translateX(${activeIndex * 100}%)`,
+          }}
+        />
+        {options.map((opt) => {
+          const isActive = opt.value === value;
+          return (
+            <button
+              key={opt.value}
+              type="button"
+              role="radio"
+              aria-checked={isActive}
+              disabled={opt.disabled}
+              onClick={(e) => {
+                e.stopPropagation();
+                if (opt.disabled || opt.value === value) return;
+                void haptics.selection();
+                onChange(opt.value);
+              }}
+              className="hm-segmented-btn"
+            >
+              <span className="inline-flex max-w-full items-center justify-center gap-1 truncate">
+                {opt.icon}
                 <span className="truncate">{opt.label}</span>
               </span>
               {opt.subLabel && (

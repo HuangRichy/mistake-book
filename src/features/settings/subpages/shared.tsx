@@ -3,10 +3,11 @@ import { AlertCircle, ArrowLeft, CheckCircle2, ChevronLeft, Info } from 'lucide-
 import { isNativeIOSPlatform } from 'native-ios-kit';
 import { t, useI18n } from '../../../i18n';
 import {
+  hasNativeShellChrome,
   useNativeTopBar,
   type NativeTopBarItem,
 } from '../../../utils/nativeIOSKit';
-import { useIsAndroidM3 } from '../../../utils/platform';
+import { useIsAndroidM3, useIsHarmonyDesign } from '../../../utils/platform';
 
 export type SettingsSubpageId =
   | 'appearance'
@@ -104,9 +105,9 @@ interface SubpageShellProps {
 
 /**
  * 多平台二级/三级设置子页容器：
- * - iOS 原生端隐藏网页顶栏，由 NativeIOSKit 真原生液态玻璃顶栏接管 + 顶部边缘柔化，彻底杜绝滚动穿模；
+ * - iOS / HarmonyOS 原生端隐藏网页顶栏，由原生壳顶栏接管，彻底杜绝滚动穿模与重复顶栏；
  * - Android 端使用 Material 3 Top App Bar（Material 返回箭头 + 滚动切换 surfaceContainer 提亮）；
- * - Web / 鸿蒙保留吸顶网页导航栏。
+ * - Web / 鸿蒙浏览器预览保留吸顶网页导航栏。
  */
 export function SubpageShell({
   title,
@@ -121,13 +122,15 @@ export function SubpageShell({
   children,
 }: SubpageShellProps) {
   const isNativeIOS = isNativeIOSPlatform();
+  const hasNativeChrome = hasNativeShellChrome();
   const isAndroidM3 = useIsAndroidM3();
+  const isHarmonyDesign = useIsHarmonyDesign();
   const [subpageScrolled, setSubpageScrolled] = useState(false);
   const { t: tr } = useI18n();
   const resolvedBackLabel = backLabel ?? tr('settings.title');
 
   const nativeTopBarConfig = useMemo(() => {
-    if (!isNativeIOS) return null;
+    if (!hasNativeChrome) return null;
     return {
       priority: nativeTopBarPriority,
       allowWhileTabBarHidden: allowNativeTopBarWhileTabBarHidden,
@@ -143,7 +146,7 @@ export function SubpageShell({
       },
     };
   }, [
-    isNativeIOS,
+    hasNativeChrome,
     nativeTopBarPriority,
     allowNativeTopBarWhileTabBarHidden,
     title,
@@ -198,12 +201,16 @@ export function SubpageShell({
 
   return (
     <div
-      className={`fixed inset-x-0 bottom-0 top-0 ${zIndexClass} mx-auto w-full max-w-md overflow-y-auto bg-[var(--lg-bg)] pb-[calc(6.5rem+var(--safe-bottom))]`}
+      className={`fixed inset-x-0 bottom-0 top-0 ${zIndexClass} mx-auto w-full overflow-y-auto bg-[var(--lg-bg)] pb-[calc(6.5rem+var(--safe-bottom))] ${
+        isHarmonyDesign ? 'hm-subpage-shell' : 'max-w-md'
+      }`}
       role="region"
       aria-label={title}
     >
-      {isNativeIOS ? (
-        <div aria-hidden="true" className="ios-scroll-edge-top no-print" />
+      {hasNativeChrome ? (
+        isNativeIOS ? (
+          <div aria-hidden="true" className="ios-scroll-edge-top no-print" />
+        ) : null
       ) : (
         <header
           className="lg-subpage-header sticky top-0 z-40 grid grid-cols-[minmax(76px,1fr)_auto_minmax(76px,1fr)] items-center px-1.5 pb-2"
@@ -229,9 +236,11 @@ export function SubpageShell({
       )}
 
       <div
-        className="relative z-0 space-y-6 px-4 pt-5"
+        className={`relative z-0 space-y-6 px-4 pt-5 ${
+          isHarmonyDesign ? 'mx-auto w-full max-w-[720px]' : ''
+        }`}
         style={
-          isNativeIOS
+          hasNativeChrome
             ? { paddingTop: 'calc(var(--safe-top) + 60px)' }
             : undefined
         }

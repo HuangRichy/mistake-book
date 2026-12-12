@@ -7,7 +7,7 @@ import {
   type SystemGlassPreferences,
 } from 'native-ios-kit';
 import { harmonySetSystemBarStyle, isNativeHarmonyPlatform } from './harmonyBridge';
-import { isAndroidDesignPlatform } from './platform';
+import { isAndroidDesignPlatform, isHarmonyDesignPlatform } from './platform';
 
 export type ThemeMode = 'system' | 'light' | 'dark';
 export type ResolvedTheme = 'light' | 'dark';
@@ -79,6 +79,8 @@ function applyThemeMode(mode: ThemeMode): ResolvedTheme {
     if (meta) {
       if (isAndroidDesignPlatform()) {
         meta.setAttribute('content', resolved === 'dark' ? '#111318' : '#F8F9FF');
+      } else if (isHarmonyDesignPlatform()) {
+        meta.setAttribute('content', resolved === 'dark' ? '#000000' : '#F1F3F5');
       } else {
         meta.setAttribute('content', resolved === 'dark' ? '#000000' : '#F2F2F7');
       }
@@ -148,7 +150,11 @@ function startThemeBridge(): () => void {
   const handleVisibilityChange = () => {
     if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
       const resolved = resolveTheme(themeSnapshot.mode);
-      syncAndroidSystemBars(resolved, true);
+      if (isNativeHarmonyPlatform()) {
+        harmonySetSystemBarStyle(resolved === 'dark');
+      } else {
+        syncAndroidSystemBars(resolved, true);
+      }
     }
   };
 
@@ -270,7 +276,7 @@ let teardownGlassBridge: (() => void) | null = null;
 function applyGlassPreferencesToDom(snapshot: GlassPreferencesSnapshot): void {
   if (typeof document === 'undefined') return;
   const root = document.documentElement;
-  if (!isAndroidDesignPlatform()) {
+  if (!isAndroidDesignPlatform() && !isHarmonyDesignPlatform()) {
     root.dataset.glassStyle = snapshot.glassStyle;
   } else {
     delete root.dataset.glassStyle;

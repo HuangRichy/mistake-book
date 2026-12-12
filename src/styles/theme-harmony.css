@@ -1,0 +1,605 @@
+/* ==========================================================================
+   HarmonyOS Design System Layer (HarmonyOS NEXT 5.0+)
+   严格限定作用于 `[data-platform='harmony']`，与 iOS (Apple HIG)、Android (Material 3) 与 Web 完全隔离。
+   - 浅色画布 #F1F3F5 + 纯白 #FFFFFF 卡片；深色纯黑 #000000 + #1C1C1E / #2C2C2E 抬升卡片
+   - 品牌主色 #0A59F7（浅色）/ #317AF7（深色），警戒红 #E84026 / #FF664C
+   - 深浅双模式所有正文/次文/主按钮/警戒色均满足 WCAG AA (>= 4.5:1) 对比度
+   - 16px–24px 大圆角卡片、胶囊主按钮、柔和分割线与 HarmonyOS Sans 字体栈
+   - 顶部/底部安全区与原生 ArkUI 顶栏/底栏占位严格对齐 --harmony-safe-top / --harmony-safe-bottom
+   ========================================================================== */
+
+:root[data-platform='harmony'] {
+  color-scheme: light;
+
+  /* 安全区严格对齐鸿蒙 EntryAbility / Index.ets 注入的避让变量 */
+  --safe-top: max(var(--harmony-safe-top, 0px), env(safe-area-inset-top, 0px));
+  --safe-bottom: max(var(--harmony-safe-bottom, 0px), env(safe-area-inset-bottom, 0px));
+
+  /* HarmonyOS Design 语义色彩令牌（浅色） */
+  --hm-bg-page: #F1F3F5;
+  --hm-bg-card: #FFFFFF;
+  --hm-bg-elevated: #FFFFFF;
+  --hm-bg-control: rgba(24, 36, 49, 0.05);
+  --hm-bg-control-strong: rgba(24, 36, 49, 0.09);
+  --hm-color-brand: #0A59F7;
+  --hm-color-brand-hover: #084AD4;
+  --hm-color-brand-soft: rgba(10, 89, 247, 0.10);
+  --hm-color-warning: #E84026;
+  --hm-color-warning-aa: #C82F18;
+  --hm-color-warning-soft: rgba(232, 64, 38, 0.10);
+  --hm-color-confirm: #1B7A3D;
+  --hm-color-confirm-soft: rgba(27, 122, 61, 0.12);
+  --hm-text-primary: #182431;
+  --hm-text-secondary: rgba(24, 36, 49, 0.72);
+  --hm-text-tertiary: rgba(24, 36, 49, 0.62);
+  --hm-divider: rgba(24, 36, 49, 0.08);
+  --hm-divider-strong: rgba(24, 36, 49, 0.14);
+  --hm-nav-bg: rgba(241, 243, 245, 0.88);
+  --hm-sheet-bg: #F1F3F5;
+  --hm-shadow-card: 0 2px 10px rgba(24, 36, 49, 0.03);
+  --hm-shadow-float: 0 8px 24px rgba(24, 36, 49, 0.10), 0 1px 3px rgba(24, 36, 49, 0.05);
+
+  /* 映射公共组件语义变量，确保全站组件零侵入切换 HarmonyOS Design */
+  --lg-bg: var(--hm-bg-page);
+  --lg-bg-ambient: none;
+  --lg-surface: var(--hm-bg-card);
+  --lg-surface-elevated: var(--hm-bg-elevated);
+  --lg-surface-secondary: var(--hm-bg-control);
+  --lg-surface-tertiary: var(--hm-bg-control-strong);
+  --lg-card-border: rgba(24, 36, 49, 0.06);
+  --lg-card-shadow: var(--hm-shadow-card);
+
+  --lg-text: var(--hm-text-primary);
+  --lg-text-secondary: var(--hm-text-secondary);
+  --lg-text-tertiary: var(--hm-text-tertiary);
+  --lg-text-quaternary: rgba(24, 36, 49, 0.32);
+  --lg-separator: var(--hm-divider);
+  --lg-separator-opaque: var(--hm-divider-strong);
+
+  --lg-accent: var(--hm-color-brand);
+  --lg-accent-hover: var(--hm-color-brand-hover);
+  --lg-accent-fill: var(--hm-color-brand);
+  --lg-accent-soft: var(--hm-color-brand-soft);
+  --lg-accent-border: rgba(10, 89, 247, 0.24);
+  --lg-green: var(--hm-color-confirm);
+  --lg-green-soft: var(--hm-color-confirm-soft);
+  --lg-orange: #C24D00;
+  --lg-orange-soft: rgba(232, 114, 0, 0.14);
+  --lg-red: var(--hm-color-warning-aa);
+  --lg-red-fill: var(--hm-color-warning-aa);
+  --lg-red-soft: var(--hm-color-warning-soft);
+
+  --lg-icon-blue: #0A59F7;
+  --lg-icon-indigo: #4D4CE6;
+  --lg-icon-teal: #007A87;
+  --lg-icon-green: #1B7A3D;
+  --lg-icon-orange: #C24D00;
+  --lg-icon-gray: #606A76;
+  --lg-icon-purple: #7C3FD4;
+
+  --lg-nav-glass-bg: var(--hm-nav-bg);
+  --lg-nav-glass-border: var(--hm-divider);
+  --lg-nav-glass-shadow: none;
+  --lg-glass-bg: rgba(255, 255, 255, 0.90);
+  --lg-glass-bg-strong: rgba(255, 255, 255, 0.96);
+  --lg-sheet-bg: var(--hm-sheet-bg);
+  --lg-glass-backdrop: blur(20px) saturate(140%);
+  --lg-glass-sheet-backdrop: none;
+  --lg-glass-border: var(--hm-divider);
+  --lg-glass-shadow: var(--hm-shadow-float);
+  --lg-glass-shadow-sm: 0 4px 14px rgba(24, 36, 49, 0.08);
+
+  --lg-pill-bg: var(--hm-bg-control);
+  --lg-pill-border: transparent;
+  --lg-pill-shadow: none;
+  --lg-chip-bg: var(--hm-bg-control);
+  --lg-chip-border: transparent;
+  --lg-chip-shadow: none;
+
+  --lg-track-bg: var(--hm-bg-control);
+  --lg-track-border: transparent;
+  --lg-track-shadow: none;
+  --lg-lens-bg: #FFFFFF;
+  --lg-lens-text: var(--hm-color-brand);
+  --lg-lens-border: rgba(24, 36, 49, 0.04);
+  --lg-lens-shadow: 0 2px 8px rgba(24, 36, 49, 0.08);
+
+  --lg-fade-from: rgba(241, 243, 245, 0.96);
+  --lg-fade-mid: rgba(241, 243, 245, 0.62);
+  --lg-print-stage-bg: #E6E9EE;
+
+  /* HarmonyOS Design 大圆角体系（16px–24px） */
+  --lg-radius-outer: 24px;
+  --lg-radius-card: 20px;
+  --lg-radius-inner: 16px;
+  --lg-radius-control: 16px;
+  --lg-radius-pill: 9999px;
+
+  --lg-spring: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --lg-ease: cubic-bezier(0.2, 0, 0, 1);
+}
+
+:root[data-platform='harmony'][data-theme='dark'],
+:root[data-platform='harmony'].dark {
+  color-scheme: dark;
+
+  --hm-bg-page: #000000;
+  --hm-bg-card: #1C1C1E;
+  --hm-bg-elevated: #2C2C2E;
+  --hm-bg-control: rgba(255, 255, 255, 0.09);
+  --hm-bg-control-strong: rgba(255, 255, 255, 0.16);
+  --hm-color-brand: #317AF7;
+  --hm-color-brand-text: #5291FF;
+  --hm-color-brand-fill: #1E64E0;
+  --hm-color-brand-hover: #1A58C7;
+  --hm-color-brand-soft: rgba(49, 122, 247, 0.20);
+  --hm-color-warning: #FF664C;
+  --hm-color-warning-fill: #D93821;
+  --hm-color-warning-soft: rgba(255, 102, 76, 0.18);
+  --hm-color-confirm: #4CD97B;
+  --hm-color-confirm-soft: rgba(76, 217, 123, 0.16);
+  --hm-text-primary: #FFFFFF;
+  --hm-text-secondary: rgba(255, 255, 255, 0.76);
+  --hm-text-tertiary: rgba(255, 255, 255, 0.62);
+  --hm-divider: rgba(255, 255, 255, 0.10);
+  --hm-divider-strong: rgba(255, 255, 255, 0.18);
+  --hm-nav-bg: rgba(28, 28, 30, 0.84);
+  --hm-sheet-bg: #1C1C1E;
+  --hm-shadow-card: none;
+  --hm-shadow-float: 0 10px 28px rgba(0, 0, 0, 0.50);
+
+  --lg-bg: var(--hm-bg-page);
+  --lg-surface: var(--hm-bg-card);
+  --lg-surface-elevated: var(--hm-bg-elevated);
+  --lg-surface-secondary: var(--hm-bg-control);
+  --lg-surface-tertiary: var(--hm-bg-control-strong);
+  --lg-card-border: rgba(255, 255, 255, 0.08);
+  --lg-card-shadow: none;
+
+  --lg-text: var(--hm-text-primary);
+  --lg-text-secondary: var(--hm-text-secondary);
+  --lg-text-tertiary: var(--hm-text-tertiary);
+  --lg-text-quaternary: rgba(255, 255, 255, 0.34);
+  --lg-separator: var(--hm-divider);
+  --lg-separator-opaque: var(--hm-divider-strong);
+
+  --lg-accent: var(--hm-color-brand-text);
+  --lg-accent-hover: var(--hm-color-brand-hover);
+  --lg-accent-fill: var(--hm-color-brand-fill);
+  --lg-accent-soft: var(--hm-color-brand-soft);
+  --lg-accent-border: rgba(82, 145, 255, 0.36);
+  --lg-green: var(--hm-color-confirm);
+  --lg-green-soft: var(--hm-color-confirm-soft);
+  --lg-orange: #FF9A3C;
+  --lg-orange-soft: rgba(255, 154, 60, 0.18);
+  --lg-red: var(--hm-color-warning);
+  --lg-red-fill: var(--hm-color-warning-fill);
+  --lg-red-soft: var(--hm-color-warning-soft);
+
+  --lg-icon-blue: #256DF0;
+  --lg-icon-indigo: #5A59E8;
+  --lg-icon-teal: #0F8D9B;
+  --lg-icon-green: #228B49;
+  --lg-icon-orange: #C95B00;
+  --lg-icon-gray: #636B75;
+  --lg-icon-purple: #8C52E0;
+
+  --lg-nav-glass-bg: var(--hm-nav-bg);
+  --lg-nav-glass-border: var(--hm-divider);
+  --lg-glass-bg: rgba(28, 28, 30, 0.90);
+  --lg-glass-bg-strong: rgba(44, 44, 46, 0.96);
+  --lg-sheet-bg: var(--hm-sheet-bg);
+  --lg-glass-border: var(--hm-divider);
+  --lg-glass-shadow: var(--hm-shadow-float);
+  --lg-glass-shadow-sm: 0 6px 18px rgba(0, 0, 0, 0.42);
+
+  --lg-lens-bg: #2C2C2E;
+  --lg-lens-text: #FFFFFF;
+  --lg-lens-border: rgba(255, 255, 255, 0.08);
+  --lg-lens-shadow: 0 2px 8px rgba(0, 0, 0, 0.36);
+
+  --lg-fade-from: rgba(0, 0, 0, 0.96);
+  --lg-fade-mid: rgba(0, 0, 0, 0.62);
+  --lg-print-stage-bg: #141416;
+}
+
+/* ==================== HarmonyOS Sans 字体与排版 ==================== */
+[data-platform='harmony'] body {
+  font-family:
+    'HarmonyOS Sans SC',
+    'HarmonyOS Sans',
+    -apple-system,
+    BlinkMacSystemFont,
+    'PingFang SC',
+    'Noto Sans SC',
+    sans-serif;
+  background-color: var(--hm-bg-page);
+  color: var(--hm-text-primary);
+}
+
+[data-platform='harmony'] .lg-large-title {
+  font-size: 30px;
+  font-weight: 700;
+  letter-spacing: -0.015em;
+  line-height: 1.2;
+}
+
+[data-platform='harmony'] .lg-group-header {
+  font-size: 13px;
+  font-weight: 500;
+  letter-spacing: 0;
+  text-transform: none;
+  color: var(--hm-text-secondary);
+  padding: 0 14px 8px;
+}
+
+[data-platform='harmony'] .lg-group-footer {
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--hm-text-tertiary);
+  padding: 8px 14px 0;
+}
+
+/* ==================== 折叠屏 / 平板宽屏自适应容器 ==================== */
+[data-platform='harmony'] .hm-app-shell {
+  margin-left: auto;
+  margin-right: auto;
+  width: 100%;
+  max-width: 480px;
+}
+
+@media (min-width: 600px) {
+  [data-platform='harmony'] .hm-app-shell {
+    max-width: 760px;
+    padding-left: 16px;
+    padding-right: 16px;
+  }
+}
+
+[data-platform='harmony'][data-harmony-breakpoint='md'] .hm-app-shell,
+[data-platform='harmony'][data-harmony-breakpoint='lg'] .hm-app-shell {
+  max-width: 760px;
+  padding-left: 16px;
+  padding-right: 16px;
+}
+
+/* 原生 ArkUI 底栏激活时为底部内容留出精准避让 */
+[data-platform='harmony'][data-harmony-native-shell='true'] .hm-main-content {
+  padding-bottom: calc(5.25rem + var(--safe-bottom));
+}
+
+/* ==================== HarmonyOS Design 卡片、列表与柔和分割线 ==================== */
+[data-platform='harmony'] .lg-card,
+[data-platform='harmony'] .lg-inset-group {
+  border-radius: 20px;
+  background: var(--hm-bg-card);
+  border: 0.5px solid var(--lg-card-border);
+  box-shadow: var(--hm-shadow-card);
+}
+
+[data-platform='harmony'] .lg-inset-group > .lg-list-row + .lg-list-row::before {
+  left: 16px;
+  right: 16px;
+  background: var(--hm-divider);
+}
+
+[data-platform='harmony'] .lg-inset-group > .lg-list-row[data-has-icon='true'] + .lg-list-row[data-has-icon='true']::before {
+  left: 60px;
+  right: 16px;
+}
+
+[data-platform='harmony'] .lg-list-row {
+  min-height: 52px;
+  padding: 12px 16px;
+}
+
+[data-platform='harmony'] .lg-list-row:active {
+  background: var(--hm-bg-control);
+}
+
+[data-platform='harmony'] .lg-row-icon {
+  width: 32px;
+  height: 32px;
+  border-radius: 10px;
+}
+
+/* ==================== 胶囊主按钮、次按钮与搜索框 ==================== */
+[data-platform='harmony'] .lg-primary-pill {
+  min-height: 44px;
+  border-radius: 9999px;
+  background: var(--lg-accent-fill);
+  color: #FFFFFF;
+  font-weight: 500;
+  box-shadow: none;
+  transition: transform 0.16s var(--lg-ease), background-color 0.16s ease, opacity 0.16s ease;
+}
+
+[data-platform='harmony'] .lg-primary-pill::after {
+  display: none;
+}
+
+[data-platform='harmony'] .lg-primary-pill:hover:not(:disabled) {
+  background: var(--lg-accent-hover);
+}
+
+[data-platform='harmony'] .lg-primary-pill:active:not(:disabled) {
+  transform: scale(0.98);
+  opacity: 0.9;
+}
+
+[data-platform='harmony'] .lg-pill-btn {
+  min-height: 40px;
+  border-radius: 9999px;
+  background: var(--hm-bg-control);
+  border: none;
+  box-shadow: none;
+  font-weight: 500;
+}
+
+[data-platform='harmony'] .lg-pill-btn:active:not(:disabled) {
+  background: var(--hm-bg-control-strong);
+  transform: scale(0.98);
+}
+
+[data-platform='harmony'] .lg-chip {
+  min-height: 34px;
+  border-radius: 9999px;
+  padding: 0 14px;
+  background: var(--hm-bg-control);
+  border: none;
+  font-weight: 500;
+}
+
+[data-platform='harmony'] .lg-chip[data-active='true'] {
+  background: var(--lg-accent-soft);
+  color: var(--lg-accent);
+  border: 1px solid var(--lg-accent-border);
+}
+
+[data-platform='harmony'] .lg-search {
+  min-height: 42px;
+  border-radius: 9999px;
+  background: var(--hm-bg-card);
+  border: 0.5px solid var(--hm-divider);
+  padding: 0 14px;
+}
+
+[data-platform='harmony'] .lg-input {
+  min-height: 42px;
+  border-radius: 14px;
+  background: var(--hm-bg-control);
+  border: 1px solid transparent;
+}
+
+[data-platform='harmony'] .lg-input:focus {
+  border-color: var(--lg-accent);
+  background: var(--hm-bg-card);
+}
+
+/* 抽屉与弹窗采用 HarmonyOS 24px 大圆角模态面板 */
+[data-platform='harmony'] .lg-sheet {
+  border-top-left-radius: 24px;
+  border-top-right-radius: 24px;
+  background: var(--hm-sheet-bg);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  border-top: 0.5px solid var(--hm-divider);
+}
+
+[data-platform='harmony'] .lg-popover {
+  border-radius: 20px;
+  background: var(--hm-bg-elevated);
+  border: 0.5px solid var(--hm-divider);
+  box-shadow: var(--hm-shadow-float);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+
+[data-platform='harmony'] .lg-capsule,
+[data-platform='harmony'] .lg-bar {
+  border-radius: 24px;
+  background: var(--hm-bg-elevated);
+  border: 0.5px solid var(--hm-divider);
+  box-shadow: var(--hm-shadow-float);
+}
+
+/* ==================== HarmonyOS Design 胶囊开关（PlatformSwitch） ==================== */
+[data-platform='harmony'] .hm-switch {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 48px;
+  min-height: 40px;
+  padding: 4px 0;
+  border: none;
+  background: transparent;
+  cursor: pointer;
+  flex-shrink: 0;
+  -webkit-tap-highlight-color: transparent;
+}
+
+[data-platform='harmony'] .hm-switch:disabled {
+  opacity: 0.42;
+  cursor: not-allowed;
+}
+
+[data-platform='harmony'] .hm-switch-track {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  width: 48px;
+  height: 28px;
+  border-radius: 9999px;
+  background: rgba(24, 36, 49, 0.14);
+  transition: background-color 0.2s var(--lg-ease);
+}
+
+:root[data-platform='harmony'][data-theme='dark'] .hm-switch-track,
+:root[data-platform='harmony'].dark .hm-switch-track {
+  background: rgba(255, 255, 255, 0.22);
+}
+
+[data-platform='harmony'] .hm-switch[aria-checked='true'] .hm-switch-track {
+  background: var(--lg-accent-fill);
+}
+
+[data-platform='harmony'] .hm-switch-thumb {
+  display: block;
+  width: 22px;
+  height: 22px;
+  border-radius: 9999px;
+  background: #FFFFFF;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.18);
+  transform: translateX(3px);
+  transition: transform 0.22s var(--lg-spring);
+}
+
+[data-platform='harmony'] .hm-switch[aria-checked='true'] .hm-switch-thumb {
+  transform: translateX(23px);
+}
+
+/* ==================== HarmonyOS Design 胶囊分段控制器（LiquidSegmented） ==================== */
+[data-platform='harmony'] .hm-segmented {
+  position: relative;
+  display: grid;
+  align-items: stretch;
+  padding: 3px;
+  border-radius: 9999px;
+  background: var(--hm-bg-control);
+}
+
+[data-platform='harmony'] .hm-segmented-thumb {
+  position: absolute;
+  top: 3px;
+  bottom: 3px;
+  left: 3px;
+  border-radius: 9999px;
+  background: var(--lg-lens-bg);
+  border: 0.5px solid var(--lg-lens-border);
+  box-shadow: var(--lg-lens-shadow);
+  transition: transform 0.24s var(--lg-spring);
+  pointer-events: none;
+}
+
+[data-platform='harmony'] .hm-segmented-btn {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  min-width: 0;
+  min-height: 36px;
+  padding: 6px 10px;
+  border-radius: 9999px;
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.2;
+  color: var(--hm-text-secondary);
+  transition: color 0.18s ease;
+}
+
+[data-platform='harmony'] .hm-segmented[data-size='xs'] .hm-segmented-btn {
+  min-height: 28px;
+  padding: 4px 6px;
+  font-size: 11px;
+}
+
+[data-platform='harmony'] .hm-segmented[data-size='sm'] .hm-segmented-btn {
+  min-height: 34px;
+  padding: 5px 8px;
+  font-size: 13px;
+}
+
+[data-platform='harmony'] .hm-segmented-btn[aria-checked='true'] {
+  color: var(--lg-lens-text);
+  font-weight: 600;
+}
+
+[data-platform='harmony'] .hm-segmented-btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+/* ==================== HarmonyOS 浏览器预览底栏（真机由 ArkUI 接管） ==================== */
+[data-platform='harmony'] .hm-nav-bar {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 30;
+  background: var(--hm-nav-bg);
+  backdrop-filter: blur(22px) saturate(150%);
+  -webkit-backdrop-filter: blur(22px) saturate(150%);
+  border-top: 0.5px solid var(--hm-divider);
+  padding-bottom: max(var(--safe-bottom), 6px);
+}
+
+[data-platform='harmony'] .hm-nav-bar-inner {
+  margin: 0 auto;
+  width: 100%;
+  max-width: 480px;
+  height: 56px;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+[data-platform='harmony'] .hm-nav-item {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  color: var(--hm-text-secondary);
+  transition: color 0.16s ease, transform 0.16s var(--lg-ease);
+}
+
+[data-platform='harmony'] .hm-nav-item:active {
+  transform: scale(0.94);
+}
+
+[data-platform='harmony'] .hm-nav-item[data-active='true'] {
+  color: var(--lg-accent);
+}
+
+[data-platform='harmony'] .hm-nav-icon {
+  display: inline-flex;
+  width: 23px;
+  height: 23px;
+}
+
+[data-platform='harmony'] .hm-nav-icon svg {
+  width: 100%;
+  height: 100%;
+}
+
+[data-platform='harmony'] .hm-nav-label {
+  font-size: 10px;
+  font-weight: 500;
+  line-height: 1.1;
+}
+
+/* ==================== 高对比度与减弱动效无障碍适配 ==================== */
+@media (prefers-reduced-motion: reduce) {
+  [data-platform='harmony'] .hm-switch-thumb,
+  [data-platform='harmony'] .hm-segmented-thumb,
+  [data-platform='harmony'] .lg-primary-pill {
+    transition: none;
+  }
+}
+
+:root[data-platform='harmony'].increase-contrast,
+:root[data-platform='harmony'].reduce-transparency {
+  --hm-nav-bg: #F1F3F5;
+  --hm-divider: rgba(24, 36, 49, 0.22);
+  --lg-card-border: rgba(24, 36, 49, 0.20);
+}
+
+:root[data-platform='harmony'][data-theme='dark'].increase-contrast,
+:root[data-platform='harmony'].dark.increase-contrast,
+:root[data-platform='harmony'][data-theme='dark'].reduce-transparency,
+:root[data-platform='harmony'].dark.reduce-transparency {
+  --hm-nav-bg: #1C1C1E;
+  --hm-divider: rgba(255, 255, 255, 0.24);
+  --lg-card-border: rgba(255, 255, 255, 0.22);
+}

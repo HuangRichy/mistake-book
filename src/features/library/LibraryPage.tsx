@@ -27,13 +27,13 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import { isNativeIOSPlatform } from 'native-ios-kit';
 import { db, FOLDER_COLOR_PRESETS, softDeleteQuestions } from '../../db';
 import type { FolderItem, MistakeQuestion } from '../../types/schema';
 import { useBackHandler } from '../../utils/androidBack';
 import { useBodyScrollLock } from '../../utils/bodyScrollLock';
 import { haptics } from '../../utils/haptics';
 import {
+  hasNativeShellChrome,
   presentNativeAlert,
   useNativeFloatingActionBar,
   useNativeTopBar,
@@ -440,7 +440,7 @@ export function LibraryPage({
         err instanceof Error
           ? t('library.batchDeleteFailed', { error: err.message })
           : t('library.batchDeleteFailedGeneric');
-      if (isNativeIOSPlatform()) {
+      if (hasNativeShellChrome()) {
         void presentNativeAlert({
           title: t('library.batchDeleteFailedTitle'),
           message: errMsg,
@@ -512,7 +512,7 @@ export function LibraryPage({
       ? folderMap.get(activeFolder)?.color
       : undefined;
 
-  const isNativeIOS = isNativeIOSPlatform();
+  const isNativeIOS = hasNativeShellChrome();
   const hasFloatingBar = validSelectedIds.length > 0;
 
   const handleRequestBatchDelete = useCallback(() => {

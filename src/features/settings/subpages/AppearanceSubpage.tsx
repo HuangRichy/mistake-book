@@ -2,7 +2,7 @@ import { Check, Droplets, Laptop, Layers, Moon, Sun } from 'lucide-react';
 import { LiquidSegmented } from '../../../components/LiquidSegmented';
 import { LOCALE_PREFERENCES, useI18n, type LocalePreference } from '../../../i18n';
 import { haptics } from '../../../utils/haptics';
-import { useIsAndroidM3 } from '../../../utils/platform';
+import { useIsAndroidM3, useIsHarmonyDesign } from '../../../utils/platform';
 import type { GlassStyle, ThemeMode } from '../../../utils/theme';
 import { SubpageShell } from './shared';
 
@@ -25,6 +25,7 @@ export function AppearanceSubpage({
 }: AppearanceSubpageProps) {
   const { t, preference, locale, setPreference, getLocaleLabel } = useI18n();
   const isAndroidM3 = useIsAndroidM3();
+  const isHarmonyDesign = useIsHarmonyDesign();
 
   const handleSelectLanguage = (nextPref: LocalePreference) => {
     void haptics.selection();
@@ -98,7 +99,7 @@ export function AppearanceSubpage({
         <p className="lg-group-footer">{t('appearance.languageFooter')}</p>
       </section>
 
-      {!isAndroidM3 && (
+      {!isAndroidM3 && !isHarmonyDesign && (
         <section>
           <div className="lg-group-header flex items-center justify-between gap-2">
             <h3>{t('appearance.glassHeader')}</h3>

@@ -51,9 +51,29 @@ import {
   type ThirdPartyInstalledOutcome,
   type UpdateCaptureLiveActivityOptions,
 } from 'native-ios-kit';
-import { harmonySetLocale, isNativeHarmonyPlatform } from './harmonyBridge';
+import {
+  harmonyHideTopBar,
+  harmonyPresentActionSheet,
+  harmonyPresentAlert,
+  harmonyPublishLocalNotification,
+  harmonyRequestNotificationPermission,
+  harmonySetActionBar,
+  harmonySetLocale,
+  harmonySetLocaleConfig,
+  harmonySetTopBar,
+  hasHarmonyNativeShell,
+  isNativeHarmonyPlatform,
+  subscribeHarmonyEvent,
+} from './harmonyBridge';
 import { useIsNativeTabBarSuppressed } from './nativeTabBar';
 import { useIsTabActive } from './tabActive';
+
+/**
+ * 判断当前是否运行在具备原生导航壳（顶栏 / 底栏 / 悬浮操作栏 / 原生弹窗）的宿主中（iOS 或 HarmonyOS NEXT）
+ */
+export function hasNativeShellChrome(): boolean {
+  return isNativeIOSPlatform() || hasHarmonyNativeShell();
+}
 
 export type {
   AppleAccountResult,
@@ -185,7 +205,7 @@ function isInTabSwitchWindow(): boolean {
  * - 短窗口内强制无动画替换/隐藏顶栏与悬浮栏，配合原生侧同帧直切，彻底消除重影与延迟弹出。
  */
 export function notifyNativeTabSwitched(_nextTabIndex?: number): void {
-  if (!isNativeIOSPlatform()) return;
+  if (!hasNativeShellChrome()) return;
   tabSwitchInstantUntil = Date.now() + 400;
   lastPushedTopBarSig = null;
   lastPushedFloatingBarSig = null;
@@ -195,23 +215,34 @@ export function notifyNativeTabSwitched(_nextTabIndex?: number): void {
  * 主动清空指定主 Tab 的原生顶栏缓存（例如拍题队列清空回到大标题空态时调用）
  */
 export function clearNativeTabTopBarCache(tabIndex: number): void {
-  if (!isNativeIOSPlatform()) return;
+  if (!hasNativeShellChrome()) return;
   lastPushedTopBarSig = null;
-  void NativeIOSKit.setTopBar({
+  const clearPayload: SetTopBarOptions = {
     tabIndex,
     leftItems: [],
     rightItems: [],
     animated: false,
     cacheOnly: true,
-  }).catch(() => undefined);
+  };
+  if (isNativeIOSPlatform()) {
+    void NativeIOSKit.setTopBar(clearPayload).catch(() => undefined);
+  } else if (hasHarmonyNativeShell()) {
+    harmonySetTopBar(clearPayload);
+  }
 }
 
 /**
- * 同步当前语言配置至原生壳（iOS TabBar / TopBar 缓存 / Alert 默认按钮 / 灵动岛模板 / 到期提醒，及鸿蒙桥接）
+ * 同步当前语言配置至原生壳（iOS TabBar / TopBar 缓存 / Alert 默认按钮 / 灵动岛模板 / 到期提醒，及鸿蒙原生导航壳）
  */
 export function syncNativeLocaleConfig(options: NativeLocaleConfigOptions): void {
   if (isNativeHarmonyPlatform()) {
-    harmonySetLocale(options.locale);
+    lastPushedTopBarSig = null;
+    lastPushedFloatingBarSig = null;
+    if (hasHarmonyNativeShell()) {
+      harmonySetLocaleConfig(options);
+    } else {
+      harmonySetLocale(options.locale);
+    }
   }
   if (!isNativeIOSPlatform()) return;
   // 语言切换后强制让当前顶栏重新下发一次以刷新文案
@@ -239,7 +270,7 @@ function pickTopEntry<T extends { priority: number; order: number }>(
 }
 
 function bindWindowPrintListeners(): void {
-  if (windowPrintListenersBound || typeof window === 'undefined' || !isNativeIOSPlatform()) {
+  if (windowPrintListenersBound || typeof window === 'undefined' || !hasNativeShellChrome()) {
     return;
   }
   windowPrintListenersBound = true;
@@ -256,7 +287,7 @@ function bindWindowPrintListeners(): void {
     flushTopBarNow(true);
     flushFloatingBarNow(true);
   });
-  // 单一 afterprint 监听 + focus/visibilitychange 兜底，防止 iOS WebView 漏发 afterprint 锁死顶栏
+  // 单一 afterprint 监听 + focus/visibilitychange 兜底，防止 WebView 漏发 afterprint 锁死顶栏
   window.addEventListener('afterprint', restoreAfterPrint);
   window.addEventListener('focus', restoreAfterPrint);
   if (typeof document !== 'undefined') {
@@ -269,50 +300,81 @@ function bindWindowPrintListeners(): void {
 }
 
 function bindGlobalTopBarListeners(): void {
-  if (!isNativeIOSPlatform()) return;
+  if (!hasNativeShellChrome()) return;
   bindWindowPrintListeners();
   if (topBarListenersBound) return;
   topBarListenersBound = true;
 
-  void Promise.all([
-    NativeIOSKit.addListener('topBarItemPressed', ({ itemId }) => {
+  if (isNativeIOSPlatform()) {
+    void Promise.all([
+      NativeIOSKit.addListener('topBarItemPressed', ({ itemId }) => {
+        if (typeof itemId !== 'string') return;
+        activeTopBarEntry?.onItemPress?.(itemId);
+      }),
+      NativeIOSKit.addListener('topBarMenuSelected', ({ itemId, optionId }) => {
+        if (typeof itemId !== 'string' || typeof optionId !== 'string') return;
+        activeTopBarEntry?.onMenuSelect?.(itemId, optionId);
+      }),
+    ]).catch(() => {
+      topBarListenersBound = false;
+    });
+    return;
+  }
+
+  if (hasHarmonyNativeShell()) {
+    subscribeHarmonyEvent('topBarItemPressed', ({ itemId }) => {
       if (typeof itemId !== 'string') return;
       activeTopBarEntry?.onItemPress?.(itemId);
-    }),
-    NativeIOSKit.addListener('topBarMenuSelected', ({ itemId, optionId }) => {
+    });
+    subscribeHarmonyEvent('topBarMenuSelected', ({ itemId, optionId }) => {
       if (typeof itemId !== 'string' || typeof optionId !== 'string') return;
       activeTopBarEntry?.onMenuSelect?.(itemId, optionId);
-    }),
-  ]).catch(() => {
-    topBarListenersBound = false;
-  });
+    });
+  }
 }
 
 function bindGlobalFloatingBarListeners(): void {
-  if (!isNativeIOSPlatform()) return;
+  if (!hasNativeShellChrome()) return;
   bindWindowPrintListeners();
   if (floatingBarListenersBound) return;
   floatingBarListenersBound = true;
 
-  void Promise.all([
-    NativeIOSKit.addListener('floatingActionBarPressed', () => {
+  if (isNativeIOSPlatform()) {
+    void Promise.all([
+      NativeIOSKit.addListener('floatingActionBarPressed', () => {
+        activeFloatingBarEntry?.onPress?.();
+      }),
+      NativeIOSKit.addListener('floatingActionBarActionPressed', ({ actionId }) => {
+        if (typeof actionId !== 'string') return;
+        activeFloatingBarEntry?.onActionPress?.(actionId);
+      }),
+      NativeIOSKit.addListener('floatingActionBarMenuSelected', ({ optionId }) => {
+        if (typeof optionId !== 'string') return;
+        activeFloatingBarEntry?.onMenuSelect?.(optionId);
+      }),
+    ]).catch(() => {
+      floatingBarListenersBound = false;
+    });
+    return;
+  }
+
+  if (hasHarmonyNativeShell()) {
+    subscribeHarmonyEvent('floatingActionBarPressed', () => {
       activeFloatingBarEntry?.onPress?.();
-    }),
-    NativeIOSKit.addListener('floatingActionBarActionPressed', ({ actionId }) => {
+    });
+    subscribeHarmonyEvent('floatingActionBarActionPressed', ({ actionId }) => {
       if (typeof actionId !== 'string') return;
       activeFloatingBarEntry?.onActionPress?.(actionId);
-    }),
-    NativeIOSKit.addListener('floatingActionBarMenuSelected', ({ optionId }) => {
+    });
+    subscribeHarmonyEvent('floatingActionBarMenuSelected', ({ optionId }) => {
       if (typeof optionId !== 'string') return;
       activeFloatingBarEntry?.onMenuSelect?.(optionId);
-    }),
-  ]).catch(() => {
-    floatingBarListenersBound = false;
-  });
+    });
+  }
 }
 
 function flushTopBarNow(force = false): void {
-  if (!isNativeIOSPlatform()) return;
+  if (!hasNativeShellChrome()) return;
   const clearIdx = pendingClearTabIndex;
   pendingClearTabIndex = undefined;
   const instant = isInTabSwitchWindow();
@@ -331,7 +393,11 @@ function flushTopBarNow(force = false): void {
       const hideOpts: HideTopBarOptions = {};
       if (clearIdx !== undefined) hideOpts.clearTabIndex = clearIdx;
       if (instant) hideOpts.animated = false;
-      void NativeIOSKit.hideTopBar(hideOpts).catch(() => undefined);
+      if (isNativeIOSPlatform()) {
+        void NativeIOSKit.hideTopBar(hideOpts).catch(() => undefined);
+      } else if (hasHarmonyNativeShell()) {
+        harmonyHideTopBar(hideOpts);
+      }
     }
     return;
   }
@@ -343,11 +409,15 @@ function flushTopBarNow(force = false): void {
   const payload: SetTopBarOptions = instant
     ? { ...winner.options, animated: false }
     : winner.options;
-  void NativeIOSKit.setTopBar(payload).catch(() => undefined);
+  if (isNativeIOSPlatform()) {
+    void NativeIOSKit.setTopBar(payload).catch(() => undefined);
+  } else if (hasHarmonyNativeShell()) {
+    harmonySetTopBar(payload);
+  }
 }
 
 function flushFloatingBarNow(force = false): void {
-  if (!isNativeIOSPlatform()) return;
+  if (!hasNativeShellChrome()) return;
   const instant = isInTabSwitchWindow();
   const suppressedByPrint = isPrintingSuppressed || isPdfExportSuppressed;
   const winner =
@@ -357,9 +427,13 @@ function flushFloatingBarNow(force = false): void {
   if (!winner) {
     if (force || lastPushedFloatingBarSig !== null) {
       lastPushedFloatingBarSig = null;
-      void NativeIOSKit.hideFloatingActionBar(instant ? { animated: false } : undefined).catch(
-        () => undefined,
-      );
+      if (isNativeIOSPlatform()) {
+        void NativeIOSKit.hideFloatingActionBar(instant ? { animated: false } : undefined).catch(
+          () => undefined,
+        );
+      } else if (hasHarmonyNativeShell()) {
+        harmonySetActionBar({ visible: false });
+      }
     }
     return;
   }
@@ -368,15 +442,19 @@ function flushFloatingBarNow(force = false): void {
     return;
   }
   lastPushedFloatingBarSig = winner.signature;
-  void NativeIOSKit.showFloatingActionBar(winner.options).catch(() => undefined);
+  if (isNativeIOSPlatform()) {
+    void NativeIOSKit.showFloatingActionBar(winner.options).catch(() => undefined);
+  } else if (hasHarmonyNativeShell()) {
+    harmonySetActionBar({ visible: true, ...winner.options });
+  }
 }
 
 /**
  * 通过 queueMicrotask 合批同一 React commit 内的显隐变更（如页面卸载 + 新页面挂载），
- * 在浏览器绘制前即向 Swift 桥下发最终态，彻底消除 hideTopBar / setTopBar 乱序闪退。
+ * 在浏览器绘制前即向原生桥下发最终态，彻底消除 hideTopBar / setTopBar 乱序闪退。
  */
 function scheduleTopBarSync(force = false): void {
-  if (!isNativeIOSPlatform()) return;
+  if (!hasNativeShellChrome()) return;
   if (force) topBarForcePending = true;
   if (topBarFlushScheduled) return;
   topBarFlushScheduled = true;
@@ -389,7 +467,7 @@ function scheduleTopBarSync(force = false): void {
 }
 
 function scheduleFloatingBarSync(force = false): void {
-  if (!isNativeIOSPlatform()) return;
+  if (!hasNativeShellChrome()) return;
   if (force) floatingBarForcePending = true;
   if (floatingBarFlushScheduled) return;
   floatingBarFlushScheduled = true;
@@ -412,23 +490,23 @@ export function setNativeOverlaysSuppressed(suppressed: boolean): void {
 }
 
 /**
- * 供 PDF 导出分享面板显式抑制与恢复原生顶栏/悬浮栏（避免 UIActivityViewController 期间顶栏穿透叠加）
+ * 供 PDF 导出分享面板显式抑制与恢复原生顶栏/悬浮栏（避免系统分享面板期间顶栏穿透叠加）
  */
 export function setNativePdfExportSuppressed(suppressed: boolean): void {
-  if (!isNativeIOSPlatform() || isPdfExportSuppressed === suppressed) return;
+  if (!hasNativeShellChrome() || isPdfExportSuppressed === suppressed) return;
   isPdfExportSuppressed = suppressed;
   flushTopBarNow(true);
   flushFloatingBarNow(true);
 }
 
 /**
- * 防竞态、支持多层级栈优先级与首帧同步（useLayoutEffect）的原生 iOS 液态玻璃顶栏 Hook：
+ * 防竞态、支持多层级栈优先级与首帧同步（useLayoutEffect）的原生顶栏 Hook（iOS 液态玻璃 / HarmonyOS 原生 ArkUI）：
  * - 切 Tab、卸载组件或任意全屏网页抽屉/弹窗打开时自动隐藏；
  * - 主 Tab 传入 `tabIndex` 可自动写入原生侧缓存，切 Tab 时同帧零延迟直切展示；
  * - 三级子页（priority 30）卸载后自动平滑恢复二级子页（priority 20）。
  */
 export function useNativeTopBar(config: NativeTopBarHookConfig | null): void {
-  const isNativeIOS = isNativeIOSPlatform();
+  const hasNativeChrome = hasNativeShellChrome();
   const isOverlaySuppressed = useIsNativeTabBarSuppressed();
   const isTabActive = useIsTabActive();
   const instanceId = useId();
@@ -455,13 +533,13 @@ export function useNativeTopBar(config: NativeTopBarHookConfig | null): void {
   const serialized = optionsPayload ? JSON.stringify(optionsPayload) : null;
 
   useIsomorphicLayoutEffect(() => {
-    if (!isNativeIOS) return;
+    if (!hasNativeChrome) return;
     bindGlobalTopBarListeners();
     setNativeOverlaysSuppressed(isOverlaySuppressed);
-  }, [isNativeIOS, isOverlaySuppressed]);
+  }, [hasNativeChrome, isOverlaySuppressed]);
 
   useIsomorphicLayoutEffect(() => {
-    if (!isNativeIOS) return;
+    if (!hasNativeChrome) return;
     bindGlobalTopBarListeners();
 
     if (!isTabActive) {
@@ -476,24 +554,34 @@ export function useNativeTopBar(config: NativeTopBarHookConfig | null): void {
           prevTabIndexRef.current = parsedOptions.tabIndex;
           if (lastCachedSigRef.current !== serialized) {
             lastCachedSigRef.current = serialized;
-            void NativeIOSKit.setTopBar({
+            const cachePayload: SetTopBarOptions = {
               ...parsedOptions,
               animated: false,
               cacheOnly: true,
-            }).catch(() => undefined);
+            };
+            if (isNativeIOSPlatform()) {
+              void NativeIOSKit.setTopBar(cachePayload).catch(() => undefined);
+            } else if (hasHarmonyNativeShell()) {
+              harmonySetTopBar(cachePayload);
+            }
           }
         }
       } else if (prevTabIndexRef.current !== undefined) {
         const clearIdx = prevTabIndexRef.current;
         prevTabIndexRef.current = undefined;
         lastCachedSigRef.current = null;
-        void NativeIOSKit.setTopBar({
+        const emptyPayload: SetTopBarOptions = {
           tabIndex: clearIdx,
           leftItems: [],
           rightItems: [],
           animated: false,
           cacheOnly: true,
-        }).catch(() => undefined);
+        };
+        if (isNativeIOSPlatform()) {
+          void NativeIOSKit.setTopBar(emptyPayload).catch(() => undefined);
+        } else if (hasHarmonyNativeShell()) {
+          harmonySetTopBar(emptyPayload);
+        }
       }
       return;
     }
@@ -528,10 +616,10 @@ export function useNativeTopBar(config: NativeTopBarHookConfig | null): void {
       onMenuSelect: (itemId, optionId) => onMenuSelectRef.current?.(itemId, optionId),
     });
     scheduleTopBarSync();
-  }, [isNativeIOS, isTabActive, instanceId, priority, allowWhileTabBarHidden, serialized]);
+  }, [hasNativeChrome, isTabActive, instanceId, priority, allowWhileTabBarHidden, serialized]);
 
   useIsomorphicLayoutEffect(() => {
-    if (!isNativeIOS) return;
+    if (!hasNativeChrome) return;
     return () => {
       // 卸载组件时保留原生侧 Tab 顶栏缓存，绝不传 clearTabIndex
       prevTabIndexRef.current = undefined;
@@ -539,16 +627,16 @@ export function useNativeTopBar(config: NativeTopBarHookConfig | null): void {
       topBarStack.delete(instanceId);
       scheduleTopBarSync();
     };
-  }, [isNativeIOS, instanceId]);
+  }, [hasNativeChrome, instanceId]);
 }
 
 /**
- * 防竞态、支持多模式（save 保存栏 / actions 批量操作栏）与首帧同步（useLayoutEffect）的原生 iOS 底部悬浮液态玻璃操作栏 Hook
+ * 防竞态、支持多模式（save 保存栏 / actions 批量操作栏）与首帧同步（useLayoutEffect）的原生底部悬浮操作栏 Hook
  */
 export function useNativeFloatingActionBar(
   config: NativeFloatingBarHookConfig | null,
 ): void {
-  const isNativeIOS = isNativeIOSPlatform();
+  const hasNativeChrome = hasNativeShellChrome();
   const isOverlaySuppressed = useIsNativeTabBarSuppressed();
   const isTabActive = useIsTabActive();
   const instanceId = useId();
@@ -576,14 +664,14 @@ export function useNativeFloatingActionBar(
   const serialized = optionsPayload ? JSON.stringify(optionsPayload) : null;
 
   useIsomorphicLayoutEffect(() => {
-    if (!isNativeIOS) return;
+    if (!hasNativeChrome) return;
     bindGlobalTopBarListeners();
     bindGlobalFloatingBarListeners();
     setNativeOverlaysSuppressed(isOverlaySuppressed);
-  }, [isNativeIOS, isOverlaySuppressed]);
+  }, [hasNativeChrome, isOverlaySuppressed]);
 
   useIsomorphicLayoutEffect(() => {
-    if (!isNativeIOS) return;
+    if (!hasNativeChrome) return;
     bindGlobalTopBarListeners();
     bindGlobalFloatingBarListeners();
 
@@ -606,28 +694,31 @@ export function useNativeFloatingActionBar(
       onMenuSelect: (optionId) => onMenuSelectRef.current?.(optionId),
     });
     scheduleFloatingBarSync();
-  }, [isNativeIOS, isTabActive, instanceId, priority, serialized]);
+  }, [hasNativeChrome, isTabActive, instanceId, priority, serialized]);
 
   useIsomorphicLayoutEffect(() => {
-    if (!isNativeIOS) return;
+    if (!hasNativeChrome) return;
     return () => {
       floatingBarStack.delete(instanceId);
       scheduleFloatingBarSync();
     };
-  }, [isNativeIOS, instanceId]);
+  }, [hasNativeChrome, instanceId]);
 }
 
 /**
- * 原生 iOS UIAlertController(.alert) 薄封装（带重入互斥锁，防止连点并发弹出）；非 iOS 返回 null
+ * 原生弹窗薄封装（iOS UIAlertController / HarmonyOS promptAction.showDialog，带重入互斥锁）；非原生端返回 null
  */
 export async function presentNativeAlert(
   options: PresentAlertOptions,
 ): Promise<string | null> {
-  if (!isNativeIOSPlatform() || isAlertPresenting) return null;
+  if (!hasNativeShellChrome() || isAlertPresenting) return null;
   isAlertPresenting = true;
   try {
-    const res = await NativeIOSKit.presentAlert(options);
-    return res?.actionId ?? null;
+    if (isNativeIOSPlatform()) {
+      const res = await NativeIOSKit.presentAlert(options);
+      return res?.actionId ?? null;
+    }
+    return await harmonyPresentAlert(options);
   } catch {
     return null;
   } finally {
@@ -636,16 +727,19 @@ export async function presentNativeAlert(
 }
 
 /**
- * 原生 iOS UIAlertController(.actionSheet) 薄封装（带重入互斥锁）；非 iOS 返回 null
+ * 原生操作表薄封装（iOS UIAlertController(.actionSheet) / HarmonyOS promptAction.showActionMenu）；非原生端返回 null
  */
 export async function presentNativeActionSheet(
   options: PresentAlertOptions,
 ): Promise<string | null> {
-  if (!isNativeIOSPlatform() || isAlertPresenting) return null;
+  if (!hasNativeShellChrome() || isAlertPresenting) return null;
   isAlertPresenting = true;
   try {
-    const res = await NativeIOSKit.presentActionSheet(options);
-    return res?.actionId ?? null;
+    if (isNativeIOSPlatform()) {
+      const res = await NativeIOSKit.presentActionSheet(options);
+      return res?.actionId ?? null;
+    }
+    return await harmonyPresentActionSheet(options);
   } catch {
     return null;
   } finally {
@@ -829,6 +923,12 @@ export async function stopNativeBackgroundKeepAlive(): Promise<{ active: boolean
 export async function startNativeCaptureLiveActivity(
   options?: StartCaptureLiveActivityOptions,
 ): Promise<StartCaptureLiveActivityResult> {
+  if (isNativeHarmonyPlatform()) {
+    if ((options?.totalPages ?? 1) > 1) {
+      void harmonyRequestNotificationPermission();
+    }
+    return { started: true, mode: 'none' };
+  }
   if (!isNativeIOSPlatform()) {
     return { started: false, mode: 'none' };
   }
@@ -855,6 +955,19 @@ export async function updateNativeCaptureLiveActivity(
 export async function endNativeCaptureLiveActivity(
   options?: EndCaptureLiveActivityOptions,
 ): Promise<EndCaptureLiveActivityResult> {
+  if (isNativeHarmonyPlatform()) {
+    const title = options?.alertTitle?.trim();
+    const text = options?.alertBody?.trim();
+    if (title || text) {
+      const res = await harmonyPublishLocalNotification({
+        title: title || text || '',
+        text: text || title || '',
+        onlyWhenBackground: true,
+      });
+      return { ended: true, mode: 'none', alertTriggered: res.delivered };
+    }
+    return { ended: true, mode: 'none', alertTriggered: false };
+  }
   if (!isNativeIOSPlatform()) {
     return { ended: true, mode: 'none', alertTriggered: false };
   }
