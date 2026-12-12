@@ -73,6 +73,10 @@ export interface SetTopBarOptions {
    * 显式控制本次显隐/替换是否执行过渡动画（切 Tab 同步时传 false 避免重影）
    */
   animated?: boolean;
+  /**
+   * 仅静默写入/更新指定 `tabIndex` 的原生顶栏缓存并标记该 Tab 已完成首帧渲染，不修改当前屏幕可见的顶栏
+   */
+  cacheOnly?: boolean;
 }
 
 export interface HideTopBarOptions {

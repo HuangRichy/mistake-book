@@ -382,10 +382,10 @@ export function BBoxEditor({
     wrap.style.display = 'flex';
     if (fingerInTopZone) {
       wrap.style.top = 'auto';
-      wrap.style.bottom = 'calc(env(safe-area-inset-bottom) + 6.75rem)';
+      wrap.style.bottom = 'calc(var(--safe-bottom) + 6.75rem)';
     } else {
       wrap.style.bottom = 'auto';
-      wrap.style.top = 'calc(env(safe-area-inset-top) + 0.75rem)';
+      wrap.style.top = 'calc(var(--safe-top) + 0.75rem)';
     }
     if (fingerOnLeft) {
       wrap.style.left = 'auto';

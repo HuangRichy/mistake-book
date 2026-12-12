@@ -1079,11 +1079,11 @@ export function SigningUpdateSubpage({ onBack }: SigningUpdateSubpageProps) {
               className="lg-primary-pill min-h-[44px] w-full px-4 text-[15px] font-semibold"
             >
               {activeTask === 'prepare_update' ? (
-                <Loader2 className="h-4 w-4 animate-spin" />
+                <Loader2 className="h-4 w-4 shrink-0 animate-spin" />
               ) : (
-                <Download className="h-4 w-4" />
+                <Download className="h-4 w-4 shrink-0" />
               )}
-              <span>
+              <span className="truncate">
                 {!hasUpdate
                   ? t('signing.alreadyLatest')
                   : preparedMatchesUpdate
@@ -1129,27 +1129,27 @@ export function SigningUpdateSubpage({ onBack }: SigningUpdateSubpageProps) {
                     type="button"
                     disabled={!isNativeIOS || isBusy}
                     onClick={() => void confirmAndInstallPrepared(status.preparedPackage?.version)}
-                    className="inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-full bg-[var(--lg-icon-green)] px-3 text-[13px] font-semibold text-white transition-transform active:scale-[0.96] disabled:opacity-45"
+                    className="inline-flex min-h-[40px] min-w-0 items-center justify-center gap-1.5 rounded-full bg-[var(--lg-icon-green)] px-3 text-[13px] font-semibold text-white transition-transform active:scale-[0.96] disabled:opacity-45"
                   >
                     {activeTask === 'install' ? (
-                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" />
                     ) : (
-                      <ShieldCheck className="h-3.5 w-3.5" />
+                      <ShieldCheck className="h-3.5 w-3.5 shrink-0" />
                     )}
-                    <span>{t('signing.installPreparedRenew')}</span>
+                    <span className="truncate">{t('signing.installPreparedRenew')}</span>
                   </button>
                   <button
                     type="button"
                     disabled={!isNativeIOS || isBusy}
                     onClick={() => void handlePrepareRenewal()}
-                    className="lg-pill-btn min-h-[40px] px-3 text-[13px] font-medium"
+                    className="lg-pill-btn min-h-[40px] min-w-0 px-3 text-[13px] font-medium"
                   >
                     {activeTask === 'prepare_renew' ? (
-                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" />
                     ) : (
-                      <RefreshCw className="h-3.5 w-3.5" />
+                      <RefreshCw className="h-3.5 w-3.5 shrink-0" />
                     )}
-                    <span>{t('signing.reprepare')}</span>
+                    <span className="truncate">{t('signing.reprepare')}</span>
                   </button>
                 </div>
               </div>
@@ -1161,11 +1161,11 @@ export function SigningUpdateSubpage({ onBack }: SigningUpdateSubpageProps) {
                 className="lg-pill-btn min-h-[44px] w-full px-4 text-[15px] font-semibold text-[var(--lg-accent)] disabled:text-[var(--lg-text-secondary)]"
               >
                 {activeTask === 'prepare_renew' ? (
-                  <Loader2 className="h-4 w-4 animate-spin" />
+                  <Loader2 className="h-4 w-4 shrink-0 animate-spin" />
                 ) : (
-                  <RefreshCw className="h-4 w-4" />
+                  <RefreshCw className="h-4 w-4 shrink-0" />
                 )}
-                <span>{t('signing.prepareRenewNow')}</span>
+                <span className="truncate">{t('signing.prepareRenewNow')}</span>
               </button>
             )}
           </div>
@@ -1326,20 +1326,20 @@ export function SigningUpdateSubpage({ onBack }: SigningUpdateSubpageProps) {
                     type="button"
                     disabled={isBusy}
                     onClick={() => void handleCancelPickedIpa()}
-                    className="lg-pill-btn min-h-[40px] px-3 text-[14px] font-medium"
+                    className="lg-pill-btn min-h-[40px] min-w-0 px-3 text-[14px] font-medium"
                   >
-                    {t('common.cancel')}
+                    <span className="truncate">{t('common.cancel')}</span>
                   </button>
                   <button
                     type="button"
                     disabled={isBusy}
                     onClick={() => void handleConfirmLocalIpa()}
-                    className="lg-primary-pill min-h-[40px] px-3 text-[14px] font-semibold"
+                    className="lg-primary-pill min-h-[40px] min-w-0 px-3 text-[14px] font-semibold"
                   >
                     {activeTask === 'local_ipa' && (
-                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" />
                     )}
-                    <span>
+                    <span className="truncate">
                       {pickedIpa.isSelfUpdate
                         ? t('signing.prepareUpdateBtn')
                         : t('signing.signAndInstallBtn')}

@@ -55,10 +55,28 @@ public class NativeIOSKitPlugin: CAPPlugin, CAPBridgedPlugin {
     @MainActor private var activePopoverDelegate: AlertPopoverDismissDelegate?
     @MainActor private var defaultAlertOkTitle: String = "确定"
     @MainActor private var defaultSaveButtonTitle: String = "存入错题本"
+    @MainActor private var lastInjectedSafeTop: CGFloat?
+    @MainActor private var lastInjectedSafeBottom: CGFloat?
+
+    private static let safeTopDefaultsPrefix = "NativeIOSKit.safeAreaTop."
+    private static let safeBottomDefaultsPrefix = "NativeIOSKit.safeAreaBottom."
 
     public override func load() {
         super.load()
         SelfSignerRuntime.shared.ensureInitialized()
+
+        // 在 loadWebView() 之前同步注入首帧安全区兜底 CSS 变量，避免冷启动首帧 env(safe-area-inset-top) 为 0 导致标题顶到状态栏后再下移
+        if Thread.isMainThread {
+            MainActor.assumeIsolated {
+                self.installColdStartSafeAreaScript()
+            }
+        } else {
+            DispatchQueue.main.async { [weak self] in
+                MainActor.assumeIsolated {
+                    self?.installColdStartSafeAreaScript()
+                }
+            }
+        }
 
         Task { @MainActor [weak self] in
             CaptureLiveActivityController.shared.bindDeepLinkHandler { [weak self] _ in
@@ -103,7 +121,45 @@ public class NativeIOSKitPlugin: CAPPlugin, CAPBridgedPlugin {
                 plugin.handleIncomingCaptureDeepLink(url)
             }
         }
-        accessibilityObservers = [reduceTransparencyObserver, darkerColorsObserver, openUrlObserver]
+        let viewDidAppearObserver = center.addObserver(
+            forName: Notification.Name.capacitorViewDidAppear,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            guard let plugin = self else { return }
+            Task { @MainActor in
+                plugin.syncLiveSafeAreaInsets()
+            }
+        }
+        let viewWillTransitionObserver = center.addObserver(
+            forName: Notification.Name.capacitorViewWillTransition,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            guard let plugin = self else { return }
+            Task { @MainActor in
+                plugin.syncLiveSafeAreaInsets()
+                plugin.scheduleDelayedSafeAreaSync(delaySeconds: 0.35)
+            }
+        }
+        let didBecomeActiveObserver = center.addObserver(
+            forName: UIApplication.didBecomeActiveNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            guard let plugin = self else { return }
+            Task { @MainActor in
+                plugin.syncLiveSafeAreaInsets()
+            }
+        }
+        accessibilityObservers = [
+            reduceTransparencyObserver,
+            darkerColorsObserver,
+            openUrlObserver,
+            viewDidAppearObserver,
+            viewWillTransitionObserver,
+            didBecomeActiveObserver
+        ]
     }
 
     deinit {
@@ -116,6 +172,152 @@ public class NativeIOSKitPlugin: CAPPlugin, CAPBridgedPlugin {
         Task { @MainActor in
             coordinator?.teardown()
         }
+    }
+
+    @MainActor
+    private func resolveActiveWindowAndScene() -> (UIWindow?, UIWindowScene?) {
+        if let window = self.bridge?.viewController?.view.window {
+            return (window, window.windowScene)
+        }
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        let activeScene = scenes.first(where: { $0.activationState == .foregroundActive })
+            ?? scenes.first(where: { $0.activationState == .foregroundInactive })
+            ?? scenes.first
+        let window = activeScene?.windows.first(where: { $0.isKeyWindow }) ?? activeScene?.windows.first
+        return (window, activeScene)
+    }
+
+    @MainActor
+    private func safeAreaSizeKey(for size: CGSize) -> String? {
+        guard size.width > 0 && size.height > 0 else { return nil }
+        return "\(Int(size.width.rounded()))x\(Int(size.height.rounded()))"
+    }
+
+    @MainActor
+    private func persistSafeAreaInsets(top: CGFloat, bottom: CGFloat, size: CGSize) {
+        let clampedTop = max(0, min(120, top))
+        let clampedBottom = max(0, min(120, bottom))
+        let defaults = UserDefaults.standard
+        if let sizeKey = safeAreaSizeKey(for: size) {
+            defaults.set(Double(clampedTop), forKey: Self.safeTopDefaultsPrefix + sizeKey)
+            defaults.set(Double(clampedBottom), forKey: Self.safeBottomDefaultsPrefix + sizeKey)
+        }
+        if size.height >= size.width && clampedTop > 0 {
+            defaults.set(Double(clampedTop), forKey: Self.safeTopDefaultsPrefix + "lastPortrait")
+            defaults.set(Double(clampedBottom), forKey: Self.safeBottomDefaultsPrefix + "lastPortrait")
+        }
+    }
+
+    @MainActor
+    private func resolveInitialSafeAreaInsets() -> (top: CGFloat, bottom: CGFloat) {
+        let (window, scene) = resolveActiveWindowAndScene()
+        let size = window?.bounds.size ?? scene?.coordinateSpace.bounds.size ?? .zero
+
+        if let window = window {
+            let insets = window.safeAreaInsets
+            if insets.top > 0 || insets.bottom > 0 {
+                persistSafeAreaInsets(top: insets.top, bottom: insets.bottom, size: size)
+                return (insets.top, insets.bottom)
+            }
+        }
+
+        let defaults = UserDefaults.standard
+        if let sizeKey = safeAreaSizeKey(for: size),
+           defaults.object(forKey: Self.safeTopDefaultsPrefix + sizeKey) != nil {
+            let savedTop = CGFloat(defaults.double(forKey: Self.safeTopDefaultsPrefix + sizeKey))
+            let savedBottom = CGFloat(defaults.double(forKey: Self.safeBottomDefaultsPrefix + sizeKey))
+            return (max(0, min(120, savedTop)), max(0, min(120, savedBottom)))
+        }
+
+        if (size.height >= size.width || size == .zero),
+           defaults.object(forKey: Self.safeTopDefaultsPrefix + "lastPortrait") != nil {
+            let savedTop = CGFloat(defaults.double(forKey: Self.safeTopDefaultsPrefix + "lastPortrait"))
+            let savedBottom = CGFloat(defaults.double(forKey: Self.safeBottomDefaultsPrefix + "lastPortrait"))
+            return (max(0, min(120, savedTop)), max(0, min(120, savedBottom)))
+        }
+
+        if let statusBarHeight = scene?.statusBarManager?.statusBarFrame.height,
+           statusBarHeight > 0 {
+            let estimatedBottom: CGFloat = statusBarHeight >= 44 ? 34 : 0
+            return (statusBarHeight, estimatedBottom)
+        }
+
+        return (0, 0)
+    }
+
+    @MainActor
+    private func installColdStartSafeAreaScript() {
+        guard let webView = self.bridge?.webView else { return }
+        let (top, bottom) = resolveInitialSafeAreaInsets()
+        guard top > 0 || bottom > 0 else { return }
+
+        let topCss = String(format: "%.1fpx", Double(top))
+        let bottomCss = String(format: "%.1fpx", Double(bottom))
+        let source = """
+        (function(){
+          var apply=function(){
+            var r=document.documentElement;
+            if(!r)return;
+            r.style.setProperty('--ios-safe-top-fallback','\(topCss)');
+            r.style.setProperty('--ios-safe-bottom-fallback','\(bottomCss)');
+          };
+          if(document.documentElement){apply();}
+          else{document.addEventListener('DOMContentLoaded',apply,{once:true});}
+        })();
+        """
+        let script = WKUserScript(
+            source: source,
+            injectionTime: .atDocumentStart,
+            forMainFrameOnly: true
+        )
+        webView.configuration.userContentController.addUserScript(script)
+        lastInjectedSafeTop = top
+        lastInjectedSafeBottom = bottom
+    }
+
+    @MainActor
+    private func scheduleDelayedSafeAreaSync(delaySeconds: TimeInterval) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + delaySeconds) { [weak self] in
+            MainActor.assumeIsolated {
+                self?.syncLiveSafeAreaInsets()
+            }
+        }
+    }
+
+    @MainActor
+    private func syncLiveSafeAreaInsets() {
+        let (window, _) = resolveActiveWindowAndScene()
+        guard let window = window,
+              window.bounds.width > 0,
+              window.bounds.height > 0 else {
+            return
+        }
+        let insets = window.safeAreaInsets
+        let top = max(0, min(120, insets.top))
+        let bottom = max(0, min(120, insets.bottom))
+        persistSafeAreaInsets(top: top, bottom: bottom, size: window.bounds.size)
+
+        if let prevTop = lastInjectedSafeTop,
+           let prevBottom = lastInjectedSafeBottom,
+           abs(prevTop - top) < 0.25,
+           abs(prevBottom - bottom) < 0.25 {
+            return
+        }
+        lastInjectedSafeTop = top
+        lastInjectedSafeBottom = bottom
+
+        guard let webView = self.bridge?.webView else { return }
+        let topCss = String(format: "%.1fpx", Double(top))
+        let bottomCss = String(format: "%.1fpx", Double(bottom))
+        let js = """
+        (function(){
+          var r=document.documentElement;
+          if(!r)return;
+          r.style.setProperty('--ios-safe-top-fallback','\(topCss)');
+          r.style.setProperty('--ios-safe-bottom-fallback','\(bottomCss)');
+        })();
+        """
+        webView.evaluateJavaScript(js, completionHandler: nil)
     }
 
     @MainActor
@@ -296,6 +498,7 @@ public class NativeIOSKitPlugin: CAPPlugin, CAPBridgedPlugin {
         let centerBadge = call.getString("centerBadge") ?? ""
         let tabIndex = call.getInt("tabIndex")
         let animated = call.getBool("animated")
+        let cacheOnly = call.getBool("cacheOnly") ?? false
 
         DispatchQueue.main.async { [weak self] in
             MainActor.assumeIsolated {
@@ -313,7 +516,8 @@ public class NativeIOSKitPlugin: CAPPlugin, CAPBridgedPlugin {
                     centerBadge: centerBadge,
                     rightItems: rightItems,
                     tabIndex: tabIndex,
-                    animated: animated
+                    animated: animated,
+                    cacheOnly: cacheOnly
                 )
                 call.resolve()
             }
@@ -1413,6 +1617,7 @@ private final class NativeTabBarCoordinator: NSObject, UITabBarControllerDelegat
     private var activeTabIndex: Int = 0
     private var tabTitles: [String] = nativeTabDescriptors.map { $0.title }
     private var cachedTopBarByTab: [Int: NativeTopBarSnapshot] = [:]
+    private var readyTabs: Set<Int> = []
     private var currentTopBarSnapshot: NativeTopBarSnapshot?
     private var suppressTopBarAnimationUntil: TimeInterval = 0
     private var isTabBarVisible = false
@@ -1569,6 +1774,8 @@ private final class NativeTabBarCoordinator: NSObject, UITabBarControllerDelegat
         isFloatingBarVisible = false
         isTopBarVisible = false
         currentTopBarSnapshot = nil
+        readyTabs.removeAll()
+        cachedTopBarByTab.removeAll()
         suppressTopBarAnimationUntil = 0
         currentKeyboardEndFrame = .zero
     }
@@ -1680,9 +1887,15 @@ private final class NativeTabBarCoordinator: NSObject, UITabBarControllerDelegat
 
     /// 切 Tab 瞬间在同一主线程周期内同步隐藏前一个 Tab 的顶栏或直切至目标 Tab 缓存态，
     /// 彻底消除跨 WebKit 桥往返延迟与淡入淡出重影。
+    /// 若目标 Tab 尚未完成首次 Web 渲染，不提前展示该 Tab 顶栏，等首帧提交后再同步缓存。
     private func applyCachedTopBarForTabSwitch(to targetIndex: Int) {
         suppressTopBarAnimationUntil = ProcessInfo.processInfo.systemUptime + 0.35
         hideFloatingActionBar(animated: false)
+
+        guard readyTabs.contains(targetIndex) else {
+            hideTopBar(clearTabIndex: nil, animated: false)
+            return
+        }
 
         if let cached = cachedTopBarByTab[targetIndex],
            !cached.isEmpty,
@@ -1694,7 +1907,8 @@ private final class NativeTabBarCoordinator: NSObject, UITabBarControllerDelegat
                 centerBadge: cached.centerBadge,
                 rightItems: cached.rightItems,
                 tabIndex: nil,
-                animated: false
+                animated: false,
+                cacheOnly: false
             )
         } else {
             hideTopBar(clearTabIndex: nil, animated: false)
@@ -1708,7 +1922,8 @@ private final class NativeTabBarCoordinator: NSObject, UITabBarControllerDelegat
         centerBadge: String,
         rightItems: [NativeTopBarItemSpec],
         tabIndex: Int? = nil,
-        animated: Bool? = nil
+        animated: Bool? = nil,
+        cacheOnly: Bool = false
     ) {
         let snapshot = NativeTopBarSnapshot(
             leftItems: leftItems,
@@ -1718,11 +1933,16 @@ private final class NativeTabBarCoordinator: NSObject, UITabBarControllerDelegat
         )
 
         if let tabIdx = tabIndex, tabIdx >= 0 && tabIdx < nativeTabDescriptors.count {
+            readyTabs.insert(tabIdx)
             if snapshot.isEmpty {
                 cachedTopBarByTab.removeValue(forKey: tabIdx)
             } else {
                 cachedTopBarByTab[tabIdx] = snapshot
             }
+        }
+
+        if cacheOnly {
+            return
         }
 
         let hasLeft = !leftItems.isEmpty
@@ -1848,6 +2068,7 @@ private final class NativeTabBarCoordinator: NSObject, UITabBarControllerDelegat
 
     func hideTopBar(clearTabIndex: Int? = nil, animated: Bool? = nil) {
         if let tabIdx = clearTabIndex, tabIdx >= 0 && tabIdx < nativeTabDescriptors.count {
+            readyTabs.insert(tabIdx)
             cachedTopBarByTab.removeValue(forKey: tabIdx)
         }
 

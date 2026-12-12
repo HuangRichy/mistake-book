@@ -1,4 +1,5 @@
 import { useEffect, useSyncExternalStore } from 'react';
+import { useIsTabActive } from './tabActive';
 
 /**
  * 原生 iOS 底部液态玻璃 Tab 栏的模态遮罩引用计数协调器：
@@ -31,8 +32,10 @@ export function useIsNativeTabBarSuppressed(): boolean {
 }
 
 export function useHideNativeTabBar(active = true): void {
+  const isTabActive = useIsTabActive();
+  const effectiveActive = active && isTabActive;
   useEffect(() => {
-    if (!active) return;
+    if (!effectiveActive) return;
     hiddenLockCount += 1;
     if (hiddenLockCount === 1) {
       emit();
@@ -43,5 +46,5 @@ export function useHideNativeTabBar(active = true): void {
         emit();
       }
     };
-  }, [active]);
+  }, [effectiveActive]);
 }

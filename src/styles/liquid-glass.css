@@ -10,6 +10,10 @@
 :root {
   color-scheme: light;
 
+  /* iOS 冷启动首帧安全区兜底（原生 WKUserScript / boot 脚本同步写入，消除首帧状态栏下移跳动） */
+  --safe-top: max(env(safe-area-inset-top, 0px), var(--ios-safe-top-fallback, 0px));
+  --safe-bottom: max(env(safe-area-inset-bottom, 0px), var(--ios-safe-bottom-fallback, 0px));
+
   /* 纯正 iOS 系统分组画布与内容实体表面 */
   --lg-bg: #F2F2F7;
   --lg-bg-ambient: none;
@@ -627,13 +631,28 @@ body {
     color: var(--lg-text);
   }
 
-  .lg-row-value {
-    min-width: 0;
-    max-width: 48%;
+  /* 设置一级索引行：优先保证左侧标题完整展示，右侧摘要受限于 max-width: 42% 单行省略，杜绝左右双边同时截断 */
+  .lg-list-row.lg-settings-index-row {
+    gap: 10px;
+  }
+
+  .lg-settings-index-title {
+    flex: 1 0 auto;
+    max-width: 62%;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-    font-size: 15px;
+  }
+
+  .lg-row-value {
+    min-width: 0;
+    max-width: 42%;
+    flex: 0 1 auto;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    text-align: right;
+    font-size: 14px;
     line-height: 1.3;
     color: var(--lg-text-secondary);
   }
@@ -944,7 +963,7 @@ body {
   left: 0;
   right: 0;
   z-index: 25;
-  height: calc(env(safe-area-inset-top) + 60px);
+  height: calc(var(--safe-top) + 60px);
   background: linear-gradient(
     to bottom,
     var(--lg-fade-from) 0%,
@@ -971,7 +990,7 @@ body {
   left: 0;
   right: 0;
   z-index: 24;
-  height: calc(env(safe-area-inset-bottom) + 92px);
+  height: calc(var(--safe-bottom) + 92px);
   background: linear-gradient(
     to top,
     var(--lg-fade-from) 0%,

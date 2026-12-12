@@ -38,6 +38,7 @@ import {
   type NativeTopBarMenuOption,
 } from '../../utils/nativeIOSKit';
 import { useHideNativeTabBar } from '../../utils/nativeTabBar';
+import { useIsTabActive } from '../../utils/tabActive';
 import { BBoxEditor } from './BBoxEditor';
 import { CaptureEmptyState } from './CaptureEmptyState';
 import { CaptureSaveBar } from './CaptureSaveBar';
@@ -79,6 +80,7 @@ export interface CapturePageProps {
 
 export function CapturePage({ onSaved, onOpenSettings }: CapturePageProps) {
   const { t } = useI18n();
+  const isTabActive = useIsTabActive();
   const {
     pages,
     activePageId,
@@ -197,24 +199,25 @@ export function CapturePage({ onSaved, onOpenSettings }: CapturePageProps) {
     [pages, activePageId],
   );
 
-  // 每次进入拍题页时同步最新模型配置（保留模块级未保存队列）
+  // 每次进入/切回拍题页时同步最新模型配置（保留模块级未保存队列）
   useEffect(() => {
+    if (!isTabActive) return;
     void refreshCaptureVlmConfig();
-  }, []);
+  }, [isTabActive]);
 
-  // 同步原生 <dialog> 的打开状态与关闭回传
+  // 同步原生 <dialog> 的打开状态与关闭回传（后台保活态不弹出覆盖其他 Tab）
   useEffect(() => {
     const dialog = apiKeyDialogRef.current;
     if (!dialog) return;
 
-    if (apiKeyDialog.open) {
+    if (isTabActive && apiKeyDialog.open) {
       if (!dialog.open) {
         dialog.showModal();
       }
     } else if (dialog.open) {
       dialog.close();
     }
-  }, [apiKeyDialog.open]);
+  }, [isTabActive, apiKeyDialog.open]);
 
   useEffect(() => {
     const dialog = apiKeyDialogRef.current;
@@ -235,8 +238,9 @@ export function CapturePage({ onSaved, onOpenSettings }: CapturePageProps) {
     };
   }, [onOpenSettings]);
 
-  // 桌面端 Ctrl+V 连续粘贴图片入队
+  // 桌面端 Ctrl+V 连续粘贴图片入队（仅当前台激活拍题 Tab 时监听）
   useEffect(() => {
+    if (!isTabActive) return;
     const handlePaste = (event: ClipboardEvent) => {
       if (saving) return;
       const target = event.target as HTMLElement | null;
@@ -269,7 +273,7 @@ export function CapturePage({ onSaved, onOpenSettings }: CapturePageProps) {
 
     window.addEventListener('paste', handlePaste);
     return () => window.removeEventListener('paste', handlePaste);
-  }, [saving]);
+  }, [isTabActive, saving]);
 
   const queueStats = useMemo(() => {
     let processingCount = 0;
@@ -662,8 +666,8 @@ export function CapturePage({ onSaved, onOpenSettings }: CapturePageProps) {
           role="alert"
           className={`fixed left-1/2 z-50 w-[calc(100%-2rem)] max-w-md -translate-x-1/2 ${
             isNativeIOS && Boolean(activePage)
-              ? 'top-[calc(env(safe-area-inset-top)+60px)]'
-              : 'top-[calc(env(safe-area-inset-top)+0.75rem)]'
+              ? 'top-[calc(var(--safe-top)+60px)]'
+              : 'top-[calc(var(--safe-top)+0.75rem)]'
           }`}
         >
           <div className="lg-popover flex items-start gap-2.5 px-4 py-3 text-[13px] leading-snug text-[var(--lg-text)]">
@@ -755,10 +759,10 @@ export function CapturePage({ onSaved, onOpenSettings }: CapturePageProps) {
       ) : (
         /* 阶段二：多图队列工作台（底部预留充足留白，彻底避开原生悬浮保存栏与原生底栏） */
         <div
-          className="flex flex-1 flex-col pb-[calc(14rem+env(safe-area-inset-bottom))]"
+          className="flex flex-1 flex-col pb-[calc(14rem+var(--safe-bottom))]"
           style={
             isNativeIOS
-              ? { paddingTop: 'calc(env(safe-area-inset-top) + 60px)' }
+              ? { paddingTop: 'calc(var(--safe-top) + 60px)' }
               : undefined
           }
         >
@@ -766,7 +770,7 @@ export function CapturePage({ onSaved, onOpenSettings }: CapturePageProps) {
           {!isNativeIOS && (
             <div
               className="px-4 pb-2"
-              style={{ paddingTop: 'calc(env(safe-area-inset-top) + 10px)' }}
+              style={{ paddingTop: 'calc(var(--safe-top) + 10px)' }}
             >
               <div className="lg-bar flex items-center justify-between gap-2 rounded-full px-2 py-1.5">
                 <div className="flex items-center gap-1.5">

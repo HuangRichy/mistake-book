@@ -60,6 +60,7 @@ import {
 } from '../../utils/appLogger';
 import { useBodyScrollLock } from '../../utils/bodyScrollLock';
 import { haptics } from '../../utils/haptics';
+import { useIsTabActive } from '../../utils/tabActive';
 import { useGlassPreferences, useThemeMode } from '../../utils/theme';
 import { refreshCaptureVlmConfig } from '../capture/captureStore';
 import { AdvancedDiagSubpage } from './subpages/AdvancedDiagSubpage';
@@ -155,7 +156,7 @@ interface SettingsIndexRowProps {
 
 /**
  * 原生 iOS 设置一级索引行：29pt 彩色圆角图标 + 标题 + 右侧短摘要 + 「›」。
- * 并行分支（安装签名与更新）合流时可直接复用本组件挂载新行。
+ * 优先保证左侧标题完整展示，右侧摘要单行截断，杜绝 390pt 窄屏下左右双边同时出现省略号。
  */
 function SettingsIndexRow({
   title,
@@ -169,7 +170,7 @@ function SettingsIndexRow({
       type="button"
       onClick={onClick}
       data-has-icon="true"
-      className="lg-list-row min-h-[50px] py-2.5"
+      className="lg-list-row lg-settings-index-row min-h-[50px] py-2.5"
     >
       <span
         aria-hidden="true"
@@ -178,7 +179,7 @@ function SettingsIndexRow({
       >
         <Icon className="h-[17px] w-[17px]" strokeWidth={2.1} />
       </span>
-      <span className="lg-row-title truncate">{title}</span>
+      <span className="lg-row-title lg-settings-index-title">{title}</span>
       <span className="lg-row-value">{value}</span>
       <ChevronRight
         aria-hidden="true"
@@ -191,6 +192,7 @@ function SettingsIndexRow({
 
 export function SettingsPage() {
   const { t } = useI18n();
+  const isTabActive = useIsTabActive();
   const mountedRef = useRef(true);
   useEffect(() => {
     mountedRef.current = true;
@@ -922,11 +924,16 @@ export function SettingsPage() {
   );
 
   useEffect(() => {
+    if (!isTabActive || activeSubpage !== null) return;
+    void refreshStorageStats();
+  }, [isTabActive, activeSubpage, refreshStorageStats]);
+
+  useEffect(() => {
     if (!isNativeIOS) {
       setSigningSummaryState({ kind: 'non_ios' });
       return;
     }
-    if (activeSubpage === 'signing_update') return;
+    if (!isTabActive || activeSubpage === 'signing_update') return;
 
     let active = true;
     void selfSigningService
@@ -964,7 +971,7 @@ export function SettingsPage() {
     return () => {
       active = false;
     };
-  }, [isNativeIOS, activeSubpage]);
+  }, [isNativeIOS, isTabActive, activeSubpage]);
 
   const signingSummary = useMemo(() => {
     switch (signingSummaryState.kind) {

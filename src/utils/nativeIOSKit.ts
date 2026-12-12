@@ -53,6 +53,7 @@ import {
 } from 'native-ios-kit';
 import { harmonySetLocale, isNativeHarmonyPlatform } from './harmonyBridge';
 import { useIsNativeTabBarSuppressed } from './nativeTabBar';
+import { useIsTabActive } from './tabActive';
 
 export type {
   AppleAccountResult,
@@ -423,6 +424,7 @@ export function setNativePdfExportSuppressed(suppressed: boolean): void {
 export function useNativeTopBar(config: NativeTopBarHookConfig | null): void {
   const isNativeIOS = isNativeIOSPlatform();
   const isOverlaySuppressed = useIsNativeTabBarSuppressed();
+  const isTabActive = useIsTabActive();
   const instanceId = useId();
 
   const onItemPressRef = useRef(config?.onItemPress);
@@ -430,6 +432,7 @@ export function useNativeTopBar(config: NativeTopBarHookConfig | null): void {
   const onMenuSelectRef = useRef(config?.onMenuSelect);
   onMenuSelectRef.current = config?.onMenuSelect;
   const prevTabIndexRef = useRef<number | undefined>(undefined);
+  const lastCachedSigRef = useRef<string | null>(null);
 
   const optionsPayload: SetTopBarOptions | null = config
     ? {
@@ -455,9 +458,44 @@ export function useNativeTopBar(config: NativeTopBarHookConfig | null): void {
     if (!isNativeIOS) return;
     bindGlobalTopBarListeners();
 
+    if (!isTabActive) {
+      // 当前处于后台保活主 Tab：移出活跃顶栏栈（绝不清空当前屏幕上其他 Tab 的顶栏），
+      // 若自身声明了 tabIndex，则通过 cacheOnly: true 静默预热/刷新原生侧该 Tab 的顶栏缓存
+      topBarStack.delete(instanceId);
+      scheduleTopBarSync();
+
+      if (serialized) {
+        const parsedOptions = JSON.parse(serialized) as SetTopBarOptions;
+        if (typeof parsedOptions.tabIndex === 'number') {
+          prevTabIndexRef.current = parsedOptions.tabIndex;
+          if (lastCachedSigRef.current !== serialized) {
+            lastCachedSigRef.current = serialized;
+            void NativeIOSKit.setTopBar({
+              ...parsedOptions,
+              animated: false,
+              cacheOnly: true,
+            }).catch(() => undefined);
+          }
+        }
+      } else if (prevTabIndexRef.current !== undefined) {
+        const clearIdx = prevTabIndexRef.current;
+        prevTabIndexRef.current = undefined;
+        lastCachedSigRef.current = null;
+        void NativeIOSKit.setTopBar({
+          tabIndex: clearIdx,
+          leftItems: [],
+          rightItems: [],
+          animated: false,
+          cacheOnly: true,
+        }).catch(() => undefined);
+      }
+      return;
+    }
+
     if (!serialized) {
       topBarStack.delete(instanceId);
-      // 仅当同一挂载实例显式从有顶栏转为 null 时（如拍题清空回空态），同步清掉该 Tab 缓存
+      lastCachedSigRef.current = null;
+      // 仅当同一挂载实例在前台显式从有顶栏转为 null 时（如拍题清空回空态），同步清掉该 Tab 缓存
       if (prevTabIndexRef.current !== undefined) {
         pendingClearTabIndex = prevTabIndexRef.current;
         prevTabIndexRef.current = undefined;
@@ -469,6 +507,9 @@ export function useNativeTopBar(config: NativeTopBarHookConfig | null): void {
     const parsedOptions = JSON.parse(serialized) as SetTopBarOptions;
     prevTabIndexRef.current =
       typeof parsedOptions.tabIndex === 'number' ? parsedOptions.tabIndex : undefined;
+    if (typeof parsedOptions.tabIndex === 'number') {
+      lastCachedSigRef.current = serialized;
+    }
     const existing = topBarStack.get(instanceId);
     topBarStack.set(instanceId, {
       id: instanceId,
@@ -481,13 +522,14 @@ export function useNativeTopBar(config: NativeTopBarHookConfig | null): void {
       onMenuSelect: (itemId, optionId) => onMenuSelectRef.current?.(itemId, optionId),
     });
     scheduleTopBarSync();
-  }, [isNativeIOS, instanceId, priority, allowWhileTabBarHidden, serialized]);
+  }, [isNativeIOS, isTabActive, instanceId, priority, allowWhileTabBarHidden, serialized]);
 
   useIsomorphicLayoutEffect(() => {
     if (!isNativeIOS) return;
     return () => {
-      // 切 Tab 卸载组件时保留原生侧 Tab 顶栏缓存，绝不传 clearTabIndex
+      // 卸载组件时保留原生侧 Tab 顶栏缓存，绝不传 clearTabIndex
       prevTabIndexRef.current = undefined;
+      lastCachedSigRef.current = null;
       topBarStack.delete(instanceId);
       scheduleTopBarSync();
     };
@@ -502,6 +544,7 @@ export function useNativeFloatingActionBar(
 ): void {
   const isNativeIOS = isNativeIOSPlatform();
   const isOverlaySuppressed = useIsNativeTabBarSuppressed();
+  const isTabActive = useIsTabActive();
   const instanceId = useId();
 
   const onPressRef = useRef(config?.onPress);
@@ -538,7 +581,7 @@ export function useNativeFloatingActionBar(
     bindGlobalTopBarListeners();
     bindGlobalFloatingBarListeners();
 
-    if (!serialized) {
+    if (!isTabActive || !serialized) {
       floatingBarStack.delete(instanceId);
       scheduleFloatingBarSync();
       return;
@@ -557,7 +600,7 @@ export function useNativeFloatingActionBar(
       onMenuSelect: (optionId) => onMenuSelectRef.current?.(optionId),
     });
     scheduleFloatingBarSync();
-  }, [isNativeIOS, instanceId, priority, serialized]);
+  }, [isNativeIOS, isTabActive, instanceId, priority, serialized]);
 
   useIsomorphicLayoutEffect(() => {
     if (!isNativeIOS) return;

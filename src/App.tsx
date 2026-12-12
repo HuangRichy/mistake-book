@@ -25,6 +25,7 @@ import {
   syncNativeLocaleConfig,
 } from './utils/nativeIOSKit';
 import { useIsNativeTabBarSuppressed } from './utils/nativeTabBar';
+import { TabActiveProvider } from './utils/tabActive';
 import { useGlassPreferences, useThemeMode } from './utils/theme';
 
 type TabKey = 'capture' | 'library' | 'print' | 'settings';
@@ -70,6 +71,8 @@ export function App() {
   );
 
   const [activeTab, setActiveTab] = useState<TabKey>('capture');
+  // 首帧绘制后静默预热并常驻挂载 3 个一级主 Tab，确保首次切入「错题本」也能与原生顶栏同帧切换
+  const [warmedTabs, setWarmedTabs] = useState(false);
   const [selectedPrintIds, setSelectedPrintIds] = useState<string[]>([]);
   const [isScrolled, setIsScrolled] = useState(false);
   const [isAtTop, setIsAtTop] = useState(true);
@@ -77,6 +80,49 @@ export function App() {
   const hasCapturePages = useHasCapturePages();
   const isOverlayOpen = useIsNativeTabBarSuppressed();
   const isNativeIOS = isNativeIOSPlatform();
+
+  useEffect(() => {
+    const rafId = window.requestAnimationFrame(() => {
+      setWarmedTabs(true);
+    });
+    return () => window.cancelAnimationFrame(rafId);
+  }, []);
+
+  // 记录真实 env(safe-area-inset-*) 至 localStorage，作为 Web / PWA 冷启动首帧兜底
+  useEffect(() => {
+    if (typeof document === 'undefined' || typeof window === 'undefined') return;
+    const measureAndPersist = () => {
+      try {
+        const probe = document.createElement('div');
+        probe.style.cssText =
+          'position:fixed;top:0;left:0;width:0;height:0;visibility:hidden;pointer-events:none;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px);';
+        document.body.appendChild(probe);
+        const cs = window.getComputedStyle(probe);
+        const topVal = Math.round(parseFloat(cs.paddingTop) || 0);
+        const bottomVal = Math.round(parseFloat(cs.paddingBottom) || 0);
+        probe.remove();
+        if (topVal > 0 || bottomVal > 0) {
+          window.localStorage.setItem(
+            'mistake_book_safe_insets',
+            JSON.stringify({
+              t: Math.min(120, Math.max(0, topVal)),
+              b: Math.min(120, Math.max(0, bottomVal)),
+              w: window.screen?.width ?? 0,
+              h: window.screen?.height ?? 0,
+            }),
+          );
+        }
+      } catch {
+        // 忽略存储受限
+      }
+    };
+    const timer = window.setTimeout(measureAndPersist, 250);
+    window.addEventListener('resize', measureAndPersist);
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener('resize', measureAndPersist);
+    };
+  }, []);
 
   const isPrintPreview = activeTab === 'print';
   // iOS 原生端拍题工作台与错题本已接入原生液态玻璃顶栏，不再叠加网页悬浮标题胶囊
@@ -496,7 +542,7 @@ export function App() {
           {/* 顶部悬浮动态收敛导航栏：下滑后中央浮现紧凑液态玻璃标题胶囊（拍题工作台态自动避让） */}
           <header
             className="no-print pointer-events-none fixed left-1/2 top-0 z-[26] flex w-full max-w-md -translate-x-1/2 items-center justify-center px-4"
-            style={{ paddingTop: 'calc(env(safe-area-inset-top) + 10px)' }}
+            style={{ paddingTop: 'calc(var(--safe-top) + 10px)' }}
           >
             <button
               type="button"
@@ -528,7 +574,7 @@ export function App() {
         className={
           isPrintPreview
             ? 'flex-1'
-            : 'flex-1 pb-[calc(6.25rem+env(safe-area-inset-bottom))]'
+            : 'flex-1 pb-[calc(6.25rem+var(--safe-bottom))]'
         }
       >
         {/* iOS 动态收敛大标题头部（错题本由 LibraryPage 内嵌带文件夹下拉菜单的大标题接管，拍题工作台态自动隐藏） */}
@@ -536,9 +582,9 @@ export function App() {
           activeTab !== 'library' &&
           !(activeTab === 'capture' && hasCapturePages) && (
             <div
-              className="no-print px-5 pb-3 transition-all duration-200"
+              className="no-print px-5 pb-3 transition-[opacity,transform] duration-200"
               style={{
-                paddingTop: 'calc(env(safe-area-inset-top) + 20px)',
+                paddingTop: 'calc(var(--safe-top) + 20px)',
                 opacity: isScrolled ? 0.18 : 1,
                 transform: isScrolled ? 'translateY(-4px) scale(0.985)' : 'translateY(0) scale(1)',
                 transformOrigin: 'left center',
@@ -548,20 +594,29 @@ export function App() {
             </div>
           )}
 
-        {activeTab === 'capture' && (
-          <CapturePage
-            onSaved={handleSaved}
-            onOpenSettings={handleOpenSettings}
-          />
+        {/* 3 个一级主 Tab 首帧绘制后静默预热并常驻保活，切 Tab 零挂载延迟、保留各自状态并与原生顶栏同帧同步 */}
+        {(warmedTabs || activeTab === 'capture') && (
+          <TabActiveProvider active={activeTab === 'capture'}>
+            <div className={activeTab === 'capture' ? '' : 'hidden no-print'}>
+              <CapturePage
+                onSaved={handleSaved}
+                onOpenSettings={handleOpenSettings}
+              />
+            </div>
+          </TabActiveProvider>
         )}
-        {activeTab === 'library' && (
-          <LibraryPage
-            selectedIds={selectedPrintIds}
-            isScrolled={isScrolled}
-            onToggleSelect={handleToggleSelect}
-            onSetSelectedIds={setSelectedPrintIds}
-            onGoPrint={handleGoPrint}
-          />
+        {(warmedTabs || activeTab === 'library') && (
+          <TabActiveProvider active={activeTab === 'library'}>
+            <div className={activeTab === 'library' ? '' : 'hidden no-print'}>
+              <LibraryPage
+                selectedIds={selectedPrintIds}
+                isScrolled={activeTab === 'library' ? isScrolled : false}
+                onToggleSelect={handleToggleSelect}
+                onSetSelectedIds={setSelectedPrintIds}
+                onGoPrint={handleGoPrint}
+              />
+            </div>
+          </TabActiveProvider>
         )}
         {activeTab === 'print' && (
           <PrintPage
@@ -569,7 +624,13 @@ export function App() {
             onBack={handleBackFromPrint}
           />
         )}
-        {activeTab === 'settings' && <SettingsPage />}
+        {(warmedTabs || activeTab === 'settings') && (
+          <TabActiveProvider active={activeTab === 'settings'}>
+            <div className={activeTab === 'settings' ? '' : 'hidden no-print'}>
+              <SettingsPage />
+            </div>
+          </TabActiveProvider>
+        )}
       </main>
 
       {/* 悬浮液态玻璃胶囊底栏：iOS 原生端由真·原生 Liquid Glass Tab Bar 接管，Web/其他端保留 HTML 胶囊 */}
@@ -577,7 +638,7 @@ export function App() {
         <nav
           aria-label={t('app.nav.ariaLabel')}
           className="no-print fixed left-1/2 z-30 w-[calc(100%-24px)] max-w-[424px] -translate-x-1/2"
-          style={{ bottom: 'calc(12px + env(safe-area-inset-bottom))' }}
+          style={{ bottom: 'calc(12px + var(--safe-bottom))' }}
         >
           <div className="lg-capsule relative p-[5px]">
             {/* 液态滑动玻璃透镜滑块（3-Tab 等分宽度与偏移） */}

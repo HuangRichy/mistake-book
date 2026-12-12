@@ -74,6 +74,22 @@
           }
           root.lang = resolvedLocale;
           root.dataset.locale = resolvedLocale;
+          if (!root.style.getPropertyValue('--ios-safe-top-fallback')) {
+            var rawInsets = localStorage.getItem('mistake_book_safe_insets');
+            if (rawInsets) {
+              var parsedInsets = JSON.parse(rawInsets);
+              var sw = window.screen ? window.screen.width : 0;
+              var sh = window.screen ? window.screen.height : 0;
+              if (parsedInsets && parsedInsets.w === sw && parsedInsets.h === sh) {
+                if (typeof parsedInsets.t === 'number' && parsedInsets.t >= 0 && parsedInsets.t <= 120) {
+                  root.style.setProperty('--ios-safe-top-fallback', parsedInsets.t + 'px');
+                }
+                if (typeof parsedInsets.b === 'number' && parsedInsets.b >= 0 && parsedInsets.b <= 120) {
+                  root.style.setProperty('--ios-safe-bottom-fallback', parsedInsets.b + 'px');
+                }
+              }
+            }
+          }
           var meta = document.querySelector('meta[name="theme-color"]');
           if (meta) {
             meta.setAttribute('content', isDark ? '#05070B' : '#F2F4F8');

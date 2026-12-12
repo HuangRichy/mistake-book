@@ -276,28 +276,10 @@ export function buildNativeLocaleConfig(
   options?: { hasCapturePages?: boolean },
 ): NativeLocaleConfigOptions {
   const tr = (key: TranslationKey) => translateForLocale(locale, key);
+  // 仅声明明确无原生顶栏的主 Tab（设置页与空态拍题页）；
+  // 错题本（Tab 1）由常驻预热的 LibraryPage 在真实首帧后通过 cacheOnly: true 写入准确的多语言与文件夹缓存，
+  // 避免未渲染前原生提前弹出占位顶栏导致重影。
   const tabTopBarCaches: NativeLocaleConfigOptions['tabTopBarCaches'] = {
-    '1': {
-      leftItems: [
-        {
-          id: 'folder_menu',
-          title: tr('library.allQuestions'),
-          icon: 'folder',
-          menu: [
-            {
-              id: '__all__',
-              title: tr('library.allQuestions'),
-              icon: 'folder',
-              checked: true,
-            },
-          ],
-        },
-      ],
-      rightItems: [
-        { id: 'select_toggle', title: tr('common.select') },
-        { id: 'print', icon: 'printer' },
-      ],
-    },
     '2': null,
   };
   if (options && !options.hasCapturePages) {

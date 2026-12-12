@@ -1,4 +1,5 @@
 import { useEffect } from 'react';
+import { useIsTabActive } from './tabActive';
 
 let lockCount = 0;
 let savedOverflow = '';
@@ -24,8 +25,10 @@ export function acquireBodyScrollLock(): () => void {
 }
 
 export function useBodyScrollLock(locked = true): void {
+  const isTabActive = useIsTabActive();
+  const effectiveLocked = locked && isTabActive;
   useEffect(() => {
-    if (!locked) return;
+    if (!effectiveLocked) return;
     return acquireBodyScrollLock();
-  }, [locked]);
+  }, [effectiveLocked]);
 }

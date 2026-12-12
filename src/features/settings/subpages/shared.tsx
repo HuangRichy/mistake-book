@@ -152,7 +152,7 @@ export function SubpageShell({
 
   return (
     <div
-      className={`fixed inset-x-0 bottom-0 top-0 ${zIndexClass} mx-auto w-full max-w-md overflow-y-auto bg-[var(--lg-bg)] pb-[calc(6.5rem+env(safe-area-inset-bottom))]`}
+      className={`fixed inset-x-0 bottom-0 top-0 ${zIndexClass} mx-auto w-full max-w-md overflow-y-auto bg-[var(--lg-bg)] pb-[calc(6.5rem+var(--safe-bottom))]`}
       role="region"
       aria-label={title}
     >
@@ -161,7 +161,7 @@ export function SubpageShell({
       ) : (
         <header
           className="lg-subpage-header sticky top-0 z-40 grid grid-cols-[minmax(76px,1fr)_auto_minmax(76px,1fr)] items-center px-1.5 pb-2"
-          style={{ paddingTop: 'calc(env(safe-area-inset-top) + 8px)' }}
+          style={{ paddingTop: 'calc(var(--safe-top) + 8px)' }}
         >
           <button
             type="button"
@@ -186,7 +186,7 @@ export function SubpageShell({
         className="relative z-0 space-y-6 px-4 pt-5"
         style={
           isNativeIOS
-            ? { paddingTop: 'calc(env(safe-area-inset-top) + 60px)' }
+            ? { paddingTop: 'calc(var(--safe-top) + 60px)' }
             : undefined
         }
       >

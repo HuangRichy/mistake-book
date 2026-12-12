@@ -1322,7 +1322,7 @@ export function PrintPage({ questionIds, onBack }: PrintPageProps) {
       ) : (
         <header
           className="no-print pointer-events-none fixed inset-x-0 top-0 z-30 flex justify-center px-3"
-          style={{ paddingTop: 'calc(env(safe-area-inset-top) + 10px)' }}
+          style={{ paddingTop: 'calc(var(--safe-top) + 10px)' }}
         >
           <div className="lg-bar pointer-events-auto flex w-full max-w-2xl items-center justify-between gap-2 rounded-full px-2 py-1.5">
             <button
@@ -1418,7 +1418,7 @@ export function PrintPage({ questionIds, onBack }: PrintPageProps) {
           }}
         >
           <div
-            className="lg-sheet print-params-sheet lg-animate-sheet fixed inset-x-3 bottom-[max(0.75rem,env(safe-area-inset-bottom))] mx-auto flex max-h-[82dvh] w-auto max-w-md flex-col overflow-hidden sm:bottom-auto sm:top-[calc(env(safe-area-inset-top)+66px)]"
+            className="lg-sheet print-params-sheet lg-animate-sheet fixed inset-x-3 bottom-[max(0.75rem,var(--safe-bottom))] mx-auto flex max-h-[82dvh] w-auto max-w-md flex-col overflow-hidden sm:bottom-auto sm:top-[calc(var(--safe-top)+66px)]"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="shrink-0 space-y-3 border-b border-[var(--lg-separator)] px-4 pb-3 pt-2.5">

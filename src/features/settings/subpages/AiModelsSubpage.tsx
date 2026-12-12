@@ -27,6 +27,7 @@ import { haptics } from '../../../utils/haptics';
 import { generateLocalId } from '../../../utils/id';
 import { presentNativeAlert } from '../../../utils/nativeIOSKit';
 import { useHideNativeTabBar } from '../../../utils/nativeTabBar';
+import { useIsTabActive } from '../../../utils/tabActive';
 import { fetchProviderModels, testVlmConnection } from '../vlmTester';
 import {
   DEFAULT_GEMINI_BASE_URL,
@@ -209,6 +210,7 @@ export function AiModelsSubpage({
   onBack,
 }: AiModelsSubpageProps) {
   const { t } = useI18n();
+  const isTabActive = useIsTabActive();
   const [presetPickerOpen, setPresetPickerOpen] = useState(false);
   const [editingDraft, setEditingDraft] = useState<ProviderDraft | null>(null);
   const [showDraftKey, setShowDraftKey] = useState(false);
@@ -1520,7 +1522,8 @@ export function AiModelsSubpage({
       )}
 
       {/* 三级编辑器未保存更改退出确认弹窗 */}
-      {editingDraft &&
+      {isTabActive &&
+        editingDraft &&
         confirmDiscardOpen &&
         createPortal(
           <div

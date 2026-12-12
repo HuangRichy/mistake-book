@@ -41,6 +41,7 @@ import {
   type NativeTopBarMenuOption,
 } from '../../utils/nativeIOSKit';
 import { useHideNativeTabBar } from '../../utils/nativeTabBar';
+import { useIsTabActive } from '../../utils/tabActive';
 import { useI18n } from '../../i18n';
 import { BatchMoveFolderSheet, FolderManageSheet } from './FolderManageSheet';
 import { QuestionCard } from './QuestionCard';
@@ -77,6 +78,7 @@ export function LibraryPage({
   onGoPrint,
 }: LibraryPageProps) {
   const { t, getSubjectLabel } = useI18n();
+  const isTabActive = useIsTabActive();
   const [activeFolder, setActiveFolder] = useState<FolderFilter>(FOLDER_FILTER_ALL);
   const [activeSubject, setActiveSubject] = useState<SubjectFilter>('全部');
   const [searchKeyword, setSearchKeyword] = useState('');
@@ -93,6 +95,12 @@ export function LibraryPage({
   const [archiveNotice, setArchiveNotice] = useState<string | null>(null);
   const folderTriggerRef = useRef<HTMLButtonElement | null>(null);
   const folderPopoverRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!isTabActive && folderMenuOpen) {
+      setFolderMenuOpen(false);
+    }
+  }, [isTabActive, folderMenuOpen]);
 
   useBodyScrollLock(batchDeleteOpen);
   useHideNativeTabBar(batchDeleteOpen);
@@ -527,9 +535,9 @@ export function LibraryPage({
     setBatchDeleteOpen(true);
   }, [batchDeleting, validSelectedIds.length, isNativeIOS, t]);
 
-  // iOS 原生液态玻璃顶栏：左侧原生文件夹 Menu + 右侧选择/取消/打印（传入 tabIndex: 1 供原生切 Tab 零延迟复用）
+  // iOS 原生液态玻璃顶栏：左侧原生文件夹 Menu + 右侧选择/取消/打印（传入 tabIndex: 1 供原生切 Tab 零延迟复用；后台预热时待 Dexie 首帧就绪再写入真实缓存）
   const nativeLibraryTopBar = useMemo(() => {
-    if (!isNativeIOS) return null;
+    if (!isNativeIOS || (!isTabActive && isLoading)) return null;
 
     const folderMenuOptions: NativeTopBarMenuOption[] = [
       {
@@ -609,6 +617,8 @@ export function LibraryPage({
     };
   }, [
     isNativeIOS,
+    isTabActive,
+    isLoading,
     t,
     activeFolder,
     activeFolderTitle,
@@ -674,9 +684,9 @@ export function LibraryPage({
       {/* Web / Android：Apple Notes 风格大标题文件夹下拉栏 + 打印按钮（iOS 原生端由原生液态玻璃顶栏接管） */}
       {!isNativeIOS && (
         <div
-          className="no-print px-5 pb-3 transition-all duration-200"
+          className="no-print px-5 pb-3 transition-[opacity,transform] duration-200"
           style={{
-            paddingTop: 'calc(env(safe-area-inset-top) + 20px)',
+            paddingTop: 'calc(var(--safe-top) + 20px)',
             opacity: isScrolled ? 0.18 : 1,
             transform: isScrolled ? 'translateY(-4px) scale(0.985)' : 'translateY(0) scale(1)',
             transformOrigin: 'left center',
@@ -714,7 +724,8 @@ export function LibraryPage({
               </button>
 
               {/* 原生风格来源文件夹下拉菜单：通过 Portal 挂载至 document.body，彻底脱离透明下滑标题容器 */}
-              {folderMenuOpen &&
+              {isTabActive &&
+                folderMenuOpen &&
                 folderMenuPos &&
                 typeof document !== 'undefined' &&
                 createPortal(
@@ -858,7 +869,7 @@ export function LibraryPage({
         className="space-y-2.5 px-4"
         style={
           isNativeIOS
-            ? { paddingTop: 'calc(env(safe-area-inset-top) + 60px)' }
+            ? { paddingTop: 'calc(var(--safe-top) + 60px)' }
             : undefined
         }
       >
@@ -1111,7 +1122,8 @@ export function LibraryPage({
       )}
 
       {/* Web / Android 批量删除二次确认弹窗（iOS 端使用原生 UIAlertController） */}
-      {!isNativeIOS &&
+      {isTabActive &&
+        !isNativeIOS &&
         batchDeleteOpen &&
         createPortal(
           <div
