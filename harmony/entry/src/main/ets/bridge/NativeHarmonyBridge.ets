@@ -1,18 +1,33 @@
 import { common } from '@kit.AbilityKit';
 import { webview } from '@kit.ArkWeb';
-import { window } from '@kit.ArkUI';
+import { promptAction, window } from '@kit.ArkUI';
 import { BusinessError, deviceInfo } from '@kit.BasicServicesKit';
 import { fileIo, fileUri } from '@kit.CoreFileKit';
 import { http } from '@kit.NetworkKit';
+import { notificationManager } from '@kit.NotificationKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { vibrator } from '@kit.SensorServiceKit';
 import { systemShare } from '@kit.ShareKit';
 import { uniformTypeDescriptor as utd } from '@kit.ArkData';
 import { util } from '@kit.ArkTS';
+import {
+  HarmonyActionBarPayload,
+  HarmonyAlertAction,
+  HarmonyAlertResult,
+  HarmonyHideTopBarPayload,
+  HarmonyLocaleConfigPayload,
+  HarmonyNotificationPayload,
+  HarmonyNotificationResult,
+  HarmonyPresentAlertPayload,
+  HarmonySetTopBarPayload,
+  HarmonyShellHost,
+  HarmonyToastPayload,
+} from '../shell/HarmonyShellTypes';
 
 const LOG_DOMAIN = 0x0000;
 const LOG_TAG = 'NativeHarmonyBridge';
 const MAX_HTTP_RESPONSE_BYTES = 20 * 1024 * 1024;
+const DEFAULT_CAPTURE_NOTIFICATION_ID = 20260330;
 
 export const PENDING_SYSTEM_BAR_DARK_KEY = 'pendingSystemBarDark';
 
@@ -33,6 +48,7 @@ interface GenericBridgeResponse {
   ok: boolean;
   fileName?: string;
   deletedCount?: number;
+  granted?: boolean;
   error?: string;
 }
 
@@ -60,6 +76,7 @@ interface PlatformInfoPayload {
   platform: string;
   apiVersion: number;
   osFullName: string;
+  nativeShell: boolean;
 }
 
 interface PaperDimensionInches {
@@ -73,13 +90,14 @@ interface ParsedHttpUrl {
 }
 
 export function applySystemBarStyle(win: window.Window, isDark: boolean): void {
-  const contentColor = isDark ? '#FFFFFF' : '#111827';
-  win.setWindowSystemBarProperties({
+  const contentColor = isDark ? '#FFFFFF' : '#182431';
+  const barProps: window.SystemBarProperties = {
     statusBarColor: '#00000000',
     navigationBarColor: '#00000000',
     statusBarContentColor: contentColor,
     navigationBarContentColor: contentColor,
-  }).catch((err: BusinessError) => {
+  };
+  win.setWindowSystemBarProperties(barProps).catch((err: BusinessError) => {
     hilog.warn(LOG_DOMAIN, LOG_TAG, 'setWindowSystemBarProperties failed: %{public}s', err.message);
   });
 }
@@ -227,13 +245,51 @@ function hasAuthorizationHeader(headers: Record<string, string>): boolean {
   return false;
 }
 
+type PromptActionButtonTuple = [
+  promptAction.Button,
+  promptAction.Button?,
+  promptAction.Button?,
+  promptAction.Button?,
+  promptAction.Button?,
+  promptAction.Button?,
+];
+
+function buildPromptButtonsTuple(list: promptAction.Button[]): PromptActionButtonTuple {
+  const capped = list.slice(0, 6);
+  if (capped.length === 1) {
+    return [capped[0]];
+  }
+  if (capped.length === 2) {
+    return [capped[0], capped[1]];
+  }
+  if (capped.length === 3) {
+    return [capped[0], capped[1], capped[2]];
+  }
+  if (capped.length === 4) {
+    return [capped[0], capped[1], capped[2], capped[3]];
+  }
+  if (capped.length === 5) {
+    return [capped[0], capped[1], capped[2], capped[3], capped[4]];
+  }
+  return [capped[0], capped[1], capped[2], capped[3], capped[4], capped[5]];
+}
+
 export class NativeHarmonyBridge {
   private readonly controller: webview.WebviewController;
   private readonly base64Helper: util.Base64Helper = new util.Base64Helper();
   private currentLocale: string = 'zh-CN';
+  private defaultAlertOkTitle: string = '确定';
+  private isDarkTheme: boolean = false;
+  private hasExplicitTheme: boolean = false;
+  private shellHost: HarmonyShellHost | null = null;
+  private notificationPermissionPrompted: boolean = false;
 
   constructor(controller: webview.WebviewController) {
     this.controller = controller;
+  }
+
+  setShellHost(host: HarmonyShellHost | null): void {
+    this.shellHost = host;
   }
 
   private getContext(): common.UIAbilityContext | null {
@@ -246,11 +302,27 @@ export class NativeHarmonyBridge {
     return win ?? null;
   }
 
+  private isDarkActive(): boolean {
+    if (this.hasExplicitTheme) {
+      return this.isDarkTheme;
+    }
+    return AppStorage.get<boolean>('isSystemDark') ?? false;
+  }
+
+  emitWebEvent(eventName: string, payloadJson: string): void {
+    const safeName = JSON.stringify(eventName);
+    const script =
+      `(function(){if(typeof window.__MISTAKE_BOOK_HARMONY_EVENT__==='function'){` +
+      `window.__MISTAKE_BOOK_HARMONY_EVENT__(${safeName},${payloadJson});}})();`;
+    this.controller.runJavaScript(script).catch((_e: BusinessError) => undefined);
+  }
+
   getPlatformInfo(): string {
     const payload: PlatformInfoPayload = {
       platform: 'harmonyos',
       apiVersion: deviceInfo.sdkApiVersion,
       osFullName: deviceInfo.osFullName,
+      nativeShell: true,
     };
     return JSON.stringify(payload);
   }
@@ -259,6 +331,384 @@ export class NativeHarmonyBridge {
     const trimmed = (locale ?? '').trim();
     if (trimmed.length > 0) {
       this.currentLocale = trimmed;
+      const cfg: HarmonyLocaleConfigPayload = {
+        locale: trimmed,
+      };
+      this.shellHost?.onLocaleConfigChanged(cfg);
+    }
+  }
+
+  setLocaleConfig(configJson: string): void {
+    let parsed: HarmonyLocaleConfigPayload;
+    try {
+      parsed = JSON.parse(configJson) as HarmonyLocaleConfigPayload;
+    } catch (_e) {
+      return;
+    }
+    if (parsed.locale && parsed.locale.trim().length > 0) {
+      this.currentLocale = parsed.locale.trim();
+    }
+    if (parsed.defaultAlertOkTitle && parsed.defaultAlertOkTitle.trim().length > 0) {
+      this.defaultAlertOkTitle = parsed.defaultAlertOkTitle.trim();
+    }
+    this.shellHost?.onLocaleConfigChanged(parsed);
+  }
+
+  // ==================== 原生导航壳（顶栏 / 底栏 / 悬浮操作栏） ====================
+
+  setTopBar(optionsJson: string): void {
+    let payload: HarmonySetTopBarPayload;
+    try {
+      payload = JSON.parse(optionsJson) as HarmonySetTopBarPayload;
+    } catch (_e) {
+      return;
+    }
+    this.shellHost?.onSetTopBar(payload);
+  }
+
+  hideTopBar(optionsJson: string): void {
+    let payload: HarmonyHideTopBarPayload = {};
+    if (optionsJson && optionsJson.trim().length > 0) {
+      try {
+        payload = JSON.parse(optionsJson) as HarmonyHideTopBarPayload;
+      } catch (_e) {
+        payload = {};
+      }
+    }
+    this.shellHost?.onHideTopBar(payload);
+  }
+
+  setActiveTab(index: number): void {
+    if (!Number.isFinite(index)) {
+      return;
+    }
+    const clamped = Math.max(0, Math.min(2, Math.floor(index)));
+    this.shellHost?.onSetActiveTab(clamped);
+  }
+
+  setTabBarVisible(visible: boolean): void {
+    this.shellHost?.onSetTabBarVisible(Boolean(visible));
+  }
+
+  setActionBar(optionsJson: string): void {
+    let payload: HarmonyActionBarPayload;
+    try {
+      payload = JSON.parse(optionsJson) as HarmonyActionBarPayload;
+    } catch (_e) {
+      return;
+    }
+    this.shellHost?.onSetActionBar(payload);
+  }
+
+  // ==================== 原生弹窗 / 操作菜单 / Toast ====================
+
+  showToast(optionsJson: string): void {
+    let payload: HarmonyToastPayload;
+    try {
+      payload = JSON.parse(optionsJson) as HarmonyToastPayload;
+    } catch (_e) {
+      return;
+    }
+    const msg = (payload.message ?? '').trim();
+    if (!msg) {
+      return;
+    }
+    const win = this.getMainWindow();
+    if (!win) {
+      return;
+    }
+    try {
+      const uiContext = win.getUIContext();
+      const toastOptions: promptAction.ShowToastOptions = {
+        message: msg,
+        duration: payload.duration && payload.duration > 0 ? payload.duration : 2000,
+      };
+      uiContext.getPromptAction().showToast(toastOptions);
+    } catch (err) {
+      const e = err as BusinessError;
+      hilog.warn(LOG_DOMAIN, LOG_TAG, 'showToast failed: %{public}s', e.message ?? String(err));
+    }
+  }
+
+  private resolveActionColor(style?: string): string {
+    const dark = this.isDarkActive();
+    if (style === 'destructive') {
+      return dark ? '#FF664C' : '#E84026';
+    }
+    if (style === 'cancel') {
+      return dark ? '#A1A6AE' : '#666E78';
+    }
+    return dark ? '#5291FF' : '#0A59F7';
+  }
+
+  async presentAlert(optionsJson: string): Promise<string> {
+    let payload: HarmonyPresentAlertPayload;
+    try {
+      payload = JSON.parse(optionsJson) as HarmonyPresentAlertPayload;
+    } catch (_e) {
+      const fail: HarmonyAlertResult = { ok: false, actionId: null, error: 'Invalid alert JSON' };
+      return JSON.stringify(fail);
+    }
+
+    const win = this.getMainWindow();
+    if (!win) {
+      const fail: HarmonyAlertResult = { ok: false, actionId: null, error: 'MainWindow unavailable' };
+      return JSON.stringify(fail);
+    }
+
+    const actions: HarmonyAlertAction[] =
+      Array.isArray(payload.actions) && payload.actions.length > 0
+        ? payload.actions
+        : [{ id: 'ok', title: this.defaultAlertOkTitle, style: 'default' }];
+
+    // HarmonyOS showDialog 最佳展示为 1–3 个按钮；超过 3 项自动转交 ActionMenu 防止截断
+    if (actions.length > 3) {
+      return this.presentActionSheet(optionsJson);
+    }
+
+    const buttons: promptAction.Button[] = [];
+    for (const act of actions) {
+      const btn: promptAction.Button = {
+        text: act.title,
+        color: this.resolveActionColor(act.style),
+      };
+      buttons.push(btn);
+    }
+
+    let cancelId: string | null = null;
+    for (const act of actions) {
+      if (act.style === 'cancel') {
+        cancelId = act.id;
+        break;
+      }
+    }
+
+    try {
+      const uiContext = win.getUIContext();
+      const dialogOpts: promptAction.ShowDialogOptions = {
+        title: payload.title ?? '',
+        message: payload.message ?? '',
+        buttons,
+      };
+      const res = await uiContext.getPromptAction().showDialog(dialogOpts);
+      const picked = actions[res.index];
+      const okRes: HarmonyAlertResult = {
+        ok: true,
+        actionId: picked ? picked.id : cancelId,
+      };
+      return JSON.stringify(okRes);
+    } catch (_e) {
+      // 用户点击蒙层或返回手势取消弹窗时按取消项语义返回
+      const dismissed: HarmonyAlertResult = {
+        ok: true,
+        actionId: cancelId,
+      };
+      return JSON.stringify(dismissed);
+    }
+  }
+
+  async presentActionSheet(optionsJson: string): Promise<string> {
+    let payload: HarmonyPresentAlertPayload;
+    try {
+      payload = JSON.parse(optionsJson) as HarmonyPresentAlertPayload;
+    } catch (_e) {
+      const fail: HarmonyAlertResult = { ok: false, actionId: null, error: 'Invalid sheet JSON' };
+      return JSON.stringify(fail);
+    }
+
+    const win = this.getMainWindow();
+    if (!win) {
+      const fail: HarmonyAlertResult = { ok: false, actionId: null, error: 'MainWindow unavailable' };
+      return JSON.stringify(fail);
+    }
+
+    const rawActions: HarmonyAlertAction[] = Array.isArray(payload.actions) ? payload.actions : [];
+    const menuActions: HarmonyAlertAction[] = [];
+    let cancelId: string | null = null;
+
+    for (const act of rawActions) {
+      if (act.style === 'cancel') {
+        cancelId = act.id;
+        // HarmonyOS ActionMenu 自带底部取消按钮，仅在没有其他选项时保留
+        continue;
+      }
+      if (menuActions.length < 6) {
+        menuActions.push(act);
+      }
+    }
+
+    if (menuActions.length === 0) {
+      const fallbackAct: HarmonyAlertAction = {
+        id: cancelId ?? 'ok',
+        title: this.defaultAlertOkTitle,
+        style: 'default',
+      };
+      menuActions.push(fallbackAct);
+    }
+
+    const buttons: promptAction.Button[] = [];
+    for (const act of menuActions) {
+      const btn: promptAction.Button = {
+        text: act.title,
+        color: this.resolveActionColor(act.style),
+      };
+      buttons.push(btn);
+    }
+
+    const headerTitle =
+      payload.message && payload.message.trim().length > 0
+        ? `${payload.title}\n${payload.message}`
+        : payload.title;
+
+    try {
+      const uiContext = win.getUIContext();
+      const menuOpts: promptAction.ActionMenuOptions = {
+        title: headerTitle,
+        buttons: buildPromptButtonsTuple(buttons),
+      };
+      const res = await uiContext.getPromptAction().showActionMenu(menuOpts);
+      const picked = menuActions[res.index];
+      const okRes: HarmonyAlertResult = {
+        ok: true,
+        actionId: picked ? picked.id : cancelId,
+      };
+      return JSON.stringify(okRes);
+    } catch (_e) {
+      const dismissed: HarmonyAlertResult = {
+        ok: true,
+        actionId: cancelId,
+      };
+      return JSON.stringify(dismissed);
+    }
+  }
+
+  // ==================== 批量识图后台本地通知提醒 ====================
+
+  async requestNotificationPermission(): Promise<string> {
+    if (!canIUse('SystemCapability.Notification.Notification')) {
+      const unsupported: GenericBridgeResponse = { ok: true, granted: false };
+      return JSON.stringify(unsupported);
+    }
+    try {
+      const alreadyEnabled = await notificationManager.isNotificationEnabled();
+      if (alreadyEnabled) {
+        const granted: GenericBridgeResponse = { ok: true, granted: true };
+        return JSON.stringify(granted);
+      }
+      if (this.notificationPermissionPrompted) {
+        const skipped: GenericBridgeResponse = { ok: true, granted: false };
+        return JSON.stringify(skipped);
+      }
+      this.notificationPermissionPrompted = true;
+      const ctx = this.getContext();
+      if (!ctx) {
+        const noCtx: GenericBridgeResponse = { ok: true, granted: false };
+        return JSON.stringify(noCtx);
+      }
+      await notificationManager.requestEnableNotification(ctx);
+      const enabledAfter = await notificationManager.isNotificationEnabled();
+      const res: GenericBridgeResponse = { ok: true, granted: enabledAfter };
+      return JSON.stringify(res);
+    } catch (_e) {
+      const denied: GenericBridgeResponse = { ok: true, granted: false };
+      return JSON.stringify(denied);
+    }
+  }
+
+  async publishLocalNotification(optionsJson: string): Promise<string> {
+    if (!canIUse('SystemCapability.Notification.Notification')) {
+      const unsupported: HarmonyNotificationResult = {
+        ok: true,
+        delivered: false,
+        reason: 'unsupported',
+      };
+      return JSON.stringify(unsupported);
+    }
+
+    let payload: HarmonyNotificationPayload;
+    try {
+      payload = JSON.parse(optionsJson) as HarmonyNotificationPayload;
+    } catch (_e) {
+      const bad: HarmonyNotificationResult = {
+        ok: false,
+        delivered: false,
+        error: 'Invalid notification JSON',
+      };
+      return JSON.stringify(bad);
+    }
+
+    const title = (payload.title ?? '').trim();
+    const text = (payload.text ?? '').trim();
+    if (!title && !text) {
+      const empty: HarmonyNotificationResult = {
+        ok: true,
+        delivered: false,
+        reason: 'empty',
+      };
+      return JSON.stringify(empty);
+    }
+
+    const onlyBg = payload.onlyWhenBackground !== false;
+    const isForeground = AppStorage.get<boolean>('isAppForeground') ?? true;
+    if (onlyBg && isForeground) {
+      const fgSkip: HarmonyNotificationResult = {
+        ok: true,
+        delivered: false,
+        reason: 'foreground',
+      };
+      return JSON.stringify(fgSkip);
+    }
+
+    try {
+      const enabled = await notificationManager.isNotificationEnabled();
+      if (!enabled) {
+        const noPerm: HarmonyNotificationResult = {
+          ok: true,
+          delivered: false,
+          reason: 'permission_denied',
+        };
+        return JSON.stringify(noPerm);
+      }
+
+      const normalContent: notificationManager.NotificationBasicContent = {
+        title: title || text,
+        text: text || title,
+      };
+      const content: notificationManager.NotificationContent = {
+        notificationContentType: notificationManager.ContentType.NOTIFICATION_CONTENT_BASIC_TEXT,
+        normal: normalContent,
+      };
+      const notifId =
+        payload.id && Number.isFinite(payload.id)
+          ? Math.floor(payload.id)
+          : DEFAULT_CAPTURE_NOTIFICATION_ID;
+      const request: notificationManager.NotificationRequest = {
+        id: notifId,
+        notificationSlotType: notificationManager.SlotType.SOCIAL_COMMUNICATION,
+        content,
+      };
+      await notificationManager.publish(request);
+
+      const okRes: HarmonyNotificationResult = {
+        ok: true,
+        delivered: true,
+      };
+      return JSON.stringify(okRes);
+    } catch (err) {
+      const e = err as BusinessError;
+      hilog.warn(
+        LOG_DOMAIN,
+        LOG_TAG,
+        'publishLocalNotification failed: %{public}s',
+        e.message ?? String(err),
+      );
+      const fail: HarmonyNotificationResult = {
+        ok: true,
+        delivered: false,
+        reason: 'publish_failed',
+        error: e.message ?? String(err),
+      };
+      return JSON.stringify(fail);
     }
   }
 
@@ -266,16 +716,16 @@ export class NativeHarmonyBridge {
     if (this.currentLocale.toLowerCase().startsWith('en')) {
       return 'MistakeBook-Worksheet';
     }
-    if (
-      this.currentLocale === 'zh-HK' ||
-      this.currentLocale === 'zh-TW'
-    ) {
+    if (this.currentLocale === 'zh-HK' || this.currentLocale === 'zh-TW') {
       return '錯題鞏固練習卷';
     }
     return '错题巩固练习卷';
   }
 
   vibrate(style: string): void {
+    if (!canIUse('SystemCapability.Sensors.MiscDevice')) {
+      return;
+    }
     let effectId = 'haptic.effect.soft';
     let intensity = 55;
     switch (style) {
@@ -303,35 +753,36 @@ export class NativeHarmonyBridge {
     }
 
     try {
-      vibrator.startVibration(
-        {
-          type: 'preset',
-          effectId,
-          count: 1,
-          intensity,
-        },
-        {
-          usage: 'touch',
-        },
-        (err: BusinessError) => {
-          if (err) {
-            hilog.debug(LOG_DOMAIN, LOG_TAG, 'startVibration skipped: %{public}s', err.message);
-          }
-        },
-      );
-    } catch {
+      const effect: vibrator.VibratePreset = {
+        type: 'preset',
+        effectId,
+        count: 1,
+        intensity,
+      };
+      const attr: vibrator.VibrateAttribute = {
+        usage: 'touch',
+      };
+      vibrator.startVibration(effect, attr, (err: BusinessError) => {
+        if (err) {
+          hilog.debug(LOG_DOMAIN, LOG_TAG, 'startVibration skipped: %{public}s', err.message);
+        }
+      });
+    } catch (_e) {
       // 无马达设备或系统限制时静默降级
     }
   }
 
   setSystemBarStyle(isDark: boolean): void {
+    this.isDarkTheme = Boolean(isDark);
+    this.hasExplicitTheme = true;
+    this.shellHost?.onThemeDarkChanged(this.isDarkTheme);
     const win = this.getMainWindow();
     if (!win) {
-      AppStorage.setOrCreate(PENDING_SYSTEM_BAR_DARK_KEY, isDark);
+      AppStorage.setOrCreate(PENDING_SYSTEM_BAR_DARK_KEY, this.isDarkTheme);
       return;
     }
     AppStorage.delete(PENDING_SYSTEM_BAR_DARK_KEY);
-    applySystemBarStyle(win, isDark);
+    applySystemBarStyle(win, this.isDarkTheme);
   }
 
   exitApp(): void {
@@ -354,7 +805,7 @@ export class NativeHarmonyBridge {
     let req: ExportPdfRequest = {};
     try {
       req = JSON.parse(optionsJson) as ExportPdfRequest;
-    } catch {
+    } catch (_e) {
       req = {};
     }
 
@@ -529,7 +980,7 @@ export class NativeHarmonyBridge {
             fileIo.unlinkSync(fullPath);
             deletedCount += 1;
           }
-        } catch {
+        } catch (_e) {
           // 忽略单个文件清理失败
         }
       }
@@ -546,7 +997,7 @@ export class NativeHarmonyBridge {
     let req: NativeHttpRequest;
     try {
       req = JSON.parse(optionsJson) as NativeHttpRequest;
-    } catch {
+    } catch (_e) {
       const bad: NativeHttpResponse = {
         ok: false,
         status: 0,
@@ -642,15 +1093,17 @@ export class NativeHarmonyBridge {
     const utdType =
       utd.getUniformDataTypeByMIMEType(mimeType) || utd.UniformDataType.FILE;
     const uri = fileUri.getUriFromPath(filePath);
-    const shareData = new systemShare.SharedData({
+    const sharedRecord: systemShare.SharedRecord = {
       utd: utdType,
       uri,
       title,
-    });
+    };
+    const shareData = new systemShare.SharedData(sharedRecord);
     const shareController = new systemShare.ShareController(shareData);
-    await shareController.show(ctx, {
+    const shareOptions: systemShare.ShareControllerOptions = {
       selectionMode: systemShare.SelectionMode.SINGLE,
       previewMode: systemShare.SharePreviewMode.DETAIL,
-    });
+    };
+    await shareController.show(ctx, shareOptions);
   }
 }

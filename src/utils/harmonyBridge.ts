@@ -1,6 +1,14 @@
 import { Capacitor } from '@capacitor/core';
+import type {
+  HideTopBarOptions,
+  NativeLocaleConfigOptions,
+  PresentAlertOptions,
+  SetTopBarOptions,
+  ShowFloatingActionBarOptions,
+} from 'native-ios-kit';
 
 export type HarmonyHapticStyle = 'light' | 'medium' | 'selection' | 'success' | 'warning';
+export type HarmonyWidthBreakpoint = 'xs' | 'sm' | 'md' | 'lg';
 
 export interface HarmonyExportPdfOptions {
   filename: string;
@@ -35,12 +43,58 @@ export interface HarmonyHttpResponse {
   error?: string;
 }
 
+export interface HarmonyActionBarOptions extends Partial<ShowFloatingActionBarOptions> {
+  visible: boolean;
+}
+
+export interface HarmonyWindowBreakpointEvent {
+  widthVp: number;
+  heightVp: number;
+  breakpoint: HarmonyWidthBreakpoint;
+  isWide: boolean;
+}
+
+export interface HarmonyLocalNotificationOptions {
+  title: string;
+  text: string;
+  id?: number;
+  onlyWhenBackground?: boolean;
+}
+
+export interface HarmonyLocalNotificationResult {
+  ok: boolean;
+  delivered: boolean;
+  reason?: string;
+  error?: string;
+}
+
+export interface HarmonyEventMap {
+  tabSelected: { index: number };
+  topBarItemPressed: { itemId: string };
+  topBarMenuSelected: { itemId: string; optionId: string };
+  floatingActionBarPressed: Record<string, never>;
+  floatingActionBarActionPressed: { actionId: string };
+  floatingActionBarMenuSelected: { optionId: string };
+  windowBreakpointChanged: HarmonyWindowBreakpointEvent;
+}
+
 interface NativeHarmonyKitProxy {
   getPlatformInfo?: () => string;
   setLocale?: (locale: string) => void;
+  setLocaleConfig?: (configJson: string) => void;
   vibrate?: (style: string) => void;
   setSystemBarStyle?: (isDark: boolean) => void;
   exitApp?: () => void;
+  setTopBar?: (optionsJson: string) => void;
+  hideTopBar?: (optionsJson: string) => void;
+  setActiveTab?: (index: number) => void;
+  setTabBarVisible?: (visible: boolean) => void;
+  setActionBar?: (optionsJson: string) => void;
+  showToast?: (optionsJson: string) => void;
+  presentAlert?: (optionsJson: string) => Promise<string>;
+  presentActionSheet?: (optionsJson: string) => Promise<string>;
+  requestNotificationPermission?: () => Promise<string>;
+  publishLocalNotification?: (optionsJson: string) => Promise<string>;
   exportPdf?: (optionsJson: string) => Promise<string>;
   writeCacheFileChunk?: (
     fileName: string,
@@ -57,7 +111,54 @@ declare global {
   interface Window {
     NativeHarmonyKit?: NativeHarmonyKitProxy;
     __MISTAKE_BOOK_HARMONY_BACK__?: () => boolean;
+    __MISTAKE_BOOK_HARMONY_EVENT__?: (eventName: string, payload?: unknown) => void;
   }
+}
+
+type AnyHarmonyListener = (payload: unknown) => void;
+
+const harmonyEventListeners = new Map<string, Set<AnyHarmonyListener>>();
+let harmonyEventGlobalBound = false;
+
+function ensureHarmonyEventDispatcher(): void {
+  if (harmonyEventGlobalBound || typeof window === 'undefined') {
+    return;
+  }
+  harmonyEventGlobalBound = true;
+  window.__MISTAKE_BOOK_HARMONY_EVENT__ = (eventName: string, payload?: unknown) => {
+    const bucket = harmonyEventListeners.get(eventName);
+    if (!bucket || bucket.size === 0) return;
+    bucket.forEach((listener) => {
+      try {
+        listener(payload ?? {});
+      } catch {
+        // 隔离单个回调异常，避免阻断其余订阅者
+      }
+    });
+  };
+}
+
+/**
+ * 订阅鸿蒙原生导航壳回传事件（底栏切换、顶栏点击/菜单、悬浮栏动作、窗口断点变更）
+ */
+export function subscribeHarmonyEvent<K extends keyof HarmonyEventMap>(
+  eventName: K,
+  listener: (payload: HarmonyEventMap[K]) => void,
+): () => void {
+  if (typeof window === 'undefined') {
+    return () => undefined;
+  }
+  ensureHarmonyEventDispatcher();
+  let bucket = harmonyEventListeners.get(eventName);
+  if (!bucket) {
+    bucket = new Set<AnyHarmonyListener>();
+    harmonyEventListeners.set(eventName, bucket);
+  }
+  const wrapped = listener as AnyHarmonyListener;
+  bucket.add(wrapped);
+  return () => {
+    bucket?.delete(wrapped);
+  };
 }
 
 function getProxy(): NativeHarmonyKitProxy | null {
@@ -88,6 +189,18 @@ export function isNativeHarmonyPlatform(): boolean {
 }
 
 /**
+ * 判断当前鸿蒙宿主是否具备原生 ArkUI 导航壳能力（顶栏 / 底栏 / 悬浮操作栏）
+ */
+export function hasHarmonyNativeShell(): boolean {
+  const proxy = getProxy();
+  return Boolean(
+    proxy &&
+      typeof proxy.setTopBar === 'function' &&
+      typeof proxy.setTabBarVisible === 'function',
+  );
+}
+
+/**
  * 统一识别当前运行平台：ios / android / harmonyos / web
  */
 export function getRuntimePlatform(): string {
@@ -106,6 +219,146 @@ export function harmonySetLocale(locale: string): void {
     getProxy()?.setLocale?.(locale);
   } catch {
     // 静默降级
+  }
+}
+
+export function harmonySetLocaleConfig(options: NativeLocaleConfigOptions): void {
+  const proxy = getProxy();
+  if (!proxy) return;
+  try {
+    if (typeof proxy.setLocaleConfig === 'function') {
+      proxy.setLocaleConfig(
+        JSON.stringify({
+          locale: options.locale,
+          tabTitles: options.tabTitles,
+          defaultAlertOkTitle: options.defaultAlertOkTitle,
+          defaultSaveButtonTitle: options.defaultSaveButtonTitle,
+          tabTopBarCaches: options.tabTopBarCaches,
+        }),
+      );
+      return;
+    }
+    proxy.setLocale?.(options.locale);
+  } catch {
+    // 静默降级
+  }
+}
+
+export function harmonySetTopBar(options: SetTopBarOptions): void {
+  try {
+    getProxy()?.setTopBar?.(JSON.stringify(options));
+  } catch {
+    // 静默降级
+  }
+}
+
+export function harmonyHideTopBar(options?: HideTopBarOptions): void {
+  try {
+    getProxy()?.hideTopBar?.(JSON.stringify(options ?? {}));
+  } catch {
+    // 静默降级
+  }
+}
+
+export function harmonySetActiveTab(index: number): void {
+  try {
+    getProxy()?.setActiveTab?.(index);
+  } catch {
+    // 静默降级
+  }
+}
+
+export function harmonySetTabBarVisible(visible: boolean): void {
+  try {
+    getProxy()?.setTabBarVisible?.(visible);
+  } catch {
+    // 静默降级
+  }
+}
+
+export function harmonySetActionBar(options: HarmonyActionBarOptions): void {
+  try {
+    getProxy()?.setActionBar?.(JSON.stringify(options));
+  } catch {
+    // 静默降级
+  }
+}
+
+export function harmonyShowToast(message: string, duration = 2000): boolean {
+  const proxy = getProxy();
+  if (!proxy?.showToast) return false;
+  try {
+    proxy.showToast(JSON.stringify({ message, duration }));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function harmonyPresentAlert(
+  options: PresentAlertOptions,
+): Promise<string | null> {
+  const proxy = getProxy();
+  if (!proxy?.presentAlert) return null;
+  try {
+    const raw = await proxy.presentAlert(JSON.stringify(options));
+    const parsed = parseBridgeJson<{ ok: boolean; actionId?: string | null }>(
+      raw,
+      'Invalid alert response',
+    );
+    return parsed.actionId ?? null;
+  } catch {
+    return null;
+  }
+}
+
+export async function harmonyPresentActionSheet(
+  options: PresentAlertOptions,
+): Promise<string | null> {
+  const proxy = getProxy();
+  if (!proxy?.presentActionSheet) return null;
+  try {
+    const raw = await proxy.presentActionSheet(JSON.stringify(options));
+    const parsed = parseBridgeJson<{ ok: boolean; actionId?: string | null }>(
+      raw,
+      'Invalid actionSheet response',
+    );
+    return parsed.actionId ?? null;
+  } catch {
+    return null;
+  }
+}
+
+export async function harmonyRequestNotificationPermission(): Promise<boolean> {
+  const proxy = getProxy();
+  if (!proxy?.requestNotificationPermission) return false;
+  try {
+    const raw = await proxy.requestNotificationPermission();
+    const parsed = parseBridgeJson<{ ok: boolean; granted?: boolean }>(
+      raw,
+      'Invalid notification permission response',
+    );
+    return Boolean(parsed.granted);
+  } catch {
+    return false;
+  }
+}
+
+export async function harmonyPublishLocalNotification(
+  options: HarmonyLocalNotificationOptions,
+): Promise<HarmonyLocalNotificationResult> {
+  const proxy = getProxy();
+  if (!proxy?.publishLocalNotification) {
+    return { ok: true, delivered: false, reason: 'unavailable' };
+  }
+  try {
+    const raw = await proxy.publishLocalNotification(JSON.stringify(options));
+    return parseBridgeJson<HarmonyLocalNotificationResult>(
+      raw,
+      'Invalid notification publish response',
+    );
+  } catch {
+    return { ok: false, delivered: false, reason: 'bridge_error' };
   }
 }
 
@@ -152,12 +405,15 @@ export async function harmonyExportPdf(
 ): Promise<HarmonyExportPdfResult> {
   const proxy = getProxy();
   if (!proxy?.exportPdf) {
-    throw new Error('当前鸿蒙容器未提供 PDF 导出桥接');
+    throw new Error('HarmonyOS PDF export bridge unavailable');
   }
   const raw = await proxy.exportPdf(JSON.stringify(options));
-  const parsed = parseBridgeJson<HarmonyExportPdfResult>(raw, '鸿蒙原生 PDF 导出返回数据异常');
+  const parsed = parseBridgeJson<HarmonyExportPdfResult>(
+    raw,
+    'Invalid HarmonyOS PDF export response',
+  );
   if (!parsed.ok) {
-    throw new Error(parsed.error || '鸿蒙原生 PDF 导出失败');
+    throw new Error(parsed.error || 'HarmonyOS PDF export failed');
   }
   return parsed;
 }
@@ -169,15 +425,15 @@ export async function harmonyWriteCacheFileChunk(
 ): Promise<void> {
   const proxy = getProxy();
   if (!proxy?.writeCacheFileChunk) {
-    throw new Error('当前鸿蒙容器未提供缓存写入桥接');
+    throw new Error('HarmonyOS cache write bridge unavailable');
   }
   const raw = await proxy.writeCacheFileChunk(fileName, base64Data, append);
   const parsed = parseBridgeJson<{ ok: boolean; error?: string }>(
     raw,
-    '写入鸿蒙缓存文件返回数据异常',
+    'Invalid HarmonyOS cache write response',
   );
   if (!parsed.ok) {
-    throw new Error(parsed.error || '写入鸿蒙缓存文件失败');
+    throw new Error(parsed.error || 'HarmonyOS cache write failed');
   }
 }
 
@@ -187,15 +443,15 @@ export async function harmonyWriteCacheTextFile(
 ): Promise<void> {
   const proxy = getProxy();
   if (!proxy?.writeCacheTextFile) {
-    throw new Error('当前鸿蒙容器未提供文本缓存写入桥接');
+    throw new Error('HarmonyOS text cache write bridge unavailable');
   }
   const raw = await proxy.writeCacheTextFile(fileName, textContent);
   const parsed = parseBridgeJson<{ ok: boolean; error?: string }>(
     raw,
-    '写入鸿蒙文本缓存返回数据异常',
+    'Invalid HarmonyOS text cache write response',
   );
   if (!parsed.ok) {
-    throw new Error(parsed.error || '写入鸿蒙文本缓存失败');
+    throw new Error(parsed.error || 'HarmonyOS text cache write failed');
   }
 }
 
@@ -206,15 +462,15 @@ export async function harmonyShareCacheFile(
 ): Promise<void> {
   const proxy = getProxy();
   if (!proxy?.shareCacheFile) {
-    throw new Error('当前鸿蒙容器未提供系统分享桥接');
+    throw new Error('HarmonyOS share bridge unavailable');
   }
   const raw = await proxy.shareCacheFile(fileName, mimeType, title);
   const parsed = parseBridgeJson<{ ok: boolean; error?: string }>(
     raw,
-    '拉起鸿蒙系统分享返回数据异常',
+    'Invalid HarmonyOS share response',
   );
   if (!parsed.ok) {
-    throw new Error(parsed.error || '拉起鸿蒙系统分享失败');
+    throw new Error(parsed.error || 'HarmonyOS share failed');
   }
 }
 
@@ -236,12 +492,15 @@ export async function harmonyHttpRequest(
 ): Promise<HarmonyHttpResponse> {
   const proxy = getProxy();
   if (!proxy?.httpRequest) {
-    throw new Error('当前鸿蒙容器未提供原生网络桥接');
+    throw new Error('HarmonyOS HTTP bridge unavailable');
   }
   const raw = await proxy.httpRequest(JSON.stringify(options));
-  const parsed = parseBridgeJson<HarmonyHttpResponse>(raw, '鸿蒙原生网络请求返回数据异常');
+  const parsed = parseBridgeJson<HarmonyHttpResponse>(
+    raw,
+    'Invalid HarmonyOS HTTP response',
+  );
   if (!parsed.ok) {
-    throw new Error(parsed.error || '鸿蒙原生网络请求失败');
+    throw new Error(parsed.error || 'HarmonyOS HTTP request failed');
   }
   return parsed;
 }

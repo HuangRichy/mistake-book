@@ -1,5 +1,6 @@
 @import './styles/liquid-glass.css';
 @import './styles/theme-material3.css';
+@import './styles/theme-harmony.css';
 @tailwind base;
 @tailwind components;
 @tailwind utilities;

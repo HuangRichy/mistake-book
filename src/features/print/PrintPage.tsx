@@ -32,7 +32,7 @@ import { useBackHandler } from '../../utils/androidBack';
 import { useBodyScrollLock } from '../../utils/bodyScrollLock';
 import { haptics } from '../../utils/haptics';
 import { renderMistakeHtml } from '../../utils/markdown';
-import { useNativeTopBar } from '../../utils/nativeIOSKit';
+import { hasNativeShellChrome, useNativeTopBar } from '../../utils/nativeIOSKit';
 import { useHideNativeTabBar } from '../../utils/nativeTabBar';
 import { useIsAndroidM3 } from '../../utils/platform';
 import { generateQuestionAnalysis } from './analysisService';
@@ -240,6 +240,7 @@ export function PrintPage({ questionIds, onBack }: PrintPageProps) {
   const [pdfNotice, setPdfNotice] = useState<string | null>(null);
 
   const isNativeIOS = isNativeIOSPlatform();
+  const hasNativeChrome = hasNativeShellChrome();
 
   useHideNativeTabBar(controlsOpen);
   useBodyScrollLock(controlsOpen);
@@ -1015,7 +1016,7 @@ export function PrintPage({ questionIds, onBack }: PrintPageProps) {
   };
 
   const nativePrintTopBar = useMemo(() => {
-    if (!isNativeIOS) return null;
+    if (!hasNativeChrome) return null;
     const actionDisabled = printQuestions.length === 0 || isPrinting || isExportingPdf;
     return {
       priority: 25,
@@ -1050,7 +1051,7 @@ export function PrintPage({ questionIds, onBack }: PrintPageProps) {
       },
     };
   }, [
-    isNativeIOS,
+    hasNativeChrome,
     printCenterLabel,
     printQuestions.length,
     isPrinting,
@@ -1319,9 +1320,11 @@ export function PrintPage({ questionIds, onBack }: PrintPageProps) {
         </div>
       )}
 
-      {/* 顶部导航栏：iOS 原生端由真·原生液态玻璃顶栏接管，Android 采用精简 M3 Top App Bar，Web 沿用悬浮工具条 */}
-      {isNativeIOS ? (
-        <div aria-hidden="true" className="ios-scroll-edge-top no-print" />
+      {/* 顶部导航栏：iOS / HarmonyOS 原生端由原生顶栏接管，Android 采用精简 M3 Top App Bar，Web 沿用悬浮工具条 */}
+      {hasNativeChrome ? (
+        isNativeIOS ? (
+          <div aria-hidden="true" className="ios-scroll-edge-top no-print" />
+        ) : null
       ) : isAndroidM3 ? (
         <header
           className="no-print m3-top-app-bar fixed inset-x-0 top-0 z-30"

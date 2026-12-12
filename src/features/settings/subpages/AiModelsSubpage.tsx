@@ -14,7 +14,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import { isNativeIOSPlatform, type NativeTopBarItem } from 'native-ios-kit';
+import type { NativeTopBarItem } from 'native-ios-kit';
 import { LiquidSegmented } from '../../../components/LiquidSegmented';
 import { PlatformSwitch } from '../../../components/PlatformSwitch';
 import { useI18n, type TranslationKey } from '../../../i18n';
@@ -26,7 +26,7 @@ import type {
 import { useBackHandler } from '../../../utils/androidBack';
 import { haptics } from '../../../utils/haptics';
 import { generateLocalId } from '../../../utils/id';
-import { presentNativeAlert } from '../../../utils/nativeIOSKit';
+import { hasNativeShellChrome, presentNativeAlert } from '../../../utils/nativeIOSKit';
 import { useHideNativeTabBar } from '../../../utils/nativeTabBar';
 import { useIsAndroidM3 } from '../../../utils/platform';
 import { useIsTabActive } from '../../../utils/tabActive';
@@ -278,7 +278,7 @@ export function AiModelsSubpage({
   const requestCloseEditor = useCallback(() => {
     void haptics.impactLight();
     if (isDraftDirty) {
-      if (isNativeIOSPlatform()) {
+      if (hasNativeShellChrome()) {
         void presentNativeAlert({
           title: t('aiModels.discardTitle'),
           message: t('aiModels.discardDesc'),
@@ -1245,7 +1245,7 @@ export function AiModelsSubpage({
                           onClick={() => {
                             if (isTestingThis) return;
                             void haptics.impactLight();
-                            if (isNativeIOSPlatform()) {
+                            if (hasNativeShellChrome()) {
                               void presentNativeAlert({
                                 title: t('aiModels.removeModelTitle'),
                                 message: t('aiModels.removeModelMessage', {
@@ -1476,7 +1476,7 @@ export function AiModelsSubpage({
                     disabled={saving}
                     onClick={() => {
                       void haptics.impactLight();
-                      if (isNativeIOSPlatform()) {
+                      if (hasNativeShellChrome()) {
                         void presentNativeAlert({
                           title: t('aiModels.deleteProviderTitle'),
                           message: t('aiModels.deleteProviderConfirmIOS', {

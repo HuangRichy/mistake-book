@@ -1392,6 +1392,15 @@ const enUS: Record<TranslationKey, string> = {
   'db.folderDuplicateName': 'A folder named "{name}" already exists',
   'db.folderNameEmpty': 'Folder name cannot be empty',
   'markdown.figureUnavailable': '[Figure {figId} unavailable]',
+  // ---------------- HarmonyOS Version Check ----------------
+  'settings.harmonyUpdate.rowTitle': 'Check for Updates',
+  'settings.harmonyUpdate.checking': 'Checking…',
+  'settings.harmonyUpdate.latest': 'Up to date (v{version})',
+  'settings.harmonyUpdate.available': 'Update {tag} available',
+  'settings.harmonyUpdate.dialogTitle': 'Update Available ({tag})',
+  'settings.harmonyUpdate.dialogMessage': 'Current version is v{current}; latest official release is {tag}. Open GitHub Releases to download?',
+  'settings.harmonyUpdate.openReleases': 'View Releases',
+  'settings.harmonyUpdate.failed': 'Update check failed. Please check your network and retry.',
 };
 
 export default enUS;

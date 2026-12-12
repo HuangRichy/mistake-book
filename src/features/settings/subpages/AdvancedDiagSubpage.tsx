@@ -7,7 +7,6 @@ import {
   Loader2,
   Trash2,
 } from 'lucide-react';
-import { isNativeIOSPlatform } from 'native-ios-kit';
 import { LiquidSegmented } from '../../../components/LiquidSegmented';
 import { PlatformSwitch } from '../../../components/PlatformSwitch';
 import { useI18n } from '../../../i18n';
@@ -19,7 +18,7 @@ import type {
 } from '../../../types/schema';
 import type { AppLogEntry } from '../../../utils/appLogger';
 import { haptics } from '../../../utils/haptics';
-import { presentNativeAlert } from '../../../utils/nativeIOSKit';
+import { hasNativeShellChrome, presentNativeAlert } from '../../../utils/nativeIOSKit';
 import { useIsAndroidM3 } from '../../../utils/platform';
 import {
   formatLogTime,
@@ -60,7 +59,7 @@ export function AdvancedDiagSubpage({
   const [logPreviewOpen, setLogPreviewOpen] = useState(false);
 
   const handleRequestClearLogs = async () => {
-    if (isNativeIOSPlatform()) {
+    if (hasNativeShellChrome()) {
       const actionId = await presentNativeAlert({
         title: t('advanced.clearLogsConfirmTitle'),
         message: t('advanced.clearLogsConfirmMsg', { count: logEntries.length }),

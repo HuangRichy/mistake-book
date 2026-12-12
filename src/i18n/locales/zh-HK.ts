@@ -1392,6 +1392,15 @@ const zhHK: Record<TranslationKey, string> = {
   'db.folderDuplicateName': '已存在同名資料夾「{name}」',
   'db.folderNameEmpty': '資料夾名稱不能為空',
   'markdown.figureUnavailable': '[插圖 {figId} 暫不可用]',
+  // ---------------- HarmonyOS 版本檢測 ----------------
+  'settings.harmonyUpdate.rowTitle': '檢查版本更新',
+  'settings.harmonyUpdate.checking': '檢查中…',
+  'settings.harmonyUpdate.latest': '已是最新 (v{version})',
+  'settings.harmonyUpdate.available': '發現新版本 {tag}',
+  'settings.harmonyUpdate.dialogTitle': '發現新版本 {tag}',
+  'settings.harmonyUpdate.dialogMessage': '目前版本 v{current}，官方最新為 {tag}。是否前往 GitHub Releases 查看及下載更新？',
+  'settings.harmonyUpdate.openReleases': '前往查看',
+  'settings.harmonyUpdate.failed': '版本檢測失敗，請檢查網絡後重試',
 };
 
 export default zhHK;

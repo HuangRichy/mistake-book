@@ -23,7 +23,6 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import { isNativeIOSPlatform } from 'native-ios-kit';
 import { createFolder, db, FOLDER_COLOR_PRESETS } from '../../db';
 import { useI18n } from '../../i18n';
 import type { FolderItem } from '../../types/schema';
@@ -31,6 +30,7 @@ import { useBackHandler } from '../../utils/androidBack';
 import { useBodyScrollLock } from '../../utils/bodyScrollLock';
 import { haptics } from '../../utils/haptics';
 import {
+  hasNativeShellChrome,
   presentNativeAlert,
   useNativeFloatingActionBar,
   useNativeTopBar,
@@ -135,7 +135,7 @@ export function CapturePage({
   const apiKeyDialogRef = useRef<HTMLDialogElement | null>(null);
   const dialogBackdropDownRef = useRef(false);
   const dialogTitleId = useId();
-  const isNativeIOS = isNativeIOSPlatform();
+  const isNativeIOS = hasNativeShellChrome();
 
   useEffect(() => {
     return () => {

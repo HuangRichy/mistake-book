@@ -127,6 +127,10 @@ export function isAndroidDesignPlatform(): boolean {
   return currentPlatform === 'android';
 }
 
+export function isHarmonyDesignPlatform(): boolean {
+  return currentPlatform === 'harmony';
+}
+
 function subscribePlatform(listener: () => void): () => void {
   platformListeners.add(listener);
   return () => {
@@ -158,6 +162,13 @@ export function useDesignPlatform(): DesignPlatform {
  */
 export function useIsAndroidM3(): boolean {
   return useDesignPlatform() === 'android';
+}
+
+/**
+ * 判断当前是否启用 HarmonyOS Design 设计系统（含真机与 ?platform=harmony 预览）。
+ */
+export function useIsHarmonyDesign(): boolean {
+  return useDesignPlatform() === 'harmony';
 }
 
 // 模块加载时立即同步 <html data-platform>

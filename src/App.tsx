@@ -13,18 +13,26 @@ import { buildNativeLocaleConfig, useI18n } from './i18n';
 import { maybeRunAutoPrepareOnForeground } from './services/update/selfSigningService';
 import { dispatchBackPress } from './utils/androidBack';
 import {
+  harmonyHideTopBar,
+  harmonySetActionBar,
+  harmonySetActiveTab,
+  harmonySetTabBarVisible,
+  harmonyShowToast,
+  hasHarmonyNativeShell,
   isNativeHarmonyPlatform,
   registerHarmonyBackHandler,
+  subscribeHarmonyEvent,
 } from './utils/harmonyBridge';
 import { haptics } from './utils/haptics';
 import {
+  hasNativeShellChrome,
   notifyNativeTabSwitched,
   setNativeOverlaysSuppressed,
   subscribeCaptureDeepLink,
   syncNativeLocaleConfig,
 } from './utils/nativeIOSKit';
 import { useIsNativeTabBarSuppressed } from './utils/nativeTabBar';
-import { useIsAndroidM3 } from './utils/platform';
+import { useIsAndroidM3, useIsHarmonyDesign } from './utils/platform';
 import { TabActiveProvider } from './utils/tabActive';
 import { useGlassPreferences, useThemeMode } from './utils/theme';
 
@@ -80,6 +88,7 @@ export function App() {
   const { glassStyle } = useGlassPreferences();
   const { locale, t } = useI18n();
   const isAndroidM3 = useIsAndroidM3();
+  const isHarmonyDesign = useIsHarmonyDesign();
 
   const navTabs = useMemo<
     Array<{
@@ -122,6 +131,8 @@ export function App() {
   const hasCapturePages = useHasCapturePages();
   const isOverlayOpen = useIsNativeTabBarSuppressed();
   const isNativeIOS = isNativeIOSPlatform();
+  const isNativeHarmonyShell = hasHarmonyNativeShell();
+  const hasNativeChrome = hasNativeShellChrome();
 
   useEffect(() => {
     const rafId = window.requestAnimationFrame(() => {
@@ -184,11 +195,11 @@ export function App() {
   }, [isNativeIOS]);
 
   const isPrintPreview = activeTab === 'print';
-  // iOS 原生端拍题工作台与错题本已接入原生液态玻璃顶栏，不再叠加网页悬浮标题胶囊
+  // iOS / HarmonyOS 原生端拍题工作台与错题本已接入原生顶栏，不再叠加网页悬浮标题胶囊
   const showFloatingTitle =
     isScrolled &&
     !(activeTab === 'capture' && hasCapturePages) &&
-    !(isNativeIOS && activeTab === 'library');
+    !(hasNativeChrome && activeTab === 'library');
   const foundNavIndex = navTabs.findIndex((item) => item.key === activeTab);
   const activeTabIndex = foundNavIndex >= 0 ? foundNavIndex : 1;
   const currentTabMeta = navTabs[activeTabIndex];
@@ -196,7 +207,7 @@ export function App() {
   const hasCapturePagesRef = useRef(hasCapturePages);
   hasCapturePagesRef.current = hasCapturePages;
 
-  // 启动与语言切换时同步原生壳（iOS TabBar / TopBar 缓存 / Alert 按钮 / 灵动岛文案 / 到期提醒，及鸿蒙桥接）
+  // 启动与语言切换时同步原生壳（iOS TabBar / TopBar 缓存 / Alert 按钮 / 灵动岛文案 / 到期提醒，及鸿蒙原生导航壳）
   useLayoutEffect(() => {
     syncNativeLocaleConfig(
       buildNativeLocaleConfig(locale, { hasCapturePages: hasCapturePagesRef.current }),
@@ -205,9 +216,9 @@ export function App() {
 
   // 同步全局模态遮罩抑制态，确保任一网页全屏抽屉/弹窗打开时自动收起原生顶栏与悬浮操作栏
   useLayoutEffect(() => {
-    if (!isNativeIOS) return;
+    if (!hasNativeChrome) return;
     setNativeOverlaysSuppressed(isOverlayOpen);
-  }, [isNativeIOS, isOverlayOpen]);
+  }, [hasNativeChrome, isOverlayOpen]);
 
   const scrollPositionsRef = useRef<Record<TabKey, number>>({
     capture: 0,
@@ -321,6 +332,9 @@ export function App() {
 
       lastBackPressAtRef.current = now;
       void haptics.impactLight();
+      if (isHarmony && harmonyShowToast(t('app.exitToast'), 2000)) {
+        return true;
+      }
       setExitToastVisible(true);
       if (exitToastTimerRef.current !== null) {
         window.clearTimeout(exitToastTimerRef.current);
@@ -366,10 +380,29 @@ export function App() {
         void removeListener().catch(() => undefined);
       }
     };
-  }, []);
+  }, [t]);
 
-  // iOS 原生端：监听真·原生液态玻璃底栏点击事件驱动页面切换（跳过 JS 侧震动，避免与 Swift 双重震动）
+  // iOS / HarmonyOS 原生端：监听原生底栏点击事件驱动页面切换（跳过 JS 侧震动，避免与原生侧双重震动）
   useEffect(() => {
+    if (!hasNativeChrome) return;
+
+    if (isNativeHarmonyShell) {
+      const unsub = subscribeHarmonyEvent('tabSelected', ({ index }) => {
+        if (typeof index !== 'number') return;
+        const targetKey = NAV_TAB_KEYS[index];
+        if (targetKey) {
+          lastSyncedNativeTabRef.current = index;
+          notifyNativeTabSwitched(index);
+          switchTabRef.current(targetKey, { skipHaptics: true });
+        }
+      });
+      return () => {
+        lastSyncedNativeTabRef.current = null;
+        unsub();
+        harmonySetTabBarVisible(false);
+      };
+    }
+
     if (!isNativeIOS) return;
 
     let disposed = false;
@@ -401,10 +434,25 @@ export function App() {
       }
       void NativeIOSKit.hideTabBar().catch(() => undefined);
     };
-  }, [isNativeIOS]);
+  }, [hasNativeChrome, isNativeIOS, isNativeHarmonyShell]);
 
-  // iOS 原生端：仅在显隐状态变化时调用 showTabBar/hideTabBar，切 Tab 仅走 setActiveTab 保留原生弹簧滑移动画
+  // iOS / HarmonyOS 原生端：仅在显隐状态变化时切换底栏显隐，切 Tab 仅走 setActiveTab 保留原生过渡动效
   useLayoutEffect(() => {
+    if (!hasNativeChrome) return;
+
+    if (isNativeHarmonyShell) {
+      if (shouldHideNativeTabBar) {
+        lastSyncedNativeTabRef.current = null;
+        harmonySetTabBarVisible(false);
+      } else {
+        const idx = activeTabIndexRef.current;
+        lastSyncedNativeTabRef.current = idx;
+        harmonySetActiveTab(idx);
+        harmonySetTabBarVisible(true);
+      }
+      return;
+    }
+
     if (!isNativeIOS) return;
 
     if (shouldHideNativeTabBar) {
@@ -418,25 +466,39 @@ export function App() {
         glassStyle: glassStyleRef.current,
       }).catch(() => undefined);
     }
-  }, [isNativeIOS, shouldHideNativeTabBar]);
+  }, [hasNativeChrome, isNativeIOS, isNativeHarmonyShell, shouldHideNativeTabBar]);
 
   useLayoutEffect(() => {
-    if (!isNativeIOS || shouldHideNativeTabBar) return;
+    if (!hasNativeChrome || shouldHideNativeTabBar) return;
     if (lastSyncedNativeTabRef.current === activeTabIndex) return;
     lastSyncedNativeTabRef.current = activeTabIndex;
-    void NativeIOSKit.setActiveTab({ index: activeTabIndex }).catch(() => undefined);
-  }, [isNativeIOS, shouldHideNativeTabBar, activeTabIndex]);
+    if (isNativeHarmonyShell) {
+      harmonySetActiveTab(activeTabIndex);
+      return;
+    }
+    if (isNativeIOS) {
+      void NativeIOSKit.setActiveTab({ index: activeTabIndex }).catch(() => undefined);
+    }
+  }, [hasNativeChrome, isNativeIOS, isNativeHarmonyShell, shouldHideNativeTabBar, activeTabIndex]);
 
   useEffect(() => {
-    if (!isNativeIOS) return;
+    if (!hasNativeChrome) return;
 
     let tabBarHiddenForPrint = false;
 
     const handleBeforePrint = () => {
       tabBarHiddenForPrint = true;
-      void NativeIOSKit.hideTopBar({ animated: false }).catch(() => undefined);
-      void NativeIOSKit.hideFloatingActionBar({ animated: false }).catch(() => undefined);
-      void NativeIOSKit.hideTabBar().catch(() => undefined);
+      if (isNativeHarmonyShell) {
+        harmonyHideTopBar({ animated: false });
+        harmonySetActionBar({ visible: false });
+        harmonySetTabBarVisible(false);
+        return;
+      }
+      if (isNativeIOS) {
+        void NativeIOSKit.hideTopBar({ animated: false }).catch(() => undefined);
+        void NativeIOSKit.hideFloatingActionBar({ animated: false }).catch(() => undefined);
+        void NativeIOSKit.hideTabBar().catch(() => undefined);
+      }
     };
     const restoreTabBarAfterPrint = () => {
       if (!tabBarHiddenForPrint) return;
@@ -444,10 +506,17 @@ export function App() {
       if (!shouldHideNativeTabBarRef.current) {
         const idx = activeTabIndexRef.current;
         lastSyncedNativeTabRef.current = idx;
-        void NativeIOSKit.showTabBar({
-          activeIndex: idx,
-          glassStyle: glassStyleRef.current,
-        }).catch(() => undefined);
+        if (isNativeHarmonyShell) {
+          harmonySetActiveTab(idx);
+          harmonySetTabBarVisible(true);
+          return;
+        }
+        if (isNativeIOS) {
+          void NativeIOSKit.showTabBar({
+            activeIndex: idx,
+            glassStyle: glassStyleRef.current,
+          }).catch(() => undefined);
+        }
       }
     };
     const handleVisibilityChange = () => {
@@ -457,7 +526,7 @@ export function App() {
     };
 
     window.addEventListener('beforeprint', handleBeforePrint);
-    // 与原生顶栏保持一致的 afterprint + focus + visibilitychange 三重恢复兜底，防止 iOS WebView 漏发 afterprint 锁死底栏
+    // 与原生顶栏保持一致的 afterprint + focus + visibilitychange 三重恢复兜底，防止 WebView 漏发 afterprint 锁死底栏
     window.addEventListener('afterprint', restoreTabBarAfterPrint);
     window.addEventListener('focus', restoreTabBarAfterPrint);
     document.addEventListener('visibilitychange', handleVisibilityChange);
@@ -467,7 +536,7 @@ export function App() {
       window.removeEventListener('focus', restoreTabBarAfterPrint);
       document.removeEventListener('visibilitychange', handleVisibilityChange);
     };
-  }, [isNativeIOS]);
+  }, [hasNativeChrome, isNativeIOS, isNativeHarmonyShell]);
 
   // iOS 原生端：挂载应用启动与回到前台时的端内续签静默准备监听（单一 appStateChange 触发源，绝不自动强杀覆盖安装）
   useEffect(() => {
@@ -589,30 +658,36 @@ export function App() {
           ? 'max-w-none print-mode-shell'
           : isAndroidM3
             ? 'm3-app-shell'
-            : 'mx-auto max-w-md'
+            : isHarmonyDesign
+              ? 'hm-app-shell'
+              : 'mx-auto max-w-md'
       }`}
     >
       {/* 独立固定环境背景层（替代 background-attachment: fixed，消除 iOS 滚动重绘掉帧） */}
       {!isPrintPreview && <div aria-hidden="true" className="lg-ambient-bg no-print" />}
 
-      {/* 非打印页：iOS / Web 保留 ScrollEdgeEffectStyle.soft 与悬浮标题胶囊；Android 使用标准 M3 Top App Bar */}
+      {/* 非打印页：iOS / Web 保留 ScrollEdgeEffectStyle.soft 与悬浮标题胶囊；HarmonyOS 原生壳免叠软边缘；Android 使用标准 M3 Top App Bar */}
       {!isPrintPreview && !isAndroidM3 && (
         <>
-          <div
-            aria-hidden="true"
-            data-hidden={
-              isAtTop && !(isNativeIOS && (activeTab === 'library' || (activeTab === 'capture' && hasCapturePages)))
-                ? 'true'
-                : 'false'
-            }
-            className={`${isNativeIOS ? 'ios-scroll-edge-top' : 'lg-fade-top'} no-print`}
-          />
-          <div
-            aria-hidden="true"
-            className={`${isNativeIOS ? 'ios-scroll-edge-bottom' : 'lg-fade-bottom'} no-print`}
-          />
+          {!isHarmonyDesign && (
+            <>
+              <div
+                aria-hidden="true"
+                data-hidden={
+                  isAtTop && !(isNativeIOS && (activeTab === 'library' || (activeTab === 'capture' && hasCapturePages)))
+                    ? 'true'
+                    : 'false'
+                }
+                className={`${isNativeIOS ? 'ios-scroll-edge-top' : 'lg-fade-top'} no-print`}
+              />
+              <div
+                aria-hidden="true"
+                className={`${isNativeIOS ? 'ios-scroll-edge-bottom' : 'lg-fade-bottom'} no-print`}
+              />
+            </>
+          )}
 
-          {/* 顶部悬浮动态收敛导航栏：下滑后中央浮现紧凑液态玻璃标题胶囊（拍题工作台态自动避让） */}
+          {/* 顶部悬浮动态收敛导航栏：下滑后中央浮现紧凑标题胶囊（拍题工作台与原生错题本顶栏态自动避让） */}
           <header
             className="no-print pointer-events-none fixed left-1/2 top-0 z-[26] flex w-full max-w-md -translate-x-1/2 items-center justify-center px-4"
             style={{ paddingTop: 'calc(var(--safe-top) + 10px)' }}
@@ -664,10 +739,12 @@ export function App() {
             ? 'flex-1'
             : isAndroidM3
               ? 'm3-main-content flex-1'
-              : 'flex-1 pb-[calc(6.25rem+var(--safe-bottom))]'
+              : isHarmonyDesign
+                ? 'hm-main-content flex-1 pb-[calc(6rem+var(--safe-bottom))]'
+                : 'flex-1 pb-[calc(6.25rem+var(--safe-bottom))]'
         }
       >
-        {/* iOS / Web 动态收敛大标题头部（Android 已由上方 M3 Top App Bar 接管） */}
+        {/* iOS / HarmonyOS / Web 动态收敛大标题头部（Android 已由上方 M3 Top App Bar 接管） */}
         {!isPrintPreview &&
           !isAndroidM3 &&
           activeTab !== 'library' &&
@@ -780,8 +857,37 @@ export function App() {
         </>
       )}
 
-      {/* 悬浮液态玻璃胶囊底栏：iOS 原生端由真·原生 Liquid Glass Tab Bar 接管，Web/鸿蒙保留 HTML 胶囊 */}
-      {!isPrintPreview && !isNativeIOS && !isAndroidM3 && (
+      {/* HarmonyOS 浏览器预览底栏（真机由原生 ArkUI 底部栏接管，?platform=harmony 预览时展示对等 HarmonyOS Design 底栏） */}
+      {!isPrintPreview && !hasNativeChrome && isHarmonyDesign && (
+        <nav
+          aria-label={t('app.nav.ariaLabel')}
+          className="no-print hm-nav-bar"
+        >
+          <div className="hm-nav-bar-inner">
+            {navTabs.map(({ key, label }) => {
+              const isActive = activeTab === key;
+              return (
+                <button
+                  key={key}
+                  type="button"
+                  onClick={() => switchTab(key)}
+                  aria-current={isActive ? 'page' : undefined}
+                  data-active={isActive ? 'true' : 'false'}
+                  className="hm-nav-item"
+                >
+                  <span className="hm-nav-icon" aria-hidden="true">
+                    <M3NavIcon tab={key} active={isActive} />
+                  </span>
+                  <span className="hm-nav-label">{label}</span>
+                </button>
+              );
+            })}
+          </div>
+        </nav>
+      )}
+
+      {/* 悬浮液态玻璃胶囊底栏：iOS / HarmonyOS 原生端由原生 Tab Bar 接管，Web 保留 HTML 胶囊 */}
+      {!isPrintPreview && !hasNativeChrome && !isAndroidM3 && !isHarmonyDesign && (
         <nav
           aria-label={t('app.nav.ariaLabel')}
           className="no-print fixed left-1/2 z-30 w-[calc(100%-24px)] max-w-[424px] -translate-x-1/2"
