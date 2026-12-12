@@ -488,7 +488,7 @@ export class NativeHarmonyBridge {
       const dialogOpts: promptAction.ShowDialogOptions = {
         title: payload.title ?? '',
         message: payload.message ?? '',
-        buttons: buildPromptButtonsTuple(buttons),
+        buttons,
       };
       const res = await uiContext.getPromptAction().showDialog(dialogOpts);
       const picked = actions[res.index];

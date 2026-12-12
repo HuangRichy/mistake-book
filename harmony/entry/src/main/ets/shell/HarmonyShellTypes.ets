@@ -185,3 +185,21 @@ export function resolveHarmonyIconResource(iconName?: string): Resource | null {
       return null;
   }
 }
+
+export function groupMenuOptions(
+  options: HarmonyTopBarMenuOption[],
+): HarmonyTopBarMenuOption[][] {
+  const groups: HarmonyTopBarMenuOption[][] = [];
+  let current: HarmonyTopBarMenuOption[] = [];
+  for (const opt of options) {
+    if (opt.dividerBefore === true && current.length > 0) {
+      groups.push(current);
+      current = [];
+    }
+    current.push(opt);
+  }
+  if (current.length > 0) {
+    groups.push(current);
+  }
+  return groups;
+}

@@ -8,6 +8,7 @@ import { hilog } from '@kit.PerformanceAnalysisKit';
 import { NativeHarmonyBridge, sliceUint8ArrayBuffer } from '../bridge/NativeHarmonyBridge';
 import {
   getDefaultTabTitles,
+  groupMenuOptions,
   HarmonyActionBarPayload,
   HarmonyFloatingBarAction,
   HarmonyHideTopBarPayload,
@@ -672,26 +673,30 @@ struct Index {
   buildTopBarMenu(itemId: string, options: HarmonyTopBarMenuOption[]) {
     Menu() {
       ForEach(
-        options,
-        (opt: HarmonyTopBarMenuOption) => {
-          if (opt.dividerBefore === true) {
-            Divider()
-              .color(this.getDividerColor())
-              .margin({ left: 12, right: 12 })
-          }
-          MenuItem({ content: opt.title })
-            .selected(opt.checked === true)
-            .selectIcon(true)
-            .contentFontColor(
-              opt.destructive === true
-                ? this.getDestructiveColor()
-                : this.getPrimaryTextColor(),
+        groupMenuOptions(options),
+        (group: HarmonyTopBarMenuOption[], groupIdx: number) => {
+          MenuItemGroup() {
+            ForEach(
+              group,
+              (opt: HarmonyTopBarMenuOption) => {
+                MenuItem({ content: opt.title })
+                  .selected(opt.checked === true)
+                  .selectIcon(true)
+                  .contentFontColor(
+                    opt.destructive === true
+                      ? this.getDestructiveColor()
+                      : this.getPrimaryTextColor(),
+                  )
+                  .onClick(() => {
+                    this.emitTopBarMenuSelected(itemId, opt.id);
+                  })
+              },
+              (opt: HarmonyTopBarMenuOption) =>
+                `${itemId}_${opt.id}_${opt.checked === true ? '1' : '0'}`,
             )
-            .onClick(() => {
-              this.emitTopBarMenuSelected(itemId, opt.id);
-            })
+          }
         },
-        (opt: HarmonyTopBarMenuOption) => `${itemId}_${opt.id}_${opt.checked === true ? '1' : '0'}`,
+        (_group: HarmonyTopBarMenuOption[], groupIdx: number) => `${itemId}_grp_${groupIdx}`,
       )
     }
   }
@@ -700,26 +705,30 @@ struct Index {
   buildFloatingSubtitleMenu(options: HarmonyTopBarMenuOption[]) {
     Menu() {
       ForEach(
-        options,
-        (opt: HarmonyTopBarMenuOption) => {
-          if (opt.dividerBefore === true) {
-            Divider()
-              .color(this.getDividerColor())
-              .margin({ left: 12, right: 12 })
-          }
-          MenuItem({ content: opt.title })
-            .selected(opt.checked === true)
-            .selectIcon(true)
-            .contentFontColor(
-              opt.destructive === true
-                ? this.getDestructiveColor()
-                : this.getPrimaryTextColor(),
+        groupMenuOptions(options),
+        (group: HarmonyTopBarMenuOption[], groupIdx: number) => {
+          MenuItemGroup() {
+            ForEach(
+              group,
+              (opt: HarmonyTopBarMenuOption) => {
+                MenuItem({ content: opt.title })
+                  .selected(opt.checked === true)
+                  .selectIcon(true)
+                  .contentFontColor(
+                    opt.destructive === true
+                      ? this.getDestructiveColor()
+                      : this.getPrimaryTextColor(),
+                  )
+                  .onClick(() => {
+                    this.emitFloatingBarMenuSelected(opt.id);
+                  })
+              },
+              (opt: HarmonyTopBarMenuOption) =>
+                `fab_${opt.id}_${opt.checked === true ? '1' : '0'}`,
             )
-            .onClick(() => {
-              this.emitFloatingBarMenuSelected(opt.id);
-            })
+          }
         },
-        (opt: HarmonyTopBarMenuOption) => `fab_${opt.id}_${opt.checked === true ? '1' : '0'}`,
+        (_group: HarmonyTopBarMenuOption[], groupIdx: number) => `fab_grp_${groupIdx}`,
       )
     }
   }
