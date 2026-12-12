@@ -7,6 +7,7 @@ use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, LazyLock, Mutex as StdMutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::sync::{Mutex, RwLock, oneshot};
+use zeroize::Zeroizing;
 
 pub const GITHUB_REPO: &str = "HuangRichy/mistake-book";
 pub const BUNDLE_ID: &str = "com.local.mistakebook";
@@ -350,6 +351,9 @@ pub struct AppState {
     pub cert_revoke_tx: Mutex<Option<(u64, oneshot::Sender<Option<Vec<String>>>)>>,
     pub cert_revoke_nonce: AtomicU64,
     pub clipboard_clear_gen: AtomicU64,
+    pub pending_clipboard: StdMutex<Option<(u64, Zeroizing<String>)>>,
+    #[cfg(target_os = "linux")]
+    pub linux_clipboard: StdMutex<Option<arboard::Clipboard>>,
 }
 
 impl AppState {
@@ -364,6 +368,9 @@ impl AppState {
             cert_revoke_tx: Mutex::new(None),
             cert_revoke_nonce: AtomicU64::new(1),
             clipboard_clear_gen: AtomicU64::new(0),
+            pending_clipboard: StdMutex::new(None),
+            #[cfg(target_os = "linux")]
+            linux_clipboard: StdMutex::new(None),
         }
     }
 }

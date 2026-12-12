@@ -113,7 +113,7 @@ export function SubpageShell({
   title,
   onBack,
   backLabel,
-  zIndexClass = 'z-[28]',
+  zIndexClass,
   rightAction,
   nativeTopBarPriority = 20,
   allowNativeTopBarWhileTabBarHidden = false,
@@ -125,6 +125,7 @@ export function SubpageShell({
   const hasNativeChrome = hasNativeShellChrome();
   const isAndroidM3 = useIsAndroidM3();
   const isHarmonyDesign = useIsHarmonyDesign();
+  const resolvedZIndexClass = zIndexClass ?? (isAndroidM3 ? 'z-[35]' : 'z-[28]');
   const [subpageScrolled, setSubpageScrolled] = useState(false);
   const { t: tr } = useI18n();
   const resolvedBackLabel = backLabel ?? tr('settings.title');
@@ -160,7 +161,7 @@ export function SubpageShell({
   if (isAndroidM3) {
     return (
       <div
-        className={`fixed inset-0 ${zIndexClass} overflow-y-auto bg-[var(--md-sys-color-surface)] pb-[calc(2.5rem+var(--safe-bottom))]`}
+        className={`fixed inset-0 ${resolvedZIndexClass} overflow-y-auto bg-[var(--md-sys-color-surface)] pb-[calc(4rem+var(--safe-bottom))]`}
         role="region"
         aria-label={title}
         onScroll={(e) => {
@@ -201,7 +202,7 @@ export function SubpageShell({
 
   return (
     <div
-      className={`fixed inset-x-0 bottom-0 top-0 ${zIndexClass} mx-auto w-full overflow-y-auto bg-[var(--lg-bg)] pb-[calc(6.5rem+var(--safe-bottom))] ${
+      className={`fixed inset-x-0 bottom-0 top-0 ${resolvedZIndexClass} mx-auto w-full overflow-y-auto bg-[var(--lg-bg)] pb-[calc(6.5rem+var(--safe-bottom))] ${
         isHarmonyDesign ? 'hm-subpage-shell' : 'max-w-md'
       }`}
       role="region"

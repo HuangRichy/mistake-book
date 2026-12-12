@@ -7,7 +7,11 @@ import {
   type SystemGlassPreferences,
 } from 'native-ios-kit';
 import { harmonySetSystemBarStyle, isNativeHarmonyPlatform } from './harmonyBridge';
-import { isAndroidDesignPlatform, isHarmonyDesignPlatform } from './platform';
+import {
+  isAndroidDesignPlatform,
+  isHarmonyDesignPlatform,
+  subscribePlatform,
+} from './platform';
 
 export type ThemeMode = 'system' | 'light' | 'dark';
 export type ResolvedTheme = 'light' | 'dark';
@@ -158,11 +162,17 @@ function startThemeBridge(): () => void {
     }
   };
 
+  const unsubPlatform = subscribePlatform(() => {
+    applyThemeMode(themeSnapshot.mode);
+    applyGlassPreferencesToDom(glassSnapshot);
+  });
+
   media?.addEventListener?.('change', handleMediaChange);
   if (typeof document !== 'undefined') {
     document.addEventListener('visibilitychange', handleVisibilityChange);
   }
   return () => {
+    unsubPlatform();
     media?.removeEventListener?.('change', handleMediaChange);
     if (typeof document !== 'undefined') {
       document.removeEventListener('visibilitychange', handleVisibilityChange);

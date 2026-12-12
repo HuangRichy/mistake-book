@@ -1018,7 +1018,7 @@ export function AiModelsSubpage({
               : editingDraft.profile.name.trim() || t('aiModels.editorEditTitle')
           }
           backLabel={t('aiModels.title')}
-          zIndexClass="z-[32]"
+          zIndexClass={isAndroidM3 ? 'z-[38]' : 'z-[32]'}
           nativeTopBarPriority={30}
           allowNativeTopBarWhileTabBarHidden={!confirmDiscardOpen}
           nativeRightItems={editorNativeRightItems}

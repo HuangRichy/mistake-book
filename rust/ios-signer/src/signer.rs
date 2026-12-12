@@ -156,7 +156,45 @@ fn validate_and_hash_ipa(
     Ok(actual)
 }
 
+fn validate_safe_relative_symlink_target(target: &Path) -> Result<(), String> {
+    if target.is_absolute() {
+        return Err(format!(
+            "检测到指向绝对路径的符号链接（{}），已拒绝复制。",
+            target.display()
+        ));
+    }
+    let raw = target.to_string_lossy();
+    if raw.contains('\0') || raw.contains('\\') {
+        return Err(format!(
+            "检测到包含非法字符的符号链接（{}），已拒绝复制。",
+            target.display()
+        ));
+    }
+    for comp in target.components() {
+        match comp {
+            std::path::Component::Normal(_) | std::path::Component::CurDir => {}
+            std::path::Component::ParentDir
+            | std::path::Component::RootDir
+            | std::path::Component::Prefix(_) => {
+                return Err(format!(
+                    "检测到越界符号链接（{}），已拒绝复制。",
+                    target.display()
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
 fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<(), String> {
+    let src_meta = std::fs::symlink_metadata(src)
+        .map_err(|e| format!("读取源目录 {} 元信息失败：{e}", src.display()))?;
+    if src_meta.file_type().is_symlink() || !src_meta.file_type().is_dir() {
+        return Err(format!(
+            "源路径 {} 不是有效普通目录（拒绝跟随符号链接）。",
+            src.display()
+        ));
+    }
     std::fs::create_dir_all(dst)
         .map_err(|e| format!("创建目标目录 {} 失败：{e}", dst.display()))?;
     let entries = std::fs::read_dir(src)
@@ -165,25 +203,28 @@ fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<(), String> {
         let entry = entry.map_err(|e| format!("遍历目录项失败：{e}"))?;
         let src_path = entry.path();
         let dst_path = dst.join(entry.file_name());
-        let file_type = entry
-            .file_type()
-            .map_err(|e| format!("读取文件类型失败：{e}"))?;
+        let meta = std::fs::symlink_metadata(&src_path)
+            .map_err(|e| format!("读取文件元信息失败：{e}"))?;
+        let file_type = meta.file_type();
         if file_type.is_symlink() {
+            let link_target = std::fs::read_link(&src_path)
+                .map_err(|e| format!("读取符号链接失败：{e}"))?;
+            validate_safe_relative_symlink_target(&link_target)?;
             #[cfg(unix)]
             {
-                let link_target = std::fs::read_link(&src_path)
-                    .map_err(|e| format!("读取符号链接失败：{e}"))?;
                 std::os::unix::fs::symlink(&link_target, &dst_path)
                     .map_err(|e| format!("创建符号链接失败：{e}"))?;
             }
             #[cfg(not(unix))]
             {
-                std::fs::copy(&src_path, &dst_path)
-                    .map_err(|e| format!("复制链接目标失败：{e}"))?;
+                return Err(format!(
+                    "当前平台不支持在包目录中复制符号链接：{}",
+                    src_path.display()
+                ));
             }
         } else if file_type.is_dir() {
             copy_dir_recursive(&src_path, &dst_path)?;
-        } else {
+        } else if file_type.is_file() {
             std::fs::copy(&src_path, &dst_path)
                 .map_err(|e| format!("复制文件 {} 失败：{e}", src_path.display()))?;
         }
@@ -440,13 +481,42 @@ fn parse_mobileprovision_summary(bytes: &[u8]) -> (Option<i64>, Option<String>) 
     (expires_at, team_name)
 }
 
+fn ensure_real_dir(path: &Path, label: &str) -> Result<(), String> {
+    let meta = std::fs::symlink_metadata(path)
+        .map_err(|e| format!("无法访问已签名目录 {label}：{e}"))?;
+    if meta.file_type().is_symlink() {
+        return Err(format!("检测到非法符号链接目录 {label}，签名完整性校验失败。"));
+    }
+    if !meta.file_type().is_dir() {
+        return Err(format!("已签名包路径 {label} 不是有效目录，签名完整性校验失败。"));
+    }
+    Ok(())
+}
+
+fn read_real_file(path: &Path, label: &str) -> Result<Vec<u8>, String> {
+    let meta = std::fs::symlink_metadata(path)
+        .map_err(|e| format!("已签名包缺少 {label}：{e}"))?;
+    if meta.file_type().is_symlink() {
+        return Err(format!("检测到非法符号链接 {label}，签名完整性校验失败。"));
+    }
+    if !meta.file_type().is_file() {
+        return Err(format!("已签名包 {label} 不是普通文件，签名完整性校验失败。"));
+    }
+    std::fs::read(path).map_err(|e| format!("读取 {label} 失败：{e}"))
+}
+
 fn hash_file_streaming(
     hasher: &mut Sha256,
     path: &Path,
     buf: &mut [u8],
     label: &str,
 ) -> Result<(), String> {
-    if !path.is_file() {
+    let meta = std::fs::symlink_metadata(path)
+        .map_err(|_| format!("已签名包缺少 {label}，签名完整性校验失败。"))?;
+    if meta.file_type().is_symlink() {
+        return Err(format!("检测到非法符号链接 {label}，签名完整性校验失败。"));
+    }
+    if !meta.file_type().is_file() {
         return Err(format!("已签名包缺少 {label}，签名完整性校验失败。"));
     }
     let mut f = std::fs::File::open(path).map_err(|e| format!("读取 {label} 失败：{e}"))?;
@@ -460,11 +530,181 @@ fn hash_file_streaming(
     Ok(())
 }
 
-/// 计算已签名 `.app` 包关键文件（主包与 `PlugIns/*.appex` 的 Info.plist / embedded.mobileprovision / CodeResources 及主二进制）的完整性摘要。
+fn hash_single_sub_bundle(
+    sub_dir: &Path,
+    rel_label: &str,
+    hasher: &mut Sha256,
+    buf: &mut [u8],
+) -> Result<(), String> {
+    ensure_real_dir(sub_dir, rel_label)?;
+
+    hasher.update(b"\0sub_bundle:");
+    hasher.update(rel_label.as_bytes());
+    hasher.update(b"\0");
+
+    let info_path = sub_dir.join("Info.plist");
+    let info_label = format!("{rel_label}/Info.plist");
+    let info_bytes = read_real_file(&info_path, &info_label)?;
+    hasher.update(b"info:");
+    hasher.update(&info_bytes);
+
+    let info_val: plist::Value = plist::from_bytes(&info_bytes)
+        .map_err(|e| format!("解析 {info_label} 失败：{e}"))?;
+    if let Some(exec_raw) = info_val
+        .as_dictionary()
+        .and_then(|d| d.get("CFBundleExecutable"))
+        .and_then(|v| v.as_string())
+    {
+        let exec_name = validate_single_normal_component(exec_raw, "CFBundleExecutable")?;
+        let exec_path = sub_dir.join(&exec_name);
+        hasher.update(b"\0exec:");
+        hasher.update(exec_name.as_bytes());
+        hasher.update(b"\0");
+        hash_file_streaming(
+            hasher,
+            &exec_path,
+            buf,
+            &format!("{rel_label}/{exec_name}"),
+        )?;
+    }
+
+    let prov_path = sub_dir.join("embedded.mobileprovision");
+    hasher.update(b"\0prov\0");
+    hash_file_streaming(
+        hasher,
+        &prov_path,
+        buf,
+        &format!("{rel_label}/embedded.mobileprovision"),
+    )?;
+
+    let code_sig_dir = sub_dir.join("_CodeSignature");
+    ensure_real_dir(&code_sig_dir, &format!("{rel_label}/_CodeSignature"))?;
+    let code_res_path = code_sig_dir.join("CodeResources");
+    hasher.update(b"\0coderes\0");
+    hash_file_streaming(
+        hasher,
+        &code_res_path,
+        buf,
+        &format!("{rel_label}/_CodeSignature/CodeResources"),
+    )?;
+
+    Ok(())
+}
+
+fn hash_sub_bundles_recursive(
+    parent_dir: &Path,
+    rel_prefix: &str,
+    depth: u8,
+    hasher: &mut Sha256,
+    buf: &mut [u8],
+) -> Result<(), String> {
+    if depth >= 4 {
+        return Ok(());
+    }
+
+    for subdir in ["PlugIns", "Extensions"] {
+        let dir = parent_dir.join(subdir);
+        let dir_label = format!("{rel_prefix}{subdir}");
+        match std::fs::symlink_metadata(&dir) {
+            Ok(meta) => {
+                if meta.file_type().is_symlink() {
+                    return Err(format!(
+                        "检测到非法符号链接目录 {dir_label}，签名完整性校验失败。"
+                    ));
+                }
+                if !meta.file_type().is_dir() {
+                    continue;
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(format!("读取已签名 {dir_label} 目录元信息失败：{e}")),
+        }
+
+        let mut appex_entries: Vec<(String, PathBuf)> = Vec::new();
+        let entries = std::fs::read_dir(&dir)
+            .map_err(|e| format!("读取已签名 {dir_label} 目录失败：{e}"))?;
+        for entry in entries {
+            let entry = entry.map_err(|e| format!("遍历已签名 {dir_label} 目录失败：{e}"))?;
+            let path = entry.path();
+            let name = entry.file_name().to_string_lossy().to_string();
+            let meta = std::fs::symlink_metadata(&path)
+                .map_err(|e| format!("读取已签名 {dir_label}/{name} 元信息失败：{e}"))?;
+            if meta.file_type().is_symlink() {
+                return Err(format!(
+                    "检测到非法符号链接 {dir_label}/{name}，签名完整性校验失败。"
+                ));
+            }
+            if meta.file_type().is_dir() && path.extension().is_some_and(|ext| ext == "appex") {
+                appex_entries.push((name, path));
+            }
+        }
+        appex_entries.sort_by(|a, b| a.0.cmp(&b.0));
+
+        for (ext_name, ext_dir) in appex_entries {
+            let ext_label = format!("{dir_label}/{ext_name}");
+            hash_single_sub_bundle(&ext_dir, &ext_label, hasher, buf)?;
+        }
+    }
+
+    let watch_dir = parent_dir.join("Watch");
+    let watch_label = format!("{rel_prefix}Watch");
+    match std::fs::symlink_metadata(&watch_dir) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() {
+                return Err(format!(
+                    "检测到非法符号链接目录 {watch_label}，签名完整性校验失败。"
+                ));
+            }
+            if meta.file_type().is_dir() {
+                let mut watch_entries: Vec<(String, PathBuf)> = Vec::new();
+                let entries = std::fs::read_dir(&watch_dir)
+                    .map_err(|e| format!("读取已签名 {watch_label} 目录失败：{e}"))?;
+                for entry in entries {
+                    let entry =
+                        entry.map_err(|e| format!("遍历已签名 {watch_label} 目录失败：{e}"))?;
+                    let path = entry.path();
+                    let name = entry.file_name().to_string_lossy().to_string();
+                    let entry_meta = std::fs::symlink_metadata(&path)
+                        .map_err(|e| format!("读取已签名 {watch_label}/{name} 元信息失败：{e}"))?;
+                    if entry_meta.file_type().is_symlink() {
+                        return Err(format!(
+                            "检测到非法符号链接 {watch_label}/{name}，签名完整性校验失败。"
+                        ));
+                    }
+                    if entry_meta.file_type().is_dir()
+                        && path.extension().is_some_and(|ext| ext == "app")
+                    {
+                        watch_entries.push((name, path));
+                    }
+                }
+                watch_entries.sort_by(|a, b| a.0.cmp(&b.0));
+
+                for (watch_name, watch_app_dir) in watch_entries {
+                    let sub_label = format!("{watch_label}/{watch_name}");
+                    hash_single_sub_bundle(&watch_app_dir, &sub_label, hasher, buf)?;
+                    hash_sub_bundles_recursive(
+                        &watch_app_dir,
+                        &format!("{sub_label}/"),
+                        depth + 1,
+                        hasher,
+                        buf,
+                    )?;
+                }
+            }
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(format!("读取已签名 {watch_label} 目录元信息失败：{e}")),
+    }
+
+    Ok(())
+}
+
+/// 计算已签名 `.app` 包关键文件（主包与 `PlugIns/*.appex`、`Extensions/*.appex`、`Watch/*.app` 的 Info.plist / Mach-O 可执行文件 / embedded.mobileprovision / CodeResources）的完整性摘要，严格拒绝符号链接。
 fn compute_bundle_digest(app_dir: &Path) -> Result<(String, String), String> {
+    ensure_real_dir(app_dir, ".app 根目录")?;
+
     let info_path = app_dir.join("Info.plist");
-    let info_bytes =
-        std::fs::read(&info_path).map_err(|e| format!("读取已签名 Info.plist 失败：{e}"))?;
+    let info_bytes = read_real_file(&info_path, "Info.plist")?;
     let info_val: plist::Value =
         plist::from_bytes(&info_bytes).map_err(|e| format!("解析已签名 Info.plist 失败：{e}"))?;
     let dict = info_val
@@ -485,12 +725,13 @@ fn compute_bundle_digest(app_dir: &Path) -> Result<(String, String), String> {
     hasher.update(&info_bytes);
 
     let prov_path = app_dir.join("embedded.mobileprovision");
-    let prov_bytes = std::fs::read(&prov_path)
-        .map_err(|e| format!("已签名包缺少 embedded.mobileprovision：{e}"))?;
+    let prov_bytes = read_real_file(&prov_path, "embedded.mobileprovision")?;
     hasher.update(&prov_bytes);
 
     let mut buf = [0u8; 64 * 1024];
-    let code_res_path = app_dir.join("_CodeSignature").join("CodeResources");
+    let code_sig_dir = app_dir.join("_CodeSignature");
+    ensure_real_dir(&code_sig_dir, "_CodeSignature")?;
+    let code_res_path = code_sig_dir.join("CodeResources");
     hash_file_streaming(
         &mut hasher,
         &code_res_path,
@@ -506,44 +747,8 @@ fn compute_bundle_digest(app_dir: &Path) -> Result<(String, String), String> {
         &format!("主二进制文件 {executable}"),
     )?;
 
-    // 将 PlugIns/*.appex 扩展的签名描述文件与资源摘要纳入整体校验，防止扩展变更或篡改漏检
-    let plugins_dir = app_dir.join("PlugIns");
-    if plugins_dir.is_dir() {
-        let mut appex_entries: Vec<(String, PathBuf)> = Vec::new();
-        let entries = std::fs::read_dir(&plugins_dir)
-            .map_err(|e| format!("读取已签名 PlugIns 目录失败：{e}"))?;
-        for entry in entries {
-            let entry = entry.map_err(|e| format!("遍历已签名 PlugIns 目录失败：{e}"))?;
-            let path = entry.path();
-            if path.is_dir() && path.extension().is_some_and(|ext| ext == "appex") {
-                let name = entry.file_name().to_string_lossy().to_string();
-                appex_entries.push((name, path));
-            }
-        }
-        appex_entries.sort_by(|a, b| a.0.cmp(&b.0));
-
-        for (ext_name, ext_dir) in appex_entries {
-            hasher.update(b"\0appex:");
-            hasher.update(ext_name.as_bytes());
-            hasher.update(b"\0");
-
-            let ext_prov = ext_dir.join("embedded.mobileprovision");
-            hash_file_streaming(
-                &mut hasher,
-                &ext_prov,
-                &mut buf,
-                &format!("PlugIns/{ext_name}/embedded.mobileprovision"),
-            )?;
-
-            let ext_code_res = ext_dir.join("_CodeSignature").join("CodeResources");
-            hash_file_streaming(
-                &mut hasher,
-                &ext_code_res,
-                &mut buf,
-                &format!("PlugIns/{ext_name}/_CodeSignature/CodeResources"),
-            )?;
-        }
-    }
+    // 递归纳入 PlugIns/*.appex、Extensions/*.appex 与 Watch/*.app 及其嵌套扩展
+    hash_sub_bundles_recursive(app_dir, "", 0, &mut hasher, &mut buf)?;
 
     Ok((bundle_id, hex::encode(hasher.finalize())))
 }
@@ -1037,8 +1242,28 @@ where
 
 #[cfg(test)]
 mod tests {
-    use super::{compute_bundle_digest, normalize_input_for_signing};
+    use super::{compute_bundle_digest, copy_dir_recursive, normalize_input_for_signing};
     use std::path::Path;
+
+    fn write_sub_bundle(bundle_dir: &Path, bundle_id: &str, executable: &str) {
+        std::fs::create_dir_all(bundle_dir.join("_CodeSignature")).unwrap();
+        let plist = format!(
+            r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>CFBundleIdentifier</key><string>{bundle_id}</string>
+  <key>CFBundleExecutable</key><string>{executable}</string>
+</dict></plist>"#
+        );
+        std::fs::write(bundle_dir.join("Info.plist"), plist).unwrap();
+        std::fs::write(bundle_dir.join(executable), b"sub-macho-v1").unwrap();
+        std::fs::write(bundle_dir.join("embedded.mobileprovision"), b"sub-prov-v1").unwrap();
+        std::fs::write(
+            bundle_dir.join("_CodeSignature").join("CodeResources"),
+            b"sub-cr-v1",
+        )
+        .unwrap();
+    }
 
     fn write_minimal_signed_bundle(app_dir: &Path, with_ext: bool) {
         std::fs::create_dir_all(app_dir.join("_CodeSignature")).unwrap();
@@ -1058,51 +1283,91 @@ mod tests {
         std::fs::write(app_dir.join("App"), b"main-binary").unwrap();
 
         if with_ext {
-            let ext_dir = app_dir.join("PlugIns").join("LiveActivity.appex");
-            std::fs::create_dir_all(ext_dir.join("_CodeSignature")).unwrap();
-            let ext_plist = r#"<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0"><dict>
-  <key>CFBundleIdentifier</key><string>com.local.mistakebook.TEAM123456.LiveActivity</string>
-</dict></plist>"#;
-            std::fs::write(ext_dir.join("Info.plist"), ext_plist).unwrap();
-            std::fs::write(ext_dir.join("embedded.mobileprovision"), b"ext-prov-v1").unwrap();
-            std::fs::write(
-                ext_dir.join("_CodeSignature").join("CodeResources"),
-                b"ext-cr-v1",
-            )
-            .unwrap();
+            write_sub_bundle(
+                &app_dir.join("PlugIns").join("LiveActivity.appex"),
+                "com.local.mistakebook.TEAM123456.LiveActivity",
+                "LiveActivity",
+            );
         }
     }
 
     #[test]
-    fn bundle_digest_covers_plugins_appex_signature_and_provisioning() {
+    fn bundle_digest_covers_plugins_extensions_watch_and_macho_binaries() {
         let base = std::env::temp_dir().join(format!("mb-digest-test-{}", uuid::Uuid::new_v4()));
         let app_dir = base.join("App.app");
         write_minimal_signed_bundle(&app_dir, true);
 
+        let ext_dir = app_dir.join("PlugIns").join("LiveActivity.appex");
         let (bid1, digest1) = compute_bundle_digest(&app_dir).expect("initial digest");
         assert_eq!(bid1, "com.local.mistakebook.TEAM123456");
 
-        // 修改扩展的 CodeResources 必须改变整体摘要
-        let ext_dir = app_dir.join("PlugIns").join("LiveActivity.appex");
-        std::fs::write(
-            ext_dir.join("_CodeSignature").join("CodeResources"),
-            b"ext-cr-v2",
-        )
-        .unwrap();
-        let (_, digest2) = compute_bundle_digest(&app_dir).expect("after cr change");
+        // 修改扩展 Mach-O 可执行文件必须改变整体摘要
+        std::fs::write(ext_dir.join("LiveActivity"), b"sub-macho-v2").unwrap();
+        let (_, digest2) = compute_bundle_digest(&app_dir).expect("after macho change");
         assert_ne!(digest1, digest2);
 
-        // 修改扩展的 embedded.mobileprovision 必须改变整体摘要
-        std::fs::write(ext_dir.join("embedded.mobileprovision"), b"ext-prov-v2").unwrap();
-        let (_, digest3) = compute_bundle_digest(&app_dir).expect("after prov change");
+        // 修改扩展 Info.plist 必须改变整体摘要
+        std::fs::write(
+            ext_dir.join("Info.plist"),
+            r#"<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+  <key>CFBundleIdentifier</key><string>com.local.mistakebook.TEAM123456.LiveActivity</string>
+  <key>CFBundleExecutable</key><string>LiveActivity</string>
+  <key>CFBundleVersion</key><string>2</string>
+</dict></plist>"#,
+        )
+        .unwrap();
+        let (_, digest3) = compute_bundle_digest(&app_dir).expect("after plist change");
         assert_ne!(digest2, digest3);
 
-        // 移除扩展目录后仍可计算摘要且摘要变化
-        std::fs::remove_dir_all(app_dir.join("PlugIns")).unwrap();
-        let (_, digest4) = compute_bundle_digest(&app_dir).expect("without plugins");
+        // 新增 Extensions/*.appex 必须纳入摘要
+        let ext2_dir = app_dir.join("Extensions").join("Share.appex");
+        write_sub_bundle(
+            &ext2_dir,
+            "com.local.mistakebook.TEAM123456.Share",
+            "ShareExt",
+        );
+        let (_, digest4) = compute_bundle_digest(&app_dir).expect("with Extensions");
         assert_ne!(digest3, digest4);
+
+        // 新增 Watch/*.app 及嵌套扩展必须纳入摘要
+        let watch_app = app_dir.join("Watch").join("Companion.app");
+        write_sub_bundle(
+            &watch_app,
+            "com.local.mistakebook.TEAM123456.watchkitapp",
+            "Companion",
+        );
+        let (_, digest5) = compute_bundle_digest(&app_dir).expect("with Watch");
+        assert_ne!(digest4, digest5);
+
+        std::fs::write(watch_app.join("Companion"), b"watch-macho-v2").unwrap();
+        let (_, digest6) = compute_bundle_digest(&app_dir).expect("after Watch macho change");
+        assert_ne!(digest5, digest6);
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn bundle_digest_and_copy_reject_symlinks() {
+        let base = std::env::temp_dir().join(format!("mb-symlink-test-{}", uuid::Uuid::new_v4()));
+        let app_dir = base.join("App.app");
+        write_minimal_signed_bundle(&app_dir, false);
+
+        // 替换 embedded.mobileprovision 为符号链接，compute_bundle_digest 必须拒绝
+        let external = base.join("outside.txt");
+        std::fs::write(&external, b"secret").unwrap();
+        let prov = app_dir.join("embedded.mobileprovision");
+        std::fs::remove_file(&prov).unwrap();
+        std::os::unix::fs::symlink(&external, &prov).unwrap();
+
+        let err = compute_bundle_digest(&app_dir).unwrap_err();
+        assert!(err.contains("符号链接"), "unexpected error: {err}");
+
+        // copy_dir_recursive 必须拒绝指向绝对路径或 .. 的恶意符号链接
+        let copy_dst = base.join("copied.app");
+        let copy_err = copy_dir_recursive(&app_dir, &copy_dst).unwrap_err();
+        assert!(copy_err.contains("符号链接"), "unexpected copy error: {copy_err}");
 
         let _ = std::fs::remove_dir_all(&base);
     }

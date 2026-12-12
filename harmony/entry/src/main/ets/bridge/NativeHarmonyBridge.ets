@@ -171,6 +171,107 @@ function resolveHttpMethod(rawMethod?: string): http.RequestMethod {
   }
 }
 
+const MAX_TOP_BAR_ITEMS = 6;
+const MAX_MENU_OPTIONS = 24;
+const MAX_ALERT_ACTIONS = 6;
+const MAX_ACTION_BAR_ACTIONS = 6;
+const MAX_TITLE_LEN = 200;
+const MAX_MESSAGE_LEN = 2000;
+
+function parseJsonObject<T>(raw: string): T | null {
+  if (typeof raw !== 'string' || raw.trim().length === 0) {
+    return null;
+  }
+  try {
+    const parsed: Object | null = JSON.parse(raw) as Object | null;
+    if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return null;
+    }
+    return parsed as T;
+  } catch (_e) {
+    return null;
+  }
+}
+
+function clampText(raw: string | undefined, maxLen: number): string {
+  if (typeof raw !== 'string') {
+    return '';
+  }
+  const trimmed = raw.trim();
+  return trimmed.length > maxLen ? trimmed.slice(0, maxLen) : trimmed;
+}
+
+function clampTimeout(raw: number | undefined, fallback: number, minMs: number, maxMs: number): number {
+  if (raw === undefined || !Number.isFinite(raw)) {
+    return fallback;
+  }
+  const v = Math.floor(raw);
+  if (v < minMs) {
+    return minMs;
+  }
+  if (v > maxMs) {
+    return maxMs;
+  }
+  return v;
+}
+
+function isSuspiciousNumericHost(host: string): boolean {
+  // 拦截纯十进制整数主机（如 2130706433）、十六进制 IP（0x7f000001 / 0x7f.0.0.1）与八进制/省略段 IPv4（0177.0.0.1 / 127.1）
+  if (/^\d+$/.test(host) || /^0x[0-9a-f]+$/i.test(host)) {
+    return true;
+  }
+  const parts = host.split('.');
+  if (parts.length >= 2 && parts.length <= 4) {
+    let allNumericLike = true;
+    let hasOctalOrHex = false;
+    for (const part of parts) {
+      if (/^0x[0-9a-f]+$/i.test(part)) {
+        hasOctalOrHex = true;
+      } else if (/^0\d+$/.test(part)) {
+        hasOctalOrHex = true;
+      } else if (!/^\d+$/.test(part)) {
+        allNumericLike = false;
+        break;
+      }
+    }
+    if (allNumericLike && (hasOctalOrHex || parts.length < 4)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function isBlockedIpv6Host(host: string): boolean {
+  if (
+    host === '::1' ||
+    host === '0:0:0:0:0:0:0:1' ||
+    host === '::' ||
+    host === '0:0:0:0:0:0:0:0' ||
+    host.startsWith('fe80:') ||
+    /^fe[89ab][0-9a-f]:/.test(host)
+  ) {
+    return true;
+  }
+  // 拦截 IPv4-mapped IPv6（点分十进制与十六进制映射形式，如 ::ffff:127.0.0.1 / ::ffff:7f00:1 / ::ffff:a9fe:a9fe / ::ffff:0:0）
+  const mappedIdx = host.indexOf(':ffff:');
+  if (mappedIdx >= 0) {
+    const tail = host.slice(mappedIdx + ':ffff:'.length);
+    if (
+      tail === '0.0.0.0' ||
+      tail.startsWith('0.') ||
+      tail.startsWith('127.') ||
+      tail.startsWith('169.254.') ||
+      /^0{1,4}:0{1,4}$/.test(tail) ||
+      /^0{0,2}[0-9a-f]{1,2}:[0-9a-f]{1,4}$/.test(tail) && tail.startsWith('0') ||
+      /^7f[0-9a-f]{2}:[0-9a-f]{1,4}$/.test(tail) ||
+      /^a9fe:[0-9a-f]{1,4}$/.test(tail)
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function parseAndValidateHttpUrl(rawUrl: string): ParsedHttpUrl {
   const trimmed = (rawUrl ?? '').trim();
   const match = /^(https?):\/\/([^/?#]+)/i.exec(trimmed);
@@ -196,21 +297,16 @@ function parseAndValidateHttpUrl(rawUrl: string): ParsedHttpUrl {
     throw new Error('请求地址缺少有效主机名');
   }
 
-  // 禁止回环地址与链路本地 / 云元数据地址
+  // 禁止回环地址、0.0.0.0/8、非标准进制 IPv4 绕过与链路本地 / 云元数据地址
   if (
     host === 'localhost' ||
     host.endsWith('.localhost') ||
     host === '0.0.0.0' ||
+    host.startsWith('0.') ||
     host.startsWith('127.') ||
-    host === '::1' ||
-    host === '0:0:0:0:0:0:0:1' ||
-    host === '::' ||
-    host.startsWith('::ffff:127.') ||
-    host.startsWith('::ffff:169.254.') ||
-    host === '::ffff:0.0.0.0' ||
     host.startsWith('169.254.') ||
-    host.startsWith('fe80:') ||
-    /^fe[89ab][0-9a-f]:/.test(host)
+    isSuspiciousNumericHost(host) ||
+    isBlockedIpv6Host(host)
   ) {
     throw new Error('已拦截访问本机回环或链路本地地址的请求');
   }
@@ -311,9 +407,10 @@ export class NativeHarmonyBridge {
 
   emitWebEvent(eventName: string, payloadJson: string): void {
     const safeName = JSON.stringify(eventName);
+    const safePayloadArg = JSON.stringify(payloadJson);
     const script =
       `(function(){if(typeof window.__MISTAKE_BOOK_HARMONY_EVENT__==='function'){` +
-      `window.__MISTAKE_BOOK_HARMONY_EVENT__(${safeName},${payloadJson});}})();`;
+      `try{window.__MISTAKE_BOOK_HARMONY_EVENT__(${safeName},JSON.parse(${safePayloadArg}));}catch(_e){}}})();`;
     this.controller.runJavaScript(script).catch((_e: BusinessError) => undefined);
   }
 
@@ -328,7 +425,7 @@ export class NativeHarmonyBridge {
   }
 
   setLocale(locale: string): void {
-    const trimmed = (locale ?? '').trim();
+    const trimmed = clampText(locale, 32);
     if (trimmed.length > 0) {
       this.currentLocale = trimmed;
       const cfg: HarmonyLocaleConfigPayload = {
@@ -339,17 +436,17 @@ export class NativeHarmonyBridge {
   }
 
   setLocaleConfig(configJson: string): void {
-    let parsed: HarmonyLocaleConfigPayload;
-    try {
-      parsed = JSON.parse(configJson) as HarmonyLocaleConfigPayload;
-    } catch (_e) {
+    const parsed = parseJsonObject<HarmonyLocaleConfigPayload>(configJson);
+    if (parsed === null) {
       return;
     }
-    if (parsed.locale && parsed.locale.trim().length > 0) {
-      this.currentLocale = parsed.locale.trim();
+    const loc = clampText(parsed.locale, 32);
+    if (loc.length > 0) {
+      this.currentLocale = loc;
     }
-    if (parsed.defaultAlertOkTitle && parsed.defaultAlertOkTitle.trim().length > 0) {
-      this.defaultAlertOkTitle = parsed.defaultAlertOkTitle.trim();
+    const okTitle = clampText(parsed.defaultAlertOkTitle, 40);
+    if (okTitle.length > 0) {
+      this.defaultAlertOkTitle = okTitle;
     }
     this.shellHost?.onLocaleConfigChanged(parsed);
   }
@@ -357,24 +454,44 @@ export class NativeHarmonyBridge {
   // ==================== 原生导航壳（顶栏 / 底栏 / 悬浮操作栏） ====================
 
   setTopBar(optionsJson: string): void {
-    let payload: HarmonySetTopBarPayload;
-    try {
-      payload = JSON.parse(optionsJson) as HarmonySetTopBarPayload;
-    } catch (_e) {
+    const payload = parseJsonObject<HarmonySetTopBarPayload>(optionsJson);
+    if (payload === null) {
       return;
+    }
+    if (Array.isArray(payload.leftItems)) {
+      payload.leftItems = payload.leftItems.slice(0, MAX_TOP_BAR_ITEMS);
+      for (const item of payload.leftItems) {
+        if (item.title !== undefined) {
+          item.title = clampText(item.title, MAX_TITLE_LEN);
+        }
+        if (Array.isArray(item.menu)) {
+          item.menu = item.menu.slice(0, MAX_MENU_OPTIONS);
+        }
+      }
+    }
+    if (Array.isArray(payload.rightItems)) {
+      payload.rightItems = payload.rightItems.slice(0, MAX_TOP_BAR_ITEMS);
+      for (const item of payload.rightItems) {
+        if (item.title !== undefined) {
+          item.title = clampText(item.title, MAX_TITLE_LEN);
+        }
+        if (Array.isArray(item.menu)) {
+          item.menu = item.menu.slice(0, MAX_MENU_OPTIONS);
+        }
+      }
+    }
+    if (payload.centerTitle !== undefined) {
+      payload.centerTitle = clampText(payload.centerTitle, MAX_TITLE_LEN);
+    }
+    if (payload.centerBadge !== undefined) {
+      payload.centerBadge = clampText(payload.centerBadge, 64);
     }
     this.shellHost?.onSetTopBar(payload);
   }
 
   hideTopBar(optionsJson: string): void {
-    let payload: HarmonyHideTopBarPayload = {};
-    if (optionsJson && optionsJson.trim().length > 0) {
-      try {
-        payload = JSON.parse(optionsJson) as HarmonyHideTopBarPayload;
-      } catch (_e) {
-        payload = {};
-      }
-    }
+    const parsed = parseJsonObject<HarmonyHideTopBarPayload>(optionsJson);
+    const payload: HarmonyHideTopBarPayload = parsed ?? {};
     this.shellHost?.onHideTopBar(payload);
   }
 
@@ -391,11 +508,24 @@ export class NativeHarmonyBridge {
   }
 
   setActionBar(optionsJson: string): void {
-    let payload: HarmonyActionBarPayload;
-    try {
-      payload = JSON.parse(optionsJson) as HarmonyActionBarPayload;
-    } catch (_e) {
+    const payload = parseJsonObject<HarmonyActionBarPayload>(optionsJson);
+    if (payload === null) {
       return;
+    }
+    if (payload.title !== undefined) {
+      payload.title = clampText(payload.title, MAX_TITLE_LEN);
+    }
+    if (payload.subtitle !== undefined) {
+      payload.subtitle = clampText(payload.subtitle, MAX_TITLE_LEN);
+    }
+    if (payload.buttonTitle !== undefined) {
+      payload.buttonTitle = clampText(payload.buttonTitle, 80);
+    }
+    if (Array.isArray(payload.actions)) {
+      payload.actions = payload.actions.slice(0, MAX_ACTION_BAR_ACTIONS);
+    }
+    if (Array.isArray(payload.subtitleMenu)) {
+      payload.subtitleMenu = payload.subtitleMenu.slice(0, MAX_MENU_OPTIONS);
     }
     this.shellHost?.onSetActionBar(payload);
   }
@@ -403,13 +533,11 @@ export class NativeHarmonyBridge {
   // ==================== 原生弹窗 / 操作菜单 / Toast ====================
 
   showToast(optionsJson: string): void {
-    let payload: HarmonyToastPayload;
-    try {
-      payload = JSON.parse(optionsJson) as HarmonyToastPayload;
-    } catch (_e) {
+    const payload = parseJsonObject<HarmonyToastPayload>(optionsJson);
+    if (payload === null) {
       return;
     }
-    const msg = (payload.message ?? '').trim();
+    const msg = clampText(payload.message, MAX_MESSAGE_LEN);
     if (!msg) {
       return;
     }
@@ -419,9 +547,10 @@ export class NativeHarmonyBridge {
     }
     try {
       const uiContext = win.getUIContext();
+      const durationMs = clampTimeout(payload.duration, 2000, 1000, 10000);
       const toastOptions: promptAction.ShowToastOptions = {
         message: msg,
-        duration: payload.duration && payload.duration > 0 ? payload.duration : 2000,
+        duration: durationMs,
       };
       uiContext.getPromptAction().showToast(toastOptions);
     } catch (err) {
@@ -442,10 +571,8 @@ export class NativeHarmonyBridge {
   }
 
   async presentAlert(optionsJson: string): Promise<string> {
-    let payload: HarmonyPresentAlertPayload;
-    try {
-      payload = JSON.parse(optionsJson) as HarmonyPresentAlertPayload;
-    } catch (_e) {
+    const payload = parseJsonObject<HarmonyPresentAlertPayload>(optionsJson);
+    if (payload === null) {
       const fail: HarmonyAlertResult = { ok: false, actionId: null, error: 'Invalid alert JSON' };
       return JSON.stringify(fail);
     }
@@ -456,20 +583,21 @@ export class NativeHarmonyBridge {
       return JSON.stringify(fail);
     }
 
-    const actions: HarmonyAlertAction[] =
+    const rawActions: HarmonyAlertAction[] =
       Array.isArray(payload.actions) && payload.actions.length > 0
-        ? payload.actions
+        ? payload.actions.slice(0, MAX_ALERT_ACTIONS)
         : [{ id: 'ok', title: this.defaultAlertOkTitle, style: 'default' }];
 
     // HarmonyOS showDialog 最佳展示为 1–3 个按钮；超过 3 项自动转交 ActionMenu 防止截断
-    if (actions.length > 3) {
+    if (rawActions.length > 3) {
       return this.presentActionSheet(optionsJson);
     }
 
+    const actions: HarmonyAlertAction[] = rawActions;
     const buttons: promptAction.Button[] = [];
     for (const act of actions) {
       const btn: promptAction.Button = {
-        text: act.title,
+        text: clampText(act.title, 80) || this.defaultAlertOkTitle,
         color: this.resolveActionColor(act.style),
       };
       buttons.push(btn);
@@ -486,8 +614,8 @@ export class NativeHarmonyBridge {
     try {
       const uiContext = win.getUIContext();
       const dialogOpts: promptAction.ShowDialogOptions = {
-        title: payload.title ?? '',
-        message: payload.message ?? '',
+        title: clampText(payload.title, MAX_TITLE_LEN),
+        message: clampText(payload.message, MAX_MESSAGE_LEN),
         buttons,
       };
       const res = await uiContext.getPromptAction().showDialog(dialogOpts);
@@ -508,10 +636,8 @@ export class NativeHarmonyBridge {
   }
 
   async presentActionSheet(optionsJson: string): Promise<string> {
-    let payload: HarmonyPresentAlertPayload;
-    try {
-      payload = JSON.parse(optionsJson) as HarmonyPresentAlertPayload;
-    } catch (_e) {
+    const payload = parseJsonObject<HarmonyPresentAlertPayload>(optionsJson);
+    if (payload === null) {
       const fail: HarmonyAlertResult = { ok: false, actionId: null, error: 'Invalid sheet JSON' };
       return JSON.stringify(fail);
     }
@@ -522,7 +648,9 @@ export class NativeHarmonyBridge {
       return JSON.stringify(fail);
     }
 
-    const rawActions: HarmonyAlertAction[] = Array.isArray(payload.actions) ? payload.actions : [];
+    const rawActions: HarmonyAlertAction[] = Array.isArray(payload.actions)
+      ? payload.actions.slice(0, MAX_ALERT_ACTIONS + 2)
+      : [];
     const menuActions: HarmonyAlertAction[] = [];
     let cancelId: string | null = null;
 
@@ -532,7 +660,7 @@ export class NativeHarmonyBridge {
         // HarmonyOS ActionMenu 自带底部取消按钮，仅在没有其他选项时保留
         continue;
       }
-      if (menuActions.length < 6) {
+      if (menuActions.length < MAX_ALERT_ACTIONS) {
         menuActions.push(act);
       }
     }
@@ -549,16 +677,15 @@ export class NativeHarmonyBridge {
     const buttons: promptAction.Button[] = [];
     for (const act of menuActions) {
       const btn: promptAction.Button = {
-        text: act.title,
+        text: clampText(act.title, 80) || this.defaultAlertOkTitle,
         color: this.resolveActionColor(act.style),
       };
       buttons.push(btn);
     }
 
-    const headerTitle =
-      payload.message && payload.message.trim().length > 0
-        ? `${payload.title}\n${payload.message}`
-        : payload.title;
+    const safeTitle = clampText(payload.title, MAX_TITLE_LEN);
+    const safeMsg = clampText(payload.message, MAX_MESSAGE_LEN);
+    const headerTitle = safeMsg.length > 0 ? `${safeTitle}\n${safeMsg}` : safeTitle;
 
     try {
       const uiContext = win.getUIContext();
@@ -625,10 +752,8 @@ export class NativeHarmonyBridge {
       return JSON.stringify(unsupported);
     }
 
-    let payload: HarmonyNotificationPayload;
-    try {
-      payload = JSON.parse(optionsJson) as HarmonyNotificationPayload;
-    } catch (_e) {
+    const payload = parseJsonObject<HarmonyNotificationPayload>(optionsJson);
+    if (payload === null) {
       const bad: HarmonyNotificationResult = {
         ok: false,
         delivered: false,
@@ -637,8 +762,8 @@ export class NativeHarmonyBridge {
       return JSON.stringify(bad);
     }
 
-    const title = (payload.title ?? '').trim();
-    const text = (payload.text ?? '').trim();
+    const title = clampText(payload.title, MAX_TITLE_LEN);
+    const text = clampText(payload.text, MAX_MESSAGE_LEN);
     if (!title && !text) {
       const empty: HarmonyNotificationResult = {
         ok: true,
@@ -802,12 +927,8 @@ export class NativeHarmonyBridge {
       return JSON.stringify(fail);
     }
 
-    let req: ExportPdfRequest = {};
-    try {
-      req = JSON.parse(optionsJson) as ExportPdfRequest;
-    } catch (_e) {
-      req = {};
-    }
+    const parsedReq = parseJsonObject<ExportPdfRequest>(optionsJson);
+    const req: ExportPdfRequest = parsedReq ?? {};
 
     const fallbackName = this.getDefaultPdfName();
     const baseName = sanitizeFileName(req.filename ?? fallbackName, fallbackName);
@@ -994,10 +1115,8 @@ export class NativeHarmonyBridge {
   }
 
   async httpRequest(optionsJson: string): Promise<string> {
-    let req: NativeHttpRequest;
-    try {
-      req = JSON.parse(optionsJson) as NativeHttpRequest;
-    } catch (_e) {
+    const req = parseJsonObject<NativeHttpRequest>(optionsJson);
+    if (req === null) {
       const bad: NativeHttpResponse = {
         ok: false,
         status: 0,
@@ -1012,7 +1131,10 @@ export class NativeHarmonyBridge {
     const client = http.createHttp();
     try {
       const parsedUrl = parseAndValidateHttpUrl(req.url);
-      const requestHeaders: Record<string, string> = req.headers ?? {};
+      const requestHeaders: Record<string, string> =
+        req.headers && typeof req.headers === 'object' && !Array.isArray(req.headers)
+          ? req.headers
+          : {};
       if (
         parsedUrl.scheme === 'http' &&
         hasAuthorizationHeader(requestHeaders) &&
@@ -1036,8 +1158,8 @@ export class NativeHarmonyBridge {
         header: requestHeaders,
         extraData,
         expectDataType: wantBinary ? http.HttpDataType.ARRAY_BUFFER : http.HttpDataType.STRING,
-        connectTimeout: req.connectTimeout ?? 20000,
-        readTimeout: req.readTimeout ?? 60000,
+        connectTimeout: clampTimeout(req.connectTimeout, 20000, 1000, 60000),
+        readTimeout: clampTimeout(req.readTimeout, 60000, 1000, 180000),
         maxLimit: MAX_HTTP_RESPONSE_BYTES,
         usingCache: false,
       };

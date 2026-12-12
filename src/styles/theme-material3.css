@@ -247,6 +247,7 @@
   letter-spacing: 0.005em;
 }
 
+@layer components {
 /* ==========================================================================
    Android M3 响应式布局容器（< 600px 底部 80dp Navigation Bar；>= 600px 左侧 80dp Navigation Rail）
    ========================================================================== */
@@ -480,6 +481,13 @@
   background-color: var(--md-sys-color-surface);
   color: var(--md-sys-color-on-surface);
   transition: background-color 200ms var(--md-sys-motion-easing-standard);
+}
+
+:root[data-platform='android'] .m3-top-app-bar[data-position='fixed'] {
+  position: fixed;
+  left: 0;
+  right: 0;
+  top: 0;
 }
 
 :root[data-platform='android'] .m3-top-app-bar[data-scrolled='true'] {
@@ -1173,6 +1181,8 @@
 }
 
 :root[data-platform='android'] .lg-row-value {
+  max-width: none;
+  text-align: left;
   font-size: 14px;
   line-height: 20px;
   color: var(--md-sys-color-on-surface-variant);
@@ -1376,6 +1386,7 @@
   :root[data-platform='android'] .m3-assist-chip {
     transition-duration: 0.01ms !important;
   }
+}
 }
 
 /* 打印模式彻底清除 M3 导航与非纸张装饰 */

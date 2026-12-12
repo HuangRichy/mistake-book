@@ -52,9 +52,9 @@ jobs:
         run: |
           set -euo pipefail
 
-          # 1. 正则强校验 Tag 与 Run ID，杜绝参数注入或误填
-          if ! [[ "$TARGET_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$ ]]; then
-            echo "::error::非法 TARGET_TAG 格式：$TARGET_TAG（期望如 v0.3.1）"
+          # 1. 正则强校验 Tag 与 Run ID，杜绝参数注入、路径穿越或误填
+          if ! [[ "$TARGET_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$ ]] || [[ "$TARGET_TAG" == *".."* ]]; then
+            echo "::error::非法 TARGET_TAG 格式：$TARGET_TAG（期望如 v0.3.4 且不得包含连续 ..）"
             exit 1
           fi
           for ID_VAR in IOS_RUN_ID ANDROID_RUN_ID SETUP_RUN_ID; do
@@ -114,7 +114,19 @@ jobs:
             echo "已校验三端构建 Run 均成功且 headSha 一致：${IOS_SHA}"
           fi
 
-          TAG_SHA=$(gh api "repos/${GITHUB_REPOSITORY}/commits/${TARGET_TAG}" --jq .sha)
+          # 3. 严格通过 git/ref/tags/<tag> 解析标签对象，自动解包 annotated tag 获取真实 commit SHA
+          TAG_REF_JSON=$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/${TARGET_TAG}")
+          TAG_OBJ_TYPE=$(printf '%s' "$TAG_REF_JSON" | jq -r '.object.type // ""')
+          TAG_OBJ_SHA=$(printf '%s' "$TAG_REF_JSON" | jq -r '.object.sha // ""')
+          if [ "$TAG_OBJ_TYPE" = "tag" ]; then
+            TAG_SHA=$(gh api "repos/${GITHUB_REPOSITORY}/git/tags/${TAG_OBJ_SHA}" --jq '.object.sha // ""')
+          elif [ "$TAG_OBJ_TYPE" = "commit" ]; then
+            TAG_SHA="$TAG_OBJ_SHA"
+          else
+            echo "::error::无法解析标签 ${TARGET_TAG}（object.type=${TAG_OBJ_TYPE}）"
+            exit 1
+          fi
+
           if [ -z "$TAG_SHA" ] || [ "$IOS_SHA" != "$TAG_SHA" ]; then
             echo "::error::构建产物提交（${IOS_SHA}）与目标标签 ${TARGET_TAG} 指向提交（${TAG_SHA}）不一致，已中止上传"
             exit 1
@@ -127,10 +139,10 @@ jobs:
           gh run download "$ANDROID_RUN_ID" -D dl/android
           gh run download "$SETUP_RUN_ID" -D dl/setup
 
-          IPA_SRC=$(find dl/ios -type f -name '*.ipa' | head -n 1)
-          APK_SRC=$(find dl/android -type f -name '*.apk' | head -n 1)
-          DMG_SRC=$(find dl/setup -type f -name '*.dmg' | head -n 1)
-          EXE_SRC=$(find dl/setup -type f -name '*.exe' | head -n 1)
+          IPA_SRC=$(find dl/ios -type f -name '*.ipa' -print -quit)
+          APK_SRC=$(find dl/android -type f -name '*.apk' -print -quit)
+          DMG_SRC=$(find dl/setup -type f -name '*.dmg' -print -quit)
+          EXE_SRC=$(find dl/setup -type f -name '*.exe' -print -quit)
 
           for F in "$IPA_SRC" "$APK_SRC" "$DMG_SRC" "$EXE_SRC"; do
             if [ -z "$F" ] || [ ! -f "$F" ]; then
@@ -148,34 +160,26 @@ jobs:
           if [ -n "$HARMONY_RUN_ID" ]; then
             mkdir -p dl/harmony
             gh run download "$HARMONY_RUN_ID" -D dl/harmony
-            HAP_UNSIGNED_SRC=$(find dl/harmony -type f \( -path '*/mistake-book-harmony-*-unsigned-hap/*.hap' -o -name '*-unsigned.hap' \) | head -n 1)
-            HAP_SIGNED_SRC=$(find dl/harmony -type f \( -path '*/mistake-book-harmony-*-signed-hap/*.hap' -o -name '*-signed.hap' \) ! -name '*-unsigned.hap' | head -n 1)
+            HAP_UNSIGNED_SRC=$(find dl/harmony -type f \( -path '*/mistake-book-harmony-release-unsigned-hap/*.hap' -o -name '*-release-unsigned.hap' \) -print -quit)
+            HAP_SIGNED_SRC=$(find dl/harmony -type f \( -path '*/mistake-book-harmony-release-signed-hap/*.hap' -o -name '*-release-signed.hap' \) ! -name '*-unsigned.hap' -print -quit)
 
             if [ -n "$HAP_UNSIGNED_SRC" ] && [ -f "$HAP_UNSIGNED_SRC" ]; then
               HAP_UNSIGNED_OUT="MistakeBook-${TARGET_TAG}-harmonyos-unsigned.hap"
               cp "$HAP_UNSIGNED_SRC" "final/${HAP_UNSIGNED_OUT}"
               EXTRA_ASSETS+=("${HAP_UNSIGNED_OUT}")
-              echo "已归档鸿蒙未签名 HAP：${HAP_UNSIGNED_OUT}（来源：${HAP_UNSIGNED_SRC}）"
+              echo "已归档鸿蒙 Release 未签名 HAP：${HAP_UNSIGNED_OUT}（来源：${HAP_UNSIGNED_SRC}）"
             fi
 
             if [ -n "$HAP_SIGNED_SRC" ] && [ -f "$HAP_SIGNED_SRC" ]; then
               HAP_SIGNED_OUT="MistakeBook-${TARGET_TAG}-harmonyos.hap"
               cp "$HAP_SIGNED_SRC" "final/${HAP_SIGNED_OUT}"
               EXTRA_ASSETS+=("${HAP_SIGNED_OUT}")
-              echo "已归档鸿蒙签名 HAP：${HAP_SIGNED_OUT}（来源：${HAP_SIGNED_SRC}）"
+              echo "已归档鸿蒙 Release 签名 HAP：${HAP_SIGNED_OUT}（来源：${HAP_SIGNED_SRC}）"
             fi
 
             if [ "${#EXTRA_ASSETS[@]}" -eq 0 ]; then
-              HAP_FALLBACK_SRC=$(find dl/harmony -type f -name '*.hap' | head -n 1)
-              if [ -n "$HAP_FALLBACK_SRC" ] && [ -f "$HAP_FALLBACK_SRC" ]; then
-                HAP_FALLBACK_OUT="MistakeBook-${TARGET_TAG}-harmonyos-unsigned.hap"
-                cp "$HAP_FALLBACK_SRC" "final/${HAP_FALLBACK_OUT}"
-                EXTRA_ASSETS+=("${HAP_FALLBACK_OUT}")
-                echo "已归档鸿蒙 HAP（回退匹配）：${HAP_FALLBACK_OUT}（来源：${HAP_FALLBACK_SRC}）"
-              else
-                echo "::error::已指定 HARMONY_RUN_ID=${HARMONY_RUN_ID} 但未在产物中找到 .hap 文件"
-                exit 1
-              fi
+              echo "::error::已指定 HARMONY_RUN_ID=${HARMONY_RUN_ID} 但未在产物中找到 release 鸿蒙 HAP（禁止发布 debug 构建包）"
+              exit 1
             fi
           fi
 

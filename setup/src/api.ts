@@ -96,11 +96,6 @@ export interface PairingExportResult {
   size: number;
 }
 
-export interface PairingSchemeResult {
-  udid: string;
-  url: string;
-}
-
 export interface PairingClipboardResult {
   udid: string;
   clear_after_secs: number;
@@ -165,8 +160,6 @@ export const api = {
   injectPairingFile: (udid: string) => invoke<PairingInjectResult>('inject_pairing_file', { udid }),
   exportPairingFile: (udid: string, savePath: string) =>
     invoke<PairingExportResult>('export_pairing_file', { udid, savePath }),
-  getPairingSchemeUrl: (udid: string) =>
-    invoke<PairingSchemeResult>('get_pairing_scheme_url', { udid }),
   copyPairingSchemeUrl: (udid: string) =>
     invoke<PairingClipboardResult>('copy_pairing_scheme_url', { udid }),
 

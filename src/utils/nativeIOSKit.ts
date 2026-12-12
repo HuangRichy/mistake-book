@@ -190,7 +190,7 @@ let globalOverlaySuppressed = false;
 
 let topBarFlushScheduled = false;
 let topBarForcePending = false;
-let pendingClearTabIndex: number | undefined;
+const pendingClearTabIndices = new Set<number>();
 let floatingBarFlushScheduled = false;
 let floatingBarForcePending = false;
 let isAlertPresenting = false;
@@ -375,8 +375,8 @@ function bindGlobalFloatingBarListeners(): void {
 
 function flushTopBarNow(force = false): void {
   if (!hasNativeShellChrome()) return;
-  const clearIdx = pendingClearTabIndex;
-  pendingClearTabIndex = undefined;
+  const clearIndices = Array.from(pendingClearTabIndices);
+  pendingClearTabIndices.clear();
   const instant = isInTabSwitchWindow();
   const suppressedByPrint = isPrintingSuppressed || isPdfExportSuppressed;
   const winner = suppressedByPrint
@@ -387,19 +387,43 @@ function flushTopBarNow(force = false): void {
       );
   activeTopBarEntry = winner;
 
+  const clearTabCacheOnly = (tabIdx: number) => {
+    const emptyPayload: SetTopBarOptions = {
+      tabIndex: tabIdx,
+      leftItems: [],
+      rightItems: [],
+      animated: false,
+      cacheOnly: true,
+    };
+    if (isNativeIOSPlatform()) {
+      void NativeIOSKit.setTopBar(emptyPayload).catch(() => undefined);
+    } else if (hasHarmonyNativeShell()) {
+      harmonySetTopBar(emptyPayload);
+    }
+  };
+
   if (!winner) {
-    if (force || lastPushedTopBarSig !== null || clearIdx !== undefined) {
+    if (force || lastPushedTopBarSig !== null || clearIndices.length > 0) {
       lastPushedTopBarSig = null;
       const hideOpts: HideTopBarOptions = {};
-      if (clearIdx !== undefined) hideOpts.clearTabIndex = clearIdx;
+      if (clearIndices.length > 0) hideOpts.clearTabIndex = clearIndices[0];
       if (instant) hideOpts.animated = false;
       if (isNativeIOSPlatform()) {
         void NativeIOSKit.hideTopBar(hideOpts).catch(() => undefined);
       } else if (hasHarmonyNativeShell()) {
         harmonyHideTopBar(hideOpts);
       }
+      for (let i = 1; i < clearIndices.length; i += 1) {
+        clearTabCacheOnly(clearIndices[i]!);
+      }
     }
     return;
+  }
+
+  for (const clearIdx of clearIndices) {
+    if (clearIdx !== winner.options.tabIndex) {
+      clearTabCacheOnly(clearIdx);
+    }
   }
 
   if (!force && lastPushedTopBarSig === winner.signature) {
@@ -591,7 +615,7 @@ export function useNativeTopBar(config: NativeTopBarHookConfig | null): void {
       lastCachedSigRef.current = null;
       // 仅当同一挂载实例在前台显式从有顶栏转为 null 时（如拍题清空回空态），同步清掉该 Tab 缓存
       if (prevTabIndexRef.current !== undefined) {
-        pendingClearTabIndex = prevTabIndexRef.current;
+        pendingClearTabIndices.add(prevTabIndexRef.current);
         prevTabIndexRef.current = undefined;
       }
       scheduleTopBarSync();

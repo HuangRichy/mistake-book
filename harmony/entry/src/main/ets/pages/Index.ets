@@ -222,6 +222,7 @@ struct Index {
   @StorageProp('windowHeightVp') @Watch('onViewportChanged') windowHeightVp: number = 780;
   @StorageProp('windowBreakpoint') @Watch('onViewportChanged') windowBreakpoint: string = 'sm';
   @StorageProp('isSystemDark') @Watch('onSystemDarkChanged') isSystemDark: boolean = false;
+  @StorageProp('isKeyboardVisible') isKeyboardVisible: boolean = false;
 
   @State isDark: boolean = false;
   @State activeTabIndex: number = 0;
@@ -233,6 +234,7 @@ struct Index {
 
   private isPageReady: boolean = false;
   private hasExplicitTheme: boolean = false;
+  private backPressInFlight: boolean = false;
   private readonly tabTopBarCache: Map<number, HarmonySetTopBarPayload | null> =
     new Map<number, HarmonySetTopBarPayload | null>();
   private readonly readyTabs: Set<number> = new Set<number>([0]);
@@ -407,10 +409,12 @@ struct Index {
   private handleSetTopBar(payload: HarmonySetTopBarPayload): void {
     const empty = isTopBarPayloadEmpty(payload);
     const normalized: HarmonySetTopBarPayload | null = empty ? null : payload;
+    let targetTabIdx: number | null = null;
 
     if (payload.tabIndex !== undefined && Number.isFinite(payload.tabIndex)) {
       const idx = Math.floor(payload.tabIndex);
       if (idx >= 0 && idx <= 2) {
+        targetTabIdx = idx;
         this.tabTopBarCache.set(idx, normalized);
         this.readyTabs.add(idx);
       }
@@ -420,16 +424,26 @@ struct Index {
       return;
     }
 
+    // 携带有效 tabIndex 时仅更新当前激活 Tab，消除快速切页期间后台 Tab 覆写竞态
+    if (targetTabIdx !== null && targetTabIdx !== this.activeTabIndex) {
+      return;
+    }
+
     this.currentTopBar = normalized;
   }
 
   private handleHideTopBar(payload: HarmonyHideTopBarPayload): void {
+    let targetTabIdx: number | null = null;
     if (payload.clearTabIndex !== undefined && Number.isFinite(payload.clearTabIndex)) {
       const idx = Math.floor(payload.clearTabIndex);
       if (idx >= 0 && idx <= 2) {
+        targetTabIdx = idx;
         this.tabTopBarCache.set(idx, null);
         this.readyTabs.add(idx);
       }
+    }
+    if (targetTabIdx !== null && targetTabIdx !== this.activeTabIndex) {
+      return;
     }
     this.currentTopBar = null;
   }
@@ -510,6 +524,9 @@ struct Index {
     if (!this.isPageReady) {
       return false;
     }
+    if (this.backPressInFlight) {
+      return true;
+    }
     let currentUrl = '';
     try {
       currentUrl = this.controller.getUrl() ?? '';
@@ -519,18 +536,21 @@ struct Index {
     if (!isVirtualOriginUrl(currentUrl)) {
       return false;
     }
+    this.backPressInFlight = true;
     this.controller
       .runJavaScript(
         'typeof window.__MISTAKE_BOOK_HARMONY_BACK__ === "function" ? String(Boolean(window.__MISTAKE_BOOK_HARMONY_BACK__())) : "false"',
       )
       .then((res: string) => {
+        this.backPressInFlight = false;
         const normalized = (res ?? '').replace(/^"|"$/g, '').trim().toLowerCase();
         if (normalized !== 'true') {
           this.bridge.exitApp();
         }
       })
-      .catch((_e: BusinessError) => {
-        this.bridge.exitApp();
+      .catch((err: BusinessError) => {
+        this.backPressInFlight = false;
+        hilog.warn(LOG_DOMAIN, LOG_TAG, 'onBackPress JS eval failed: %{public}s', err.message ?? String(err));
       });
     return true;
   }
@@ -816,6 +836,24 @@ struct Index {
     }
   }
 
+  private buildMenuSignature(options?: HarmonyTopBarMenuOption[]): string {
+    if (!options || options.length === 0) {
+      return '';
+    }
+    const parts: string[] = [];
+    for (const opt of options) {
+      parts.push(
+        `${opt.id}:${opt.title}:${opt.checked === true ? '1' : '0'}:${opt.destructive === true ? '1' : '0'}:${opt.dividerBefore === true ? '1' : '0'}`,
+      );
+    }
+    return parts.join('|');
+  }
+
+  private buildTopBarItemKey(prefix: string, item: HarmonyTopBarItem): string {
+    const menuSig = this.buildMenuSignature(item.menu);
+    return `${prefix}_${item.id}_${item.title ?? ''}_${item.icon ?? ''}_${item.role ?? 'd'}_${item.loading === true ? '1' : '0'}_${item.disabled === true ? '1' : '0'}_${menuSig}`;
+  }
+
   @Builder
   buildNativeTopBar(bar: HarmonySetTopBarPayload) {
     Column() {
@@ -828,8 +866,7 @@ struct Index {
               (item: HarmonyTopBarItem) => {
                 this.buildTopBarItem(item)
               },
-              (item: HarmonyTopBarItem) =>
-                `l_${item.id}_${item.title ?? ''}_${item.loading === true ? '1' : '0'}_${item.disabled === true ? '1' : '0'}`,
+              (item: HarmonyTopBarItem) => this.buildTopBarItemKey('l', item),
             )
           }
         }
@@ -869,8 +906,7 @@ struct Index {
               (item: HarmonyTopBarItem) => {
                 this.buildTopBarItem(item)
               },
-              (item: HarmonyTopBarItem) =>
-                `r_${item.id}_${item.title ?? ''}_${item.role ?? 'd'}_${item.loading === true ? '1' : '0'}_${item.disabled === true ? '1' : '0'}`,
+              (item: HarmonyTopBarItem) => this.buildTopBarItemKey('r', item),
             )
           }
         }
@@ -1236,10 +1272,10 @@ struct Index {
         .hitTestBehavior(HitTestMode.Transparent)
 
         Column() {
-          if (this.actionBar !== null && this.actionBar.visible) {
+          if (this.actionBar !== null && this.actionBar.visible && !this.isKeyboardVisible) {
             this.buildNativeFloatingActionBar(this.actionBar)
           }
-          if (this.tabBarVisible) {
+          if (this.tabBarVisible && !this.isKeyboardVisible) {
             this.buildNativeBottomTabBar()
           }
         }

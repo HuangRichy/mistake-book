@@ -169,6 +169,8 @@
         if (meta) {
           if (resolvedPlatform === 'android') {
             meta.setAttribute('content', isDark ? '#111318' : '#F8F9FF');
+          } else if (resolvedPlatform === 'harmony') {
+            meta.setAttribute('content', isDark ? '#000000' : '#F1F3F5');
           } else {
             meta.setAttribute('content', isDark ? '#000000' : '#F2F2F7');
           }

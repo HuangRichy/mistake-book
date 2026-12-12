@@ -140,6 +140,7 @@ function inspectPlaceholders(str) {
         const body = pluralMatch[2];
         let cursor = 0;
         let hasOther = false;
+        const seenSelectors = new Set();
         while (cursor < body.length) {
           while (cursor < body.length && /\s/.test(body[cursor])) cursor += 1;
           if (cursor >= body.length) break;
@@ -151,6 +152,10 @@ function inspectPlaceholders(str) {
             errors.push(`Invalid plural selector "${selector}"`);
             break;
           }
+          if (seenSelectors.has(selector)) {
+            errors.push(`Duplicate plural selector "${selector}" in "${pluralMatch[1]}" block`);
+          }
+          seenSelectors.add(selector);
           if (selector === 'other') hasOther = true;
 
           while (cursor < body.length && /\s/.test(body[cursor])) cursor += 1;

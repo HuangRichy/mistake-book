@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react';
+import { useRef, type KeyboardEvent, type ReactNode } from 'react';
 import { Check } from 'lucide-react';
 import { haptics } from '../utils/haptics';
 import { useIsAndroidM3, useIsHarmonyDesign } from '../utils/platform';
@@ -36,11 +36,59 @@ export function LiquidSegmented<T extends string>({
 }: LiquidSegmentedProps<T>) {
   const isAndroidM3 = useIsAndroidM3();
   const isHarmonyDesign = useIsHarmonyDesign();
+  const btnRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const count = Math.max(1, options.length);
   const activeIndex = Math.max(
     0,
     options.findIndex((opt) => opt.value === value),
   );
+
+  const handleRadioKeyDown = (e: KeyboardEvent<HTMLButtonElement>, currentIdx: number) => {
+    const key = e.key;
+    if (
+      key !== 'ArrowRight' &&
+      key !== 'ArrowDown' &&
+      key !== 'ArrowLeft' &&
+      key !== 'ArrowUp' &&
+      key !== 'Home' &&
+      key !== 'End'
+    ) {
+      return;
+    }
+    e.preventDefault();
+    const total = options.length;
+    if (total === 0) return;
+
+    let targetIdx = currentIdx;
+    if (key === 'Home') {
+      targetIdx = options.findIndex((opt) => !opt.disabled);
+    } else if (key === 'End') {
+      for (let i = total - 1; i >= 0; i -= 1) {
+        if (!options[i]?.disabled) {
+          targetIdx = i;
+          break;
+        }
+      }
+    } else {
+      const step = key === 'ArrowRight' || key === 'ArrowDown' ? 1 : -1;
+      for (let offset = 1; offset <= total; offset += 1) {
+        const candidate = (currentIdx + step * offset + total) % total;
+        if (!options[candidate]?.disabled) {
+          targetIdx = candidate;
+          break;
+        }
+      }
+    }
+
+    if (targetIdx < 0 || targetIdx >= total) return;
+    const nextOpt = options[targetIdx];
+    if (!nextOpt || nextOpt.disabled) return;
+    btnRefs.current[targetIdx]?.focus();
+    if (nextOpt.value !== value) {
+      void haptics.selection();
+      onChange(nextOpt.value);
+    }
+  };
 
   if (isAndroidM3) {
     return (
@@ -51,15 +99,20 @@ export function LiquidSegmented<T extends string>({
         className={`m3-segmented ${className}`}
         style={{ gridTemplateColumns: `repeat(${count}, minmax(0, 1fr))` }}
       >
-        {options.map((opt) => {
+        {options.map((opt, idx) => {
           const isActive = opt.value === value;
           return (
             <button
               key={opt.value}
+              ref={(el) => {
+                btnRefs.current[idx] = el;
+              }}
               type="button"
               role="radio"
               aria-checked={isActive}
+              tabIndex={isActive ? 0 : -1}
               disabled={opt.disabled}
+              onKeyDown={(e) => handleRadioKeyDown(e, idx)}
               onClick={(e) => {
                 e.stopPropagation();
                 if (opt.disabled || opt.value === value) return;
@@ -105,15 +158,20 @@ export function LiquidSegmented<T extends string>({
             transform: `translateX(${activeIndex * 100}%)`,
           }}
         />
-        {options.map((opt) => {
+        {options.map((opt, idx) => {
           const isActive = opt.value === value;
           return (
             <button
               key={opt.value}
+              ref={(el) => {
+                btnRefs.current[idx] = el;
+              }}
               type="button"
               role="radio"
               aria-checked={isActive}
+              tabIndex={isActive ? 0 : -1}
               disabled={opt.disabled}
+              onKeyDown={(e) => handleRadioKeyDown(e, idx)}
               onClick={(e) => {
                 e.stopPropagation();
                 if (opt.disabled || opt.value === value) return;
@@ -162,15 +220,20 @@ export function LiquidSegmented<T extends string>({
         }}
       />
 
-      {options.map((opt) => {
+      {options.map((opt, idx) => {
         const isActive = opt.value === value;
         return (
           <button
             key={opt.value}
+            ref={(el) => {
+              btnRefs.current[idx] = el;
+            }}
             type="button"
             role="radio"
             aria-checked={isActive}
+            tabIndex={isActive ? 0 : -1}
             disabled={opt.disabled}
+            onKeyDown={(e) => handleRadioKeyDown(e, idx)}
             onClick={(e) => {
               e.stopPropagation();
               if (opt.disabled || opt.value === value) return;

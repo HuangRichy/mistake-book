@@ -131,7 +131,7 @@ export function isHarmonyDesignPlatform(): boolean {
   return currentPlatform === 'harmony';
 }
 
-function subscribePlatform(listener: () => void): () => void {
+export function subscribePlatform(listener: () => void): () => void {
   platformListeners.add(listener);
   return () => {
     platformListeners.delete(listener);

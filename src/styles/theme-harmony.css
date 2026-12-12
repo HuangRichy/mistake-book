@@ -603,3 +603,18 @@
   --hm-divider: rgba(255, 255, 255, 0.24);
   --lg-card-border: rgba(255, 255, 255, 0.22);
 }
+
+@media (prefers-contrast: more), (prefers-reduced-transparency: reduce) {
+  :root[data-platform='harmony'] {
+    --hm-nav-bg: #F1F3F5;
+    --hm-divider: rgba(24, 36, 49, 0.22);
+    --lg-card-border: rgba(24, 36, 49, 0.20);
+  }
+
+  :root[data-platform='harmony'][data-theme='dark'],
+  :root[data-platform='harmony'].dark {
+    --hm-nav-bg: #1C1C1E;
+    --hm-divider: rgba(255, 255, 255, 0.24);
+    --lg-card-border: rgba(255, 255, 255, 0.22);
+  }
+}

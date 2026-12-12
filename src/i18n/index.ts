@@ -203,8 +203,12 @@ function getPluralRules(locale: ResolvedLocale): Intl.PluralRules | null {
   }
   let cached = pluralRulesCache.get(locale);
   if (!cached) {
-    cached = new Intl.PluralRules(locale);
-    pluralRulesCache.set(locale, cached);
+    try {
+      cached = new Intl.PluralRules(locale);
+      pluralRulesCache.set(locale, cached);
+    } catch {
+      return null;
+    }
   }
   return cached;
 }
@@ -297,17 +301,43 @@ function parsePluralBranches(body: string): Record<string, string> | null {
   return typeof branches.other === 'string' ? branches : null;
 }
 
+function parseStrictFiniteNumber(rawVal: string | number | boolean | null | undefined): number | null {
+  if (typeof rawVal === 'number') {
+    return Number.isFinite(rawVal) ? rawVal : null;
+  }
+  if (typeof rawVal === 'string') {
+    const trimmed = rawVal.trim();
+    if (!trimmed) return null;
+    const n = Number(trimmed);
+    return Number.isFinite(n) ? n : null;
+  }
+  return null;
+}
+
+/**
+ * 单遍渲染模板片段：
+ * - 对参数值仅输出字面量，绝不再送回模板解析器（杜绝二次递归插值注入）；
+ * - 在 ICU plural 分支内将未转义的 `#` 直接替换为当前复数参数值，不再二次扫描其结果。
+ */
 function interpolate(
   template: string,
   params: TranslationParams | undefined,
   locale: ResolvedLocale,
+  hashReplacement?: string,
 ): string {
-  if (!params || !template.includes('{')) return template;
+  if (!template.includes('{') && (hashReplacement === undefined || !template.includes('#'))) {
+    return template;
+  }
 
   let out = '';
   let i = 0;
   while (i < template.length) {
     const ch = template[i];
+    if (ch === '#' && hashReplacement !== undefined) {
+      out += hashReplacement;
+      i += 1;
+      continue;
+    }
     if (ch !== '{') {
       out += ch;
       i += 1;
@@ -324,7 +354,7 @@ function interpolate(
     const trimmed = expr.trim();
 
     if (/^[a-zA-Z0-9_]+$/.test(trimmed)) {
-      const val = params[trimmed];
+      const val = params ? params[trimmed] : undefined;
       out += val === undefined || val === null ? template.slice(i, closeIdx + 1) : String(val);
       i = closeIdx + 1;
       continue;
@@ -334,16 +364,19 @@ function interpolate(
     if (pluralMatch) {
       const paramName = pluralMatch[1];
       const branches = parsePluralBranches(pluralMatch[2]);
-      const rawVal = params[paramName];
-      if (branches && rawVal !== undefined && rawVal !== null) {
-        const numericVal = Number(rawVal);
-        const exactBranch = Number.isFinite(numericVal)
-          ? branches[`=${numericVal}`]
-          : undefined;
-        const category = selectPluralCategory(numericVal, locale);
-        const chosen = exactBranch ?? branches[category] ?? branches.other;
-        const withHash = chosen.replace(/#/g, String(rawVal));
-        out += interpolate(withHash, params, locale);
+      if (branches) {
+        const rawVal = params ? params[paramName] : undefined;
+        const numericVal = parseStrictFiniteNumber(rawVal);
+        let chosen: string;
+        if (numericVal !== null) {
+          const exactBranch = branches[`=${numericVal}`];
+          const category = selectPluralCategory(numericVal, locale);
+          chosen = exactBranch ?? branches[category] ?? branches.other;
+        } else {
+          chosen = branches.other;
+        }
+        const replacement = rawVal === undefined || rawVal === null ? '' : String(rawVal);
+        out += interpolate(chosen, params, locale, replacement);
         i = closeIdx + 1;
         continue;
       }

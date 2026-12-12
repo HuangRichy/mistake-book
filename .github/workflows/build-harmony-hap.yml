@@ -85,7 +85,7 @@ jobs:
 
       - name: Sign HAP (optional, requires HarmonyOS signing Secrets)
         id: sign_hap
-        if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch')
+        if: github.event_name != 'pull_request' && env.BUILD_MODE == 'release' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/'))
         env:
           OHOS_KEYSTORE_BASE64: ${{ secrets.OHOS_KEYSTORE_BASE64 }}
           OHOS_CERT_BASE64: ${{ secrets.OHOS_CERT_BASE64 }}

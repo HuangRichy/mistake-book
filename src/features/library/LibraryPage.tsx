@@ -115,6 +115,20 @@ export function LibraryPage({
     return true;
   });
 
+  useEffect(() => {
+    if (!batchDeleteOpen) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !batchDeleting) {
+        e.preventDefault();
+        void haptics.impactLight();
+        setBatchDeleteOpen(false);
+        setBatchDeleteError(null);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [batchDeleteOpen, batchDeleting]);
+
   const closeFolderMenu = useCallback((restoreFocus = false) => {
     setFolderMenuOpen(false);
     if (restoreFocus) {
@@ -1020,90 +1034,92 @@ export function LibraryPage({
 
         {/* Android M3：带勾选态的文件夹 Filter Chip 横向筛选行 */}
         {isAndroidM3 && (
-          <div
-            role="tablist"
-            aria-label={t('library.switchFolderAria')}
-            className="no-scrollbar -mx-4 flex flex-nowrap items-center gap-2 overflow-x-auto px-4 py-1"
-          >
-            <button
-              type="button"
-              role="tab"
-              aria-selected={activeFolder === FOLDER_FILTER_ALL}
-              data-active={activeFolder === FOLDER_FILTER_ALL}
-              onClick={() => {
-                if (activeFolder !== FOLDER_FILTER_ALL) {
-                  void haptics.selection();
-                  setActiveFolder(FOLDER_FILTER_ALL);
-                }
-              }}
-              className="m3-filter-chip shrink-0"
+          <div className="no-scrollbar -mx-4 flex flex-nowrap items-center gap-2 overflow-x-auto px-4 py-1">
+            <div
+              role="tablist"
+              aria-label={t('library.switchFolderAria')}
+              className="flex flex-nowrap items-center gap-2"
             >
-              {activeFolder === FOLDER_FILTER_ALL && (
-                <Check className="h-3.5 w-3.5 shrink-0" strokeWidth={2.5} />
-              )}
-              <span>{t('library.allQuestions')}</span>
-              {allQuestions.length > 0 && (
-                <span className="text-[11px] tabular-nums opacity-80">{allQuestions.length}</span>
-              )}
-            </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeFolder === FOLDER_FILTER_ALL}
+                data-active={activeFolder === FOLDER_FILTER_ALL}
+                onClick={() => {
+                  if (activeFolder !== FOLDER_FILTER_ALL) {
+                    void haptics.selection();
+                    setActiveFolder(FOLDER_FILTER_ALL);
+                  }
+                }}
+                className="m3-filter-chip shrink-0"
+              >
+                {activeFolder === FOLDER_FILTER_ALL && (
+                  <Check className="h-3.5 w-3.5 shrink-0" strokeWidth={2.5} />
+                )}
+                <span>{t('library.allQuestions')}</span>
+                {allQuestions.length > 0 && (
+                  <span className="text-[11px] tabular-nums opacity-80">{allQuestions.length}</span>
+                )}
+              </button>
 
-            <button
-              type="button"
-              role="tab"
-              aria-selected={activeFolder === FOLDER_FILTER_UNCATEGORIZED}
-              data-active={activeFolder === FOLDER_FILTER_UNCATEGORIZED}
-              onClick={() => {
-                if (activeFolder !== FOLDER_FILTER_UNCATEGORIZED) {
-                  void haptics.selection();
-                  setActiveFolder(FOLDER_FILTER_UNCATEGORIZED);
-                }
-              }}
-              className="m3-filter-chip shrink-0"
-            >
-              {activeFolder === FOLDER_FILTER_UNCATEGORIZED ? (
-                <Check className="h-3.5 w-3.5 shrink-0" strokeWidth={2.5} />
-              ) : (
-                <Folder className="h-3.5 w-3.5 shrink-0 opacity-75" />
-              )}
-              <span>{t('common.uncategorized')}</span>
-              {uncategorizedCount > 0 && (
-                <span className="text-[11px] tabular-nums opacity-80">{uncategorizedCount}</span>
-              )}
-            </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeFolder === FOLDER_FILTER_UNCATEGORIZED}
+                data-active={activeFolder === FOLDER_FILTER_UNCATEGORIZED}
+                onClick={() => {
+                  if (activeFolder !== FOLDER_FILTER_UNCATEGORIZED) {
+                    void haptics.selection();
+                    setActiveFolder(FOLDER_FILTER_UNCATEGORIZED);
+                  }
+                }}
+                className="m3-filter-chip shrink-0"
+              >
+                {activeFolder === FOLDER_FILTER_UNCATEGORIZED ? (
+                  <Check className="h-3.5 w-3.5 shrink-0" strokeWidth={2.5} />
+                ) : (
+                  <Folder className="h-3.5 w-3.5 shrink-0 opacity-75" />
+                )}
+                <span>{t('common.uncategorized')}</span>
+                {uncategorizedCount > 0 && (
+                  <span className="text-[11px] tabular-nums opacity-80">{uncategorizedCount}</span>
+                )}
+              </button>
 
-            {activeFolders.map((folder) => {
-              const isActive = activeFolder === folder.id;
-              const count = folderCounts[folder.id] ?? 0;
-              return (
-                <button
-                  key={folder.id}
-                  type="button"
-                  role="tab"
-                  aria-selected={isActive}
-                  data-active={isActive}
-                  onClick={() => {
-                    if (!isActive) {
-                      void haptics.selection();
-                      setActiveFolder(folder.id);
-                    }
-                  }}
-                  className="m3-filter-chip shrink-0"
-                >
-                  {isActive ? (
-                    <Check className="h-3.5 w-3.5 shrink-0" strokeWidth={2.5} />
-                  ) : (
-                    <span
-                      className="h-2.5 w-2.5 shrink-0 rounded-full"
-                      style={{ backgroundColor: folder.color || FOLDER_COLOR_PRESETS[0] }}
-                    />
-                  )}
-                  <span className="max-w-[140px] truncate">{folder.name}</span>
-                  {count > 0 && (
-                    <span className="text-[11px] tabular-nums opacity-80">{count}</span>
-                  )}
-                </button>
-              );
-            })}
+              {activeFolders.map((folder) => {
+                const isActive = activeFolder === folder.id;
+                const count = folderCounts[folder.id] ?? 0;
+                return (
+                  <button
+                    key={folder.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={isActive}
+                    data-active={isActive}
+                    onClick={() => {
+                      if (!isActive) {
+                        void haptics.selection();
+                        setActiveFolder(folder.id);
+                      }
+                    }}
+                    className="m3-filter-chip shrink-0"
+                  >
+                    {isActive ? (
+                      <Check className="h-3.5 w-3.5 shrink-0" strokeWidth={2.5} />
+                    ) : (
+                      <span
+                        className="h-2.5 w-2.5 shrink-0 rounded-full"
+                        style={{ backgroundColor: folder.color || FOLDER_COLOR_PRESETS[0] }}
+                      />
+                    )}
+                    <span className="max-w-[140px] truncate">{folder.name}</span>
+                    {count > 0 && (
+                      <span className="text-[11px] tabular-nums opacity-80">{count}</span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
 
             <button
               type="button"

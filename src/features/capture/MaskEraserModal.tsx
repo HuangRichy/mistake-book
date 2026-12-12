@@ -275,7 +275,7 @@ export function MaskEraserModal({
     if (!open) return;
     const activeInitial = initialBlob ?? baseBlob;
     if (!activeInitial) {
-      setLoadError(t('eraser.noEditableImage'));
+      setLoadError(translate('eraser.noEditableImage'));
       return;
     }
 
@@ -311,14 +311,14 @@ export function MaskEraserModal({
       } catch (err) {
         if (cancelled) return;
         setLoading(false);
-        setLoadError(err instanceof Error ? err.message : t('eraser.loadFailedGeneric'));
+        setLoadError(err instanceof Error ? err.message : translate('eraser.loadFailedGeneric'));
       }
     })();
 
     return () => {
       cancelled = true;
     };
-  }, [open, baseBlob, initialBlob, redrawCanvas, t]);
+  }, [open, baseBlob, initialBlob, redrawCanvas]);
 
   // 计算严格等比锁定的 Canvas 展示尺寸（保证 scaleX === scaleY，杜绝椭圆笔刷与偏移）
   const lockedDisplaySize =

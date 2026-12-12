@@ -84,21 +84,25 @@ pub fn run() {
             commands::install,
             commands::inject_pairing_file,
             commands::export_pairing_file,
-            commands::get_pairing_scheme_url,
             commands::copy_pairing_scheme_url,
         ])
         .build(tauri::generate_context!())
         .expect("MistakeBook Setup failed to build");
 
-    app.run(|_app_handle, _event| {
+    app.run(|app_handle, event| {
+        if let tauri::RunEvent::Exit = event {
+            commands::clear_pending_pairing_clipboard_on_exit(
+                app_handle.state::<Arc<AppState>>().inner(),
+            );
+        }
         #[cfg(target_os = "macos")]
         if let tauri::RunEvent::Reopen {
             has_visible_windows,
             ..
-        } = _event
+        } = event
         {
             if !has_visible_windows {
-                show_main(_app_handle);
+                show_main(app_handle);
             }
         }
     });
@@ -134,7 +138,12 @@ fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
                 let _ = app.emit("open-devices", ());
                 show_main(app);
             }
-            "quit" => app.exit(0),
+            "quit" => {
+                commands::clear_pending_pairing_clipboard_on_exit(
+                    app.state::<Arc<AppState>>().inner(),
+                );
+                app.exit(0);
+            }
             _ => {}
         })
         .build(app)?;

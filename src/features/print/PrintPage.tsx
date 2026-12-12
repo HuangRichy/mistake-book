@@ -1328,6 +1328,7 @@ export function PrintPage({ questionIds, onBack }: PrintPageProps) {
       ) : isAndroidM3 ? (
         <header
           className="no-print m3-top-app-bar fixed inset-x-0 top-0 z-30"
+          data-position="fixed"
           data-scrolled="true"
         >
           <div className="m3-top-app-bar-row" data-has-leading="true">

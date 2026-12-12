@@ -988,12 +988,6 @@ pub struct PairingExportResult {
     pub size: usize,
 }
 
-#[derive(Serialize)]
-pub struct PairingSchemeResult {
-    pub udid: String,
-    pub url: String,
-}
-
 async fn connect_device_for_pairing(
     udid: &str,
 ) -> CmdResult<(UsbmuxdConnection, idevice::provider::UsbmuxdProvider)> {
@@ -1106,7 +1100,57 @@ fn should_clear_clipboard_for_hash(current_text: &str, expected_hash: &str) -> b
     sha256_text_hex(current_text) == expected_hash
 }
 
-fn copy_text_to_system_clipboard(text: &str) -> Result<(), String> {
+#[cfg(target_os = "windows")]
+fn copy_sensitive_text_sync(_state: &Arc<AppState>, text: &str) -> Result<(), String> {
+    use arboard::SetExtWindows;
+    let mut clipboard = arboard::Clipboard::new()
+        .map_err(|e| format!("无法访问系统剪贴板：{e}"))?;
+    clipboard
+        .set()
+        .exclude_from_history()
+        .exclude_from_cloud()
+        .text(text)
+        .map_err(|e| format!("写入系统剪贴板失败：{e}"))?;
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+fn copy_sensitive_text_sync(_state: &Arc<AppState>, text: &str) -> Result<(), String> {
+    use arboard::SetExtApple;
+    let mut clipboard = arboard::Clipboard::new()
+        .map_err(|e| format!("无法访问系统剪贴板：{e}"))?;
+    clipboard
+        .set()
+        .exclude_from_history()
+        .text(text)
+        .map_err(|e| format!("写入系统剪贴板失败：{e}"))?;
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+fn copy_sensitive_text_sync(state: &Arc<AppState>, text: &str) -> Result<(), String> {
+    use arboard::SetExtLinux;
+    let mut guard = state
+        .linux_clipboard
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    if guard.is_none() {
+        *guard = Some(
+            arboard::Clipboard::new()
+                .map_err(|e| format!("无法访问系统剪贴板：{e}"))?,
+        );
+    }
+    let clipboard = guard.as_mut().expect("linux clipboard initialized");
+    clipboard
+        .set()
+        .exclude_from_history()
+        .text(text)
+        .map_err(|e| format!("写入系统剪贴板失败：{e}"))?;
+    Ok(())
+}
+
+#[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
+fn copy_sensitive_text_sync(_state: &Arc<AppState>, text: &str) -> Result<(), String> {
     let mut clipboard = arboard::Clipboard::new()
         .map_err(|e| format!("无法访问系统剪贴板：{e}"))?;
     clipboard
@@ -1115,39 +1159,139 @@ fn copy_text_to_system_clipboard(text: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn clear_system_clipboard_if_hash_matches(expected_hash: &str) -> bool {
+#[cfg(target_os = "linux")]
+fn clear_system_clipboard_if_hash_matches_sync(
+    state: &Arc<AppState>,
+    expected_hash: &str,
+) -> bool {
+    let mut guard = state
+        .linux_clipboard
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    if guard.is_none() {
+        match arboard::Clipboard::new() {
+            Ok(cb) => *guard = Some(cb),
+            Err(_) => return false,
+        }
+    }
+    let Some(clipboard) = guard.as_mut() else {
+        return false;
+    };
+    let Ok(current) = clipboard.get_text().map(Zeroizing::new) else {
+        return false;
+    };
+    if !should_clear_clipboard_for_hash(current.as_str(), expected_hash) {
+        return false;
+    }
+    clipboard
+        .clear()
+        .or_else(|_| clipboard.set_text(String::new()))
+        .is_ok()
+}
+
+#[cfg(not(target_os = "linux"))]
+fn clear_system_clipboard_if_hash_matches_sync(
+    _state: &Arc<AppState>,
+    expected_hash: &str,
+) -> bool {
     let Ok(mut clipboard) = arboard::Clipboard::new() else {
         return false;
     };
-    let Ok(current) = clipboard.get_text() else {
+    let Ok(current) = clipboard.get_text().map(Zeroizing::new) else {
         return false;
     };
-    if !should_clear_clipboard_for_hash(&current, expected_hash) {
+    if !should_clear_clipboard_for_hash(current.as_str(), expected_hash) {
         return false;
     }
-    clipboard.clear().or_else(|_| clipboard.set_text(String::new())).is_ok()
+    clipboard
+        .clear()
+        .or_else(|_| clipboard.set_text(String::new()))
+        .is_ok()
 }
 
-#[tauri::command]
-pub async fn get_pairing_scheme_url(
-    state: State<'_, Arc<AppState>>,
-    udid: String,
-) -> CmdResult<PairingSchemeResult> {
-    let _op_guard =
-        ActiveOperationGuard::try_acquire(state.inner().clone(), ActiveOperation::Pairing)
-            .map_err(op_busy_error)?;
-    let (mut mux, provider) = connect_device_for_pairing(&udid).await?;
-    let pairing_bytes = Zeroizing::new(
-        pairing::build_device_pairing_bytes(&mut mux, &provider, &udid)
-            .await
-            .map_err(ApiError::msg)?,
-    );
-    let url = pairing::build_pairing_scheme_url(&pairing_bytes);
-    Ok(PairingSchemeResult { udid, url })
+#[cfg(target_os = "macos")]
+async fn copy_sensitive_text_async(
+    app: &AppHandle,
+    state: Arc<AppState>,
+    text: Zeroizing<String>,
+) -> Result<(), String> {
+    let (tx, rx) = oneshot::channel();
+    app.run_on_main_thread(move || {
+        let res = copy_sensitive_text_sync(&state, text.as_str());
+        let _ = tx.send(res);
+    })
+    .map_err(|e| format!("调度主线程写入剪贴板失败：{e}"))?;
+    rx.await
+        .map_err(|_| "主线程剪贴板写入任务异常中断。".to_string())?
 }
 
-/// 在 Rust 侧将配对导入链接写入系统剪贴板并记录内容 SHA-256 哈希，
-/// 60 秒后由独立后台任务核对剪贴板内容未被用户覆写时自动清空（不受窗口失焦或组件卸载影响）。
+#[cfg(not(target_os = "macos"))]
+async fn copy_sensitive_text_async(
+    _app: &AppHandle,
+    state: Arc<AppState>,
+    text: Zeroizing<String>,
+) -> Result<(), String> {
+    tokio::task::spawn_blocking(move || copy_sensitive_text_sync(&state, text.as_str()))
+        .await
+        .map_err(|e| format!("复制剪贴板任务异常中断：{e}"))?
+}
+
+#[cfg(target_os = "macos")]
+async fn clear_clipboard_if_hash_matches_async(
+    app: &AppHandle,
+    state: Arc<AppState>,
+    expected_hash: Zeroizing<String>,
+) -> bool {
+    let (tx, rx) = oneshot::channel();
+    let dispatch = app.run_on_main_thread(move || {
+        let cleared = clear_system_clipboard_if_hash_matches_sync(&state, expected_hash.as_str());
+        let _ = tx.send(cleared);
+    });
+    if dispatch.is_err() {
+        return false;
+    }
+    rx.await.unwrap_or(false)
+}
+
+#[cfg(not(target_os = "macos"))]
+async fn clear_clipboard_if_hash_matches_async(
+    _app: &AppHandle,
+    state: Arc<AppState>,
+    expected_hash: Zeroizing<String>,
+) -> bool {
+    tokio::task::spawn_blocking(move || {
+        clear_system_clipboard_if_hash_matches_sync(&state, expected_hash.as_str())
+    })
+    .await
+    .unwrap_or(false)
+}
+
+/// 进程退出（托盘「完全退出」或 `RunEvent::Exit`）前同步清空尚未过期的敏感配对剪贴板内容，
+/// 并在 Linux 上释放持有的 Clipboard 实例避免退出卡顿。
+pub fn clear_pending_pairing_clipboard_on_exit(state: &Arc<AppState>) {
+    state.clipboard_clear_gen.fetch_add(1, Ordering::SeqCst);
+    let pending = {
+        let mut guard = state
+            .pending_clipboard
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        guard.take()
+    };
+    if let Some((_nonce, expected_hash)) = pending {
+        let _ = clear_system_clipboard_if_hash_matches_sync(state, expected_hash.as_str());
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let mut guard = state
+            .linux_clipboard
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        *guard = None;
+    }
+}
+
+/// 在 Rust 侧将配对导入链接安全写入系统剪贴板并记录递增 nonce 与内容 SHA-256 哈希，
+/// 60 秒后由独立后台任务核对 nonce 与剪贴板内容未被用户覆写时自动清空（不受窗口失焦或组件卸载影响）。
 #[tauri::command]
 pub async fn copy_pairing_scheme_url(
     app: AppHandle,
@@ -1164,29 +1308,49 @@ pub async fn copy_pairing_scheme_url(
             .map_err(ApiError::msg)?,
     );
     let url = Zeroizing::new(pairing::build_pairing_scheme_url(&pairing_bytes));
-    let expected_hash = sha256_text_hex(url.as_str());
+    let expected_hash = Zeroizing::new(sha256_text_hex(url.as_str()));
 
-    tokio::task::spawn_blocking(move || copy_text_to_system_clipboard(url.as_str()))
+    let state_arc = state.inner().clone();
+    copy_sensitive_text_async(&app, state_arc.clone(), url)
         .await
-        .map_err(|e| ApiError::msg(format!("复制剪贴板任务异常中断：{e}")))?
         .map_err(ApiError::msg)?;
 
-    let generation = state.clipboard_clear_gen.fetch_add(1, Ordering::SeqCst) + 1;
-    let state_bg = state.inner().clone();
+    let generation = state_arc.clipboard_clear_gen.fetch_add(1, Ordering::SeqCst) + 1;
+    {
+        let mut guard = state_arc
+            .pending_clipboard
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        *guard = Some((generation, expected_hash));
+    }
+
+    let state_bg = state_arc;
     let app_bg = app.clone();
     let udid_bg = udid.clone();
 
     tokio::spawn(async move {
         tokio::time::sleep(Duration::from_secs(PAIRING_CLIPBOARD_CLEAR_SECS)).await;
+        // 通过 pending_clipboard 互斥锁原子核对并认领当前 nonce，消除竞态与重复清空
+        let claimed_hash = {
+            let mut guard = state_bg
+                .pending_clipboard
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            match guard.as_ref() {
+                Some((cur_nonce, _)) if *cur_nonce == generation => {
+                    guard.take().map(|(_, hash)| hash)
+                }
+                _ => None,
+            }
+        };
+        let Some(hash_for_clear) = claimed_hash else {
+            return;
+        };
         if state_bg.clipboard_clear_gen.load(Ordering::SeqCst) != generation {
             return;
         }
-        let hash_for_clear = expected_hash;
-        let cleared = tokio::task::spawn_blocking(move || {
-            clear_system_clipboard_if_hash_matches(&hash_for_clear)
-        })
-        .await
-        .unwrap_or(false);
+        let cleared =
+            clear_clipboard_if_hash_matches_async(&app_bg, state_bg, hash_for_clear).await;
         if cleared {
             let _ = app_bg.emit(
                 "pairing-clipboard-cleared",

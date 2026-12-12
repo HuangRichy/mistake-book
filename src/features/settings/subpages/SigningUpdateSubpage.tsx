@@ -101,7 +101,9 @@ export function SigningUpdateSubpage({ onBack }: SigningUpdateSubpageProps) {
   const [releaseError, setReleaseError] = useState<string | null>(null);
 
   const [notice, setNotice] = useState<StatusNotice | null>(null);
-  const [appIdLimitFallback, setAppIdLimitFallback] = useState<'update' | 'renew' | null>(null);
+  const [appIdLimitFallback, setAppIdLimitFallback] = useState<
+    'update' | 'renew' | 'local_self' | null
+  >(null);
 
   // 模块级共享任务运行态（退出再进入子页仍可实时同步进度与互斥状态）
   const [runtimeSnap, setRuntimeSnap] = useState<SigningRuntimeSnapshot>(() =>
@@ -555,6 +557,8 @@ export function SigningUpdateSubpage({ onBack }: SigningUpdateSubpageProps) {
     }
     if (retryKind === 'update') {
       await handleDownloadAndPrepareUpdate(true);
+    } else if (retryKind === 'local_self') {
+      await handleConfirmLocalIpa(true);
     } else {
       await handlePrepareRenewal(true);
     }
@@ -750,16 +754,23 @@ export function SigningUpdateSubpage({ onBack }: SigningUpdateSubpageProps) {
     const staged = pickedIpa?.stagedPath;
     activeStagedPathRef.current = null;
     setPickedIpa(null);
+    if (appIdLimitFallback === 'local_self') {
+      setAppIdLimitFallback(null);
+    }
     if (staged) {
       await selfSigningService.discardStagedIpa(staged).catch(() => undefined);
     }
   };
 
-  const handleConfirmLocalIpa = async () => {
+  const handleConfirmLocalIpa = async (overrideRemoveExtensions?: boolean) => {
     if (!isNativeIOS || isBusy || !pickedIpa) return;
     const target = pickedIpa;
+    const useRemoveExtensions = target.isSelfUpdate
+      ? (overrideRemoveExtensions ?? config.removeExtensionsOnSelfRenew)
+      : removeExtensionsOpt;
     // 进入 local_ipa 签名安装前清零暂存路径引用，杜绝离开子页卸载清理误删正在签名的本地包
     activeStagedPathRef.current = null;
+    setAppIdLimitFallback(null);
     setSigningRuntime({
       activeTask: 'local_ipa',
       progress: {
@@ -776,9 +787,7 @@ export function SigningUpdateSubpage({ onBack }: SigningUpdateSubpageProps) {
     try {
       const { outcome, installedApps } = await selfSigningService.installLocalIpa({
         stagedPath: target.stagedPath,
-        removeExtensions: target.isSelfUpdate
-          ? config.removeExtensionsOnSelfRenew
-          : removeExtensionsOpt,
+        removeExtensions: useRemoveExtensions,
         cacheForRenewal: target.isSelfUpdate ? false : cacheForRenewalOpt,
         config,
       });
@@ -811,10 +820,17 @@ export function SigningUpdateSubpage({ onBack }: SigningUpdateSubpageProps) {
       }
     } catch (err) {
       if (mountedRef.current) {
+        // 安装失败且页面仍在挂起状态时恢复暂存路径引用，确保取消或离开子页时及时清理不泄漏
+        activeStagedPathRef.current = target.stagedPath;
+        if (target.isSelfUpdate && !useRemoveExtensions && isAppIdLimitError(err)) {
+          setAppIdLimitFallback('local_self');
+        }
         setNotice({
           type: 'error',
           text: err instanceof Error ? err.message : i18nT('signing.notice.localIpaFailed'),
         });
+      } else {
+        void selfSigningService.discardStagedIpa(target.stagedPath).catch(() => undefined);
       }
     } finally {
       setSigningRuntime({ activeTask: 'none', progress: null });

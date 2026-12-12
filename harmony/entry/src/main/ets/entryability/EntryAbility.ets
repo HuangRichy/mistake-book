@@ -55,10 +55,36 @@ export default class EntryAbility extends UIAbility {
 
   onWindowStageCreate(windowStage: window.WindowStage): void {
     hilog.info(LOG_DOMAIN, LOG_TAG, 'EntryAbility onWindowStageCreate');
+    AppStorage.setOrCreate('isKeyboardVisible', false);
+
+    const loadIndexContent = (): void => {
+      windowStage.loadContent('pages/Index', (loadErr: BusinessError) => {
+        if (loadErr.code) {
+          hilog.error(LOG_DOMAIN, LOG_TAG, 'Failed to load pages/Index: %{public}s', loadErr.message);
+          return;
+        }
+        try {
+          const uiContext = this.mainWindow?.getUIContext();
+          if (uiContext) {
+            uiContext.setKeyboardAvoidMode(KeyboardAvoidMode.RESIZE);
+          }
+        } catch (e) {
+          const errObj = e as BusinessError;
+          hilog.warn(
+            LOG_DOMAIN,
+            LOG_TAG,
+            'setKeyboardAvoidMode failed: %{public}s',
+            errObj.message ?? String(e),
+          );
+        }
+        hilog.info(LOG_DOMAIN, LOG_TAG, 'Succeeded in loading pages/Index');
+      });
+    };
 
     windowStage.getMainWindow((err: BusinessError, win: window.Window) => {
       if (err.code) {
         hilog.error(LOG_DOMAIN, LOG_TAG, 'getMainWindow failed: %{public}s', err.message);
+        loadIndexContent();
         return;
       }
 
@@ -82,6 +108,11 @@ export default class EntryAbility extends UIAbility {
       this.syncWindowMetricsFromWindow(win);
 
       win.on('avoidAreaChange', (data: window.AvoidAreaOptions) => {
+        if (data.type === window.AvoidAreaType.TYPE_KEYBOARD) {
+          const kbHeight = data.area?.bottomRect?.height ?? 0;
+          AppStorage.setOrCreate('isKeyboardVisible', kbHeight > 0);
+          return;
+        }
         if (
           data.type === window.AvoidAreaType.TYPE_SYSTEM ||
           data.type === window.AvoidAreaType.TYPE_CUTOUT ||
@@ -95,28 +126,8 @@ export default class EntryAbility extends UIAbility {
         this.syncWindowMetrics(size.width, size.height);
         this.syncAvoidArea(win);
       });
-    });
 
-    windowStage.loadContent('pages/Index', (err: BusinessError) => {
-      if (err.code) {
-        hilog.error(LOG_DOMAIN, LOG_TAG, 'Failed to load pages/Index: %{public}s', err.message);
-        return;
-      }
-      try {
-        const uiContext = this.mainWindow?.getUIContext();
-        if (uiContext) {
-          uiContext.setKeyboardAvoidMode(KeyboardAvoidMode.RESIZE);
-        }
-      } catch (e) {
-        const errObj = e as BusinessError;
-        hilog.warn(
-          LOG_DOMAIN,
-          LOG_TAG,
-          'setKeyboardAvoidMode failed: %{public}s',
-          errObj.message ?? String(e),
-        );
-      }
-      hilog.info(LOG_DOMAIN, LOG_TAG, 'Succeeded in loading pages/Index');
+      loadIndexContent();
     });
   }
 

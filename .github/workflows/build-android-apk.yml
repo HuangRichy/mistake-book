@@ -21,22 +21,22 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: 拉取代码
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: 安装 Node 22
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
 
       # 经核查 @capacitor/android 8.x 源码与模板（AGP 8.13.0 / Gradle 8.14.3 / compileSdk 36），编译要求 JDK 21
       - name: 安装 JDK 21
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
         with:
           distribution: 'temurin'
           java-version: '21'
 
       - name: 缓存 Gradle 依赖与 Wrapper
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: |
             ~/.gradle/caches
@@ -149,8 +149,10 @@ jobs:
             if (rawServerUrl) {
               try {
                 const parsedUrl = new URL(rawServerUrl);
-                if (parsedUrl.protocol === "http:" && parsedUrl.hostname && !localDomains.includes(parsedUrl.hostname)) {
-                  localDomains.push(parsedUrl.hostname);
+                const cleanHost = parsedUrl.hostname.replace(/^\[|\]$/g, "").trim();
+                const isSafeHost = /^[A-Za-z0-9.:-]+$/.test(cleanHost) && cleanHost.length > 0 && cleanHost.length <= 253;
+                if (parsedUrl.protocol === "http:" && isSafeHost && !localDomains.includes(cleanHost)) {
+                  localDomains.push(cleanHost);
                 }
               } catch {
                 // 忽略非法 URL
@@ -237,16 +239,21 @@ jobs:
             const fs = require("fs");
             const path = require("path");
 
-            // 1. 确保 MainActivity 声明 adjustResize，配合 Capacitor 8 SystemBars 精确避让输入法与手势条
+            // 1. 确保 MainActivity 声明 adjustResize，配合 Capacitor 8 SystemBars 与 IME Insets 精确避让输入法与手势条
             const manifestPath = "android/app/src/main/AndroidManifest.xml";
             let manifestXml = fs.readFileSync(manifestPath, "utf8");
-            if (!manifestXml.includes("android:windowSoftInputMode=")) {
+            if (/android:windowSoftInputMode="[^"]*"/.test(manifestXml)) {
+              manifestXml = manifestXml.replace(
+                /android:windowSoftInputMode="[^"]*"/g,
+                "android:windowSoftInputMode=\"adjustResize\""
+              );
+            } else {
               manifestXml = manifestXml.replace(
                 "android:name=\".MainActivity\"",
                 "android:name=\".MainActivity\"\n            android:windowSoftInputMode=\"adjustResize\""
               );
-              fs.writeFileSync(manifestPath, manifestXml, "utf8");
             }
+            fs.writeFileSync(manifestPath, manifestXml, "utf8");
 
             // 2. 写入浅色/深色 Material 3 表面主题（values/styles.xml + values-night/styles.xml）
             //    确保 Android 11–16 透明状态栏/导航条、无系统强加半透明灰条/黑条、异形屏 shortEdges 与深浅冷启动零闪白
@@ -331,7 +338,7 @@ jobs:
             fs.writeFileSync(lightStylesPath, lightStylesXml, "utf8");
             fs.writeFileSync(nightStylesPath, nightStylesXml, "utf8");
 
-            // 3. 定位 MainActivity.java 并注入 Android 11–16 沉浸式 Edge-to-Edge 窗口配置
+            // 3. 定位 MainActivity.java 并注入 Android 11–16 沉浸式 Edge-to-Edge + IME 软键盘避让窗口配置
             function findMainActivity(dir) {
               for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
                 const full = path.join(dir, entry.name);
@@ -366,9 +373,13 @@ jobs:
               "import android.graphics.Color;",
               "import android.os.Build;",
               "import android.os.Bundle;",
+              "import android.view.View;",
               "import android.view.Window;",
               "import android.view.WindowManager;",
+              "import androidx.core.graphics.Insets;",
+              "import androidx.core.view.ViewCompat;",
               "import androidx.core.view.WindowCompat;",
+              "import androidx.core.view.WindowInsetsCompat;",
               "import androidx.core.view.WindowInsetsControllerCompat;",
               "import com.getcapacitor.BridgeActivity;",
               "",
@@ -400,7 +411,7 @@ jobs:
               "            window.setNavigationBarContrastEnforced(false);",
               "        }",
               "",
-              "        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && Build.VERSION.SDK_INT < 35) {",
+              "        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && Build.VERSION_SDK_INT < 35) {",
               "            WindowManager.LayoutParams lp = window.getAttributes();",
               "            lp.layoutInDisplayCutoutMode =",
               "                WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;",
@@ -415,6 +426,17 @@ jobs:
               "        if (controller != null) {",
               "            controller.setAppearanceLightStatusBars(!isNight);",
               "            controller.setAppearanceLightNavigationBars(!isNight);",
+              "        }",
+              "",
+              "        // 合并软键盘 IME 底部避让区，确保 Edge-to-Edge 下弹出输入法时不遮挡表单输入框",
+              "        View contentView = findViewById(android.R.id.content);",
+              "        if (contentView != null) {",
+              "            ViewCompat.setOnApplyWindowInsetsListener(contentView, (v, insets) -> {",
+              "                Insets imeInsets = insets.getInsets(WindowInsetsCompat.Type.ime());",
+              "                v.setPadding(v.getPaddingLeft(), v.getPaddingTop(), v.getPaddingRight(), imeInsets.bottom);",
+              "                return insets;",
+              "            });",
+              "            ViewCompat.requestApplyInsets(contentView);",
               "        }",
               "    }",
               "}",
@@ -432,12 +454,13 @@ jobs:
               !finalManifest.includes("adjustResize") ||
               !finalLight.includes("#F8F9FF") ||
               !finalNight.includes("#111318") ||
-              !finalMain.includes("WindowCompat.setDecorFitsSystemWindows(window, false)")
+              !finalMain.includes("WindowCompat.setDecorFitsSystemWindows(window, false)") ||
+              !finalMain.includes("WindowInsetsCompat.Type.ime()")
             ) {
               console.error("::error::Android Edge-to-Edge 适配校验失败");
               process.exit(1);
             }
-            console.log(`已完成 Android 11–16 Edge-to-Edge 适配：${mainActivityPath}`);
+            console.log(`已完成 Android 11–16 Edge-to-Edge 与 IME 避让适配：${mainActivityPath}`);
           '
 
       - name: 校验原生插件已正确链接到 Android 工程
@@ -577,7 +600,7 @@ jobs:
           ls -lh "$APK_OUT"
 
       - name: 上传 Android APK 产物
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ steps.build-apk.outputs.artifact_name }}
           path: ${{ steps.build-apk.outputs.apk_path }}
