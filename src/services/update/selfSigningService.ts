@@ -970,6 +970,7 @@ export async function maybeRunAutoPrepareOnForeground(options?: {
           mirrorUrl: config.githubMirror || undefined,
           anisetteUrl: config.anisetteUrl || undefined,
           loopbackIp: config.loopbackIp || undefined,
+          removeExtensions: config.removeExtensionsOnSelfRenew,
           silent: true,
         });
       }
@@ -978,6 +979,7 @@ export async function maybeRunAutoPrepareOnForeground(options?: {
         targetVersion: status.appVersion,
         anisetteUrl: config.anisetteUrl || undefined,
         loopbackIp: config.loopbackIp || undefined,
+        removeExtensions: config.removeExtensionsOnSelfRenew,
         silent: true,
       });
     } catch {
@@ -999,8 +1001,29 @@ export function ensureForegroundAutoPrepareListener(): void {
 }
 
 /**
+ * 判断签名报错是否属于免费 Apple ID 每 7 天 10 个 App ID 限额问题（可通过移除扩展降级重试）
+ */
+export function isAppIdLimitError(err: unknown): boolean {
+  const raw =
+    err instanceof Error ? err.message : typeof err === 'string' ? err : '';
+  if (!raw) return false;
+  const lower = raw.toLowerCase();
+  const localized = t('signingService.errAppIdLimit').toLowerCase();
+  return (
+    lower.includes('maximum number of registered app ids') ||
+    lower.includes('10 app ids') ||
+    lower.includes('maximum of 10 app id') ||
+    lower.includes('limit of 10') ||
+    (lower.includes('9401') && lower.includes('app id')) ||
+    lower.includes('最多注册 10 个 app id') ||
+    lower.includes('最多註冊 10 個 app id') ||
+    (localized.length > 0 && lower.includes(localized))
+  );
+}
+
+/**
  * 清理 Rust `error-stack` 附带的文件路径行（如 `/Users/runner/.cargo/...`）与树形符号（`●`/`├`/`╰`/`│`），
- * 并将常见 Apple GSA 错误码翻译为清晰中文提示。
+ * 并将常见 Apple GSA 错误码翻译为清晰提示。
  */
 export function formatSelfSigningError(err: unknown, fallback = t('signingService.errGeneric')): string {
   const raw =
@@ -1032,6 +1055,9 @@ export function formatSelfSigningError(err: unknown, fallback = t('signingServic
   const summary = parts.length > 0 ? parts.join('；') : raw.trim() || fallback;
   const lower = summary.toLowerCase();
 
+  if (isAppIdLimitError(summary)) {
+    return t('signingService.errAppIdLimit');
+  }
   if (lower.includes('7460') || lower.includes('maximum number of certificates')) {
     return t('signingService.errCertLimit');
   }
@@ -1091,6 +1117,7 @@ export const selfSigningService = {
   prepareUpdate: (
     release: AppReleaseInfo,
     config: SelfSigningConfig,
+    options?: { removeExtensions?: boolean },
   ): Promise<PreparedPackageInfo> =>
     wrapNativeError(
       () =>
@@ -1101,6 +1128,7 @@ export const selfSigningService = {
           mirrorUrl: config.githubMirror || undefined,
           anisetteUrl: config.anisetteUrl || undefined,
           loopbackIp: config.loopbackIp || undefined,
+          removeExtensions: options?.removeExtensions ?? config.removeExtensionsOnSelfRenew,
           silent: false,
         }),
       '下载或离线重签名更新失败',
@@ -1108,6 +1136,7 @@ export const selfSigningService = {
   prepareRenewal: (
     currentVersion: string,
     config: SelfSigningConfig,
+    options?: { removeExtensions?: boolean },
   ): Promise<PreparedPackageInfo> =>
     wrapNativeError(
       () =>
@@ -1115,6 +1144,7 @@ export const selfSigningService = {
           targetVersion: currentVersion,
           anisetteUrl: config.anisetteUrl || undefined,
           loopbackIp: config.loopbackIp || undefined,
+          removeExtensions: options?.removeExtensions ?? config.removeExtensionsOnSelfRenew,
           silent: false,
         }),
       '准备离线续签包失败',

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import {
   api,
   parseError,
@@ -36,15 +36,25 @@ export default function DevicesScreen({
   const [progress, setProgress] = useState<ProgressEvent | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
-  const clipboardTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
+    let cancelled = false;
+    let unlisten: (() => void) | undefined;
+    api
+      .onPairingClipboardCleared((ev) => {
+        if (ev.cleared) {
+          setNotice(t.pairingClipboardCleared);
+        }
+      })
+      .then((fn) => {
+        if (cancelled) fn();
+        else unlisten = fn;
+      });
     return () => {
-      if (clipboardTimerRef.current !== null) {
-        clearTimeout(clipboardTimerRef.current);
-      }
+      cancelled = true;
+      unlisten?.();
     };
-  }, []);
+  }, [t.pairingClipboardCleared]);
 
   const load = useCallback(async () => {
     try {
@@ -144,19 +154,8 @@ export default function DevicesScreen({
     setError(null);
     setNotice(null);
     try {
-      const res = await api.getPairingSchemeUrl(udid);
-      await navigator.clipboard.writeText(res.url);
+      await api.copyPairingSchemeUrl(udid);
       setNotice(t.pairingUrlCopied);
-      if (clipboardTimerRef.current !== null) {
-        clearTimeout(clipboardTimerRef.current);
-      }
-      clipboardTimerRef.current = setTimeout(() => {
-        clipboardTimerRef.current = null;
-        void navigator.clipboard.writeText('').then(
-          () => setNotice(t.pairingClipboardCleared),
-          () => {}
-        );
-      }, 60_000);
     } catch (err) {
       setError(parseError(err).message);
     } finally {

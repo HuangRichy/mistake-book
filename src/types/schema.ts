@@ -152,6 +152,7 @@ export interface SyncProvider {
 export interface SelfSigningConfig {
   autoPrepareEnabled: boolean;
   expiryReminderEnabled: boolean;
+  removeExtensionsOnSelfRenew: boolean;
   anisetteUrl: string;
   githubMirror: string;
   loopbackIp: string;

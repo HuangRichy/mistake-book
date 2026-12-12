@@ -101,6 +101,16 @@ export interface PairingSchemeResult {
   url: string;
 }
 
+export interface PairingClipboardResult {
+  udid: string;
+  clear_after_secs: number;
+}
+
+export interface PairingClipboardClearedEvent {
+  udid: string;
+  cleared: boolean;
+}
+
 export interface ProgressEvent {
   source?: 'setup' | 'devices' | string;
   text: string;
@@ -157,6 +167,8 @@ export const api = {
     invoke<PairingExportResult>('export_pairing_file', { udid, savePath }),
   getPairingSchemeUrl: (udid: string) =>
     invoke<PairingSchemeResult>('get_pairing_scheme_url', { udid }),
+  copyPairingSchemeUrl: (udid: string) =>
+    invoke<PairingClipboardResult>('copy_pairing_scheme_url', { udid }),
 
   pickIpaFile: async (): Promise<string | null> => {
     const selected = await openDialog({
@@ -187,4 +199,9 @@ export const api = {
 
   onOpenDevices: (cb: () => void): Promise<UnlistenFn> =>
     listen('open-devices', () => cb()),
+
+  onPairingClipboardCleared: (
+    cb: (event: PairingClipboardClearedEvent) => void
+  ): Promise<UnlistenFn> =>
+    listen<PairingClipboardClearedEvent>('pairing-clipboard-cleared', (e) => cb(e.payload)),
 };

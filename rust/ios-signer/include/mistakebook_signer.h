@@ -118,6 +118,7 @@ char *mb_signer_prepare_signed_ipa(
     const char *ipa_path,
     const char *expected_sha256,
     const char *target_version,
+    bool remove_extensions,
     const char *cache_dir,
     const char *pairing_path,
     const char *loopback_ip,

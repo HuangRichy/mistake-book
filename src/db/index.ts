@@ -63,6 +63,7 @@ export const DEFAULT_ADVANCED_CAPTURE_CONFIG: AdvancedCaptureConfig = {
 export const DEFAULT_SELF_SIGNING_CONFIG: SelfSigningConfig = {
   autoPrepareEnabled: true,
   expiryReminderEnabled: true,
+  removeExtensionsOnSelfRenew: false,
   anisetteUrl: 'https://ani.iloader.app',
   githubMirror: '',
   loopbackIp: '10.7.0.1',
@@ -1033,6 +1034,10 @@ export async function getSelfSigningConfig(): Promise<SelfSigningConfig> {
       typeof raw.expiryReminderEnabled === 'boolean'
         ? raw.expiryReminderEnabled
         : DEFAULT_SELF_SIGNING_CONFIG.expiryReminderEnabled,
+    removeExtensionsOnSelfRenew:
+      typeof raw.removeExtensionsOnSelfRenew === 'boolean'
+        ? raw.removeExtensionsOnSelfRenew
+        : DEFAULT_SELF_SIGNING_CONFIG.removeExtensionsOnSelfRenew,
     anisetteUrl:
       typeof raw.anisetteUrl === 'string' && raw.anisetteUrl.trim()
         ? raw.anisetteUrl.trim()
@@ -1055,6 +1060,7 @@ export async function saveSelfSigningConfig(cfg: SelfSigningConfig): Promise<voi
     value: {
       autoPrepareEnabled: Boolean(cfg.autoPrepareEnabled),
       expiryReminderEnabled: Boolean(cfg.expiryReminderEnabled),
+      removeExtensionsOnSelfRenew: Boolean(cfg.removeExtensionsOnSelfRenew),
       anisetteUrl: cfg.anisetteUrl.trim() || DEFAULT_SELF_SIGNING_CONFIG.anisetteUrl,
       githubMirror: cfg.githubMirror.trim(),
       loopbackIp: cfg.loopbackIp.trim() || DEFAULT_SELF_SIGNING_CONFIG.loopbackIp,

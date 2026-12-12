@@ -1082,6 +1082,52 @@ pub async fn export_pairing_file(
     })
 }
 
+const PAIRING_CLIPBOARD_CLEAR_SECS: u64 = 60;
+
+#[derive(Serialize)]
+pub struct PairingClipboardResult {
+    pub udid: String,
+    pub clear_after_secs: u64,
+}
+
+#[derive(Clone, Serialize)]
+struct PairingClipboardClearedEvent {
+    udid: String,
+    cleared: bool,
+}
+
+fn sha256_text_hex(text: &str) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(text.as_bytes());
+    hex::encode(hasher.finalize())
+}
+
+fn should_clear_clipboard_for_hash(current_text: &str, expected_hash: &str) -> bool {
+    sha256_text_hex(current_text) == expected_hash
+}
+
+fn copy_text_to_system_clipboard(text: &str) -> Result<(), String> {
+    let mut clipboard = arboard::Clipboard::new()
+        .map_err(|e| format!("无法访问系统剪贴板：{e}"))?;
+    clipboard
+        .set_text(text.to_owned())
+        .map_err(|e| format!("写入系统剪贴板失败：{e}"))?;
+    Ok(())
+}
+
+fn clear_system_clipboard_if_hash_matches(expected_hash: &str) -> bool {
+    let Ok(mut clipboard) = arboard::Clipboard::new() else {
+        return false;
+    };
+    let Ok(current) = clipboard.get_text() else {
+        return false;
+    };
+    if !should_clear_clipboard_for_hash(&current, expected_hash) {
+        return false;
+    }
+    clipboard.clear().or_else(|_| clipboard.set_text(String::new())).is_ok()
+}
+
 #[tauri::command]
 pub async fn get_pairing_scheme_url(
     state: State<'_, Arc<AppState>>,
@@ -1099,4 +1145,80 @@ pub async fn get_pairing_scheme_url(
     let url = pairing::build_pairing_scheme_url(&pairing_bytes);
     Ok(PairingSchemeResult { udid, url })
 }
+
+/// 在 Rust 侧将配对导入链接写入系统剪贴板并记录内容 SHA-256 哈希，
+/// 60 秒后由独立后台任务核对剪贴板内容未被用户覆写时自动清空（不受窗口失焦或组件卸载影响）。
+#[tauri::command]
+pub async fn copy_pairing_scheme_url(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    udid: String,
+) -> CmdResult<PairingClipboardResult> {
+    let _op_guard =
+        ActiveOperationGuard::try_acquire(state.inner().clone(), ActiveOperation::Pairing)
+            .map_err(op_busy_error)?;
+    let (mut mux, provider) = connect_device_for_pairing(&udid).await?;
+    let pairing_bytes = Zeroizing::new(
+        pairing::build_device_pairing_bytes(&mut mux, &provider, &udid)
+            .await
+            .map_err(ApiError::msg)?,
+    );
+    let url = Zeroizing::new(pairing::build_pairing_scheme_url(&pairing_bytes));
+    let expected_hash = sha256_text_hex(url.as_str());
+
+    tokio::task::spawn_blocking(move || copy_text_to_system_clipboard(url.as_str()))
+        .await
+        .map_err(|e| ApiError::msg(format!("复制剪贴板任务异常中断：{e}")))?
+        .map_err(ApiError::msg)?;
+
+    let generation = state.clipboard_clear_gen.fetch_add(1, Ordering::SeqCst) + 1;
+    let state_bg = state.inner().clone();
+    let app_bg = app.clone();
+    let udid_bg = udid.clone();
+
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_secs(PAIRING_CLIPBOARD_CLEAR_SECS)).await;
+        if state_bg.clipboard_clear_gen.load(Ordering::SeqCst) != generation {
+            return;
+        }
+        let hash_for_clear = expected_hash;
+        let cleared = tokio::task::spawn_blocking(move || {
+            clear_system_clipboard_if_hash_matches(&hash_for_clear)
+        })
+        .await
+        .unwrap_or(false);
+        if cleared {
+            let _ = app_bg.emit(
+                "pairing-clipboard-cleared",
+                PairingClipboardClearedEvent {
+                    udid: udid_bg,
+                    cleared: true,
+                },
+            );
+        }
+    });
+
+    Ok(PairingClipboardResult {
+        udid,
+        clear_after_secs: PAIRING_CLIPBOARD_CLEAR_SECS,
+    })
+}
+
+#[cfg(test)]
+mod clipboard_tests {
+    use super::{sha256_text_hex, should_clear_clipboard_for_hash};
+
+    #[test]
+    fn clipboard_clear_guard_matches_exact_payload_only() {
+        let secret_url = "mistakebook://pairing?enc=deflate&data=abc123";
+        let expected_hash = sha256_text_hex(secret_url);
+        assert!(should_clear_clipboard_for_hash(secret_url, &expected_hash));
+        assert!(!should_clear_clipboard_for_hash(
+            "user copied something else",
+            &expected_hash
+        ));
+        assert!(!should_clear_clipboard_for_hash("", &expected_hash));
+    }
+}
+
 

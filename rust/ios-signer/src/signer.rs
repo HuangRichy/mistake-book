@@ -55,6 +55,8 @@ pub struct PreparedPackageInfo {
     pub source_sha256: String,
     pub app_dir_name: String,
     pub bundle_digest: String,
+    #[serde(default)]
+    pub removed_extensions: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -189,13 +191,26 @@ fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<(), String> {
     Ok(())
 }
 
+fn remove_extension_dirs(app_dir: &Path) -> Result<(), String> {
+    for subdir in ["PlugIns", "Extensions", "Watch"] {
+        let dir = app_dir.join(subdir);
+        if dir.exists() {
+            std::fs::remove_dir_all(&dir)
+                .map_err(|e| format!("移除应用扩展目录 {} 失败：{e}", dir.display()))?;
+        }
+    }
+    Ok(())
+}
+
 /// 统一将输入 `.ipa` 全量通过 `extract_ipa_streaming` 受控流式解压至临时目录（彻底杜绝 ZIP 扫描提前截断绕过），
-/// 并递归剥离主包及 `PlugIns/*.appex`、`Extensions/*.appex`、`Watch/*.app` 的 `.{team_id}` 后缀，
+/// 支持按需移除 `PlugIns`/`Extensions`/`Watch` 扩展（应对免费 Apple ID 10 个 App ID 限额降级），
+/// 并递归剥离主包及剩余扩展的 `.{team_id}` 后缀，
 /// 确保 `isideload::Sideloader::sign_app` 不会重复追加 `.{team_id}`，严格保留原应用与扩展的 Bundle ID 与沙盒数据。
 fn normalize_input_for_signing(
     ipa_path: &Path,
     team_id: &str,
     work_dir: &Path,
+    remove_extensions: bool,
 ) -> Result<(PathBuf, Option<PathBuf>), String> {
     if ipa_path.is_dir() {
         let app_name = ipa_path
@@ -205,11 +220,14 @@ fn normalize_input_for_signing(
         let safe_app_name = validate_single_normal_component(app_name, "app_dir_name")?;
         let copied_app = work_dir.join(safe_app_name);
         copy_dir_recursive(ipa_path, &copied_app)?;
+        if remove_extensions {
+            remove_extension_dirs(&copied_app)?;
+        }
         strip_team_suffix_in_app(&copied_app, team_id)?;
         return Ok((copied_app, Some(work_dir.to_path_buf())));
     }
 
-    let app_dir = extract_ipa_streaming(ipa_path, work_dir, false)?;
+    let app_dir = extract_ipa_streaming(ipa_path, work_dir, remove_extensions)?;
     strip_team_suffix_in_app(&app_dir, team_id)?;
     Ok((app_dir, Some(work_dir.to_path_buf())))
 }
@@ -422,7 +440,27 @@ fn parse_mobileprovision_summary(bytes: &[u8]) -> (Option<i64>, Option<String>) 
     (expires_at, team_name)
 }
 
-/// 计算已签名 `.app` 包关键文件（Info.plist、embedded.mobileprovision、CodeResources 与主二进制）的完整性摘要。
+fn hash_file_streaming(
+    hasher: &mut Sha256,
+    path: &Path,
+    buf: &mut [u8],
+    label: &str,
+) -> Result<(), String> {
+    if !path.is_file() {
+        return Err(format!("已签名包缺少 {label}，签名完整性校验失败。"));
+    }
+    let mut f = std::fs::File::open(path).map_err(|e| format!("读取 {label} 失败：{e}"))?;
+    loop {
+        let n = f.read(buf).map_err(|e| format!("哈希 {label} 失败：{e}"))?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    Ok(())
+}
+
+/// 计算已签名 `.app` 包关键文件（主包与 `PlugIns/*.appex` 的 Info.plist / embedded.mobileprovision / CodeResources 及主二进制）的完整性摘要。
 fn compute_bundle_digest(app_dir: &Path) -> Result<(String, String), String> {
     let info_path = app_dir.join("Info.plist");
     let info_bytes =
@@ -451,35 +489,60 @@ fn compute_bundle_digest(app_dir: &Path) -> Result<(String, String), String> {
         .map_err(|e| format!("已签名包缺少 embedded.mobileprovision：{e}"))?;
     hasher.update(&prov_bytes);
 
-    let code_res_path = app_dir.join("_CodeSignature").join("CodeResources");
-    if !code_res_path.is_file() {
-        return Err("已签名包缺少 _CodeSignature/CodeResources，签名完整性校验失败。".into());
-    }
-    let mut cr_file = std::fs::File::open(&code_res_path)
-        .map_err(|e| format!("读取 _CodeSignature/CodeResources 失败：{e}"))?;
     let mut buf = [0u8; 64 * 1024];
-    loop {
-        let n = cr_file
-            .read(&mut buf)
-            .map_err(|e| format!("哈希 _CodeSignature/CodeResources 失败：{e}"))?;
-        if n == 0 {
-            break;
-        }
-        hasher.update(&buf[..n]);
-    }
+    let code_res_path = app_dir.join("_CodeSignature").join("CodeResources");
+    hash_file_streaming(
+        &mut hasher,
+        &code_res_path,
+        &mut buf,
+        "_CodeSignature/CodeResources",
+    )?;
 
     let exec_path = app_dir.join(&executable);
-    if !exec_path.is_file() {
-        return Err(format!("已签名包缺少主二进制文件 {executable}，签名完整性校验失败。"));
-    }
-    let mut f = std::fs::File::open(&exec_path)
-        .map_err(|e| format!("读取已签名主二进制失败：{e}"))?;
-    loop {
-        let n = f.read(&mut buf).map_err(|e| format!("哈希主二进制失败：{e}"))?;
-        if n == 0 {
-            break;
+    hash_file_streaming(
+        &mut hasher,
+        &exec_path,
+        &mut buf,
+        &format!("主二进制文件 {executable}"),
+    )?;
+
+    // 将 PlugIns/*.appex 扩展的签名描述文件与资源摘要纳入整体校验，防止扩展变更或篡改漏检
+    let plugins_dir = app_dir.join("PlugIns");
+    if plugins_dir.is_dir() {
+        let mut appex_entries: Vec<(String, PathBuf)> = Vec::new();
+        let entries = std::fs::read_dir(&plugins_dir)
+            .map_err(|e| format!("读取已签名 PlugIns 目录失败：{e}"))?;
+        for entry in entries {
+            let entry = entry.map_err(|e| format!("遍历已签名 PlugIns 目录失败：{e}"))?;
+            let path = entry.path();
+            if path.is_dir() && path.extension().is_some_and(|ext| ext == "appex") {
+                let name = entry.file_name().to_string_lossy().to_string();
+                appex_entries.push((name, path));
+            }
         }
-        hasher.update(&buf[..n]);
+        appex_entries.sort_by(|a, b| a.0.cmp(&b.0));
+
+        for (ext_name, ext_dir) in appex_entries {
+            hasher.update(b"\0appex:");
+            hasher.update(ext_name.as_bytes());
+            hasher.update(b"\0");
+
+            let ext_prov = ext_dir.join("embedded.mobileprovision");
+            hash_file_streaming(
+                &mut hasher,
+                &ext_prov,
+                &mut buf,
+                &format!("PlugIns/{ext_name}/embedded.mobileprovision"),
+            )?;
+
+            let ext_code_res = ext_dir.join("_CodeSignature").join("CodeResources");
+            hash_file_streaming(
+                &mut hasher,
+                &ext_code_res,
+                &mut buf,
+                &format!("PlugIns/{ext_name}/_CodeSignature/CodeResources"),
+            )?;
+        }
     }
 
     Ok((bundle_id, hex::encode(hasher.finalize())))
@@ -487,10 +550,12 @@ fn compute_bundle_digest(app_dir: &Path) -> Result<(String, String), String> {
 
 /// 离线准备已签名安装包（校验 SHA-256 与 ZIP 魔数 -> 注册设备/申请描述文件 -> 离线重签名 -> 暂存至 cache_dir/prepared/）。
 /// 绝不自动强杀或覆盖安装运行中的应用。
+#[allow(clippy::too_many_arguments)]
 pub async fn prepare_signed_ipa<F>(
     ipa_path: &Path,
     expected_sha256: Option<&str>,
     target_version: &str,
+    remove_extensions: bool,
     cache_dir: &Path,
     pairing_path: &Path,
     loopback_ip: Option<&str>,
@@ -503,6 +568,7 @@ where
         ipa_path,
         expected_sha256,
         target_version,
+        remove_extensions,
         cache_dir,
         pairing_path,
         loopback_ip,
@@ -517,6 +583,7 @@ async fn prepare_signed_ipa_with_limit<F>(
     ipa_path: &Path,
     expected_sha256: Option<&str>,
     target_version: &str,
+    remove_extensions: bool,
     cache_dir: &Path,
     pairing_path: &Path,
     loopback_ip: Option<&str>,
@@ -576,7 +643,12 @@ where
     let team_id_for_norm = team.team_id.clone();
     let work_for_norm = work_dir.clone();
     let (normalized_input, _cleanup_work_dir) = tokio::task::spawn_blocking(move || {
-        normalize_input_for_signing(&ipa_for_norm, &team_id_for_norm, &work_for_norm)
+        normalize_input_for_signing(
+            &ipa_for_norm,
+            &team_id_for_norm,
+            &work_for_norm,
+            remove_extensions,
+        )
     })
     .await
     .map_err(|e| format!("预处理安装包异常中断：{e}"))??;
@@ -668,6 +740,7 @@ where
                 source_sha256,
                 app_dir_name: app_dir_name_owned,
                 bundle_digest,
+                removed_extensions: remove_extensions,
             };
 
             let manifest_bytes = serde_json::to_vec_pretty(&info)
@@ -804,6 +877,7 @@ where
             ipa_path,
             None,
             &inspection.version,
+            remove_extensions,
             cache_dir,
             pairing_path,
             loopback_ip,
@@ -960,3 +1034,96 @@ where
         expires_at,
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{compute_bundle_digest, normalize_input_for_signing};
+    use std::path::Path;
+
+    fn write_minimal_signed_bundle(app_dir: &Path, with_ext: bool) {
+        std::fs::create_dir_all(app_dir.join("_CodeSignature")).unwrap();
+        let info_plist = r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>CFBundleIdentifier</key><string>com.local.mistakebook.TEAM123456</string>
+  <key>CFBundleExecutable</key><string>App</string>
+</dict></plist>"#;
+        std::fs::write(app_dir.join("Info.plist"), info_plist).unwrap();
+        std::fs::write(app_dir.join("embedded.mobileprovision"), b"main-prov-v1").unwrap();
+        std::fs::write(
+            app_dir.join("_CodeSignature").join("CodeResources"),
+            b"main-cr-v1",
+        )
+        .unwrap();
+        std::fs::write(app_dir.join("App"), b"main-binary").unwrap();
+
+        if with_ext {
+            let ext_dir = app_dir.join("PlugIns").join("LiveActivity.appex");
+            std::fs::create_dir_all(ext_dir.join("_CodeSignature")).unwrap();
+            let ext_plist = r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>CFBundleIdentifier</key><string>com.local.mistakebook.TEAM123456.LiveActivity</string>
+</dict></plist>"#;
+            std::fs::write(ext_dir.join("Info.plist"), ext_plist).unwrap();
+            std::fs::write(ext_dir.join("embedded.mobileprovision"), b"ext-prov-v1").unwrap();
+            std::fs::write(
+                ext_dir.join("_CodeSignature").join("CodeResources"),
+                b"ext-cr-v1",
+            )
+            .unwrap();
+        }
+    }
+
+    #[test]
+    fn bundle_digest_covers_plugins_appex_signature_and_provisioning() {
+        let base = std::env::temp_dir().join(format!("mb-digest-test-{}", uuid::Uuid::new_v4()));
+        let app_dir = base.join("App.app");
+        write_minimal_signed_bundle(&app_dir, true);
+
+        let (bid1, digest1) = compute_bundle_digest(&app_dir).expect("initial digest");
+        assert_eq!(bid1, "com.local.mistakebook.TEAM123456");
+
+        // 修改扩展的 CodeResources 必须改变整体摘要
+        let ext_dir = app_dir.join("PlugIns").join("LiveActivity.appex");
+        std::fs::write(
+            ext_dir.join("_CodeSignature").join("CodeResources"),
+            b"ext-cr-v2",
+        )
+        .unwrap();
+        let (_, digest2) = compute_bundle_digest(&app_dir).expect("after cr change");
+        assert_ne!(digest1, digest2);
+
+        // 修改扩展的 embedded.mobileprovision 必须改变整体摘要
+        std::fs::write(ext_dir.join("embedded.mobileprovision"), b"ext-prov-v2").unwrap();
+        let (_, digest3) = compute_bundle_digest(&app_dir).expect("after prov change");
+        assert_ne!(digest2, digest3);
+
+        // 移除扩展目录后仍可计算摘要且摘要变化
+        std::fs::remove_dir_all(app_dir.join("PlugIns")).unwrap();
+        let (_, digest4) = compute_bundle_digest(&app_dir).expect("without plugins");
+        assert_ne!(digest3, digest4);
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn normalize_input_strips_extensions_only_when_requested() {
+        let base = std::env::temp_dir().join(format!("mb-norm-test-{}", uuid::Uuid::new_v4()));
+        let src_app = base.join("App.app");
+        write_minimal_signed_bundle(&src_app, true);
+
+        let work_keep = base.join("work-keep");
+        let (kept_app, _) =
+            normalize_input_for_signing(&src_app, "TEAM123456", &work_keep, false).unwrap();
+        assert!(kept_app.join("PlugIns").join("LiveActivity.appex").is_dir());
+
+        let work_drop = base.join("work-drop");
+        let (dropped_app, _) =
+            normalize_input_for_signing(&src_app, "TEAM123456", &work_drop, true).unwrap();
+        assert!(!dropped_app.join("PlugIns").exists());
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+}
+

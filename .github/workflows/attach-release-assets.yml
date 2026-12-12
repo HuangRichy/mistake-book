@@ -148,18 +148,34 @@ jobs:
           if [ -n "$HARMONY_RUN_ID" ]; then
             mkdir -p dl/harmony
             gh run download "$HARMONY_RUN_ID" -D dl/harmony
-            HAP_SRC=$(find dl/harmony -type f -name '*signed*.hap' ! -name '*unsigned*' | head -n 1)
-            HAP_OUT="MistakeBook-${TARGET_TAG}-harmonyos.hap"
-            if [ -z "$HAP_SRC" ]; then
-              HAP_SRC=$(find dl/harmony -type f -name '*.hap' | head -n 1)
-              HAP_OUT="MistakeBook-${TARGET_TAG}-harmonyos-unsigned.hap"
+            HAP_UNSIGNED_SRC=$(find dl/harmony -type f \( -path '*/mistake-book-harmony-*-unsigned-hap/*.hap' -o -name '*-unsigned.hap' \) | head -n 1)
+            HAP_SIGNED_SRC=$(find dl/harmony -type f \( -path '*/mistake-book-harmony-*-signed-hap/*.hap' -o -name '*-signed.hap' \) ! -name '*-unsigned.hap' | head -n 1)
+
+            if [ -n "$HAP_UNSIGNED_SRC" ] && [ -f "$HAP_UNSIGNED_SRC" ]; then
+              HAP_UNSIGNED_OUT="MistakeBook-${TARGET_TAG}-harmonyos-unsigned.hap"
+              cp "$HAP_UNSIGNED_SRC" "final/${HAP_UNSIGNED_OUT}"
+              EXTRA_ASSETS+=("${HAP_UNSIGNED_OUT}")
+              echo "已归档鸿蒙未签名 HAP：${HAP_UNSIGNED_OUT}（来源：${HAP_UNSIGNED_SRC}）"
             fi
-            if [ -n "$HAP_SRC" ] && [ -f "$HAP_SRC" ]; then
-              cp "$HAP_SRC" "final/${HAP_OUT}"
-              EXTRA_ASSETS+=("${HAP_OUT}")
-            else
-              echo "::error::已指定 HARMONY_RUN_ID=${HARMONY_RUN_ID} 但未在产物中找到 .hap 文件"
-              exit 1
+
+            if [ -n "$HAP_SIGNED_SRC" ] && [ -f "$HAP_SIGNED_SRC" ]; then
+              HAP_SIGNED_OUT="MistakeBook-${TARGET_TAG}-harmonyos.hap"
+              cp "$HAP_SIGNED_SRC" "final/${HAP_SIGNED_OUT}"
+              EXTRA_ASSETS+=("${HAP_SIGNED_OUT}")
+              echo "已归档鸿蒙签名 HAP：${HAP_SIGNED_OUT}（来源：${HAP_SIGNED_SRC}）"
+            fi
+
+            if [ "${#EXTRA_ASSETS[@]}" -eq 0 ]; then
+              HAP_FALLBACK_SRC=$(find dl/harmony -type f -name '*.hap' | head -n 1)
+              if [ -n "$HAP_FALLBACK_SRC" ] && [ -f "$HAP_FALLBACK_SRC" ]; then
+                HAP_FALLBACK_OUT="MistakeBook-${TARGET_TAG}-harmonyos-unsigned.hap"
+                cp "$HAP_FALLBACK_SRC" "final/${HAP_FALLBACK_OUT}"
+                EXTRA_ASSETS+=("${HAP_FALLBACK_OUT}")
+                echo "已归档鸿蒙 HAP（回退匹配）：${HAP_FALLBACK_OUT}（来源：${HAP_FALLBACK_SRC}）"
+              else
+                echo "::error::已指定 HARMONY_RUN_ID=${HARMONY_RUN_ID} 但未在产物中找到 .hap 文件"
+                exit 1
+              fi
             fi
           fi
 

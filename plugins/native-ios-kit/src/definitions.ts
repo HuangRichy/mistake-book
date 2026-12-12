@@ -191,6 +191,7 @@ export interface PreparedPackageInfo {
   sourceSha256: string;
   appDirName?: string;
   bundleDigest?: string;
+  removedExtensions?: boolean;
 }
 
 export interface SigningStatusResult {
@@ -276,6 +277,7 @@ export interface PrepareRenewalOrUpdateOptions {
   mirrorUrl?: string;
   anisetteUrl?: string;
   loopbackIp?: string;
+  removeExtensions?: boolean;
   silent?: boolean;
 }
 

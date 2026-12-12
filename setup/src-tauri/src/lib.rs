@@ -85,6 +85,7 @@ pub fn run() {
             commands::inject_pairing_file,
             commands::export_pairing_file,
             commands::get_pairing_scheme_url,
+            commands::copy_pairing_scheme_url,
         ])
         .build(tauri::generate_context!())
         .expect("MistakeBook Setup failed to build");

@@ -29,6 +29,7 @@ import type {
 import {
   EXPIRY_URGENT_SECONDS,
   getSigningRuntimeSnapshot,
+  isAppIdLimitError,
   isNewerVersion,
   normalizeVersionTag,
   selfSigningService,
@@ -100,6 +101,7 @@ export function SigningUpdateSubpage({ onBack }: SigningUpdateSubpageProps) {
   const [releaseError, setReleaseError] = useState<string | null>(null);
 
   const [notice, setNotice] = useState<StatusNotice | null>(null);
+  const [appIdLimitFallback, setAppIdLimitFallback] = useState<'update' | 'renew' | null>(null);
 
   // 模块级共享任务运行态（退出再进入子页仍可实时同步进度与互斥状态）
   const [runtimeSnap, setRuntimeSnap] = useState<SigningRuntimeSnapshot>(() =>
@@ -445,13 +447,15 @@ export function SigningUpdateSubpage({ onBack }: SigningUpdateSubpageProps) {
     }
   };
 
-  const handleDownloadAndPrepareUpdate = async () => {
+  const handleDownloadAndPrepareUpdate = async (overrideRemoveExtensions?: boolean) => {
     if (!isNativeIOS || isBusy || !latestRelease) return;
-    if (preparedMatchesUpdate) {
+    if (preparedMatchesUpdate && overrideRemoveExtensions === undefined) {
       await confirmAndInstallPrepared(latestRelease.tag);
       return;
     }
 
+    const useRemoveExtensions = overrideRemoveExtensions ?? config.removeExtensionsOnSelfRenew;
+    setAppIdLimitFallback(null);
     setSigningRuntime({
       activeTask: 'prepare_update',
       progress: {
@@ -464,7 +468,9 @@ export function SigningUpdateSubpage({ onBack }: SigningUpdateSubpageProps) {
     });
     setNotice(null);
     try {
-      const prepared = await selfSigningService.prepareUpdate(latestRelease, config);
+      const prepared = await selfSigningService.prepareUpdate(latestRelease, config, {
+        removeExtensions: useRemoveExtensions,
+      });
       await refreshStatus();
       if (mountedRef.current) {
         setNotice({
@@ -474,6 +480,9 @@ export function SigningUpdateSubpage({ onBack }: SigningUpdateSubpageProps) {
       }
     } catch (err) {
       if (mountedRef.current) {
+        if (!useRemoveExtensions && isAppIdLimitError(err)) {
+          setAppIdLimitFallback('update');
+        }
         setNotice({
           type: 'error',
           text: err instanceof Error ? err.message : i18nT('signing.notice.updateFailed'),
@@ -484,8 +493,10 @@ export function SigningUpdateSubpage({ onBack }: SigningUpdateSubpageProps) {
     }
   };
 
-  const handlePrepareRenewal = async () => {
+  const handlePrepareRenewal = async (overrideRemoveExtensions?: boolean) => {
     if (!isNativeIOS || isBusy) return;
+    const useRemoveExtensions = overrideRemoveExtensions ?? config.removeExtensionsOnSelfRenew;
+    setAppIdLimitFallback(null);
     setSigningRuntime({
       activeTask: 'prepare_renew',
       progress: {
@@ -501,6 +512,7 @@ export function SigningUpdateSubpage({ onBack }: SigningUpdateSubpageProps) {
       const prepared = await selfSigningService.prepareRenewal(
         status?.appVersion ?? 'local',
         config,
+        { removeExtensions: useRemoveExtensions },
       );
       await refreshStatus();
       if (mountedRef.current) {
@@ -511,6 +523,9 @@ export function SigningUpdateSubpage({ onBack }: SigningUpdateSubpageProps) {
       }
     } catch (err) {
       if (mountedRef.current) {
+        if (!useRemoveExtensions && isAppIdLimitError(err)) {
+          setAppIdLimitFallback('renew');
+        }
         setNotice({
           type: 'error',
           text: err instanceof Error ? err.message : i18nT('signing.notice.renewFailed'),
@@ -518,6 +533,30 @@ export function SigningUpdateSubpage({ onBack }: SigningUpdateSubpageProps) {
       }
     } finally {
       setSigningRuntime({ activeTask: 'none', progress: null });
+    }
+  };
+
+  const handleRetryWithoutExtensions = async () => {
+    if (!appIdLimitFallback || !isNativeIOS || isBusy) return;
+    const retryKind = appIdLimitFallback;
+    void haptics.impactMedium();
+    setAppIdLimitFallback(null);
+    if (!config.removeExtensionsOnSelfRenew) {
+      const next: SelfSigningConfig = {
+        ...config,
+        removeExtensionsOnSelfRenew: true,
+      };
+      setConfig(next);
+      try {
+        await selfSigningService.saveConfig(next);
+      } catch {
+        // 即使持久化失败，也继续按降级参数执行本次重试
+      }
+    }
+    if (retryKind === 'update') {
+      await handleDownloadAndPrepareUpdate(true);
+    } else {
+      await handlePrepareRenewal(true);
     }
   };
 
@@ -737,7 +776,9 @@ export function SigningUpdateSubpage({ onBack }: SigningUpdateSubpageProps) {
     try {
       const { outcome, installedApps } = await selfSigningService.installLocalIpa({
         stagedPath: target.stagedPath,
-        removeExtensions: target.isSelfUpdate ? false : removeExtensionsOpt,
+        removeExtensions: target.isSelfUpdate
+          ? config.removeExtensionsOnSelfRenew
+          : removeExtensionsOpt,
         cacheForRenewal: target.isSelfUpdate ? false : cacheForRenewalOpt,
         config,
       });
@@ -965,6 +1006,41 @@ export function SigningUpdateSubpage({ onBack }: SigningUpdateSubpageProps) {
       )}
 
       <NoticeBanner notice={notice} />
+
+      {appIdLimitFallback && (
+        <div role="alert" data-tone="info" className="lg-banner flex-col items-stretch gap-2.5">
+          <div className="flex items-start gap-2">
+            <AlertTriangle className="lg-banner-icon mt-0.5 h-4 w-4 shrink-0" />
+            <div className="min-w-0 flex-1 space-y-1">
+              <p className="text-[13.5px] font-semibold text-[var(--lg-text)]">
+                {t('signing.appIdFallbackTitle')}
+              </p>
+              <p className="lg-meta leading-relaxed">
+                {t('signing.appIdFallbackDesc')}
+              </p>
+            </div>
+          </div>
+          <div className="flex items-center justify-end gap-2">
+            <button
+              type="button"
+              disabled={isBusy}
+              onClick={() => setAppIdLimitFallback(null)}
+              className="lg-pill-btn min-h-[34px] px-3 text-[12.5px] font-medium"
+            >
+              {t('common.cancel')}
+            </button>
+            <button
+              type="button"
+              disabled={isBusy}
+              onClick={() => void handleRetryWithoutExtensions()}
+              className="lg-primary-pill min-h-[34px] px-3.5 text-[12.5px] font-semibold"
+            >
+              <RefreshCw className="h-3.5 w-3.5 shrink-0" />
+              <span>{t('signing.appIdFallbackRetryBtn')}</span>
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* 组 1：版本与签名状态 */}
       <section>
@@ -1607,6 +1683,40 @@ export function SigningUpdateSubpage({ onBack }: SigningUpdateSubpageProps) {
                     <span
                       className={`inline-block h-[27px] w-[27px] transform rounded-full bg-white shadow transition-transform ${
                         config.expiryReminderEnabled ? 'translate-x-[22px]' : 'translate-x-[2px]'
+                      }`}
+                    />
+                  </button>
+                </div>
+
+                <div className="flex items-center justify-between gap-3">
+                  <div className="min-w-0 flex-1">
+                    <p className="text-[14px] font-medium text-[var(--lg-text)]">
+                      {t('signing.selfRemoveExtTitle')}
+                    </p>
+                    <p className="lg-meta mt-0.5">{t('signing.selfRemoveExtDesc')}</p>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    disabled={!configLoaded}
+                    aria-checked={config.removeExtensionsOnSelfRenew}
+                    aria-label={t('signing.selfRemoveExtAria')}
+                    onClick={() =>
+                      void handleToggleConfigFlag({
+                        removeExtensionsOnSelfRenew: !config.removeExtensionsOnSelfRenew,
+                      })
+                    }
+                    className={`relative inline-flex h-[31px] w-[51px] shrink-0 items-center rounded-full transition-colors disabled:opacity-45 ${
+                      config.removeExtensionsOnSelfRenew
+                        ? 'bg-[var(--lg-green)]'
+                        : 'bg-[var(--lg-surface-tertiary)]'
+                    }`}
+                  >
+                    <span
+                      className={`inline-block h-[27px] w-[27px] transform rounded-full bg-white shadow transition-transform ${
+                        config.removeExtensionsOnSelfRenew
+                          ? 'translate-x-[22px]'
+                          : 'translate-x-[2px]'
                       }`}
                     />
                   </button>

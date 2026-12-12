@@ -183,7 +183,9 @@ pub fn humanize_apple_error(raw: &str) -> String {
     }
     if lower.contains("maximum number of registered app ids")
         || lower.contains("10 app ids")
+        || lower.contains("maximum of 10 app id")
         || lower.contains("limit of 10")
+        || (lower.contains("9401") && lower.contains("app id"))
     {
         return "免费 Apple ID 每 7 天最多注册 10 个 App ID，本周额度已用完，请稍后重试。".into();
     }

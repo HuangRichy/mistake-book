@@ -349,6 +349,7 @@ pub struct AppState {
     pub twofa_nonce: AtomicU64,
     pub cert_revoke_tx: Mutex<Option<(u64, oneshot::Sender<Option<Vec<String>>>)>>,
     pub cert_revoke_nonce: AtomicU64,
+    pub clipboard_clear_gen: AtomicU64,
 }
 
 impl AppState {
@@ -362,6 +363,7 @@ impl AppState {
             twofa_nonce: AtomicU64::new(1),
             cert_revoke_tx: Mutex::new(None),
             cert_revoke_nonce: AtomicU64::new(1),
+            clipboard_clear_gen: AtomicU64::new(0),
         }
     }
 }

@@ -1336,6 +1336,7 @@ final class SelfSignerRuntime: @unchecked Sendable {
         mirrorUrl: String?,
         anisetteUrl: String?,
         loopbackIp: String?,
+        removeExtensions: Bool,
         silent: Bool,
         onTwoFactorJson: @escaping @Sendable (String) -> Void,
         onProgress: @escaping @Sendable (String, String, UInt32) -> Void
@@ -1438,6 +1439,7 @@ final class SelfSignerRuntime: @unchecked Sendable {
                                         cIpa,
                                         cSha,
                                         cVer,
+                                        removeExtensions,
                                         cCache,
                                         cPairing,
                                         cIp,
@@ -2199,6 +2201,7 @@ extension NativeIOSKitPlugin {
         let mirrorUrl = call.getString("mirrorUrl")
         let anisetteUrl = call.getString("anisetteUrl")
         let loopbackIp = call.getString("loopbackIp")
+        let removeExtensions = call.getBool("removeExtensions") ?? false
         let silent = call.getBool("silent") ?? false
 
         let throttler = ProgressThrottler { [weak self] stage, message, percent in
@@ -2224,6 +2227,7 @@ extension NativeIOSKitPlugin {
                         mirrorUrl: mirrorUrl,
                         anisetteUrl: anisetteUrl,
                         loopbackIp: loopbackIp,
+                        removeExtensions: removeExtensions,
                         silent: silent,
                         onTwoFactorJson: { [weak self] twoFaJson in
                             Task { @MainActor [weak self] in

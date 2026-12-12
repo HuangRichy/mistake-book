@@ -64,15 +64,25 @@ export default function SetupScreen({
   const [installedRec, setInstalledRec] = useState<DeviceRecord | null>(null);
   const [pairingActionBusy, setPairingActionBusy] = useState(false);
   const [pairingNotice, setPairingNotice] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
-  const clipboardTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
+    let cancelled = false;
+    let unlisten: (() => void) | undefined;
+    api
+      .onPairingClipboardCleared((ev) => {
+        if (ev.cleared) {
+          setPairingNotice({ kind: 'ok', text: t.pairingClipboardCleared });
+        }
+      })
+      .then((fn) => {
+        if (cancelled) fn();
+        else unlisten = fn;
+      });
     return () => {
-      if (clipboardTimerRef.current !== null) {
-        clearTimeout(clipboardTimerRef.current);
-      }
+      cancelled = true;
+      unlisten?.();
     };
-  }, []);
+  }, [t.pairingClipboardCleared]);
 
   const loadPhones = useCallback(async (manual = false) => {
     if (phonePollBusyRef.current) return;
@@ -249,19 +259,8 @@ export default function SetupScreen({
     setPairingActionBusy(true);
     setPairingNotice(null);
     try {
-      const res = await api.getPairingSchemeUrl(udid);
-      await navigator.clipboard.writeText(res.url);
+      await api.copyPairingSchemeUrl(udid);
       setPairingNotice({ kind: 'ok', text: t.pairingUrlCopied });
-      if (clipboardTimerRef.current !== null) {
-        clearTimeout(clipboardTimerRef.current);
-      }
-      clipboardTimerRef.current = setTimeout(() => {
-        clipboardTimerRef.current = null;
-        void navigator.clipboard.writeText('').then(
-          () => setPairingNotice({ kind: 'ok', text: t.pairingClipboardCleared }),
-          () => {}
-        );
-      }, 60_000);
     } catch (err) {
       setPairingNotice({ kind: 'err', text: parseError(err).message });
     } finally {
