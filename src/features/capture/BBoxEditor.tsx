@@ -9,10 +9,59 @@ import {
   X,
 } from 'lucide-react';
 import { useI18n, type TranslationKey } from '../../i18n';
+import type { OnnxLayoutBlock, OnnxLayoutCategory } from '../../services/layout';
 import type { BBox } from '../../types/schema';
 import { haptics } from '../../utils/haptics';
 import type { DraftQuestion } from './types';
 import { clampCoord1000, normalizeBBox } from './types';
+
+const ONNX_OVERLAY_STYLE_BY_CATEGORY: Record<
+  OnnxLayoutCategory,
+  { border: string; bg: string; badgeBg: string; label: string }
+> = {
+  figure: {
+    border: 'border-emerald-500/85',
+    bg: 'bg-emerald-500/10',
+    badgeBg: 'bg-emerald-600/85',
+    label: 'FIG',
+  },
+  formula: {
+    border: 'border-violet-500/85',
+    bg: 'bg-violet-500/10',
+    badgeBg: 'bg-violet-600/85',
+    label: 'EQ',
+  },
+  table: {
+    border: 'border-cyan-500/85',
+    bg: 'bg-cyan-500/10',
+    badgeBg: 'bg-cyan-600/85',
+    label: 'TBL',
+  },
+  title: {
+    border: 'border-sky-500/75',
+    bg: 'bg-sky-500/5',
+    badgeBg: 'bg-sky-600/80',
+    label: 'TTL',
+  },
+  text: {
+    border: 'border-teal-500/65',
+    bg: 'bg-teal-500/5',
+    badgeBg: 'bg-teal-600/75',
+    label: 'TXT',
+  },
+  header_footer: {
+    border: 'border-rose-400/70',
+    bg: 'bg-rose-400/5',
+    badgeBg: 'bg-rose-500/80',
+    label: 'HF',
+  },
+  other: {
+    border: 'border-slate-400/65',
+    bg: 'bg-slate-400/5',
+    badgeBg: 'bg-slate-600/75',
+    label: 'OTH',
+  },
+};
 
 export interface BBoxEditorProps {
   imageUrl: string;
@@ -20,6 +69,8 @@ export interface BBoxEditorProps {
   imageHeight: number;
   questions: DraftQuestion[];
   selectedQuestionId: string | null;
+  onnxLayoutBlocks?: OnnxLayoutBlock[];
+  showOnnxLayoutOverlay?: boolean;
   streamingLayout?: boolean;
   disabled?: boolean;
   onSelectQuestion: (tempId: string) => void;
@@ -186,6 +237,8 @@ export function BBoxEditor({
   imageHeight,
   questions,
   selectedQuestionId,
+  onnxLayoutBlocks,
+  showOnnxLayoutOverlay = false,
   streamingLayout = false,
   disabled = false,
   onSelectQuestion,
@@ -996,6 +1049,12 @@ export function BBoxEditor({
             <span className="inline-block h-2.5 w-3.5 rounded-[3px] border-[1.5px] border-dashed border-[#FF9500] bg-[#FF9500]/15" />
             {t('bbox.legendFigure')}
           </span>
+          {showOnnxLayoutOverlay && onnxLayoutBlocks && onnxLayoutBlocks.length > 0 && (
+            <span className="inline-flex items-center gap-1.5">
+              <span className="inline-block h-2.5 w-3.5 rounded-[3px] border-[1.5px] border-dotted border-emerald-500 bg-emerald-500/15" />
+              {t('bbox.legendOnnxLayout', { count: onnxLayoutBlocks.length })}
+            </span>
+          )}
         </div>
 
         <div className="flex items-center gap-1.5">
@@ -1089,6 +1148,30 @@ export function BBoxEditor({
             }}
             className="bbox-no-callout pointer-events-none block h-full w-full object-fill"
           />
+
+          {/* 端侧 ONNX 版面参考框调试层（默认关闭，不拦截触摸/拖拽事件） */}
+          {showOnnxLayoutOverlay &&
+            onnxLayoutBlocks &&
+            onnxLayoutBlocks.length > 0 &&
+            onnxLayoutBlocks.map((block, bIdx) => {
+              const palette =
+                ONNX_OVERLAY_STYLE_BY_CATEGORY[block.category] ??
+                ONNX_OVERLAY_STYLE_BY_CATEGORY.other;
+              return (
+                <div
+                  key={`onnx-${bIdx}-${block.classId}`}
+                  aria-hidden="true"
+                  style={bboxToPercentStyle(block.bbox)}
+                  className={`pointer-events-none absolute z-[8] rounded-[4px] border border-dotted ${palette.border} ${palette.bg}`}
+                >
+                  <span
+                    className={`absolute left-0 top-0 inline-block max-w-full truncate rounded-br-[4px] px-1 py-[1px] font-mono text-[9px] font-semibold leading-none text-white ${palette.badgeBg}`}
+                  >
+                    {palette.label} {Math.round(block.score * 100)}%
+                  </span>
+                </div>
+              );
+            })}
 
           {/* 全页题目选框：仅当前聚焦题显示 4 角手柄、4 条可拖边与删除按钮，未聚焦框体极简清爽 */}
           {questions.map((q, qIdx) => {

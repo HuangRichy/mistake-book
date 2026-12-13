@@ -1,4 +1,5 @@
 import type { BBox, CapturePipelineMode, CleanMode } from '../../types/schema';
+import type { OnnxLayoutBlock } from '../../services/layout/layoutTypes';
 
 /**
  * 归一化后的拍摄原图结构（与 normalizeImageFile 返回一致，不常驻 2-3MB dataUrl）
@@ -100,6 +101,10 @@ export interface PageTask {
   streamingLayout?: boolean;
   /** 流式定位期间已实时发现的题框计数 */
   streamedCount?: number;
+  /** 端侧 ONNX 文档版面检测结果块（仅当用户开启且推理成功时填充） */
+  onnxLayoutBlocks?: OnnxLayoutBlock[];
+  /** 端侧 ONNX 推理耗时（毫秒） */
+  onnxLayoutDurationMs?: number;
   /** 本页是否已入库保存（避免重复入库） */
   saved: boolean;
   /** 本页已入库保存的题目 ID 列表 */

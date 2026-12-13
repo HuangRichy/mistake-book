@@ -21,6 +21,10 @@ import { useBodyScrollLock } from '../../utils/bodyScrollLock';
 import { haptics } from '../../utils/haptics';
 import { cropAndCleanBBox } from '../../utils/imageProcessor';
 import { isCompactFigureBBox } from '../../utils/inkAwareCrop';
+import {
+  buildFigureExclusionBoxes,
+  type OnnxLayoutBlock,
+} from '../../services/layout';
 import { observeCardOverflowingKatex, renderMistakeHtml } from '../../utils/markdown';
 import { useHideNativeTabBar } from '../../utils/nativeTabBar';
 import { useIsAndroidM3 } from '../../utils/platform';
@@ -49,6 +53,7 @@ export interface QuestionReviewCardProps {
   index: number;
   question: DraftQuestion;
   sourceBlob: Blob;
+  onnxLayoutBlocks?: OnnxLayoutBlock[];
   isSelected: boolean;
   disabled?: boolean;
   onSelect: () => void;
@@ -85,6 +90,7 @@ export function QuestionReviewCard({
   index,
   question,
   sourceBlob,
+  onnxLayoutBlocks,
   isSelected,
   disabled = false,
   onSelect,
@@ -151,6 +157,13 @@ export function QuestionReviewCard({
   cropCleanModeRef.current = question.cropCleanMode;
   const customCropBlobRef = useRef(question.customCropBlob);
   customCropBlobRef.current = question.customCropBlob;
+  const onnxLayoutBlocksRef = useRef(onnxLayoutBlocks);
+  onnxLayoutBlocksRef.current = onnxLayoutBlocks;
+
+  const layoutKey = useMemo(
+    () => (onnxLayoutBlocks && onnxLayoutBlocks.length > 0 ? `onnx:${onnxLayoutBlocks.length}` : 'none'),
+    [onnxLayoutBlocks],
+  );
 
   // 生成用于触发防抖裁剪的稳定指纹（使用 Blob 引用身份，编辑文字不触发重算）
   const figuresSignature = useMemo(
@@ -200,7 +213,7 @@ export function QuestionReviewCard({
 
         try {
           for (const fig of figuresRef.current) {
-            const sig = `${fig.bbox.join(',')}:${fig.cleanMode}:${questionBBoxKey}`;
+            const sig = `${fig.bbox.join(',')}:${fig.cleanMode}:${questionBBoxKey}:${layoutKey}`;
             let blob: Blob;
             if (fig.customBlob) {
               blob = fig.customBlob;
@@ -209,9 +222,15 @@ export function QuestionReviewCard({
               if (cached && cached.sig === sig) {
                 blob = cached.blob;
               } else {
+                const exclusionBBoxes = buildFigureExclusionBoxes(
+                  fig.bbox,
+                  questionBBoxRef.current,
+                  onnxLayoutBlocksRef.current,
+                );
                 blob = await cropAndCleanBBox(sourceBlob, fig.bbox, fig.cleanMode, {
                   inkAwarePadding: true,
                   clampBoundsBBox: questionBBoxRef.current,
+                  exclusionBBoxes,
                 });
                 baseFigureBlobsRef.current[fig.id] = { sig, blob };
               }
@@ -251,7 +270,7 @@ export function QuestionReviewCard({
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [sourceBlob, figuresSignature, questionBBoxKey, t]);
+  }, [sourceBlob, figuresSignature, questionBBoxKey, layoutKey, t]);
 
   // 仅裁剪模式下实时防抖裁剪并净化整道原题（若已有手擦 customCropBlob 则优先使用）
   useEffect(() => {
@@ -402,15 +421,21 @@ export function QuestionReviewCard({
     setPreparingEraserKey(`fig_${figureId}`);
     setCropError(null);
     try {
-      const sig = `${fig.bbox.join(',')}:${fig.cleanMode}:${questionBBoxKey}`;
+      const sig = `${fig.bbox.join(',')}:${fig.cleanMode}:${questionBBoxKey}:${layoutKey}`;
       let baseBlob =
         baseFigureBlobsRef.current[figureId]?.sig === sig
           ? baseFigureBlobsRef.current[figureId].blob
           : null;
       if (!baseBlob) {
+        const exclusionBBoxes = buildFigureExclusionBoxes(
+          fig.bbox,
+          question.questionBBox,
+          onnxLayoutBlocksRef.current,
+        );
         baseBlob = await cropAndCleanBBox(sourceBlob, fig.bbox, fig.cleanMode, {
           inkAwarePadding: true,
           clampBoundsBBox: question.questionBBox,
+          exclusionBBoxes,
         });
         baseFigureBlobsRef.current[figureId] = { sig, blob: baseBlob };
       }

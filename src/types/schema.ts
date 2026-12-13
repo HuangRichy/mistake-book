@@ -108,6 +108,15 @@ export type VlmImageQuality = 'fast' | 'balanced' | 'hd';
 // 双页摊开教辅/A3 试卷中缝自动切分策略
 export type DualPageSplitMode = 'auto' | 'off';
 
+// 端侧 ONNX 文档版面检测模型档位（第一期仅接入前后处理同构的 PP-DocLayout-S / M）
+export type OnnxLayoutModelId = 'pp_doclayout_s' | 'pp_doclayout_m';
+
+// 端侧 ONNX 模型下载源
+export type OnnxLayoutDownloadSource = 'huggingface' | 'hf_mirror' | 'custom';
+
+// 软件更新通道：正式版（Stable）或快照预览版（Snapshot / Pre-release）
+export type UpdateChannel = 'stable' | 'snapshot';
+
 // 高级识图与诊断配置（不影响错题详解模型）
 export interface AdvancedCaptureConfig {
   vlmThinkingMode: ThinkingPreference;
@@ -115,6 +124,16 @@ export interface AdvancedCaptureConfig {
   vlmImageQuality: VlmImageQuality;
   dualPageSplitMode: DualPageSplitMode;
   enableVerboseLog: boolean;
+  /** 是否启用端侧 ONNX 文档版面检测增强（仅当模型已下载至本地 IndexedDB 时生效） */
+  enableOnnxLayout: boolean;
+  /** 端侧 ONNX 模型档位（默认极速轻量档 pp_doclayout_s） */
+  onnxLayoutModelId: OnnxLayoutModelId;
+  /** 端侧 ONNX 模型下载源 */
+  onnxLayoutDownloadSource: OnnxLayoutDownloadSource;
+  /** 自定义 ONNX 模型 URL（仅当 onnxLayoutDownloadSource === 'custom' 时使用） */
+  onnxLayoutCustomUrl: string;
+  /** 调试可视化开关：在拍题画布上叠加显示端侧 ONNX 版面参考框（默认关闭） */
+  showOnnxLayoutOverlay: boolean;
 }
 
 // 云端同步配置

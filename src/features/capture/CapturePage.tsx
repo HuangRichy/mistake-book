@@ -93,6 +93,7 @@ export function CapturePage({
     activePageId,
     targetFolderId,
     vlmConfig,
+    advancedConfig,
     configLoaded,
     apiKeyDialog,
     saving,
@@ -1406,6 +1407,8 @@ export function CapturePage({
                 imageHeight={activePage.normalizedImage.height}
                 questions={activePage.questions}
                 selectedQuestionId={activePage.selectedQuestionId}
+                onnxLayoutBlocks={activePage.onnxLayoutBlocks}
+                showOnnxLayoutOverlay={advancedConfig.showOnnxLayoutOverlay}
                 streamingLayout={activePageStreaming}
                 disabled={saving || activePage.saved || activePageStreaming}
                 onSelectQuestion={(tempId) => selectQuestionInPage(activePage.id, tempId)}
@@ -1452,6 +1455,7 @@ export function CapturePage({
                         index={idx}
                         question={q}
                         sourceBlob={activePage.normalizedImage!.blob}
+                        onnxLayoutBlocks={activePage.onnxLayoutBlocks}
                         isSelected={q.tempId === activePage.selectedQuestionId}
                         disabled={saving || activePage.saved || activePageStreaming}
                         onSelect={() => selectQuestionInPage(activePage.id, q.tempId)}

@@ -21,6 +21,8 @@ export interface InkAwareCropOptions {
   idleWhiteMarginPx?: number;
   /** 允许扩展的边界约束矩形（例如所属题框范围；默认整图） */
   boundsRect?: PixelRect;
+  /** 端侧 ONNX 版面模型提供的外部硬禁区矩形（与当前输入缓冲区同像素坐标系，严禁聚类吸收中心落入禁区的连通域） */
+  exclusionBoxes?: PixelRect[];
 }
 
 export interface InkAwareCropResult extends PixelRect {
@@ -1101,10 +1103,48 @@ export function computeInkAwareExpandedCropRect(
     ? relB
     : detectHorizontalTextLineWall(inkMask, searchW, searchH, relL - 4, relR + 4, relB, 1);
 
+  // 将外部硬禁区矩形映射至局部 ROI 相对坐标系（过滤非法或与 ROI 无交集的框）
+  const roiExclusions: Array<{ x0: number; y0: number; x1: number; y1: number }> = [];
+  if (Array.isArray(options.exclusionBoxes) && options.exclusionBoxes.length > 0) {
+    for (const eb of options.exclusionBoxes) {
+      if (
+        !eb ||
+        !Number.isFinite(eb.x) ||
+        !Number.isFinite(eb.y) ||
+        !Number.isFinite(eb.width) ||
+        !Number.isFinite(eb.height) ||
+        eb.width <= 0 ||
+        eb.height <= 0
+      ) {
+        continue;
+      }
+      const ex0 = Math.max(0, Math.floor(eb.x) - searchLeft);
+      const ey0 = Math.max(0, Math.floor(eb.y) - searchTop);
+      const ex1 = Math.min(searchW - 1, Math.ceil(eb.x + eb.width) - 1 - searchLeft);
+      const ey1 = Math.min(searchH - 1, Math.ceil(eb.y + eb.height) - 1 - searchTop);
+      if (ex1 >= ex0 && ey1 >= ey0) {
+        roiExclusions.push({ x0: ex0, y0: ey0, x1: ex1, y1: ey1 });
+      }
+    }
+  }
+
+  const isComponentCenterInExclusion = (c: ConnectedComponent): boolean => {
+    if (roiExclusions.length === 0) return false;
+    const cx = (c.x0 + c.x1) * 0.5;
+    const cy = (c.y0 + c.y1) * 0.5;
+    for (let k = 0; k < roiExclusions.length; k += 1) {
+      const ex = roiExclusions[k];
+      if (cx >= ex.x0 && cx <= ex.x1 && cy >= ex.y0 && cy <= ex.y1) {
+        return true;
+      }
+    }
+    return false;
+  };
+
   // 步骤 3：在已洗白 ROI 上提取全部 8 连通印刷部件
   const { components } = extractConnectedComponents(inkMask, searchW, searchH);
 
-  // 初始种子集合：与（内裁后）原始 fig.bbox 重叠的非横线有效连通域，且不得跨越上下正文行墙
+  // 初始种子集合：与（内裁后）原始 fig.bbox 重叠的非横线有效连通域，且不得跨越上下正文行墙或落入外部硬禁区
   const seedIndices: number[] = [];
   const inCluster = new Uint8Array(components.length);
 
@@ -1115,6 +1155,8 @@ export function computeInkAwareExpandedCropRect(
     // 若部件主体已落入内裁切掉的选项行区域外侧，绝不作为种子
     if (topTrim.trimmed && c.y0 < relT) continue;
     if (bottomTrim.trimmed && c.y1 > relB) continue;
+    // 外部硬禁区守卫：重心落入外部禁区的相邻行/邻块绝不作为种子
+    if (isComponentCenterInExclusion(c)) continue;
 
     if (boxesOverlap(c.x0, c.y0, c.x1, c.y1, relL, relT, relR, relB)) {
       // 若部件跨过了上下正文行墙，则属于误触邻行的大连通块，不作为种子
@@ -1146,8 +1188,10 @@ export function computeInkAwareExpandedCropRect(
       if (sc.y1 > unionY1) unionY1 = sc.y1;
     }
 
-    // 水平近距字簇聚合阈值：跨越 H 断笔左竖或 H–₂ 窄缝，但停在左侧反应箭头 `→` 之前的宽白槽处
-    const maxHorizGap = Math.max(5, Math.min(8, Math.round(0.38 * charH)));
+    // 收紧同行横向跨缝吸收阈值：近边保留 6–7px 以保护被劈半的 H 左竖与紧邻 H₂，远端收紧至 3–4px 双保险挡住左侧 `Ca(OH)₂ →` 反应条件
+    const maxHorizGap = Math.max(6, Math.min(7, Math.round(0.36 * charH)));
+    const maxFarOutwardHorizGap = Math.max(3, Math.min(4, Math.round(0.22 * charH)));
+    const nearEdgeBandPx = Math.max(12, Math.round(charH * 1.15));
     // 上下杂原子短缝聚合阈值：吸收斜键顶端/底端窄宽度杂原子 O/N/S
     const maxVertGap = Math.max(7, Math.min(13, Math.round(0.45 * charH)));
     const maxGlyphDim = Math.max(36, Math.round(charH * 2.4));
@@ -1209,6 +1253,8 @@ export function computeInkAwareExpandedCropRect(
         if (inCluster[i]) continue;
         const c = components[i];
         if (c.isRuledLine || c.isReactionArrow) continue;
+        // 硬禁区拦截：严禁吸收中心落入外部硬禁区的连通域
+        if (isComponentCenterInExclusion(c)) continue;
         if (
           c.x0 < limitMinX ||
           c.x1 > limitMaxX ||
@@ -1232,13 +1278,16 @@ export function computeInkAwareExpandedCropRect(
           }
         }
 
-        // 规则 B：左右近距字簇聚合（与已聚类部件垂直重叠明显且水平间距极短 <= max(5px, 0.38 * charH)）
+        // 规则 B：左右近距字簇聚合（收紧向外部的横向跳距，远端再收紧防链式吞入左侧反应条件）
         if (!absorb && c.w <= maxGlyphDim && c.h <= maxGlyphDim) {
+          const isFarOutward =
+            c.x1 < relL - nearEdgeBandPx || c.x0 > relR + nearEdgeBandPx;
+          const allowedHGap = isFarOutward ? maxFarOutwardHorizGap : maxHorizGap;
           for (let j = 0; j < clusterList.length; j += 1) {
             const s = clusterList[j];
             const hGap =
               c.x1 < s.x0 ? s.x0 - c.x1 - 1 : c.x0 > s.x1 ? c.x0 - s.x1 - 1 : 0;
-            if (hGap > maxHorizGap) continue;
+            if (hGap > allowedHGap) continue;
 
             const vOverlap = Math.min(c.y1, s.y1) - Math.max(c.y0, s.y0) + 1;
             const minH = Math.min(c.h, s.h);
@@ -1451,3 +1500,157 @@ export function computeInkAwareExpandedCropRect(
     isCompactFigure: isCompactFigureDimensions(finalWidth, finalHeight),
   };
 }
+
+/**
+ * 裁剪洗白后残留墨迹定向抹白：
+ * - 仅针对与插图主体骨架完全不连通、且重心与主体像素落入外部硬禁区（`exclusionRects`）的残留文字/公式笔画置纯白；
+ * - 任何与主插图核心区（`figureCoreRect`）相连通的笔画（哪怕边角擦过禁区边缘）均 100% 保留，杜绝自我抹白。
+ * 返回被抹白的像素总数。
+ */
+export function eraseResidualInkInExclusionBoxes(
+  imageData: { width: number; height: number; data: Uint8ClampedArray },
+  exclusionRects: readonly PixelRect[],
+  figureCoreRect?: PixelRect,
+): number {
+  const { width, height, data } = imageData;
+  if (
+    width <= 0 ||
+    height <= 0 ||
+    !data ||
+    data.length < width * height * 4 ||
+    !exclusionRects ||
+    exclusionRects.length === 0
+  ) {
+    return 0;
+  }
+
+  // 裁剪并规范化落入当前输出画布的禁区矩形
+  const clippedEx: Array<{ x0: number; y0: number; x1: number; y1: number }> = [];
+  for (const r of exclusionRects) {
+    if (
+      !r ||
+      !Number.isFinite(r.x) ||
+      !Number.isFinite(r.y) ||
+      !Number.isFinite(r.width) ||
+      !Number.isFinite(r.height) ||
+      r.width <= 0 ||
+      r.height <= 0
+    ) {
+      continue;
+    }
+    const x0 = Math.max(0, Math.floor(r.x));
+    const y0 = Math.max(0, Math.floor(r.y));
+    const x1 = Math.min(width - 1, Math.ceil(r.x + r.width) - 1);
+    const y1 = Math.min(height - 1, Math.ceil(r.y + r.height) - 1);
+    if (x1 >= x0 && y1 >= y0) {
+      clippedEx.push({ x0, y0, x1, y1 });
+    }
+  }
+  if (clippedEx.length === 0) return 0;
+
+  const isInAnyExclusion = (px: number, py: number): boolean => {
+    for (let k = 0; k < clippedEx.length; k += 1) {
+      const e = clippedEx[k];
+      if (px >= e.x0 && px <= e.x1 && py >= e.y0 && py <= e.y1) return true;
+    }
+    return false;
+  };
+
+  // 构建当前裁剪图主体安全核心（默认取图中心 60% 区域或传入的原始 FIG 核心）
+  const coreX0 = figureCoreRect
+    ? Math.max(0, Math.floor(figureCoreRect.x + figureCoreRect.width * 0.15))
+    : Math.floor(width * 0.2);
+  const coreY0 = figureCoreRect
+    ? Math.max(0, Math.floor(figureCoreRect.y + figureCoreRect.height * 0.15))
+    : Math.floor(height * 0.2);
+  const coreX1 = figureCoreRect
+    ? Math.min(width - 1, Math.ceil(figureCoreRect.x + figureCoreRect.width * 0.85) - 1)
+    : Math.ceil(width * 0.8) - 1;
+  const coreY1 = figureCoreRect
+    ? Math.min(height - 1, Math.ceil(figureCoreRect.y + figureCoreRect.height * 0.85) - 1)
+    : Math.ceil(height * 0.8) - 1;
+
+  const total = width * height;
+  const darkMask = new Uint8Array(total);
+  for (let i = 0; i < total; i += 1) {
+    const p = i * 4;
+    const luma = (77 * data[p] + 150 * data[p + 1] + 29 * data[p + 2]) >> 8;
+    if (luma < 225) {
+      darkMask[i] = 1;
+    }
+  }
+
+  const visited = new Uint8Array(total);
+  const queue = new Int32Array(total);
+  const compPixels: number[] = [];
+  let erasedPixels = 0;
+
+  for (let start = 0; start < total; start += 1) {
+    if (!darkMask[start] || visited[start]) continue;
+
+    let head = 0;
+    let tail = 0;
+    compPixels.length = 0;
+    visited[start] = 1;
+    queue[tail++] = start;
+
+    let sumX = 0;
+    let sumY = 0;
+    let inExclusionCount = 0;
+    let touchesCoreOutsideExclusion = false;
+
+    while (head < tail) {
+      const idx = queue[head++];
+      compPixels.push(idx);
+      const cx = idx % width;
+      const cy = (idx - cx) / width;
+      sumX += cx;
+      sumY += cy;
+
+      const inEx = isInAnyExclusion(cx, cy);
+      if (inEx) {
+        inExclusionCount += 1;
+      } else if (cx >= coreX0 && cx <= coreX1 && cy >= coreY0 && cy <= coreY1) {
+        touchesCoreOutsideExclusion = true;
+      }
+
+      for (let dy = -1; dy <= 1; dy += 1) {
+        const ny = cy + dy;
+        if (ny < 0 || ny >= height) continue;
+        const nRow = ny * width;
+        for (let dx = -1; dx <= 1; dx += 1) {
+          if (dx === 0 && dy === 0) continue;
+          const nx = cx + dx;
+          if (nx < 0 || nx >= width) continue;
+          const nIdx = nRow + nx;
+          if (darkMask[nIdx] && !visited[nIdx]) {
+            visited[nIdx] = 1;
+            queue[tail++] = nIdx;
+          }
+        }
+      }
+    }
+
+    const count = compPixels.length;
+    if (count === 0) continue;
+    // 只要该连通域触及主骨架核心（非禁区），绝不抹白
+    if (touchesCoreOutsideExclusion) continue;
+
+    const meanX = sumX / count;
+    const meanY = sumY / count;
+    const inExRatio = inExclusionCount / count;
+    if (isInAnyExclusion(meanX, meanY) && inExRatio >= 0.6) {
+      for (let k = 0; k < count; k += 1) {
+        const p = compPixels[k] * 4;
+        data[p] = 255;
+        data[p + 1] = 255;
+        data[p + 2] = 255;
+        data[p + 3] = 255;
+      }
+      erasedPixels += count;
+    }
+  }
+
+  return erasedPixels;
+}
+
