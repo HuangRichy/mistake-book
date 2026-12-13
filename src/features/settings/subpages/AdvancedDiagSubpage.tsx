@@ -13,6 +13,7 @@ import { useI18n } from '../../../i18n';
 import type {
   AdvancedCaptureConfig,
   CapturePipelineMode,
+  DualPageSplitMode,
   ThinkingPreference,
   VlmImageQuality,
 } from '../../../types/schema';
@@ -138,6 +139,30 @@ export function AdvancedDiagSubpage({
                 { value: 'fast', label: t('advanced.quality.fast'), disabled: !configLoaded },
                 { value: 'balanced', label: t('advanced.quality.balanced'), disabled: !configLoaded },
                 { value: 'hd', label: t('advanced.quality.hd'), disabled: !configLoaded },
+              ]}
+            />
+          </div>
+
+          {/* 4. 双页自动切分检测 */}
+          <div className="lg-list-row flex-col items-stretch gap-2.5 py-3.5">
+            <div className="flex flex-col gap-0.5">
+              <span className="text-[15px] font-medium text-[var(--lg-text)]">
+                {t('advanced.dualPageSplitLabel')}
+              </span>
+              <span className="text-[12.5px] leading-snug text-[var(--lg-text-secondary)]">
+                {t('advanced.dualPageSplitDesc')}
+              </span>
+            </div>
+            <LiquidSegmented<DualPageSplitMode>
+              ariaLabel={t('advanced.dualPageSplitAria')}
+              size="sm"
+              value={advancedConfig.dualPageSplitMode}
+              onChange={(mode) =>
+                onUpdateAdvancedConfig({ dualPageSplitMode: mode })
+              }
+              options={[
+                { value: 'auto', label: t('advanced.dualPageSplit.auto'), disabled: !configLoaded },
+                { value: 'off', label: t('advanced.dualPageSplit.off'), disabled: !configLoaded },
               ]}
             />
           </div>

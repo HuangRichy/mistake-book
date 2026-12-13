@@ -105,11 +105,15 @@ export type CapturePipelineMode = 'two_stage' | 'single_pass';
 // 发往 VLM 的识图压缩清晰度档位（仅影响送图体积，本地原图始终保留 2048 高清）
 export type VlmImageQuality = 'fast' | 'balanced' | 'hd';
 
+// 双页摊开教辅/A3 试卷中缝自动切分策略
+export type DualPageSplitMode = 'auto' | 'off';
+
 // 高级识图与诊断配置（不影响错题详解模型）
 export interface AdvancedCaptureConfig {
   vlmThinkingMode: ThinkingPreference;
   capturePipelineMode: CapturePipelineMode;
   vlmImageQuality: VlmImageQuality;
+  dualPageSplitMode: DualPageSplitMode;
   enableVerboseLog: boolean;
 }
 
