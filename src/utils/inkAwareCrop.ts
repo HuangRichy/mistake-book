@@ -91,7 +91,12 @@ function rgbToHsvSimple(r: number, g: number, b: number): [number, number, numbe
   return [h, s, max];
 }
 
-function boxBlurGrid(src: Float32Array, gw: number, gh: number, radius: number): Float32Array {
+function boxBlurGrid(
+  src: Float32Array,
+  gw: number,
+  gh: number,
+  radius: number,
+): Float32Array<ArrayBuffer> {
   const tmp = new Float32Array(gw * gh);
   const dst = new Float32Array(gw * gh);
 
