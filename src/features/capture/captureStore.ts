@@ -14,6 +14,7 @@ import type {
   MistakeQuestion,
   VlmConfig,
 } from '../../types/schema';
+import { appLogger } from '../../utils/appLogger';
 import { haptics } from '../../utils/haptics';
 import {
   clearNativeTabTopBarCache,
@@ -27,10 +28,21 @@ import {
   cropAndCleanBBox,
   describeImageFile,
   evictDecodedSource,
+  extractPagePrintedInkMask,
   normalizeImageFile,
+  prepareDualPageHalfVlmImages,
   prepareVlmImageDataUrl,
 } from '../../utils/imageProcessor';
+import {
+  computeDualPageCropWindows,
+  detectDualPageSeam,
+  mergeDualPageLayoutQuestions,
+} from '../../utils/dualPageSplit';
 import { expandQuestionBBoxForOcr } from '../../utils/inkAwareCrop';
+import {
+  refineDetectedQuestions,
+  type PageInkMask,
+} from '../../utils/questionBoxRefiner';
 import {
   DEFAULT_ANSWER_SPACE_MM,
   generateLocalId,
@@ -41,8 +53,10 @@ import {
 import {
   detectPageLayoutFastStream,
   isSummaryBoxLabel,
+  postProcessLayoutQuestions,
   recognizeMistakesFromImage,
   recognizeSingleQuestionCrop,
+  type VlmLayoutParseResult,
   type VlmLayoutQuestion,
   type VlmRecognizedQuestion,
 } from './vlmService';
@@ -682,6 +696,7 @@ function reconcileStreamedDraftsWithOcrState(
       }
       return {
         ...existing,
+        questionBBox: item.bbox,
         label: item.label ?? existing.label,
         isMarked: Boolean(item.isMarked),
         markReason: item.markReason ?? existing.markReason,
@@ -996,66 +1011,178 @@ async function executePageTask(pageId: string): Promise<void> {
       recognizedEmptyHint: false,
     }));
 
-    // 按识图清晰度档位生成瞬时压缩送图（仅阶段一全页定位图施加轻量 GPU 对比度增强；本地 normalized.blob 始终保持 2048 高清供裁剪打印）
-    const prepared = await prepareVlmImageDataUrl(normalized.blob, latestAdv.vlmImageQuality, {
-      enhanceMarks: isTwoStage,
-    });
-    if (!pageStillExists()) return;
+    // 单次降采样构建整页共享印刷墨迹掩码（读取 ImageData 后立即释放临时 Canvas GPU 纹理），
+    // 同时复用给双页中缝自动检测与题框四边印刷墨迹吸附
+    let pageInkMask: PageInkMask | null = null;
+    try {
+      pageInkMask = await extractPagePrintedInkMask(normalized.blob);
+    } catch (maskErr) {
+      appLogger.warn('vlm', '提取整页印刷墨迹掩码失败，降级跳过墨迹吸附与双页切分', {
+        error: maskErr instanceof Error ? maskErr.message : String(maskErr),
+      });
+    }
+    if (!pageStillExists() || pageAbortControllers.get(pageId) !== controller) return;
 
     if (isTwoStage) {
-      // ===== 模式一（默认）：两段极速流水线（SSE 真流式逐框定位 + 边出框边 3 并发局部高清识字） =====
-      const layoutRes = await detectPageLayoutFastStream(
-        prepared.dataUrl,
-        latestCfg,
-        controller.signal,
-        { width: prepared.width, height: prepared.height },
-        {
-          thinkingMode: latestAdv.vlmThinkingMode,
-          imageSizeKb: prepared.sizeKb,
-        },
-        (streamItem) => {
-          // 严格校验任务所有权，杜绝重识别或删页后旧流向画布注入幽灵框或误启阶段二 OCR
-          if (pageAbortControllers.get(pageId) !== controller || controller.signal.aborted) {
-            return;
-          }
-          // 轻量前置门控：拦截明显属于教辅总结框/提示栏的流式误检，避免无谓派发阶段二 OCR
-          if (isSummaryBoxLabel(streamItem.label)) {
-            return;
-          }
-          const isMarked = Boolean(streamItem.isMarked);
-          const draft = toLayoutDraftQuestion(streamItem, isMarked);
-          let inserted = false;
-          updatePageById(pageId, (curr) => {
-            if (curr.questions.some((q) => q.tempId === draft.tempId)) {
-              return curr;
-            }
-            inserted = true;
-            const nextQuestions = [...curr.questions, draft];
-            return {
-              ...curr,
-              status: 'ready',
-              pipelineMode: 'two_stage',
-              streamingLayout: true,
-              streamedCount: nextQuestions.length,
-              questions: nextQuestions,
-              // 流式定位期间暂不自动聚焦弹角点，避免闪烁干扰
-              selectedQuestionId: null,
-              recognizedEmptyHint: false,
-            };
-          });
+      // ===== 模式一（默认）：两段极速流水线（支持双页自动切分并发定位 + 墨迹吸附 + XY-Cut 确定性分栏排序） =====
+      let layoutRes: VlmLayoutParseResult | null = null;
 
-          // 流水线重叠：命中标记的图文题立刻投入 3 并发阶段二 OCR 队列；未标记题暂保持 idle 不浪费算力
-          if (
-            inserted &&
-            isMarked &&
-            draft.renderMode !== 'crop_only' &&
-            pageAbortControllers.get(pageId) === controller &&
-            !controller.signal.aborted
-          ) {
-            enqueueOcrTasksForPage(pageId, [draft.tempId]);
+      const seamDecision =
+        latestAdv.dualPageSplitMode !== 'off' && pageInkMask
+          ? detectDualPageSeam(pageInkMask)
+          : null;
+
+      if (seamDecision?.shouldSplit) {
+        const windows = computeDualPageCropWindows(
+          seamDecision.seamXRatio,
+          seamDecision.overlapRatio,
+        );
+        appLogger.info('vlm', '命中双页中缝特征，启动左右半页并发一阶段定位', {
+          seamXRatio: Number(windows.seamXRatio.toFixed(3)),
+          overlapRatio: Number(windows.overlapRatio.toFixed(3)),
+          sourceWidth: normalized.width,
+          sourceHeight: normalized.height,
+          ...(seamDecision.metrics ? { metrics: seamDecision.metrics } : {}),
+        });
+
+        try {
+          const halves = await prepareDualPageHalfVlmImages(
+            normalized.blob,
+            windows,
+            latestAdv.vlmImageQuality,
+            { enhanceMarks: true },
+          );
+          if (!pageStillExists() || pageAbortControllers.get(pageId) !== controller) return;
+
+          const noopStreamItem = () => undefined;
+          const [leftRes, rightRes] = await Promise.all([
+            detectPageLayoutFastStream(
+              halves.left.dataUrl,
+              latestCfg,
+              controller.signal,
+              { width: halves.left.width, height: halves.left.height },
+              {
+                thinkingMode: latestAdv.vlmThinkingMode,
+                imageSizeKb: halves.left.sizeKb,
+              },
+              noopStreamItem,
+            ),
+            detectPageLayoutFastStream(
+              halves.right.dataUrl,
+              latestCfg,
+              controller.signal,
+              { width: halves.right.width, height: halves.right.height },
+              {
+                thinkingMode: latestAdv.vlmThinkingMode,
+                imageSizeKb: halves.right.sizeKb,
+              },
+              noopStreamItem,
+            ),
+          ]);
+
+          if (pageAbortControllers.get(pageId) !== controller || !pageStillExists()) return;
+
+          if (leftRes.ok && rightRes.ok) {
+            const mergedAcrossSeam = mergeDualPageLayoutQuestions(
+              leftRes.items,
+              rightRes.items,
+              windows,
+            );
+            const postProcessed = postProcessLayoutQuestions(mergedAcrossSeam);
+            const refinedItems = refineDetectedQuestions(postProcessed, pageInkMask);
+            layoutRes = {
+              ok: true,
+              items: refinedItems,
+              rawText: `--- LEFT HALF ---\n${leftRes.rawText}\n--- RIGHT HALF ---\n${rightRes.rawText}`,
+              durationMs: Math.max(leftRes.durationMs, rightRes.durationMs),
+            };
+          } else if (!controller.signal.aborted) {
+            appLogger.warn('vlm', '双页并发切分定位部分失败，自动安全降级为整页单次定位', {
+              leftOk: leftRes.ok,
+              rightOk: rightRes.ok,
+              leftError: leftRes.ok ? undefined : leftRes.error,
+              rightError: rightRes.ok ? undefined : rightRes.error,
+            });
           }
-        },
-      );
+        } catch (dualErr) {
+          if (controller.signal.aborted) {
+            throw dualErr;
+          }
+          appLogger.warn('vlm', '双页切分并发定位异常，自动安全降级为整页单次定位', {
+            error: dualErr instanceof Error ? dualErr.message : String(dualErr),
+          });
+        }
+      }
+
+      if (!layoutRes) {
+        // 普通单页（零额外 Token 消耗）或双页异常安全降级：走既有整页流式定位
+        const prepared = await prepareVlmImageDataUrl(normalized.blob, latestAdv.vlmImageQuality, {
+          enhanceMarks: true,
+        });
+        if (!pageStillExists() || pageAbortControllers.get(pageId) !== controller) return;
+
+        const singleLayoutRes = await detectPageLayoutFastStream(
+          prepared.dataUrl,
+          latestCfg,
+          controller.signal,
+          { width: prepared.width, height: prepared.height },
+          {
+            thinkingMode: latestAdv.vlmThinkingMode,
+            imageSizeKb: prepared.sizeKb,
+          },
+          (streamItem) => {
+            // 严格校验任务所有权，杜绝重识别或删页后旧流向画布注入幽灵框或误启阶段二 OCR
+            if (pageAbortControllers.get(pageId) !== controller || controller.signal.aborted) {
+              return;
+            }
+            // 轻量前置门控：拦截明显属于教辅总结框/提示栏的流式误检，避免无谓派发阶段二 OCR
+            if (isSummaryBoxLabel(streamItem.label)) {
+              return;
+            }
+            const isMarked = Boolean(streamItem.isMarked);
+            const draft = toLayoutDraftQuestion(streamItem, isMarked);
+            let inserted = false;
+            updatePageById(pageId, (curr) => {
+              if (curr.questions.some((q) => q.tempId === draft.tempId)) {
+                return curr;
+              }
+              inserted = true;
+              const nextQuestions = [...curr.questions, draft];
+              return {
+                ...curr,
+                status: 'ready',
+                pipelineMode: 'two_stage',
+                streamingLayout: true,
+                streamedCount: nextQuestions.length,
+                questions: nextQuestions,
+                // 流式定位期间暂不自动聚焦弹角点，避免闪烁干扰
+                selectedQuestionId: null,
+                recognizedEmptyHint: false,
+              };
+            });
+
+            // 流水线重叠：命中标记的图文题立刻投入 3 并发阶段二 OCR 队列；未标记题暂保持 idle 不浪费算力
+            if (
+              inserted &&
+              isMarked &&
+              draft.renderMode !== 'crop_only' &&
+              pageAbortControllers.get(pageId) === controller &&
+              !controller.signal.aborted
+            ) {
+              enqueueOcrTasksForPage(pageId, [draft.tempId]);
+            }
+          },
+        );
+
+        if (singleLayoutRes.ok) {
+          layoutRes = {
+            ...singleLayoutRes,
+            items: refineDetectedQuestions(singleLayoutRes.items, pageInkMask),
+          };
+        } else {
+          layoutRes = singleLayoutRes;
+        }
+      }
 
       if (pageAbortControllers.get(pageId) !== controller || !pageStillExists()) return;
 
@@ -1147,7 +1274,12 @@ async function executePageTask(pageId: string): Promise<void> {
       return;
     }
 
-    // ===== 模式二（可切换）：单次整页直出 =====
+    // ===== 模式二（可切换）：单次整页直出（同样接入残页过滤、墨迹吸附与 XY-Cut 分栏排序） =====
+    const prepared = await prepareVlmImageDataUrl(normalized.blob, latestAdv.vlmImageQuality, {
+      enhanceMarks: false,
+    });
+    if (!pageStillExists() || pageAbortControllers.get(pageId) !== controller) return;
+
     const result = await recognizeMistakesFromImage(
       prepared.dataUrl,
       latestCfg,
@@ -1173,8 +1305,21 @@ async function executePageTask(pageId: string): Promise<void> {
       return;
     }
 
-    const hasAnyMarked = result.questions.some((q) => Boolean(q.is_marked));
-    const drafts = result.questions.map((item) =>
+    const refinedSinglePass = refineDetectedQuestions(
+      result.questions.map((q) => ({
+        raw: q,
+        bbox: q.question_bbox,
+        figureBBoxes: q.figures.map((f) => f.bbox),
+        isMarked: Boolean(q.is_marked),
+      })),
+      pageInkMask,
+    ).map((wrapped) => ({
+      ...wrapped.raw,
+      question_bbox: wrapped.bbox,
+    }));
+
+    const hasAnyMarked = refinedSinglePass.some((q) => Boolean(q.is_marked));
+    const drafts = refinedSinglePass.map((item) =>
       toDraftQuestion(item, hasAnyMarked ? Boolean(item.is_marked) : true),
     );
     const firstSelected = drafts.find((d) => d.selected) ?? drafts[0] ?? null;

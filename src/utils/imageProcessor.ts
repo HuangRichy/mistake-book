@@ -1,5 +1,11 @@
 import type { BBox, CleanMode } from '../types/schema';
+import type { DualPageCropWindows } from './dualPageSplit';
 import { computeInkAwareExpandedCropRect } from './inkAwareCrop';
+import {
+  buildPagePrintedInkMask,
+  QUESTION_BOX_REFINER_DEFAULTS,
+  type PageInkMask,
+} from './questionBoxRefiner';
 
 interface DecodedImage {
   source: CanvasImageSource;
@@ -742,6 +748,131 @@ export async function prepareVlmImageDataUrl(
       canvas.width = 0;
       canvas.height = 0;
     }
+  }
+}
+
+/**
+ * 一次性降采样提取整页共享印刷墨迹掩码（长边默认 1280px），读取 ImageData 后立即将 Canvas 归零释放 GPU 纹理。
+ * 同时供双页中缝检测与题框四边印刷墨迹吸附复用，避免移动端 Jetsam OOM。
+ */
+export async function extractPagePrintedInkMask(
+  sourceBlob: Blob,
+  maxEdge: number = QUESTION_BOX_REFINER_DEFAULTS.maskMaxEdgePx,
+): Promise<PageInkMask> {
+  const { decoded, release } = await acquireDecodedSource(sourceBlob);
+  let canvas: HTMLCanvasElement | null = null;
+  let rgba: Uint8ClampedArray | null = null;
+  let maskW = 1;
+  let maskH = 1;
+  const sourceWidth = decoded.width;
+  const sourceHeight = decoded.height;
+  try {
+    validateDecodedDimensions(sourceWidth, sourceHeight, '提取整页墨迹掩码');
+    const safeMaxEdge = Number.isFinite(maxEdge) && maxEdge >= 320 ? Math.min(1440, Math.round(maxEdge)) : 1280;
+    const longest = Math.max(sourceWidth, sourceHeight);
+    const scale = longest > safeMaxEdge ? safeMaxEdge / longest : 1;
+    maskW = Math.max(1, Math.round(sourceWidth * scale));
+    maskH = Math.max(1, Math.round(sourceHeight * scale));
+
+    canvas = document.createElement('canvas');
+    canvas.width = maskW;
+    canvas.height = maskH;
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    if (!ctx) {
+      throw new Error(`无法获取 Canvas 2D 上下文（掩码尺寸 ${maskW}x${maskH}）`);
+    }
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, maskW, maskH);
+    ctx.drawImage(decoded.source, 0, 0, maskW, maskH);
+    rgba = ctx.getImageData(0, 0, maskW, maskH).data;
+  } finally {
+    // 严格在读取像素后立即归零 Canvas 释放 GPU 纹理，再进行纯 CPU 掩码构建
+    if (canvas) {
+      canvas.width = 0;
+      canvas.height = 0;
+      canvas = null;
+    }
+    release();
+  }
+
+  return buildPagePrintedInkMask(rgba, maskW, maskH, sourceWidth, sourceHeight);
+}
+
+/**
+ * 按双页中缝裁剪窗口依次生成左/右半页送图（单次仅存活一个临时 Canvas，裁完立即释放 GPU 纹理）
+ */
+export async function prepareDualPageHalfVlmImages(
+  sourceBlob: Blob,
+  windows: DualPageCropWindows,
+  qualityTier: 'fast' | 'balanced' | 'hd' = 'balanced',
+  options?: PrepareVlmImageOptions,
+): Promise<{ left: PreparedVlmImage; right: PreparedVlmImage }> {
+  const preset = VLM_IMAGE_QUALITY_PRESETS[qualityTier] ?? VLM_IMAGE_QUALITY_PRESETS.balanced;
+  const { decoded, release } = await acquireDecodedSource(sourceBlob);
+
+  const renderHalf = async (
+    startRatio: number,
+    endRatio: number,
+  ): Promise<PreparedVlmImage> => {
+    let canvas: HTMLCanvasElement | null = null;
+    try {
+      const sx = Math.max(0, Math.min(decoded.width - 1, Math.floor(decoded.width * startRatio)));
+      const ex = Math.max(sx + 1, Math.min(decoded.width, Math.ceil(decoded.width * endRatio)));
+      const sw = Math.max(1, ex - sx);
+      const sh = decoded.height;
+
+      const longest = Math.max(sw, sh);
+      const scale = longest > preset.maxEdge ? preset.maxEdge / longest : 1;
+      const rawW = Math.max(1, Math.round(sw * scale));
+      const rawH = Math.max(1, Math.round(sh * scale));
+      const { width: targetWidth, height: targetHeight } = fitWithinMaxCanvasPixels(rawW, rawH);
+
+      canvas = document.createElement('canvas');
+      canvas.width = targetWidth;
+      canvas.height = targetHeight;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) {
+        throw new Error(`无法获取半页 Canvas 2D 上下文（${targetWidth}x${targetHeight}）`);
+      }
+
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, targetWidth, targetHeight);
+
+      const applyGpuEnhance = Boolean(options?.enhanceMarks) && 'filter' in ctx;
+      if (applyGpuEnhance) {
+        ctx.filter = 'brightness(0.96) contrast(1.12) saturate(1.15)';
+      }
+      try {
+        ctx.drawImage(decoded.source, sx, 0, sw, sh, 0, 0, targetWidth, targetHeight);
+      } finally {
+        if (applyGpuEnhance) {
+          ctx.filter = 'none';
+        }
+      }
+
+      const compressedBlob = await canvasToBlob(canvas, 'image/jpeg', preset.quality);
+      const dataUrl = await blobToDataUrl(compressedBlob);
+      return {
+        dataUrl,
+        width: targetWidth,
+        height: targetHeight,
+        sizeKb: Math.max(1, Math.round(compressedBlob.size / 1024)),
+      };
+    } finally {
+      if (canvas) {
+        canvas.width = 0;
+        canvas.height = 0;
+      }
+    }
+  };
+
+  try {
+    validateDecodedDimensions(decoded.width, decoded.height, '双页半页裁剪送图');
+    const left = await renderHalf(windows.left.startRatio, windows.left.endRatio);
+    const right = await renderHalf(windows.right.startRatio, windows.right.endRatio);
+    return { left, right };
+  } finally {
+    release();
   }
 }
 

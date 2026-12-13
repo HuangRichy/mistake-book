@@ -436,6 +436,7 @@ export function exportDiagnosticLogText(env?: DiagnosticEnvSummary): string {
       `ThinkingMode: ${env.advancedConfig.vlmThinkingMode}`,
       `PipelineMode: ${env.advancedConfig.capturePipelineMode}`,
       `VlmImageQuality: ${env.advancedConfig.vlmImageQuality}`,
+      `DualPageSplit: ${env.advancedConfig.dualPageSplitMode ?? 'auto'}`,
       `VerboseLog: ${env.advancedConfig.enableVerboseLog ? 'on' : 'off'}`,
     );
   }

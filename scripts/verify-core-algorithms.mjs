@@ -7,6 +7,9 @@
  * 4. 显式打印分页高度预算与全端唯一零外部页边距真相源
  * 5. 阶段一检测框后处理（高 IoU 去重、教辅总结框过滤、纵排选择题选项碎片归并）
  * 6. i18n 单遍 ICU plural 安全插值（防二次递归、空串不强转 0、缺参不泄漏原始语法、zh-* 回退）
+ * 7. 题框印刷墨迹吸附（Ink-Aware Question BBox Snap：切字吸附、彩笔过滤、邻题互斥、横线抑制、NaN/反转兜底）
+ * 8. XY-Cut 确定性分栏排序（双栏/通栏混合/同行容差桶）与贴边残页过滤
+ * 9. 双页中缝自动切分（横屏/竖屏含书脊阴影检测、单页零误触、坐标映射与跨缝去重）
  */
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -385,8 +388,252 @@ try {
   const emptyParam = translateForLocale('en-US', 'print.pagesUnit', { count: '' });
   assert.ok(!emptyParam.includes('plural') && !emptyParam.startsWith('0'), `空字符串不应强转为 0: ${emptyParam}`);
 
+  // 7. 题框印刷墨迹吸附（Ink-Aware Question BBox Snap）测试
+  const refinerMod = await loadTsModule('src/utils/questionBoxRefiner.ts');
+  const {
+    buildPagePrintedInkMask,
+    snapQuestionBBoxesToInk,
+    filterEdgeStubQuestions,
+    sortQuestionsByXYCut,
+    sanitizeNormalizedBBox,
+  } = refinerMod;
+
+  const drawRectRgba = (buf, bw, bh, x0, y0, x1, y1, r, g, b) => {
+    const cx0 = Math.max(0, Math.floor(x0));
+    const cy0 = Math.max(0, Math.floor(y0));
+    const cx1 = Math.min(bw - 1, Math.floor(x1));
+    const cy1 = Math.min(bh - 1, Math.floor(y1));
+    for (let y = cy0; y <= cy1; y += 1) {
+      for (let x = cx0; x <= cx1; x += 1) {
+        const idx = (y * bw + x) * 4;
+        buf[idx] = r;
+        buf[idx + 1] = g;
+        buf[idx + 2] = b;
+        buf[idx + 3] = 255;
+      }
+    }
+  };
+
+  // 7a. 底边压在黑色印刷字上（y=197..205，norm y=394..410）应向外吸附过文字底端到达白带
+  const qW = 400;
+  const qH = 500;
+  const snapRgba = new Uint8ClampedArray(qW * qH * 4).fill(255);
+  // 模拟题末印刷字笔画块（多处字符簇跨越底边 y=200，延伸至 y=205）
+  for (let cx = 60; cx <= 260; cx += 18) {
+    drawRectRgba(snapRgba, qW, qH, cx, 196, cx + 8, 205, 22, 22, 22);
+  }
+  // 模拟左侧红笔手写贴近左边界 x=40（不应被当作印刷墨迹吸附）
+  drawRectRgba(snapRgba, qW, qH, 32, 120, 44, 150, 225, 25, 25);
+  // 模拟右侧蓝笔手写贴近右边界 x=320（不应被吸附）
+  drawRectRgba(snapRgba, qW, qH, 316, 130, 328, 165, 20, 65, 225);
+
+  const snapMask = buildPagePrintedInkMask(snapRgba, qW, qH, 1200, 1500);
+  const [snappedQ1] = snapQuestionBBoxesToInk(
+    [
+      {
+        label: '1',
+        bbox: [200, 100, 400, 800],
+        figureBBoxes: [[240, 150, 320, 350]],
+      },
+    ],
+    snapMask,
+  );
+  assert.ok(
+    snappedQ1.bbox[2] >= 412 && snappedQ1.bbox[2] <= 432,
+    `底边压印刷字应安全外扩包住 y=410 且不超过上限 432，实际 ymax=${snappedQ1.bbox[2]}`,
+  );
+  assert.ok(
+    snappedQ1.bbox[1] >= 94 && snappedQ1.bbox[3] <= 806,
+    `红/蓝彩笔贴近左右边界不得触发大幅外扩，实际 xmin=${snappedQ1.bbox[1]}, xmax=${snappedQ1.bbox[3]}`,
+  );
+  assert.equal(snappedQ1.figureBBoxes.length, 1, '子插图坐标应保留');
+
+  // 7b. 邻题互斥护栏：两题在 Y 方向紧挨（Q1 ymax=400，Q2 ymin=412），Q1 不得侵入 Q2 中点之后
+  const neighborRgba = new Uint8ClampedArray(qW * qH * 4).fill(255);
+  for (let cx = 60; cx <= 260; cx += 16) {
+    drawRectRgba(neighborRgba, qW, qH, cx, 196, cx + 8, 212, 20, 20, 20);
+  }
+  const neighborMask = buildPagePrintedInkMask(neighborRgba, qW, qH, 1200, 1500);
+  const [nQ1, nQ2] = snapQuestionBBoxesToInk(
+    [
+      { label: '1', bbox: [200, 100, 400, 800] },
+      { label: '2', bbox: [412, 100, 620, 800] },
+    ],
+    neighborMask,
+  );
+  assert.ok(
+    nQ1.bbox[2] <= 406 && nQ1.bbox[2] <= nQ2.bbox[0],
+    `邻题互斥护栏必须阻止 Q1 侵入 Q2（midpoint=406），实际 Q1.ymax=${nQ1.bbox[2]}, Q2.ymin=${nQ2.bbox[0]}`,
+  );
+
+  // 7c. NaN / 越界 / 反转题框安全兜底
+  const guardedBox = sanitizeNormalizedBBox([Number.NaN, 1200, -30, Number.POSITIVE_INFINITY]);
+  assert.ok(
+    guardedBox.every((v) => Number.isFinite(v) && v >= 0 && v <= 1000) &&
+      guardedBox[0] < guardedBox[2] &&
+      guardedBox[1] < guardedBox[3],
+    `sanitizeNormalizedBBox 必须保证有限、合法范围与严格有序: ${JSON.stringify(guardedBox)}`,
+  );
+  const [snappedInvalid] = snapQuestionBBoxesToInk(
+    [{ label: 'bad', bbox: [500, 600, 300, 200] }],
+    snapMask,
+  );
+  assert.ok(
+    snappedInvalid.bbox[0] < snappedInvalid.bbox[2] && snappedInvalid.bbox[1] < snappedInvalid.bbox[3],
+    '反转坐标经吸附后仍须满足 ymin < ymax && xmin < xmax',
+  );
+
+  // 8. XY-Cut 确定性分栏排序 + 贴边残页题过滤测试
+  // 8a. 双栏乱序输入（左栏 L1-L3，右栏 R1-R3）应稳定排为 L1, L2, L3, R1, R2, R3
+  const shuffledTwoCol = [
+    { label: 'R2', bbox: [360, 540, 560, 940] },
+    { label: 'L3', bbox: [640, 50, 880, 450] },
+    { label: 'R1', bbox: [80, 540, 310, 940] },
+    { label: 'L1', bbox: [90, 50, 300, 450] },
+    { label: 'R3', bbox: [620, 540, 870, 940] },
+    { label: 'L2', bbox: [340, 50, 590, 450] },
+  ];
+  const sortedTwoCol1 = sortQuestionsByXYCut(shuffledTwoCol).map((q) => q.label);
+  const sortedTwoCol2 = sortQuestionsByXYCut([...shuffledTwoCol].reverse()).map((q) => q.label);
+  assert.deepEqual(sortedTwoCol1, ['L1', 'L2', 'L3', 'R1', 'R2', 'R3'], '双页双栏应先左栏上→下再右栏上→下');
+  assert.deepEqual(sortedTwoCol2, sortedTwoCol1, 'XY-Cut 排序对输入打乱必须 100% 确定性一致');
+
+  // 8b. 含通栏题混合排版（上两栏 -> 中间通栏 -> 下两栏）
+  const mixedSpanning = [
+    { label: 'B_R', bbox: [620, 530, 860, 950] },
+    { label: 'TOP_R', bbox: [80, 530, 300, 950] },
+    { label: 'MID_FULL', bbox: [360, 50, 550, 950] },
+    { label: 'B_L', bbox: [630, 50, 860, 460] },
+    { label: 'TOP_L', bbox: [90, 50, 310, 460] },
+  ];
+  assert.deepEqual(
+    sortQuestionsByXYCut(mixedSpanning).map((q) => q.label),
+    ['TOP_L', 'TOP_R', 'MID_FULL', 'B_L', 'B_R'],
+    '通栏题应水平切分后再分别按左右栏排序',
+  );
+
+  // 8c. 同行小幅 Y 容差桶（18/1000）内按 xmin 从左到右稳定排序
+  const sameRowPair = [
+    { label: 'RIGHT', bbox: [100, 520, 260, 900] },
+    { label: 'LEFT', bbox: [110, 60, 260, 460] },
+  ];
+  assert.deepEqual(
+    sortQuestionsByXYCut(sameRowPair).map((q) => q.label),
+    ['LEFT', 'RIGHT'],
+    '同一行 Y 容差内应按左→右排序',
+  );
+
+  // 8d. 贴边残页过滤：极窄未圈画残页被过滤，正常贴边单栏题与圈画残页保留
+  const withStubs = [
+    { label: 'left_stub', bbox: [200, 0, 340, 55], isMarked: false },
+    { label: 'right_stub', bbox: [400, 945, 530, 1000], isMarked: false },
+    { label: 'marked_edge', bbox: [600, 940, 720, 998], isMarked: true },
+    { label: 'normal_q1', bbox: [100, 20, 320, 940], isMarked: false },
+    { label: 'normal_q2', bbox: [360, 25, 580, 930], isMarked: false },
+  ];
+  const afterStubFilter = filterEdgeStubQuestions(withStubs).map((q) => q.label);
+  assert.deepEqual(
+    afterStubFilter,
+    ['marked_edge', 'normal_q1', 'normal_q2'],
+    `应过滤左右极窄未圈画残页，保留正常宽题与已圈画题，实际 ${JSON.stringify(afterStubFilter)}`,
+  );
+
+  // 9. 双页中缝自动切分并发检测（横屏/竖屏 + 单页防误切 + 坐标映射与跨缝去重）
+  const dualMod = await loadTsModule('src/utils/dualPageSplit.ts');
+  const {
+    detectDualPageSeam,
+    computeDualPageCropWindows,
+    mapHalfBBoxToFullPage,
+    mergeDualPageLayoutQuestions,
+  } = dualMod;
+
+  const buildSyntheticSpreadMask = (sw, sh, srcW, srcH, isDualPage) => {
+    const buf = new Uint8ClampedArray(sw * sh * 4);
+    for (let y = 0; y < sh; y += 1) {
+      for (let x = 0; x < sw; x += 1) {
+        // 中缝处加入逼真的书脊阴影渐变（模拟摊开教辅暗影，验证抗阴影能力）
+        const distFromMid = Math.abs(x - sw * 0.5) / (sw * 0.12);
+        const shadow = isDualPage && distFromMid < 1 ? Math.round((1 - distFromMid) * 65) : 0;
+        const paper = 242 - shadow;
+        const idx = (y * sw + x) * 4;
+        buf[idx] = paper;
+        buf[idx + 1] = paper;
+        buf[idx + 2] = paper;
+        buf[idx + 3] = 255;
+      }
+    }
+    const lineStep = Math.max(10, Math.round(sh / 24));
+    for (let y = Math.round(sh * 0.1); y <= Math.round(sh * 0.9); y += lineStep) {
+      if (isDualPage) {
+        // 左页正文行 + 右页正文行，中间留出 46%–54% 空白中缝
+        drawRectRgba(buf, sw, sh, sw * 0.08, y, sw * 0.44, y + 3, 25, 25, 25);
+        drawRectRgba(buf, sw, sh, sw * 0.56, y, sw * 0.92, y + 3, 25, 25, 25);
+      } else {
+        // 单页正文行连续横跨页面中轴
+        drawRectRgba(buf, sw, sh, sw * 0.08, y, sw * 0.92, y + 3, 25, 25, 25);
+      }
+    }
+    return buildPagePrintedInkMask(buf, sw, sh, srcW, srcH);
+  };
+
+  // 9a. 横屏双页摊开教辅（含书脊暗影）应准确命中中缝
+  const landscapeDual = detectDualPageSeam(buildSyntheticSpreadMask(400, 300, 1600, 1200, true));
+  assert.equal(landscapeDual.shouldSplit, true, `横屏双页应命中中缝切分: ${JSON.stringify(landscapeDual)}`);
+  assert.ok(
+    Math.abs(landscapeDual.seamXRatio - 0.5) < 0.04,
+    `横屏双页 seamXRatio 应接近 0.5，实际 ${landscapeDual.seamXRatio}`,
+  );
+
+  // 9b. 竖屏手机拍摊开双页书也应准确命中中缝
+  const portraitDual = detectDualPageSeam(buildSyntheticSpreadMask(300, 400, 1200, 1600, true));
+  assert.equal(portraitDual.shouldSplit, true, `竖屏双页也应支持中缝切分: ${JSON.stringify(portraitDual)}`);
+  assert.ok(
+    Math.abs(portraitDual.seamXRatio - 0.5) < 0.04,
+    `竖屏双页 seamXRatio 应接近 0.5，实际 ${portraitDual.seamXRatio}`,
+  );
+
+  // 9c. 普通单页试卷正文横跨中轴，绝不可误触双页切分
+  const singlePage = detectDualPageSeam(buildSyntheticSpreadMask(400, 300, 1600, 1200, false));
+  assert.equal(singlePage.shouldSplit, false, `普通单页绝不可误触双页切分: ${JSON.stringify(singlePage)}`);
+
+  // 9d. 左右半页坐标还原 + 跨缝重叠带去重（保留未贴近切口边缘的完整框并合并 isMarked）
+  const cropWins = computeDualPageCropWindows(0.5, 0.03);
+  assert.ok(cropWins.left.endRatio === 0.53 && cropWins.right.startRatio === 0.47);
+  const mappedLeft = mapHalfBBoxToFullPage([100, 0, 300, 1000], cropWins.left.startRatio, cropWins.left.endRatio);
+  assert.deepEqual(mappedLeft, [100, 0, 300, 530]);
+  const mappedRight = mapHalfBBoxToFullPage([100, 0, 300, 1000], cropWins.right.startRatio, cropWins.right.endRatio);
+  assert.deepEqual(mappedRight, [100, 470, 300, 1000]);
+
+  const mergedDual = mergeDualPageLayoutQuestions(
+    [
+      // 左半页独立题
+      { label: '1', bbox: [100, 100, 300, 800], figureBBoxes: [], isMarked: false },
+      // 左半页贴近右切口边缘（rawHalf xmax=985 >= 968）的残缺重复题（但带 isMarked=true）
+      { label: '2', bbox: [360, 895, 540, 985], figureBBoxes: [], isMarked: true, markReason: '红圈' },
+    ],
+    [
+      // 右半页内同一道题（完整未贴左切口边缘，rawHalf xmin=40 > 32，覆盖 fullX 491..841）
+      {
+        label: '2',
+        bbox: [358, 40, 545, 700],
+        figureBBoxes: [[400, 120, 480, 300]],
+        isMarked: false,
+      },
+      // 右半页独立题
+      { label: '3', bbox: [620, 120, 860, 880], figureBBoxes: [], isMarked: false },
+    ],
+    cropWins,
+  );
+  assert.equal(mergedDual.length, 3, `跨缝重叠重复题应合并为 3 题，实际 ${mergedDual.length}`);
+  const mergedDup = mergedDual.find((q) => q.label === '2');
+  assert.ok(mergedDup, '应保留题 2');
+  assert.equal(mergedDup.isMarked, true, '跨缝去重后必须合并 isMarked 标记');
+  assert.equal(mergedDup.markReason, '红圈', '跨缝去重后必须保留 markReason');
+  assert.equal(mergedDup.figureBBoxes.length, 1, '跨缝去重后应保留完整侧的插图框');
+  assert.ok(mergedDup.bbox[3] > 800, `应优先保留非切口边缘更完整的右半页框，实际 xmax=${mergedDup.bbox[3]}`);
+
   console.log(
-    '✅ Core algorithm verification passed (filename template/UTF-8/Windows, Markdown prototype guard, ink-aware CCA/Otsu/bridge/ruled-line, print layout, choice anti-split, i18n ICU plural).',
+    '✅ Core algorithm verification passed (filename template/UTF-8/Windows, Markdown prototype guard, ink-aware CCA/Otsu/bridge/ruled-line, print layout, choice anti-split, i18n ICU plural, question bbox ink snap, XY-Cut sort & edge-stub filter, dual-page seam split & merge).',
   );
 } finally {
   fs.rmSync(tmpDir, { recursive: true, force: true });

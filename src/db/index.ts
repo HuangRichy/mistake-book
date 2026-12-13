@@ -57,6 +57,7 @@ export const DEFAULT_ADVANCED_CAPTURE_CONFIG: AdvancedCaptureConfig = {
   vlmThinkingMode: 'off',
   capturePipelineMode: 'two_stage',
   vlmImageQuality: 'balanced',
+  dualPageSplitMode: 'auto',
   enableVerboseLog: true,
 };
 
@@ -995,6 +996,7 @@ export async function getAdvancedCaptureConfig(): Promise<AdvancedCaptureConfig>
       raw.vlmImageQuality === 'fast' || raw.vlmImageQuality === 'hd'
         ? raw.vlmImageQuality
         : 'balanced',
+    dualPageSplitMode: raw.dualPageSplitMode === 'off' ? 'off' : 'auto',
     enableVerboseLog:
       typeof raw.enableVerboseLog === 'boolean'
         ? raw.enableVerboseLog
