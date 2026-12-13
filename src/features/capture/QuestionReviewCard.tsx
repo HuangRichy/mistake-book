@@ -172,6 +172,11 @@ export function QuestionReviewCard({
     [question.questionBBox, question.cropCleanMode, question.customCropBlob],
   );
 
+  const questionBBoxKey = useMemo(
+    () => question.questionBBox.join(','),
+    [question.questionBBox],
+  );
+
   // 实时防抖裁剪与净化本题所有插图（若已有手擦 customBlob 则优先使用）
   useEffect(() => {
     const currentFigures = figuresRef.current;
@@ -195,7 +200,7 @@ export function QuestionReviewCard({
 
         try {
           for (const fig of figuresRef.current) {
-            const sig = `${fig.bbox.join(',')}:${fig.cleanMode}`;
+            const sig = `${fig.bbox.join(',')}:${fig.cleanMode}:${questionBBoxKey}`;
             let blob: Blob;
             if (fig.customBlob) {
               blob = fig.customBlob;
@@ -246,7 +251,7 @@ export function QuestionReviewCard({
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [sourceBlob, figuresSignature, t]);
+  }, [sourceBlob, figuresSignature, questionBBoxKey, t]);
 
   // 仅裁剪模式下实时防抖裁剪并净化整道原题（若已有手擦 customCropBlob 则优先使用）
   useEffect(() => {

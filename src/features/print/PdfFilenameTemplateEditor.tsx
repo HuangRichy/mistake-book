@@ -15,6 +15,7 @@ import {
 export interface PdfFilenameTemplateEditorProps {
   value: string;
   onChange: (nextTemplate: string) => void;
+  onBlur?: () => void;
   /** 实时预览上下文（设置页使用示例值，打印页直接传入当前真实卷面信息） */
   previewContext?: {
     folder?: string | null;
@@ -45,12 +46,14 @@ const PRESET_LABEL_KEYS: Record<PdfFilenamePresetDef['id'], TranslationKey> = {
 export function PdfFilenameTemplateEditor({
   value,
   onChange,
+  onBlur,
   previewContext,
   inputId = 'pdf-filename-template-input',
 }: PdfFilenameTemplateEditorProps) {
   const { t, locale } = useI18n();
   const isAndroidM3 = useIsAndroidM3();
   const inputRef = useRef<HTMLInputElement | null>(null);
+  const isInputFocusedRef = useRef(false);
 
   const sampleFolder =
     previewContext?.folder && previewContext.folder.trim().length > 0
@@ -91,7 +94,15 @@ export function PdfFilenameTemplateEditor({
   const handleInsertToken = (token: string) => {
     void haptics.selection();
     const input = inputRef.current;
-    if (input && typeof input.selectionStart === 'number' && typeof input.selectionEnd === 'number') {
+    const isFocused =
+      isInputFocusedRef.current ||
+      (typeof document !== 'undefined' && input !== null && document.activeElement === input);
+    if (
+      isFocused &&
+      input &&
+      typeof input.selectionStart === 'number' &&
+      typeof input.selectionEnd === 'number'
+    ) {
       const start = input.selectionStart;
       const end = input.selectionEnd;
       const before = value.slice(0, start);
@@ -111,7 +122,7 @@ export function PdfFilenameTemplateEditor({
     }
     const trimmed = value.trim();
     const next = trimmed
-      ? /[-_\s·—–]$/.test(trimmed)
+      ? /[-_\s·—–([（【]$/.test(trimmed)
         ? `${trimmed}${token}`
         : `${trimmed}-${token}`
       : token;
@@ -126,6 +137,14 @@ export function PdfFilenameTemplateEditor({
   const handleResetDefault = () => {
     void haptics.impactLight();
     onChange(DEFAULT_PDF_FILENAME_TEMPLATE);
+  };
+
+  const handleInputBlur = () => {
+    isInputFocusedRef.current = false;
+    if (value.trim().length === 0) {
+      onChange(DEFAULT_PDF_FILENAME_TEMPLATE);
+    }
+    onBlur?.();
   };
 
   const isDefault = value.trim() === DEFAULT_PDF_FILENAME_TEMPLATE;
@@ -161,6 +180,10 @@ export function PdfFilenameTemplateEditor({
           id={inputId}
           type="text"
           value={value}
+          onFocus={() => {
+            isInputFocusedRef.current = true;
+          }}
+          onBlur={handleInputBlur}
           onChange={(e) => onChange(e.target.value)}
           placeholder={DEFAULT_PDF_FILENAME_TEMPLATE}
           autoCorrect="off"
@@ -180,6 +203,12 @@ export function PdfFilenameTemplateEditor({
             <button
               key={key}
               type="button"
+              onMouseDown={(e) => {
+                // 保持输入框当前聚焦与光标选区不被按钮点击提前失焦打断
+                if (isInputFocusedRef.current) {
+                  e.preventDefault();
+                }
+              }}
               onClick={() => handleInsertToken(token)}
               className={
                 isAndroidM3
@@ -208,9 +237,10 @@ export function PdfFilenameTemplateEditor({
                 type="button"
                 onClick={() => handleApplyPreset(preset.template)}
                 aria-pressed={active}
+                data-active={active ? 'true' : undefined}
                 className={
                   isAndroidM3
-                    ? `m3-filter-chip min-h-[34px] px-2.5 text-[12px] ${active ? 'is-selected' : ''}`
+                    ? 'm3-filter-chip min-h-[34px] px-2.5 text-[12px]'
                     : `inline-flex items-center rounded-full px-2.5 py-1 text-[12px] font-medium transition-colors ${
                         active
                           ? 'bg-[var(--lg-accent)] text-white'

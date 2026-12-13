@@ -5,13 +5,38 @@ import 'katex/contrib/mhchem';
 import { marked } from 'marked';
 import { t } from '../i18n';
 
-// 仅允许安全协议与常见位图 Data URL（明确拒绝 data:image/svg+xml）
-function isAllowedFigureUrl(url: string): boolean {
+// 仅允许安全协议与常见位图 Data URL（明确拒绝 data:image/svg+xml 与非字符串入参）
+export function isAllowedFigureUrl(url: unknown): url is string {
+  if (typeof url !== 'string') return false;
   const trimmed = url.trim();
   if (!trimmed) return false;
   return /^(?:blob:|data:image\/(?:png|jpeg|jpg|webp|gif)(?:[;,]|$)|https?:\/\/)/i.test(
     trimmed,
   );
+}
+
+export function createSafeFigureUrlMap(
+  source: Record<string, string> | null | undefined,
+): Record<string, string> {
+  const safeMap: Record<string, string> = Object.create(null);
+  if (!source || typeof source !== 'object') return safeMap;
+  for (const key of Object.keys(source)) {
+    const val = source[key];
+    if (typeof val === 'string') {
+      safeMap[key] = val;
+    }
+  }
+  return safeMap;
+}
+
+export function resolveSafeFigureUrl(
+  figId: string,
+  figureUrlMap: Record<string, string> | null | undefined,
+): string {
+  if (!figureUrlMap || typeof figureUrlMap !== 'object') return '';
+  if (!Object.prototype.hasOwnProperty.call(figureUrlMap, figId)) return '';
+  const candidate: unknown = figureUrlMap[figId];
+  return typeof candidate === 'string' ? candidate : '';
 }
 
 // 保护块级与行内数学公式，避免被 marked 解析器破坏（同时绕开代码块）
@@ -202,14 +227,14 @@ export interface FigureRenderMeta {
   compact?: boolean;
 }
 
-// 通过真实 DOM API 构建插图 <figure> 节点（零字符串拼接，彻底免疫属性注入）
+// 通过真实 DOM API 构建插图 <figure> 节点（零字符串拼接，彻底免疫属性注入与原型链查表崩溃）
 function createFigureElement(
   figId: string,
   figureUrlMap: Record<string, string>,
   figureMetaMap?: Record<string, FigureRenderMeta>,
 ): HTMLElement {
   const figure = document.createElement('figure');
-  const rawUrl = figureUrlMap[figId] ?? '';
+  const rawUrl = resolveSafeFigureUrl(figId, figureUrlMap);
 
   if (!isAllowedFigureUrl(rawUrl)) {
     figure.className = 'mistake-fig mistake-fig-missing';
@@ -221,7 +246,11 @@ function createFigureElement(
   }
 
   figure.className = 'mistake-fig';
-  if (figureMetaMap?.[figId]?.compact) {
+  const meta =
+    figureMetaMap && Object.prototype.hasOwnProperty.call(figureMetaMap, figId)
+      ? figureMetaMap[figId]
+      : undefined;
+  if (meta?.compact) {
     figure.setAttribute('data-fig-size', 'compact');
   }
   const img = document.createElement('img');
@@ -363,6 +392,7 @@ export function renderMistakeHtml(
     }
   }
 
+  const safeFigureUrlMap = createSafeFigureUrlMap(figureUrlMap);
   let insertedAnyBlock = false;
 
   for (const textNode of matchedTextNodes) {
@@ -381,7 +411,7 @@ export function renderMistakeHtml(
       const token = match[1];
       if (token.startsWith('{{') && token.endsWith('}}')) {
         const figId = token.slice(2, -2);
-        fragment.appendChild(createFigureElement(figId, figureUrlMap, figureMetaMap));
+        fragment.appendChild(createFigureElement(figId, safeFigureUrlMap, figureMetaMap));
         insertedAnyBlock = true;
       } else if (blockMathMap.has(token)) {
         const blockDiv = document.createElement('div');

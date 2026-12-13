@@ -40,6 +40,7 @@ import {
 } from './types';
 import {
   detectPageLayoutFastStream,
+  isSummaryBoxLabel,
   recognizeMistakesFromImage,
   recognizeSingleQuestionCrop,
   type VlmLayoutQuestion,
@@ -1015,6 +1016,10 @@ async function executePageTask(pageId: string): Promise<void> {
         (streamItem) => {
           // 严格校验任务所有权，杜绝重识别或删页后旧流向画布注入幽灵框或误启阶段二 OCR
           if (pageAbortControllers.get(pageId) !== controller || controller.signal.aborted) {
+            return;
+          }
+          // 轻量前置门控：拦截明显属于教辅总结框/提示栏的流式误检，避免无谓派发阶段二 OCR
+          if (isSummaryBoxLabel(streamItem.label)) {
             return;
           }
           const isMarked = Boolean(streamItem.isMarked);

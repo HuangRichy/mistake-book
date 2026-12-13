@@ -24,7 +24,16 @@ export function PrintExportSubpage({ onBack }: PrintExportSubpageProps) {
 
   const handleTemplateChange = (next: string) => {
     setTemplate(next);
-    savePdfFilenameTemplate(next);
+    if (next.trim().length > 0) {
+      savePdfFilenameTemplate(next);
+    }
+  };
+
+  const handleTemplateBlur = () => {
+    if (template.trim().length === 0) {
+      const normalized = savePdfFilenameTemplate('');
+      setTemplate(normalized);
+    }
   };
 
   return (
@@ -36,6 +45,7 @@ export function PrintExportSubpage({ onBack }: PrintExportSubpageProps) {
             <PdfFilenameTemplateEditor
               value={template}
               onChange={handleTemplateChange}
+              onBlur={handleTemplateBlur}
               inputId="settings-pdf-filename-template"
             />
           </div>

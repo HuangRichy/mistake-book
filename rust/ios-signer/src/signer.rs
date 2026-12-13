@@ -156,7 +156,12 @@ fn validate_and_hash_ipa(
     Ok(actual)
 }
 
+const MAX_COPY_DEPTH: u8 = 16;
+
 fn validate_safe_relative_symlink_target(target: &Path) -> Result<(), String> {
+    if target.as_os_str().is_empty() {
+        return Err("检测到空目标符号链接，已拒绝复制。".into());
+    }
     if target.is_absolute() {
         return Err(format!(
             "检测到指向绝对路径的符号链接（{}），已拒绝复制。",
@@ -170,23 +175,40 @@ fn validate_safe_relative_symlink_target(target: &Path) -> Result<(), String> {
             target.display()
         ));
     }
+    // 严格拒绝指向自身（.）、祖先（..）或任意含 CurDir/ParentDir 的潜在循环相对符号链接
+    let mut normal_count = 0usize;
     for comp in target.components() {
         match comp {
-            std::path::Component::Normal(_) | std::path::Component::CurDir => {}
-            std::path::Component::ParentDir
+            std::path::Component::Normal(_) => {
+                normal_count += 1;
+            }
+            std::path::Component::CurDir
+            | std::path::Component::ParentDir
             | std::path::Component::RootDir
             | std::path::Component::Prefix(_) => {
                 return Err(format!(
-                    "检测到越界符号链接（{}），已拒绝复制。",
+                    "检测到指向自身/祖先或越界的符号链接（{}），已拒绝复制。",
                     target.display()
                 ));
             }
         }
     }
+    if normal_count == 0 {
+        return Err(format!(
+            "检测到无效符号链接目标（{}），已拒绝复制。",
+            target.display()
+        ));
+    }
     Ok(())
 }
 
-fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<(), String> {
+fn copy_dir_recursive_inner(src: &Path, dst: &Path, depth: u8) -> Result<(), String> {
+    if depth > MAX_COPY_DEPTH {
+        return Err(format!(
+            "目录嵌套层级超过安全上限（最多 {} 层），已拒绝复制。",
+            MAX_COPY_DEPTH
+        ));
+    }
     let src_meta = std::fs::symlink_metadata(src)
         .map_err(|e| format!("读取源目录 {} 元信息失败：{e}", src.display()))?;
     if src_meta.file_type().is_symlink() || !src_meta.file_type().is_dir() {
@@ -223,13 +245,17 @@ fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<(), String> {
                 ));
             }
         } else if file_type.is_dir() {
-            copy_dir_recursive(&src_path, &dst_path)?;
+            copy_dir_recursive_inner(&src_path, &dst_path, depth + 1)?;
         } else if file_type.is_file() {
             std::fs::copy(&src_path, &dst_path)
                 .map_err(|e| format!("复制文件 {} 失败：{e}", src_path.display()))?;
         }
     }
     Ok(())
+}
+
+fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<(), String> {
+    copy_dir_recursive_inner(src, dst, 0)
 }
 
 fn remove_extension_dirs(app_dir: &Path) -> Result<(), String> {
@@ -364,32 +390,72 @@ fn strip_team_suffix_in_sub_bundles(
     suffix: &str,
     orig_main_bid: Option<&str>,
     base_main_bid: Option<&str>,
+    depth: u8,
 ) -> Result<(), String> {
+    if depth > MAX_COPY_DEPTH {
+        return Err(format!(
+            "子包嵌套层级超过安全上限（最多 {} 层），已拒绝处理。",
+            MAX_COPY_DEPTH
+        ));
+    }
+
     for subdir in ["PlugIns", "Extensions"] {
         let dir = parent_bundle_dir.join(subdir);
-        if !dir.is_dir() {
+        let Ok(dir_meta) = std::fs::symlink_metadata(&dir) else {
+            continue;
+        };
+        if dir_meta.file_type().is_symlink() {
+            return Err(format!("检测到非法符号链接目录 {}，已拒绝处理。", dir.display()));
+        }
+        if !dir_meta.file_type().is_dir() {
             continue;
         }
         let entries = std::fs::read_dir(&dir)
             .map_err(|e| format!("读取扩展目录 {} 失败：{e}", dir.display()))?;
         for entry in entries.filter_map(Result::ok) {
             let path = entry.path();
-            if path.is_dir() && path.extension().is_some_and(|ext| ext == "appex") {
+            let Ok(meta) = std::fs::symlink_metadata(&path) else {
+                continue;
+            };
+            if meta.file_type().is_symlink() {
+                return Err(format!("检测到非法符号链接 {}，已拒绝处理。", path.display()));
+            }
+            if meta.file_type().is_dir() && path.extension().is_some_and(|ext| ext == "appex") {
                 rewrite_sub_bundle_plist(&path, suffix, orig_main_bid, base_main_bid)?;
             }
         }
     }
 
     let watch_dir = parent_bundle_dir.join("Watch");
-    if watch_dir.is_dir() {
-        let entries = std::fs::read_dir(&watch_dir)
-            .map_err(|e| format!("读取 Watch 目录 {} 失败：{e}", watch_dir.display()))?;
-        for entry in entries.filter_map(Result::ok) {
-            let path = entry.path();
-            if path.is_dir() && path.extension().is_some_and(|ext| ext == "app") {
-                rewrite_sub_bundle_plist(&path, suffix, orig_main_bid, base_main_bid)?;
-                // 递归修正 Watch/*.app/PlugIns/*.appex 与 Extensions/*.appex
-                strip_team_suffix_in_sub_bundles(&path, suffix, orig_main_bid, base_main_bid)?;
+    if let Ok(watch_meta) = std::fs::symlink_metadata(&watch_dir) {
+        if watch_meta.file_type().is_symlink() {
+            return Err(format!(
+                "检测到非法符号链接目录 {}，已拒绝处理。",
+                watch_dir.display()
+            ));
+        }
+        if watch_meta.file_type().is_dir() {
+            let entries = std::fs::read_dir(&watch_dir)
+                .map_err(|e| format!("读取 Watch 目录 {} 失败：{e}", watch_dir.display()))?;
+            for entry in entries.filter_map(Result::ok) {
+                let path = entry.path();
+                let Ok(meta) = std::fs::symlink_metadata(&path) else {
+                    continue;
+                };
+                if meta.file_type().is_symlink() {
+                    return Err(format!("检测到非法符号链接 {}，已拒绝处理。", path.display()));
+                }
+                if meta.file_type().is_dir() && path.extension().is_some_and(|ext| ext == "app") {
+                    rewrite_sub_bundle_plist(&path, suffix, orig_main_bid, base_main_bid)?;
+                    // 递归修正 Watch/*.app/PlugIns/*.appex 与 Extensions/*.appex
+                    strip_team_suffix_in_sub_bundles(
+                        &path,
+                        suffix,
+                        orig_main_bid,
+                        base_main_bid,
+                        depth + 1,
+                    )?;
+                }
             }
         }
     }
@@ -442,6 +508,7 @@ pub(crate) fn strip_team_suffix_in_app(app_dir: &Path, team_id: &str) -> Result<
         &suffix,
         orig_main_bid.as_deref(),
         base_main_bid.as_deref(),
+        0,
     )?;
     Ok(())
 }
@@ -1387,6 +1454,42 @@ mod tests {
         let (dropped_app, _) =
             normalize_input_for_signing(&src_app, "TEAM123456", &work_drop, true).unwrap();
         assert!(!dropped_app.join("PlugIns").exists());
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn copy_dir_recursive_rejects_excessive_nesting_depth() {
+        let base = std::env::temp_dir().join(format!("mb-depth-test-{}", uuid::Uuid::new_v4()));
+        let mut deep = base.join("root");
+        for i in 0..18 {
+            deep = deep.join(format!("d{i}"));
+        }
+        std::fs::create_dir_all(&deep).unwrap();
+        std::fs::write(deep.join("leaf.txt"), b"ok").unwrap();
+
+        let dst = base.join("copied");
+        let err = copy_dir_recursive(&base.join("root"), &dst).unwrap_err();
+        assert!(err.contains("上限"), "expected depth cap error, got: {err}");
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn copy_dir_recursive_rejects_self_and_ancestor_symlinks() {
+        let base = std::env::temp_dir().join(format!("mb-cycle-test-{}", uuid::Uuid::new_v4()));
+        let src_dot = base.join("src_dot");
+        std::fs::create_dir_all(&src_dot).unwrap();
+        std::os::unix::fs::symlink(".", src_dot.join("loop_self")).unwrap();
+        let err_dot = copy_dir_recursive(&src_dot, &base.join("dst_dot")).unwrap_err();
+        assert!(err_dot.contains("符号链接"), "unexpected self-symlink error: {err_dot}");
+
+        let src_parent = base.join("src_parent");
+        std::fs::create_dir_all(&src_parent).unwrap();
+        std::os::unix::fs::symlink("../outside", src_parent.join("loop_parent")).unwrap();
+        let err_parent = copy_dir_recursive(&src_parent, &base.join("dst_parent")).unwrap_err();
+        assert!(err_parent.contains("符号链接"), "unexpected parent-symlink error: {err_parent}");
 
         let _ = std::fs::remove_dir_all(&base);
     }

@@ -239,20 +239,26 @@ jobs:
             const fs = require("fs");
             const path = require("path");
 
-            // 1. 确保 MainActivity 声明 adjustResize，配合 Capacitor 8 SystemBars 与 IME Insets 精确避让输入法与手势条
+            // 1. 仅在 .MainActivity 标签内确保声明 adjustResize，避免误伤其他 Activity 属性
             const manifestPath = "android/app/src/main/AndroidManifest.xml";
             let manifestXml = fs.readFileSync(manifestPath, "utf8");
-            if (/android:windowSoftInputMode="[^"]*"/.test(manifestXml)) {
-              manifestXml = manifestXml.replace(
-                /android:windowSoftInputMode="[^"]*"/g,
-                "android:windowSoftInputMode=\"adjustResize\""
-              );
-            } else {
-              manifestXml = manifestXml.replace(
+            const mainActivityTagRe = /<activity\b[^>]*android:name="\.MainActivity"[^>]*>/;
+            if (!mainActivityTagRe.test(manifestXml)) {
+              console.error("::error::AndroidManifest.xml 中未找到 .MainActivity 声明");
+              process.exit(1);
+            }
+            manifestXml = manifestXml.replace(mainActivityTagRe, (tag) => {
+              if (/\bandroid:windowSoftInputMode="[^"]*"/.test(tag)) {
+                return tag.replace(
+                  /\bandroid:windowSoftInputMode="[^"]*"/,
+                  "android:windowSoftInputMode=\"adjustResize\""
+                );
+              }
+              return tag.replace(
                 "android:name=\".MainActivity\"",
                 "android:name=\".MainActivity\"\n            android:windowSoftInputMode=\"adjustResize\""
               );
-            }
+            });
             fs.writeFileSync(manifestPath, manifestXml, "utf8");
 
             // 2. 写入浅色/深色 Material 3 表面主题（values/styles.xml + values-night/styles.xml）
@@ -411,7 +417,7 @@ jobs:
               "            window.setNavigationBarContrastEnforced(false);",
               "        }",
               "",
-              "        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && Build.VERSION_SDK_INT < 35) {",
+              "        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && Build.VERSION.SDK_INT < 35) {",
               "            WindowManager.LayoutParams lp = window.getAttributes();",
               "            lp.layoutInDisplayCutoutMode =",
               "                WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;",
@@ -428,13 +434,28 @@ jobs:
               "            controller.setAppearanceLightNavigationBars(!isNight);",
               "        }",
               "",
-              "        // 合并软键盘 IME 底部避让区，确保 Edge-to-Edge 下弹出输入法时不遮挡表单输入框",
+              "        // 合并软键盘 IME 底部避让区并消费 IME Insets，避免 Edge-to-Edge 下遮挡输入框或产生双倍底部留白",
               "        View contentView = findViewById(android.R.id.content);",
               "        if (contentView != null) {",
               "            ViewCompat.setOnApplyWindowInsetsListener(contentView, (v, insets) -> {",
               "                Insets imeInsets = insets.getInsets(WindowInsetsCompat.Type.ime());",
-              "                v.setPadding(v.getPaddingLeft(), v.getPaddingTop(), v.getPaddingRight(), imeInsets.bottom);",
-              "                return insets;",
+              "                boolean imeVisible = insets.isVisible(WindowInsetsCompat.Type.ime());",
+              "                v.setPadding(v.getPaddingLeft(), v.getPaddingTop(), v.getPaddingRight(), imeVisible ? imeInsets.bottom : 0);",
+              "                WindowInsetsCompat.Builder builder = new WindowInsetsCompat.Builder(insets)",
+              "                    .setInsets(WindowInsetsCompat.Type.ime(), Insets.NONE);",
+              "                if (imeVisible) {",
+              "                    Insets sysBars = insets.getInsets(WindowInsetsCompat.Type.systemBars());",
+              "                    Insets navBars = insets.getInsets(WindowInsetsCompat.Type.navigationBars());",
+              "                    builder.setInsets(",
+              "                        WindowInsetsCompat.Type.systemBars(),",
+              "                        Insets.of(sysBars.left, sysBars.top, sysBars.right, 0)",
+              "                    );",
+              "                    builder.setInsets(",
+              "                        WindowInsetsCompat.Type.navigationBars(),",
+              "                        Insets.of(navBars.left, navBars.top, navBars.right, 0)",
+              "                    );",
+              "                }",
+              "                return builder.build();",
               "            });",
               "            ViewCompat.requestApplyInsets(contentView);",
               "        }",

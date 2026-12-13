@@ -247,17 +247,16 @@
   letter-spacing: 0.005em;
 }
 
-@layer components {
 /* ==========================================================================
    Android M3 响应式布局容器（< 600px 底部 80dp Navigation Bar；>= 600px 左侧 80dp Navigation Rail）
    ========================================================================== */
-:root[data-platform='android'] .m3-app-shell {
+:where(:root[data-platform='android']) .m3-app-shell {
   max-width: none;
   margin-left: 0;
   margin-right: 0;
 }
 
-:root[data-platform='android'] .m3-main-content {
+:where(:root[data-platform='android']) .m3-main-content {
   width: 100%;
   max-width: 720px;
   margin-left: auto;
@@ -265,40 +264,40 @@
   padding-bottom: calc(96px + var(--safe-bottom));
 }
 
-:root[data-platform='android'] .m3-nav-rail {
+:where(:root[data-platform='android']) .m3-nav-rail {
   display: none;
 }
 
-:root[data-platform='android'] .m3-nav-bar {
+:where(:root[data-platform='android']) .m3-nav-bar {
   display: flex;
 }
 
-:root[data-platform='android'] .m3-floating-above-nav {
+:where(:root[data-platform='android']) .m3-floating-above-nav {
   bottom: calc(88px + var(--safe-bottom));
 }
 
 @media (min-width: 600px) {
-  :root[data-platform='android'] .m3-app-shell:not(.print-mode-shell) {
+  :where(:root[data-platform='android']) .m3-app-shell:not(.print-mode-shell) {
     padding-left: calc(80px + var(--safe-left));
   }
 
-  :root[data-platform='android'] .m3-main-content {
+  :where(:root[data-platform='android']) .m3-main-content {
     padding-bottom: calc(32px + var(--safe-bottom));
   }
 
-  :root[data-platform='android'] .m3-nav-bar {
+  :where(:root[data-platform='android']) .m3-nav-bar {
     display: none;
   }
 
-  :root[data-platform='android'] .m3-nav-rail {
+  :where(:root[data-platform='android']) .m3-nav-rail {
     display: flex;
   }
 
-  :root[data-platform='android'] .m3-top-app-bar-rail-aware {
+  :where(:root[data-platform='android']) .m3-top-app-bar-rail-aware {
     left: calc(80px + var(--safe-left));
   }
 
-  :root[data-platform='android'] .m3-floating-above-nav {
+  :where(:root[data-platform='android']) .m3-floating-above-nav {
     left: calc(80px + var(--safe-left) + 16px);
     right: 16px;
     bottom: calc(20px + var(--safe-bottom));
@@ -308,18 +307,18 @@
 /* ==========================================================================
    彻底移除 iOS 端边缘模糊渐隐层与所有 backdrop-filter 毛玻璃
    ========================================================================== */
-:root[data-platform='android'] .lg-fade-top,
-:root[data-platform='android'] .lg-fade-bottom,
-:root[data-platform='android'] .ios-scroll-edge-top,
-:root[data-platform='android'] .ios-scroll-edge-bottom {
+:where(:root[data-platform='android']) .lg-fade-top,
+:where(:root[data-platform='android']) .lg-fade-bottom,
+:where(:root[data-platform='android']) .ios-scroll-edge-top,
+:where(:root[data-platform='android']) .ios-scroll-edge-bottom {
   display: none !important;
 }
 
-:root[data-platform='android'] .lg-bar,
-:root[data-platform='android'] .lg-capsule,
-:root[data-platform='android'] .lg-sheet,
-:root[data-platform='android'] .lg-popover,
-:root[data-platform='android'] .lg-subpage-header {
+:where(:root[data-platform='android']) .lg-bar,
+:where(:root[data-platform='android']) .lg-capsule,
+:where(:root[data-platform='android']) .lg-sheet,
+:where(:root[data-platform='android']) .lg-popover,
+:where(:root[data-platform='android']) .lg-subpage-header {
   backdrop-filter: none !important;
   -webkit-backdrop-filter: none !important;
 }
@@ -327,7 +326,7 @@
 /* ==========================================================================
    M3 Navigation Bar（底部 80dp 不透明 surfaceContainer + 64x32dp secondaryContainer 药丸指示器）
    ========================================================================== */
-:root[data-platform='android'] .m3-nav-bar {
+:where(:root[data-platform='android']) .m3-nav-bar {
   position: fixed;
   left: 0;
   right: 0;
@@ -342,7 +341,7 @@
   padding-right: var(--safe-right);
 }
 
-:root[data-platform='android'] .m3-nav-bar-inner {
+:where(:root[data-platform='android']) .m3-nav-bar-inner {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
   width: 100%;
@@ -350,7 +349,7 @@
   height: 80px;
 }
 
-:root[data-platform='android'] .m3-nav-item {
+:where(:root[data-platform='android']) .m3-nav-item {
   position: relative;
   display: flex;
   flex-direction: column;
@@ -368,11 +367,11 @@
   transition: color 180ms var(--md-sys-motion-easing-standard);
 }
 
-:root[data-platform='android'] .m3-nav-item[data-active='true'] {
+:where(:root[data-platform='android']) .m3-nav-item[data-active='true'] {
   color: var(--md-sys-color-on-surface);
 }
 
-:root[data-platform='android'] .m3-nav-pill {
+:where(:root[data-platform='android']) .m3-nav-pill {
   position: relative;
   display: inline-flex;
   align-items: center;
@@ -386,7 +385,7 @@
     color 200ms var(--md-sys-motion-easing-emphasized);
 }
 
-:root[data-platform='android'] .m3-nav-pill::before {
+:where(:root[data-platform='android']) .m3-nav-pill::before {
   content: '';
   position: absolute;
   inset: 0;
@@ -399,16 +398,16 @@
     opacity 180ms ease;
 }
 
-:root[data-platform='android'] .m3-nav-item[data-active='true'] .m3-nav-pill {
+:where(:root[data-platform='android']) .m3-nav-item[data-active='true'] .m3-nav-pill {
   color: var(--md-sys-color-on-secondary-container);
 }
 
-:root[data-platform='android'] .m3-nav-item[data-active='true'] .m3-nav-pill::before {
+:where(:root[data-platform='android']) .m3-nav-item[data-active='true'] .m3-nav-pill::before {
   opacity: 1;
   transform: scaleX(1);
 }
 
-:root[data-platform='android'] .m3-nav-item:active .m3-nav-pill::after {
+:where(:root[data-platform='android']) .m3-nav-item:active .m3-nav-pill::after {
   content: '';
   position: absolute;
   inset: 0;
@@ -417,14 +416,14 @@
   opacity: var(--md-sys-state-pressed-opacity);
 }
 
-:root[data-platform='android'] .m3-nav-pill > svg {
+:where(:root[data-platform='android']) .m3-nav-pill > svg {
   position: relative;
   z-index: 1;
   width: 24px;
   height: 24px;
 }
 
-:root[data-platform='android'] .m3-nav-label {
+:where(:root[data-platform='android']) .m3-nav-label {
   font-size: 12px;
   line-height: 16px;
   font-weight: 500;
@@ -432,14 +431,14 @@
   white-space: nowrap;
 }
 
-:root[data-platform='android'] .m3-nav-item[data-active='true'] .m3-nav-label {
+:where(:root[data-platform='android']) .m3-nav-item[data-active='true'] .m3-nav-label {
   font-weight: 600;
 }
 
 /* ==========================================================================
    M3 Navigation Rail（宽屏平板 >= 600px 左侧 80dp 导航轨）
    ========================================================================== */
-:root[data-platform='android'] .m3-nav-rail {
+:where(:root[data-platform='android']) .m3-nav-rail {
   position: fixed;
   top: 0;
   bottom: 0;
@@ -456,13 +455,13 @@
   border-right: 1px solid color-mix(in srgb, var(--md-sys-color-outline-variant) 45%, transparent);
 }
 
-:root[data-platform='android'] .m3-nav-rail .m3-nav-item {
+:where(:root[data-platform='android']) .m3-nav-rail .m3-nav-item {
   width: 72px;
   min-height: 56px;
   padding: 6px 4px;
 }
 
-:root[data-platform='android'] .m3-nav-rail .m3-nav-pill {
+:where(:root[data-platform='android']) .m3-nav-rail .m3-nav-pill {
   width: 56px;
   height: 32px;
 }
@@ -470,7 +469,7 @@
 /* ==========================================================================
    M3 Top App Bar（64dp 高度，滚动时平滑切换至 surfaceContainer 提亮色）
    ========================================================================== */
-:root[data-platform='android'] .m3-top-app-bar {
+:where(:root[data-platform='android']) .m3-top-app-bar {
   position: sticky;
   top: 0;
   z-index: 35;
@@ -483,22 +482,22 @@
   transition: background-color 200ms var(--md-sys-motion-easing-standard);
 }
 
-:root[data-platform='android'] .m3-top-app-bar[data-position='fixed'] {
+:where(:root[data-platform='android']) .m3-top-app-bar[data-position='fixed'] {
   position: fixed;
   left: 0;
   right: 0;
   top: 0;
 }
 
-:root[data-platform='android'] .m3-top-app-bar[data-scrolled='true'] {
+:where(:root[data-platform='android']) .m3-top-app-bar[data-scrolled='true'] {
   background-color: var(--md-sys-color-surface-container);
 }
 
-:root[data-platform='android'] .m3-top-app-bar[data-contextual='true'] {
+:where(:root[data-platform='android']) .m3-top-app-bar[data-contextual='true'] {
   background-color: var(--md-sys-color-surface-container-high);
 }
 
-:root[data-platform='android'] .m3-top-app-bar-row {
+:where(:root[data-platform='android']) .m3-top-app-bar-row {
   display: flex;
   align-items: center;
   min-height: 64px;
@@ -510,11 +509,11 @@
   padding-right: 4px;
 }
 
-:root[data-platform='android'] .m3-top-app-bar-row[data-has-leading='true'] {
+:where(:root[data-platform='android']) .m3-top-app-bar-row[data-has-leading='true'] {
   padding-left: 0;
 }
 
-:root[data-platform='android'] .m3-top-app-bar-title {
+:where(:root[data-platform='android']) .m3-top-app-bar-title {
   min-width: 0;
   flex: 1 1 auto;
   font-size: 22px;
@@ -530,13 +529,13 @@
 /* ==========================================================================
    M3 State Layer 通用按压反馈与 48x48dp 触控热区组件
    ========================================================================== */
-:root[data-platform='android'] .m3-state-layer {
+:where(:root[data-platform='android']) .m3-state-layer {
   position: relative;
   overflow: hidden;
   isolation: isolate;
 }
 
-:root[data-platform='android'] .m3-state-layer::after {
+:where(:root[data-platform='android']) .m3-state-layer::after {
   content: '';
   position: absolute;
   inset: 0;
@@ -548,21 +547,21 @@
 }
 
 @media (hover: hover) {
-  :root[data-platform='android'] .m3-state-layer:hover:not(:disabled)::after {
+  :where(:root[data-platform='android']) .m3-state-layer:hover:not(:disabled)::after {
     opacity: var(--md-sys-state-hover-opacity);
   }
 }
 
-:root[data-platform='android'] .m3-state-layer:focus-visible:not(:disabled)::after {
+:where(:root[data-platform='android']) .m3-state-layer:focus-visible:not(:disabled)::after {
   opacity: var(--md-sys-state-focus-opacity);
 }
 
-:root[data-platform='android'] .m3-state-layer:active:not(:disabled)::after {
+:where(:root[data-platform='android']) .m3-state-layer:active:not(:disabled)::after {
   opacity: var(--md-sys-state-pressed-opacity);
 }
 
 /* M3 48x48dp 圆形图标按钮 */
-:root[data-platform='android'] .m3-icon-btn {
+:where(:root[data-platform='android']) .m3-icon-btn {
   position: relative;
   overflow: hidden;
   display: inline-flex;
@@ -577,29 +576,29 @@
   transition: background-color 150ms ease, color 150ms ease;
 }
 
-:root[data-platform='android'] .m3-icon-btn[data-tone='primary'] {
+:where(:root[data-platform='android']) .m3-icon-btn[data-tone='primary'] {
   color: var(--md-sys-color-primary);
 }
 
-:root[data-platform='android'] .m3-icon-btn[data-tone='tonal'] {
+:where(:root[data-platform='android']) .m3-icon-btn[data-tone='tonal'] {
   background-color: var(--md-sys-color-secondary-container);
   color: var(--md-sys-color-on-secondary-container);
 }
 
-:root[data-platform='android'] .m3-icon-btn[data-tone='error'] {
+:where(:root[data-platform='android']) .m3-icon-btn[data-tone='error'] {
   color: var(--md-sys-color-error);
 }
 
-:root[data-platform='android'] .m3-icon-btn:active:not(:disabled) {
+:where(:root[data-platform='android']) .m3-icon-btn:active:not(:disabled) {
   background-color: color-mix(in srgb, currentColor 12%, transparent);
 }
 
-:root[data-platform='android'] .m3-icon-btn:disabled {
+:where(:root[data-platform='android']) .m3-icon-btn:disabled {
   opacity: 0.38;
 }
 
 /* M3 Extended FAB（56dp 高度，16dp 圆角，primaryContainer + Level 3 阴影） */
-:root[data-platform='android'] .m3-extended-fab {
+:where(:root[data-platform='android']) .m3-extended-fab {
   position: relative;
   overflow: hidden;
   display: inline-flex;
@@ -620,12 +619,12 @@
     background-color 180ms ease;
 }
 
-:root[data-platform='android'] .m3-extended-fab[data-emphasis='primary'] {
+:where(:root[data-platform='android']) .m3-extended-fab[data-emphasis='primary'] {
   background-color: var(--md-sys-color-primary);
   color: var(--md-sys-color-on-primary);
 }
 
-:root[data-platform='android'] .m3-extended-fab::after {
+:where(:root[data-platform='android']) .m3-extended-fab::after {
   content: '';
   position: absolute;
   inset: 0;
@@ -636,25 +635,25 @@
   transition: opacity 150ms ease;
 }
 
-:root[data-platform='android'] .m3-extended-fab:active:not(:disabled)::after {
+:where(:root[data-platform='android']) .m3-extended-fab:active:not(:disabled)::after {
   opacity: var(--md-sys-state-pressed-opacity);
 }
 
-:root[data-platform='android'] .m3-extended-fab:active:not(:disabled) {
+:where(:root[data-platform='android']) .m3-extended-fab:active:not(:disabled) {
   box-shadow: var(--md-sys-elevation-level2);
 }
 
-:root[data-platform='android'] .m3-extended-fab:disabled {
+:where(:root[data-platform='android']) .m3-extended-fab:disabled {
   background-color: color-mix(in srgb, var(--md-sys-color-on-surface) 12%, transparent);
   color: color-mix(in srgb, var(--md-sys-color-on-surface) 38%, transparent);
   box-shadow: none;
 }
 
 /* M3 Filled Button / Filled Tonal Button / Outlined Button / Text Button（统一 >= 48dp 触控热区） */
-:root[data-platform='android'] .m3-btn-filled,
-:root[data-platform='android'] .m3-btn-tonal,
-:root[data-platform='android'] .m3-btn-outlined,
-:root[data-platform='android'] .m3-btn-text {
+:where(:root[data-platform='android']) .m3-btn-filled,
+:where(:root[data-platform='android']) .m3-btn-tonal,
+:where(:root[data-platform='android']) .m3-btn-outlined,
+:where(:root[data-platform='android']) .m3-btn-text {
   position: relative;
   overflow: hidden;
   display: inline-flex;
@@ -675,44 +674,44 @@
     box-shadow 160ms ease;
 }
 
-:root[data-platform='android'] .m3-btn-filled {
+:where(:root[data-platform='android']) .m3-btn-filled {
   background-color: var(--md-sys-color-primary);
   color: var(--md-sys-color-on-primary);
   border: 0;
 }
 
-:root[data-platform='android'] .m3-btn-tonal {
+:where(:root[data-platform='android']) .m3-btn-tonal {
   background-color: var(--md-sys-color-secondary-container);
   color: var(--md-sys-color-on-secondary-container);
   border: 0;
 }
 
-:root[data-platform='android'] .m3-btn-tonal[data-tone='error'] {
+:where(:root[data-platform='android']) .m3-btn-tonal[data-tone='error'] {
   background-color: var(--md-sys-color-error-container);
   color: var(--md-sys-color-on-error-container);
 }
 
-:root[data-platform='android'] .m3-btn-outlined {
+:where(:root[data-platform='android']) .m3-btn-outlined {
   background-color: transparent;
   color: var(--md-sys-color-primary);
   border: 1px solid var(--md-sys-color-outline);
 }
 
-:root[data-platform='android'] .m3-btn-text {
+:where(:root[data-platform='android']) .m3-btn-text {
   background-color: transparent;
   color: var(--md-sys-color-primary);
   padding: 0 14px;
   border: 0;
 }
 
-:root[data-platform='android'] .m3-btn-text[data-tone='error'] {
+:where(:root[data-platform='android']) .m3-btn-text[data-tone='error'] {
   color: var(--md-sys-color-error);
 }
 
-:root[data-platform='android'] .m3-btn-filled::after,
-:root[data-platform='android'] .m3-btn-tonal::after,
-:root[data-platform='android'] .m3-btn-outlined::after,
-:root[data-platform='android'] .m3-btn-text::after {
+:where(:root[data-platform='android']) .m3-btn-filled::after,
+:where(:root[data-platform='android']) .m3-btn-tonal::after,
+:where(:root[data-platform='android']) .m3-btn-outlined::after,
+:where(:root[data-platform='android']) .m3-btn-text::after {
   content: '';
   position: absolute;
   inset: 0;
@@ -723,29 +722,29 @@
   transition: opacity 140ms ease;
 }
 
-:root[data-platform='android'] .m3-btn-filled:active:not(:disabled)::after,
-:root[data-platform='android'] .m3-btn-tonal:active:not(:disabled)::after,
-:root[data-platform='android'] .m3-btn-outlined:active:not(:disabled)::after,
-:root[data-platform='android'] .m3-btn-text:active:not(:disabled)::after {
+:where(:root[data-platform='android']) .m3-btn-filled:active:not(:disabled)::after,
+:where(:root[data-platform='android']) .m3-btn-tonal:active:not(:disabled)::after,
+:where(:root[data-platform='android']) .m3-btn-outlined:active:not(:disabled)::after,
+:where(:root[data-platform='android']) .m3-btn-text:active:not(:disabled)::after {
   opacity: var(--md-sys-state-pressed-opacity);
 }
 
-:root[data-platform='android'] .m3-btn-filled:disabled,
-:root[data-platform='android'] .m3-btn-tonal:disabled {
+:where(:root[data-platform='android']) .m3-btn-filled:disabled,
+:where(:root[data-platform='android']) .m3-btn-tonal:disabled {
   background-color: color-mix(in srgb, var(--md-sys-color-on-surface) 12%, transparent);
   color: color-mix(in srgb, var(--md-sys-color-on-surface) 38%, transparent);
 }
 
-:root[data-platform='android'] .m3-btn-outlined:disabled,
-:root[data-platform='android'] .m3-btn-text:disabled {
+:where(:root[data-platform='android']) .m3-btn-outlined:disabled,
+:where(:root[data-platform='android']) .m3-btn-text:disabled {
   opacity: 0.38;
 }
 
 /* ==========================================================================
    M3 Filter Chip & Assist Chip（8dp 圆角，视觉 32–36dp，内嵌 48dp 触控区）
    ========================================================================== */
-:root[data-platform='android'] .m3-filter-chip,
-:root[data-platform='android'] .m3-assist-chip {
+:where(:root[data-platform='android']) .m3-filter-chip,
+:where(:root[data-platform='android']) .m3-assist-chip {
   position: relative;
   display: inline-flex;
   align-items: center;
@@ -769,8 +768,8 @@
 }
 
 /* M3 48dp 垂直触控热区扩展（不挤压视觉排版） */
-:root[data-platform='android'] .m3-filter-chip::before,
-:root[data-platform='android'] .m3-assist-chip::before {
+:where(:root[data-platform='android']) .m3-filter-chip::before,
+:where(:root[data-platform='android']) .m3-assist-chip::before {
   content: '';
   position: absolute;
   left: 0;
@@ -779,34 +778,34 @@
   bottom: -6px;
 }
 
-:root[data-platform='android'] .m3-assist-chip {
+:where(:root[data-platform='android']) .m3-assist-chip {
   color: var(--md-sys-color-on-surface);
   border-color: var(--md-sys-color-outline-variant);
   background-color: var(--md-sys-color-surface-container-low);
 }
 
-:root[data-platform='android'] .m3-filter-chip[data-active='true'] {
+:where(:root[data-platform='android']) .m3-filter-chip[data-active='true'] {
   background-color: var(--md-sys-color-secondary-container);
   border-color: transparent;
   color: var(--md-sys-color-on-secondary-container);
   padding-left: 10px;
 }
 
-:root[data-platform='android'] .m3-filter-chip:active:not(:disabled),
-:root[data-platform='android'] .m3-assist-chip:active:not(:disabled) {
+:where(:root[data-platform='android']) .m3-filter-chip:active:not(:disabled),
+:where(:root[data-platform='android']) .m3-assist-chip:active:not(:disabled) {
   background-color: color-mix(in srgb, var(--md-sys-color-on-surface) 10%, var(--md-sys-color-secondary-container));
 }
 
-:root[data-platform='android'] .m3-filter-chip:disabled,
-:root[data-platform='android'] .m3-assist-chip:disabled {
+:where(:root[data-platform='android']) .m3-filter-chip:disabled,
+:where(:root[data-platform='android']) .m3-assist-chip:disabled {
   opacity: 0.38;
 }
 
 /* ==========================================================================
    M3 Docked Search Bar（56dp 高度，28dp 圆角药丸，surfaceContainerHigh）
    ========================================================================== */
-:root[data-platform='android'] .m3-search-bar,
-:root[data-platform='android'] .lg-search {
+:where(:root[data-platform='android']) .m3-search-bar,
+:where(:root[data-platform='android']) .lg-search {
   display: flex;
   align-items: center;
   min-height: 52px;
@@ -821,15 +820,15 @@
   transition: background-color 160ms ease, border-color 160ms ease;
 }
 
-:root[data-platform='android'] .m3-search-bar:focus-within,
-:root[data-platform='android'] .lg-search:focus-within {
+:where(:root[data-platform='android']) .m3-search-bar:focus-within,
+:where(:root[data-platform='android']) .lg-search:focus-within {
   box-shadow: none;
   border-color: var(--md-sys-color-primary);
   background-color: var(--md-sys-color-surface-container-highest);
 }
 
-:root[data-platform='android'] .m3-search-bar input,
-:root[data-platform='android'] .lg-search input {
+:where(:root[data-platform='android']) .m3-search-bar input,
+:where(:root[data-platform='android']) .lg-search input {
   min-width: 0;
   flex: 1 1 auto;
   height: 100%;
@@ -841,15 +840,15 @@
   line-height: 24px;
 }
 
-:root[data-platform='android'] .m3-search-bar input::placeholder,
-:root[data-platform='android'] .lg-search input::placeholder {
+:where(:root[data-platform='android']) .m3-search-bar input::placeholder,
+:where(:root[data-platform='android']) .lg-search input::placeholder {
   color: var(--md-sys-color-on-surface-variant);
 }
 
 /* ==========================================================================
    M3 Segmented Button（外框 1px outline + 分段分隔线 + secondaryContainer 选中底色）
    ========================================================================== */
-:root[data-platform='android'] .m3-segmented {
+:where(:root[data-platform='android']) .m3-segmented {
   display: grid;
   align-items: stretch;
   border-radius: var(--md-sys-shape-corner-full);
@@ -859,7 +858,7 @@
   user-select: none;
 }
 
-:root[data-platform='android'] .m3-segmented-btn {
+:where(:root[data-platform='android']) .m3-segmented-btn {
   position: relative;
   display: flex;
   min-width: 0;
@@ -877,31 +876,31 @@
   transition: background-color 160ms ease, color 160ms ease;
 }
 
-:root[data-platform='android'] .m3-segmented[data-size='xs'] .m3-segmented-btn {
+:where(:root[data-platform='android']) .m3-segmented[data-size='xs'] .m3-segmented-btn {
   min-height: 40px;
   padding: 4px 8px;
   font-size: 12px;
 }
 
-:root[data-platform='android'] .m3-segmented-btn + .m3-segmented-btn {
+:where(:root[data-platform='android']) .m3-segmented-btn + .m3-segmented-btn {
   border-left: 1px solid var(--md-sys-color-outline);
 }
 
-:root[data-platform='android'] .m3-segmented-btn[aria-checked='true'] {
+:where(:root[data-platform='android']) .m3-segmented-btn[aria-checked='true'] {
   background-color: var(--md-sys-color-secondary-container);
   color: var(--md-sys-color-on-secondary-container);
   font-weight: 600;
 }
 
-:root[data-platform='android'] .m3-segmented-btn:active:not(:disabled) {
+:where(:root[data-platform='android']) .m3-segmented-btn:active:not(:disabled) {
   background-color: color-mix(in srgb, var(--md-sys-color-on-surface) 10%, transparent);
 }
 
-:root[data-platform='android'] .m3-segmented-btn[aria-checked='true']:active:not(:disabled) {
+:where(:root[data-platform='android']) .m3-segmented-btn[aria-checked='true']:active:not(:disabled) {
   background-color: color-mix(in srgb, var(--md-sys-color-on-secondary-container) 12%, var(--md-sys-color-secondary-container));
 }
 
-:root[data-platform='android'] .m3-segmented-btn:disabled {
+:where(:root[data-platform='android']) .m3-segmented-btn:disabled {
   opacity: 0.38;
   cursor: not-allowed;
 }
@@ -909,7 +908,7 @@
 /* ==========================================================================
    M3 Switch（52x32dp 轨道 + 16dp→24dp 拇指变化 + 48dp 触控包装）
    ========================================================================== */
-:root[data-platform='android'] .m3-switch {
+:where(:root[data-platform='android']) .m3-switch {
   position: relative;
   display: inline-flex;
   align-items: center;
@@ -923,7 +922,7 @@
   cursor: pointer;
 }
 
-:root[data-platform='android'] .m3-switch-track {
+:where(:root[data-platform='android']) .m3-switch-track {
   position: relative;
   display: inline-flex;
   align-items: center;
@@ -937,12 +936,12 @@
     border-color 180ms var(--md-sys-motion-easing-standard);
 }
 
-:root[data-platform='android'] .m3-switch[aria-checked='true'] .m3-switch-track {
+:where(:root[data-platform='android']) .m3-switch[aria-checked='true'] .m3-switch-track {
   background-color: var(--md-sys-color-primary);
   border-color: var(--md-sys-color-primary);
 }
 
-:root[data-platform='android'] .m3-switch-thumb {
+:where(:root[data-platform='android']) .m3-switch-thumb {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -959,7 +958,7 @@
     background-color 180ms ease;
 }
 
-:root[data-platform='android'] .m3-switch[aria-checked='true'] .m3-switch-thumb {
+:where(:root[data-platform='android']) .m3-switch[aria-checked='true'] .m3-switch-thumb {
   width: 24px;
   height: 24px;
   background-color: var(--md-sys-color-on-primary);
@@ -967,7 +966,7 @@
   transform: translateX(22px);
 }
 
-:root[data-platform='android'] .m3-switch:disabled {
+:where(:root[data-platform='android']) .m3-switch:disabled {
   opacity: 0.38;
   cursor: not-allowed;
 }
@@ -977,8 +976,8 @@
    ========================================================================== */
 
 /* 卡片：M3 Filled Card（色调表面层级，零发丝框） */
-:root[data-platform='android'] .lg-card,
-:root[data-platform='android'] .lg-surface {
+:where(:root[data-platform='android']) .lg-card,
+:where(:root[data-platform='android']) .lg-surface {
   border-radius: var(--md-sys-shape-corner-large);
   background-color: var(--md-sys-color-surface-container-low);
   border: 0;
@@ -986,7 +985,7 @@
   color: var(--md-sys-color-on-surface);
 }
 
-:root[data-platform='android'] .m3-card-elevated {
+:where(:root[data-platform='android']) .m3-card-elevated {
   border-radius: var(--md-sys-shape-corner-large);
   background-color: var(--md-sys-color-surface-container-lowest);
   border: 0;
@@ -994,7 +993,7 @@
   color: var(--md-sys-color-on-surface);
 }
 
-:root[data-platform='android'] .lg-inset-group {
+:where(:root[data-platform='android']) .lg-inset-group {
   border-radius: var(--md-sys-shape-corner-large);
   background-color: var(--md-sys-color-surface-container-low);
   border: 0;
@@ -1002,7 +1001,7 @@
 }
 
 /* 按钮回退：统一升级至 M3 Filled / Filled Tonal + 最小 48dp 触控热区 + State Layer */
-:root[data-platform='android'] .lg-primary-pill {
+:where(:root[data-platform='android']) .lg-primary-pill {
   position: relative;
   overflow: hidden;
   min-height: 48px;
@@ -1016,20 +1015,20 @@
   letter-spacing: 0.01em;
 }
 
-:root[data-platform='android'] .lg-primary-pill:active:not(:disabled) {
+:where(:root[data-platform='android']) .lg-primary-pill:active:not(:disabled) {
   transform: none;
   filter: none;
   background-color: color-mix(in srgb, var(--md-sys-color-on-primary) 12%, var(--md-sys-color-primary));
 }
 
-:root[data-platform='android'] .lg-primary-pill:disabled {
+:where(:root[data-platform='android']) .lg-primary-pill:disabled {
   opacity: 1;
   background-color: color-mix(in srgb, var(--md-sys-color-on-surface) 12%, transparent);
   border-color: transparent;
   color: color-mix(in srgb, var(--md-sys-color-on-surface) 38%, transparent);
 }
 
-:root[data-platform='android'] .lg-pill-btn {
+:where(:root[data-platform='android']) .lg-pill-btn {
   position: relative;
   overflow: hidden;
   min-height: 48px;
@@ -1042,13 +1041,13 @@
   font-weight: 500;
 }
 
-:root[data-platform='android'] .lg-pill-btn:active:not(:disabled) {
+:where(:root[data-platform='android']) .lg-pill-btn:active:not(:disabled) {
   transform: none;
   opacity: 1;
   background-color: color-mix(in srgb, var(--md-sys-color-on-secondary-container) 12%, var(--md-sys-color-secondary-container));
 }
 
-:root[data-platform='android'] .lg-pill-btn:disabled {
+:where(:root[data-platform='android']) .lg-pill-btn:disabled {
   opacity: 1;
   background-color: color-mix(in srgb, var(--md-sys-color-on-surface) 12%, transparent);
   border-color: transparent;
@@ -1056,7 +1055,7 @@
 }
 
 /* 共享 Chip 类在 Android 端自动呈现 M3 Filter Chip 外观 */
-:root[data-platform='android'] .lg-chip {
+:where(:root[data-platform='android']) .lg-chip {
   position: relative;
   min-height: 36px;
   min-width: 48px;
@@ -1066,7 +1065,7 @@
   color: var(--md-sys-color-on-surface-variant);
 }
 
-:root[data-platform='android'] .lg-chip::before {
+:where(:root[data-platform='android']) .lg-chip::before {
   content: '';
   position: absolute;
   left: 0;
@@ -1075,18 +1074,18 @@
   bottom: -6px;
 }
 
-:root[data-platform='android'] .lg-chip:active {
+:where(:root[data-platform='android']) .lg-chip:active {
   transform: none;
 }
 
-:root[data-platform='android'] .lg-chip[data-active='true'] {
+:where(:root[data-platform='android']) .lg-chip[data-active='true'] {
   background-color: var(--md-sys-color-secondary-container);
   border-color: transparent;
   color: var(--md-sys-color-on-secondary-container);
 }
 
 /* 图标按钮：统一保证 48x48dp 最小触控热区 */
-:root[data-platform='android'] .lg-icon-btn {
+:where(:root[data-platform='android']) .lg-icon-btn {
   min-width: 48px;
   min-height: 48px;
   width: 48px;
@@ -1095,13 +1094,13 @@
   color: var(--md-sys-color-on-surface-variant);
 }
 
-:root[data-platform='android'] .lg-icon-btn:active:not(:disabled) {
+:where(:root[data-platform='android']) .lg-icon-btn:active:not(:disabled) {
   transform: none;
   background-color: color-mix(in srgb, var(--md-sys-color-on-surface) 12%, transparent);
 }
 
 /* 勾选控件：M3 圆形/圆角复选热区（48dp 触控扩展） */
-:root[data-platform='android'] .lg-check {
+:where(:root[data-platform='android']) .lg-check {
   position: relative;
   width: 22px;
   height: 22px;
@@ -1109,24 +1108,24 @@
   border: 2px solid var(--md-sys-color-on-surface-variant);
 }
 
-:root[data-platform='android'] .lg-check::before {
+:where(:root[data-platform='android']) .lg-check::before {
   content: '';
   position: absolute;
   inset: -13px;
 }
 
-:root[data-platform='android'] .lg-check[data-checked='true'] {
+:where(:root[data-platform='android']) .lg-check[data-checked='true'] {
   border-color: transparent;
   background-color: var(--md-sys-color-primary);
   color: var(--md-sys-color-on-primary);
 }
 
-:root[data-platform='android'] .lg-check:active {
+:where(:root[data-platform='android']) .lg-check:active {
   transform: none;
 }
 
 /* M3 列表与分组 */
-:root[data-platform='android'] .lg-group-header {
+:where(:root[data-platform='android']) .lg-group-header {
   padding: 0 16px 8px;
   font-size: 14px;
   line-height: 20px;
@@ -1135,14 +1134,14 @@
   color: var(--md-sys-color-primary);
 }
 
-:root[data-platform='android'] .lg-group-footer {
+:where(:root[data-platform='android']) .lg-group-footer {
   padding: 8px 16px 0;
   font-size: 12px;
   line-height: 18px;
   color: var(--md-sys-color-on-surface-variant);
 }
 
-:root[data-platform='android'] .lg-list-row {
+:where(:root[data-platform='android']) .lg-list-row {
   --lg-row-inset: 16px;
   min-height: 56px;
   padding: 12px 16px;
@@ -1151,21 +1150,21 @@
   transition: background-color 140ms ease;
 }
 
-:root[data-platform='android'] .lg-list-row[data-has-icon='true'] {
+:where(:root[data-platform='android']) .lg-list-row[data-has-icon='true'] {
   --lg-row-inset: 72px;
 }
 
-:root[data-platform='android'] .lg-list-row + .lg-list-row::before {
+:where(:root[data-platform='android']) .lg-list-row + .lg-list-row::before {
   height: 1px;
   background: color-mix(in srgb, var(--md-sys-color-outline-variant) 55%, transparent);
 }
 
-:root[data-platform='android'] button.lg-list-row:active:not(:disabled) {
+:where(:root[data-platform='android']) button.lg-list-row:active:not(:disabled) {
   background-color: color-mix(in srgb, var(--md-sys-color-on-surface) 10%, transparent);
 }
 
 /* 设置列表左侧图标：M3 40x40dp 色调圆形容器替代 iOS 彩色圆角方块 */
-:root[data-platform='android'] .lg-row-icon {
+:where(:root[data-platform='android']) .lg-row-icon {
   width: 40px;
   height: 40px;
   border-radius: var(--md-sys-shape-corner-full);
@@ -1173,14 +1172,14 @@
   color: var(--md-sys-color-on-secondary-container);
 }
 
-:root[data-platform='android'] .lg-row-title {
+:where(:root[data-platform='android']) .lg-row-title {
   font-size: 16px;
   line-height: 24px;
   font-weight: 400;
   letter-spacing: 0.005em;
 }
 
-:root[data-platform='android'] .lg-row-value {
+:where(:root[data-platform='android']) .lg-row-value {
   max-width: none;
   text-align: left;
   font-size: 14px;
@@ -1189,7 +1188,7 @@
 }
 
 /* M3 输入框（Outlined / Filled 容器 + 2dp primary 聚焦描边，无 iOS 蓝光晕） */
-:root[data-platform='android'] .lg-input {
+:where(:root[data-platform='android']) .lg-input {
   min-height: 48px;
   border-radius: var(--md-sys-shape-corner-medium);
   background-color: var(--md-sys-color-surface-container-highest);
@@ -1198,18 +1197,18 @@
   font-size: 15px;
 }
 
-:root[data-platform='android'] .lg-input::placeholder {
+:where(:root[data-platform='android']) .lg-input::placeholder {
   color: var(--md-sys-color-on-surface-variant);
 }
 
-:root[data-platform='android'] .lg-input:focus {
+:where(:root[data-platform='android']) .lg-input:focus {
   border-color: var(--md-sys-color-primary);
   background-color: var(--md-sys-color-surface-container-lowest);
   box-shadow: inset 0 0 0 1px var(--md-sys-color-primary);
 }
 
 /* M3 Modal Bottom Sheet（顶部 28dp 圆角 + 底部贴边 + 32x4dp 居中拖拽手柄） */
-:root[data-platform='android'] .lg-sheet {
+:where(:root[data-platform='android']) .lg-sheet {
   border-radius: 28px 28px 0 0;
   background-color: var(--md-sys-color-surface-container-low);
   border: 0;
@@ -1217,21 +1216,21 @@
   --lg-surface: var(--md-sys-color-surface-container-lowest);
 }
 
-:root[data-platform='android'] .m3-sheet-backdrop {
+:where(:root[data-platform='android']) .m3-sheet-backdrop {
   padding: 0 !important;
   background-color: var(--md-sys-color-scrim) !important;
   backdrop-filter: none !important;
   -webkit-backdrop-filter: none !important;
 }
 
-:root[data-platform='android'] .m3-sheet-container {
+:where(:root[data-platform='android']) .m3-sheet-container {
   max-width: 640px !important;
   width: 100%;
   border-radius: 28px 28px 0 0 !important;
   padding-bottom: var(--safe-bottom);
 }
 
-:root[data-platform='android'] .lg-sheet-grabber {
+:where(:root[data-platform='android']) .lg-sheet-grabber {
   width: 32px;
   height: 4px;
   border-radius: 9999px;
@@ -1239,7 +1238,7 @@
 }
 
 /* M3 对话框 / 菜单浮层（28dp 圆角 + surfaceContainerHigh + Level 3 阴影） */
-:root[data-platform='android'] .lg-popover {
+:where(:root[data-platform='android']) .lg-popover {
   border-radius: var(--md-sys-shape-corner-extra-large);
   background-color: var(--md-sys-color-surface-container-high);
   border: 0;
@@ -1247,27 +1246,27 @@
   --lg-surface: var(--md-sys-color-surface-container-lowest);
 }
 
-:root[data-platform='android'] .m3-menu-surface {
+:where(:root[data-platform='android']) .m3-menu-surface {
   border-radius: var(--md-sys-shape-corner-medium) !important;
   background-color: var(--md-sys-color-surface-container);
   box-shadow: var(--md-sys-elevation-level2);
 }
 
 /* M3 悬浮条 / 工具条与提示条 */
-:root[data-platform='android'] .lg-bar {
+:where(:root[data-platform='android']) .lg-bar {
   background-color: var(--md-sys-color-surface-container-high);
   border: 0;
   box-shadow: var(--md-sys-elevation-level2);
 }
 
-:root[data-platform='android'] .lg-capsule {
+:where(:root[data-platform='android']) .lg-capsule {
   border-radius: var(--md-sys-shape-corner-large);
   background-color: var(--md-sys-color-surface-container-high);
   border: 0;
   box-shadow: var(--md-sys-elevation-level3);
 }
 
-:root[data-platform='android'] .m3-snackbar {
+:where(:root[data-platform='android']) .m3-snackbar {
   border-radius: var(--md-sys-shape-corner-extra-small);
   background-color: var(--md-sys-color-inverse-surface);
   color: var(--md-sys-color-inverse-on-surface);
@@ -1278,51 +1277,51 @@
 }
 
 /* M3 提示条（容器色 + 对应 on-*-container 高对比正文） */
-:root[data-platform='android'] .lg-banner {
+:where(:root[data-platform='android']) .lg-banner {
   border-radius: var(--md-sys-shape-corner-medium);
   background-color: var(--md-sys-color-surface-container-high);
   color: var(--md-sys-color-on-surface);
   padding: 12px 16px;
 }
 
-:root[data-platform='android'] .lg-banner[data-tone='info'] {
+:where(:root[data-platform='android']) .lg-banner[data-tone='info'] {
   background-color: var(--md-sys-color-primary-container);
   color: var(--md-sys-color-on-primary-container);
 }
 
-:root[data-platform='android'] .lg-banner[data-tone='info'] .lg-banner-icon {
+:where(:root[data-platform='android']) .lg-banner[data-tone='info'] .lg-banner-icon {
   color: var(--md-sys-color-on-primary-container);
 }
 
-:root[data-platform='android'] .lg-banner[data-tone='success'] {
+:where(:root[data-platform='android']) .lg-banner[data-tone='success'] {
   background-color: var(--md-sys-color-success-container);
   color: var(--md-sys-color-on-success-container);
 }
 
-:root[data-platform='android'] .lg-banner[data-tone='success'] .lg-banner-icon {
+:where(:root[data-platform='android']) .lg-banner[data-tone='success'] .lg-banner-icon {
   color: var(--md-sys-color-on-success-container);
 }
 
-:root[data-platform='android'] .lg-banner[data-tone='warning'] {
+:where(:root[data-platform='android']) .lg-banner[data-tone='warning'] {
   background-color: var(--md-sys-color-warning-container);
   color: var(--md-sys-color-on-warning-container);
 }
 
-:root[data-platform='android'] .lg-banner[data-tone='warning'] .lg-banner-icon {
+:where(:root[data-platform='android']) .lg-banner[data-tone='warning'] .lg-banner-icon {
   color: var(--md-sys-color-on-warning-container);
 }
 
-:root[data-platform='android'] .lg-banner[data-tone='error'] {
+:where(:root[data-platform='android']) .lg-banner[data-tone='error'] {
   background-color: var(--md-sys-color-error-container);
   color: var(--md-sys-color-on-error-container);
 }
 
-:root[data-platform='android'] .lg-banner[data-tone='error'] .lg-banner-icon {
+:where(:root[data-platform='android']) .lg-banner[data-tone='error'] .lg-banner-icon {
   color: var(--md-sys-color-on-error-container);
 }
 
 /* M3 标签微标 */
-:root[data-platform='android'] .lg-tag {
+:where(:root[data-platform='android']) .lg-tag {
   height: 24px;
   padding: 0 10px;
   border-radius: var(--md-sys-shape-corner-small);
@@ -1332,61 +1331,60 @@
   font-weight: 500;
 }
 
-:root[data-platform='android'] .lg-tag[data-tone='accent'] {
+:where(:root[data-platform='android']) .lg-tag[data-tone='accent'] {
   background-color: var(--md-sys-color-primary-container);
   color: var(--md-sys-color-on-primary-container);
 }
 
-:root[data-platform='android'] .lg-tag[data-tone='orange'] {
+:where(:root[data-platform='android']) .lg-tag[data-tone='orange'] {
   background-color: var(--md-sys-color-warning-container);
   color: var(--md-sys-color-on-warning-container);
 }
 
-:root[data-platform='android'] .lg-tag[data-tone='green'] {
+:where(:root[data-platform='android']) .lg-tag[data-tone='green'] {
   background-color: var(--md-sys-color-success-container);
   color: var(--md-sys-color-on-success-container);
 }
 
-:root[data-platform='android'] .lg-tag[data-tone='red'] {
+:where(:root[data-platform='android']) .lg-tag[data-tone='red'] {
   background-color: var(--md-sys-color-error-container);
   color: var(--md-sys-color-on-error-container);
 }
 
 /* M3 线性进度条（4dp 高度，secondaryContainer 轨道 + primary 指示器） */
-:root[data-platform='android'] .lg-progress {
+:where(:root[data-platform='android']) .lg-progress {
   height: 4px;
   background-color: var(--md-sys-color-secondary-container);
 }
 
-:root[data-platform='android'] .lg-progress > span {
+:where(:root[data-platform='android']) .lg-progress > span {
   background-color: var(--md-sys-color-primary);
 }
 
 /* 二级子页顶栏（非毛玻璃 M3 Top App Bar） */
-:root[data-platform='android'] .lg-subpage-header {
+:where(:root[data-platform='android']) .lg-subpage-header {
   background-color: var(--md-sys-color-surface);
   border-bottom: 0;
   box-shadow: none;
   transition: background-color 200ms var(--md-sys-motion-easing-standard);
 }
 
-:root[data-platform='android'] .lg-subpage-header[data-scrolled='true'] {
+:where(:root[data-platform='android']) .lg-subpage-header[data-scrolled='true'] {
   background-color: var(--md-sys-color-surface-container);
 }
 
 /* M3 减弱动态效果适配 */
 @media (prefers-reduced-motion: reduce) {
-  :root[data-platform='android'] .m3-nav-pill,
-  :root[data-platform='android'] .m3-nav-pill::before,
-  :root[data-platform='android'] .m3-top-app-bar,
-  :root[data-platform='android'] .m3-switch-track,
-  :root[data-platform='android'] .m3-switch-thumb,
-  :root[data-platform='android'] .m3-extended-fab,
-  :root[data-platform='android'] .m3-filter-chip,
-  :root[data-platform='android'] .m3-assist-chip {
+  :where(:root[data-platform='android']) .m3-nav-pill,
+  :where(:root[data-platform='android']) .m3-nav-pill::before,
+  :where(:root[data-platform='android']) .m3-top-app-bar,
+  :where(:root[data-platform='android']) .m3-switch-track,
+  :where(:root[data-platform='android']) .m3-switch-thumb,
+  :where(:root[data-platform='android']) .m3-extended-fab,
+  :where(:root[data-platform='android']) .m3-filter-chip,
+  :where(:root[data-platform='android']) .m3-assist-chip {
     transition-duration: 0.01ms !important;
   }
-}
 }
 
 /* 打印模式彻底清除 M3 导航与非纸张装饰 */

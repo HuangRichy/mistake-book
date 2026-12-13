@@ -39,6 +39,7 @@ export interface HarmonySetTopBarPayload {
 export interface HarmonyHideTopBarPayload {
   clearTabIndex?: number;
   animated?: boolean;
+  force?: boolean;
 }
 
 export interface HarmonyFloatingBarAction {

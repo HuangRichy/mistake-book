@@ -442,7 +442,7 @@ struct Index {
         this.readyTabs.add(idx);
       }
     }
-    if (targetTabIdx !== null && targetTabIdx !== this.activeTabIndex) {
+    if (payload.force !== true && targetTabIdx !== null && targetTabIdx !== this.activeTabIndex) {
       return;
     }
     this.currentTopBar = null;
@@ -712,11 +712,12 @@ struct Index {
                   })
               },
               (opt: HarmonyTopBarMenuOption) =>
-                `${itemId}_${opt.id}_${opt.checked === true ? '1' : '0'}`,
+                `${itemId}_${opt.id}_${opt.title}_${opt.icon ?? ''}_${opt.checked === true ? '1' : '0'}_${opt.destructive === true ? '1' : '0'}_${opt.dividerBefore === true ? '1' : '0'}`,
             )
           }
         },
-        (_group: HarmonyTopBarMenuOption[], groupIdx: number) => `${itemId}_grp_${groupIdx}`,
+        (group: HarmonyTopBarMenuOption[], groupIdx: number) =>
+          `${itemId}_grp_${groupIdx}_${this.buildMenuSignature(group)}`,
       )
     }
   }
@@ -744,11 +745,12 @@ struct Index {
                   })
               },
               (opt: HarmonyTopBarMenuOption) =>
-                `fab_${opt.id}_${opt.checked === true ? '1' : '0'}`,
+                `fab_${opt.id}_${opt.title}_${opt.icon ?? ''}_${opt.checked === true ? '1' : '0'}_${opt.destructive === true ? '1' : '0'}_${opt.dividerBefore === true ? '1' : '0'}`,
             )
           }
         },
-        (_group: HarmonyTopBarMenuOption[], groupIdx: number) => `fab_grp_${groupIdx}`,
+        (group: HarmonyTopBarMenuOption[], groupIdx: number) =>
+          `fab_grp_${groupIdx}_${this.buildMenuSignature(group)}`,
       )
     }
   }
@@ -999,7 +1001,7 @@ struct Index {
               })
             },
             (act: HarmonyFloatingBarAction) =>
-              `act_${act.id}_${act.title}_${act.loading === true ? '1' : '0'}_${act.disabled === true ? '1' : '0'}`,
+              `act_${act.id}_${act.title}_${act.icon ?? ''}_${act.role ?? 'd'}_${act.loading === true ? '1' : '0'}_${act.disabled === true ? '1' : '0'}`,
           )
         }
         .width('100%')

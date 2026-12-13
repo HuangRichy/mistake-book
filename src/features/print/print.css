@@ -767,9 +767,15 @@
   padding: 12mm !important;
 }
 
-:root.native-pdf-export .print-sheet-page.paper-a4 {
+:root.native-pdf-export .print-sheet-page.paper-a4:not(.is-oversized) {
   height: 297mm !important;
   overflow: hidden !important;
+}
+
+:root.native-pdf-export .print-sheet-page.paper-a4.is-oversized {
+  height: auto !important;
+  min-height: 297mm !important;
+  overflow: visible !important;
 }
 
 :root.native-pdf-export .print-sheet.paper-b5 {
@@ -777,9 +783,15 @@
   padding: 10mm !important;
 }
 
-:root.native-pdf-export .print-sheet-page.paper-b5 {
+:root.native-pdf-export .print-sheet-page.paper-b5:not(.is-oversized) {
   height: 250mm !important;
   overflow: hidden !important;
+}
+
+:root.native-pdf-export .print-sheet-page.paper-b5.is-oversized {
+  height: auto !important;
+  min-height: 250mm !important;
+  overflow: visible !important;
 }
 
 :root.native-pdf-export .print-sheet.paper-thermal80 {
@@ -907,6 +919,7 @@
     overflow: visible !important;
   }
 
+  :root.native-pdf-export .print-pages-stack,
   .print-pages-stack {
     display: block !important;
     gap: 0 !important;
@@ -928,9 +941,12 @@
     display: flex !important;
     flex-direction: column !important;
     box-sizing: border-box !important;
-    overflow: hidden !important;
     page-break-after: always !important;
     break-after: page !important;
+  }
+
+  .print-sheet-page:not(.is-oversized) {
+    overflow: hidden !important;
   }
 
   .print-sheet-page:last-child {
@@ -938,21 +954,35 @@
     break-after: auto !important;
   }
 
-  .print-sheet-page.paper-a4 {
+  /* 留出 0.5mm 物理安全余量，避免 Web/Android/HarmonyOS 打印引擎在精确 297mm/250mm 处因亚像素舍入产生幽灵空白页 */
+  .print-sheet-page.paper-a4:not(.is-oversized) {
     width: 210mm !important;
     max-width: 210mm !important;
-    height: 297mm !important;
+    height: 296.5mm !important;
     padding: 12mm !important;
   }
 
-  .print-sheet-page.paper-b5 {
+  .print-sheet-page.paper-a4.is-oversized {
+    width: 210mm !important;
+    max-width: 210mm !important;
+    padding: 12mm !important;
+  }
+
+  .print-sheet-page.paper-b5:not(.is-oversized) {
     width: 176mm !important;
     max-width: 176mm !important;
-    height: 250mm !important;
+    height: 249.5mm !important;
+    padding: 10mm !important;
+  }
+
+  .print-sheet-page.paper-b5.is-oversized {
+    width: 176mm !important;
+    max-width: 176mm !important;
     padding: 10mm !important;
   }
 
   /* 超高单题页：切换为 display: block 允许题内自然跨页，保留物理纸张宽度与内部页边距 */
+  :root.native-pdf-export .print-sheet-page.is-oversized,
   :root .print-sheet-page.is-oversized,
   .print-sheet-page.is-oversized {
     display: block !important;

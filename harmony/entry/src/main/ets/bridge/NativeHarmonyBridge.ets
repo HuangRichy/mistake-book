@@ -14,6 +14,7 @@ import {
   HarmonyActionBarPayload,
   HarmonyAlertAction,
   HarmonyAlertResult,
+  HarmonyFloatingBarAction,
   HarmonyHideTopBarPayload,
   HarmonyLocaleConfigPayload,
   HarmonyNotificationPayload,
@@ -22,6 +23,8 @@ import {
   HarmonySetTopBarPayload,
   HarmonyShellHost,
   HarmonyToastPayload,
+  HarmonyTopBarItem,
+  HarmonyTopBarMenuOption,
 } from '../shell/HarmonyShellTypes';
 
 const LOG_DOMAIN = 0x0000;
@@ -220,7 +223,7 @@ function isSuspiciousNumericHost(host: string): boolean {
   if (/^\d+$/.test(host) || /^0x[0-9a-f]+$/i.test(host)) {
     return true;
   }
-  const parts = host.split('.');
+  const parts: string[] = host.split('.');
   if (parts.length >= 2 && parts.length <= 4) {
     let allNumericLike = true;
     let hasOctalOrHex = false;
@@ -241,39 +244,236 @@ function isSuspiciousNumericHost(host: string): boolean {
   return false;
 }
 
-function isBlockedIpv6Host(host: string): boolean {
-  if (
-    host === '::1' ||
-    host === '0:0:0:0:0:0:0:1' ||
-    host === '::' ||
-    host === '0:0:0:0:0:0:0:0' ||
-    host.startsWith('fe80:') ||
-    /^fe[89ab][0-9a-f]:/.test(host)
-  ) {
+/**
+ * 严格解析标准点分十进制 IPv4（4 段 0..255，拒绝前导零八进制、十六进制或省略段）
+ */
+function parseStrictIpv4Bytes(host: string): Uint8Array | null {
+  const parts: string[] = host.split('.');
+  if (parts.length !== 4) {
+    return null;
+  }
+  const out = new Uint8Array(4);
+  for (let i = 0; i < 4; i += 1) {
+    const seg = parts[i];
+    if (!/^(?:0|[1-9]\d{0,2})$/.test(seg)) {
+      return null;
+    }
+    const val = Number.parseInt(seg, 10);
+    if (Number.isNaN(val) || val < 0 || val > 255) {
+      return null;
+    }
+    out[i] = val;
+  }
+  return out;
+}
+
+function isBlockedIpv4Bytes(bytes: Uint8Array): boolean {
+  const o0 = bytes[0];
+  const o1 = bytes[1];
+  // 0.0.0.0/8（未指定/本机）、127.0.0.0/8（回环）、169.254.0.0/16（链路本地/云元数据）、224.0.0.0/4+（组播/保留）
+  if (o0 === 0 || o0 === 127 || o0 >= 224) {
     return true;
   }
-  // 拦截 IPv4-mapped IPv6（点分十进制与十六进制映射形式，如 ::ffff:127.0.0.1 / ::ffff:7f00:1 / ::ffff:a9fe:a9fe / ::ffff:0:0）
-  const mappedIdx = host.indexOf(':ffff:');
-  if (mappedIdx >= 0) {
-    const tail = host.slice(mappedIdx + ':ffff:'.length);
-    if (
-      tail === '0.0.0.0' ||
-      tail.startsWith('0.') ||
-      tail.startsWith('127.') ||
-      tail.startsWith('169.254.') ||
-      /^0{1,4}:0{1,4}$/.test(tail) ||
-      /^0{0,2}[0-9a-f]{1,2}:[0-9a-f]{1,4}$/.test(tail) && tail.startsWith('0') ||
-      /^7f[0-9a-f]{2}:[0-9a-f]{1,4}$/.test(tail) ||
-      /^a9fe:[0-9a-f]{1,4}$/.test(tail)
-    ) {
-      return true;
+  if (o0 === 169 && o1 === 254) {
+    return true;
+  }
+  return false;
+}
+
+function isRfc1918Ipv4Bytes(bytes: Uint8Array): boolean {
+  const o0 = bytes[0];
+  const o1 = bytes[1];
+  if (o0 === 10) {
+    return true;
+  }
+  if (o0 === 172 && o1 >= 16 && o1 <= 31) {
+    return true;
+  }
+  if (o0 === 192 && o1 === 168) {
+    return true;
+  }
+  return false;
+}
+
+function parseIpv6GroupList(section: string): number[] | null {
+  if (section.length === 0) {
+    return [];
+  }
+  const parts: string[] = section.split(':');
+  const groups: number[] = [];
+  for (let i = 0; i < parts.length; i += 1) {
+    const part = parts[i];
+    if (part.includes('.')) {
+      // 仅允许末尾段嵌入点分 IPv4（如 ::127.0.0.1 / ::ffff:127.0.0.1），且严格拒绝八进制/十六进制绕过
+      if (i !== parts.length - 1) {
+        return null;
+      }
+      if (isSuspiciousNumericHost(part)) {
+        return null;
+      }
+      const v4 = parseStrictIpv4Bytes(part);
+      if (v4 === null) {
+        return null;
+      }
+      groups.push((v4[0] << 8) | v4[1]);
+      groups.push((v4[2] << 8) | v4[3]);
+    } else {
+      if (!/^[0-9a-f]{1,4}$/.test(part)) {
+        return null;
+      }
+      groups.push(Number.parseInt(part, 16));
     }
+  }
+  return groups;
+}
+
+/**
+ * 将任意合法 IPv6 字面量（含 :: 零压缩与末尾嵌入 IPv4）规范展开为 16 字节数组
+ */
+function parseIpv6ToBytes(host: string): Uint8Array | null {
+  if (!host || host.includes('%') || host.includes('\\')) {
+    return null;
+  }
+  const lower = host.toLowerCase();
+  const doubleColonParts: string[] = lower.split('::');
+  if (doubleColonParts.length > 2) {
+    return null;
+  }
+
+  let fullGroups: number[] = [];
+  if (doubleColonParts.length === 2) {
+    const leftGroups = parseIpv6GroupList(doubleColonParts[0]);
+    const rightGroups = parseIpv6GroupList(doubleColonParts[1]);
+    if (leftGroups === null || rightGroups === null) {
+      return null;
+    }
+    const missing = 8 - (leftGroups.length + rightGroups.length);
+    if (missing < 1) {
+      return null;
+    }
+    for (const g of leftGroups) {
+      fullGroups.push(g);
+    }
+    for (let z = 0; z < missing; z += 1) {
+      fullGroups.push(0);
+    }
+    for (const g of rightGroups) {
+      fullGroups.push(g);
+    }
+  } else {
+    const parsed = parseIpv6GroupList(lower);
+    if (parsed === null || parsed.length !== 8) {
+      return null;
+    }
+    fullGroups = parsed;
+  }
+
+  if (fullGroups.length !== 8) {
+    return null;
+  }
+  const bytes = new Uint8Array(16);
+  for (let i = 0; i < 8; i += 1) {
+    bytes[i * 2] = (fullGroups[i] >> 8) & 0xff;
+    bytes[i * 2 + 1] = fullGroups[i] & 0xff;
+  }
+  return bytes;
+}
+
+function extractEmbeddedIpv4FromIpv6(bytes: Uint8Array): Uint8Array | null {
+  let first8Zero = true;
+  for (let i = 0; i < 8; i += 1) {
+    if (bytes[i] !== 0) {
+      first8Zero = false;
+      break;
+    }
+  }
+  // ::ffff:0:0/96 (IPv4-mapped)
+  if (
+    first8Zero &&
+    bytes[8] === 0 &&
+    bytes[9] === 0 &&
+    bytes[10] === 0xff &&
+    bytes[11] === 0xff
+  ) {
+    return bytes.slice(12, 16);
+  }
+  // ::ffff:0:0:0/96 (IPv4-translated)
+  if (
+    first8Zero &&
+    bytes[8] === 0xff &&
+    bytes[9] === 0xff &&
+    bytes[10] === 0 &&
+    bytes[11] === 0
+  ) {
+    return bytes.slice(12, 16);
+  }
+  // ::0:0/96 (IPv4-compatible, 排除 :: 与 ::1)
+  if (
+    first8Zero &&
+    bytes[8] === 0 &&
+    bytes[9] === 0 &&
+    bytes[10] === 0 &&
+    bytes[11] === 0
+  ) {
+    const isZero = bytes[12] === 0 && bytes[13] === 0 && bytes[14] === 0 && bytes[15] === 0;
+    const isOne = bytes[12] === 0 && bytes[13] === 0 && bytes[14] === 0 && bytes[15] === 1;
+    if (!isZero && !isOne) {
+      return bytes.slice(12, 16);
+    }
+  }
+  // 64:ff9b::/96 (NAT64 well-known prefix)
+  if (
+    bytes[0] === 0x00 &&
+    bytes[1] === 0x64 &&
+    bytes[2] === 0xff &&
+    bytes[3] === 0x9b &&
+    bytes[4] === 0 &&
+    bytes[5] === 0 &&
+    bytes[6] === 0 &&
+    bytes[7] === 0 &&
+    bytes[8] === 0 &&
+    bytes[9] === 0 &&
+    bytes[10] === 0 &&
+    bytes[11] === 0
+  ) {
+    return bytes.slice(12, 16);
+  }
+  return null;
+}
+
+function isBlockedIpv6Bytes(bytes: Uint8Array): boolean {
+  let allZeroFirst15 = true;
+  for (let i = 0; i < 15; i += 1) {
+    if (bytes[i] !== 0) {
+      allZeroFirst15 = false;
+      break;
+    }
+  }
+  // :: (未指定) 或 ::1 (回环)
+  if (allZeroFirst15 && (bytes[15] === 0 || bytes[15] === 1)) {
+    return true;
+  }
+  // fe80::/10 (链路本地) 与 fec0::/10 (已废弃站点本地)
+  if (bytes[0] === 0xfe && ((bytes[1] & 0xc0) === 0x80 || (bytes[1] & 0xc0) === 0xc0)) {
+    return true;
+  }
+  // ff00::/8 (组播)
+  if (bytes[0] === 0xff) {
+    return true;
+  }
+  // 任意 IPv4 映射/兼容/翻译/NAT64 地址均复跑 IPv4 CIDR 拦截
+  const embeddedV4 = extractEmbeddedIpv4FromIpv6(bytes);
+  if (embeddedV4 !== null && isBlockedIpv4Bytes(embeddedV4)) {
+    return true;
   }
   return false;
 }
 
 function parseAndValidateHttpUrl(rawUrl: string): ParsedHttpUrl {
   const trimmed = (rawUrl ?? '').trim();
+  if (trimmed.includes('\\')) {
+    throw new Error('请求地址包含非法反斜杠字符');
+  }
   const match = /^(https?):\/\/([^/?#]+)/i.exec(trimmed);
   if (!match) {
     throw new Error('仅允许 http:// 或 https:// 协议的请求地址');
@@ -283,51 +483,172 @@ function parseAndValidateHttpUrl(rawUrl: string): ParsedHttpUrl {
   const atIdx = authority.lastIndexOf('@');
   const hostPort = atIdx >= 0 ? authority.slice(atIdx + 1) : authority;
   let host = '';
+  let isBracketedIpv6 = false;
   if (hostPort.startsWith('[')) {
     const endBracket = hostPort.indexOf(']');
     if (endBracket < 0) {
       throw new Error('无效的 IPv6 主机地址');
     }
     host = hostPort.slice(1, endBracket).toLowerCase();
+    isBracketedIpv6 = true;
   } else {
     const colonIdx = hostPort.indexOf(':');
     host = (colonIdx >= 0 ? hostPort.slice(0, colonIdx) : hostPort).toLowerCase();
   }
-  if (!host) {
+  // 去除末尾 FQDN 点号（防 localhost. / 127.0.0.1. 绕过）
+  host = host.replace(/\.+$/, '');
+  if (!host || host.includes('\\')) {
     throw new Error('请求地址缺少有效主机名');
   }
 
-  // 禁止回环地址、0.0.0.0/8、非标准进制 IPv4 绕过与链路本地 / 云元数据地址
-  if (
-    host === 'localhost' ||
-    host.endsWith('.localhost') ||
-    host === '0.0.0.0' ||
-    host.startsWith('0.') ||
-    host.startsWith('127.') ||
-    host.startsWith('169.254.') ||
-    isSuspiciousNumericHost(host) ||
-    isBlockedIpv6Host(host)
-  ) {
-    throw new Error('已拦截访问本机回环或链路本地地址的请求');
+  if (isBracketedIpv6 || host.includes(':')) {
+    const v6Bytes = parseIpv6ToBytes(host);
+    if (v6Bytes === null || isBlockedIpv6Bytes(v6Bytes)) {
+      throw new Error('已拦截访问非法或本机/链路本地 IPv6 地址的请求');
+    }
+    return { scheme, host };
+  }
+
+  // 禁止回环域名、非标准进制 IPv4 绕过与回环/未指定/链路本地/云元数据 IPv4
+  if (host === 'localhost' || host.endsWith('.localhost') || isSuspiciousNumericHost(host)) {
+    throw new Error('已拦截访问本机回环或非标准数字主机地址的请求');
+  }
+  const v4Bytes = parseStrictIpv4Bytes(host);
+  if (v4Bytes !== null && isBlockedIpv4Bytes(v4Bytes)) {
+    throw new Error('已拦截访问本机回环、链路本地或保留网段地址的请求');
   }
 
   return { scheme, host };
 }
 
 function isRfc1918OrPrivateHost(host: string): boolean {
-  if (/^10\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(host)) {
-    return true;
+  const v4Bytes = parseStrictIpv4Bytes(host);
+  if (v4Bytes !== null) {
+    return isRfc1918Ipv4Bytes(v4Bytes);
   }
-  if (/^172\.(1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}$/.test(host)) {
-    return true;
-  }
-  if (/^192\.168\.\d{1,3}\.\d{1,3}$/.test(host)) {
-    return true;
-  }
-  if (/^f[cd][0-9a-f]{2}:/.test(host)) {
-    return true;
+  if (host.includes(':')) {
+    const v6Bytes = parseIpv6ToBytes(host);
+    if (v6Bytes === null) {
+      return false;
+    }
+    // fc00::/7 (IPv6 ULA 私有地址)
+    if ((v6Bytes[0] & 0xfe) === 0xfc) {
+      return true;
+    }
+    const embeddedV4 = extractEmbeddedIpv4FromIpv6(v6Bytes);
+    if (embeddedV4 !== null) {
+      return isRfc1918Ipv4Bytes(embeddedV4);
+    }
   }
   return false;
+}
+
+function sanitizeMenuOptions(raw: HarmonyTopBarMenuOption[] | undefined): HarmonyTopBarMenuOption[] {
+  if (!Array.isArray(raw)) {
+    return [];
+  }
+  const out: HarmonyTopBarMenuOption[] = [];
+  for (let i = 0; i < raw.length && out.length < MAX_MENU_OPTIONS; i += 1) {
+    const opt = raw[i];
+    if (!opt || typeof opt !== 'object') {
+      continue;
+    }
+    const id = clampText(opt.id, 80);
+    const title = clampText(opt.title, MAX_TITLE_LEN);
+    if (!id || !title) {
+      continue;
+    }
+    const clean: HarmonyTopBarMenuOption = {
+      id,
+      title,
+      icon: opt.icon !== undefined ? clampText(opt.icon, 64) : undefined,
+      checked: opt.checked === true,
+      destructive: opt.destructive === true,
+      dividerBefore: opt.dividerBefore === true,
+    };
+    out.push(clean);
+  }
+  return out;
+}
+
+function sanitizeTopBarItems(raw: HarmonyTopBarItem[] | undefined): HarmonyTopBarItem[] {
+  if (!Array.isArray(raw)) {
+    return [];
+  }
+  const out: HarmonyTopBarItem[] = [];
+  for (let i = 0; i < raw.length && out.length < MAX_TOP_BAR_ITEMS; i += 1) {
+    const item = raw[i];
+    if (!item || typeof item !== 'object') {
+      continue;
+    }
+    const id = clampText(item.id, 80);
+    if (!id) {
+      continue;
+    }
+    const clean: HarmonyTopBarItem = {
+      id,
+      title: item.title !== undefined ? clampText(item.title, MAX_TITLE_LEN) : undefined,
+      icon: item.icon !== undefined ? clampText(item.icon, 64) : undefined,
+      role: item.role,
+      disabled: item.disabled === true,
+      loading: item.loading === true,
+      menu: Array.isArray(item.menu) ? sanitizeMenuOptions(item.menu) : undefined,
+    };
+    out.push(clean);
+  }
+  return out;
+}
+
+function sanitizeFloatingActions(raw: HarmonyFloatingBarAction[] | undefined): HarmonyFloatingBarAction[] {
+  if (!Array.isArray(raw)) {
+    return [];
+  }
+  const out: HarmonyFloatingBarAction[] = [];
+  for (let i = 0; i < raw.length && out.length < MAX_ACTION_BAR_ACTIONS; i += 1) {
+    const act = raw[i];
+    if (!act || typeof act !== 'object') {
+      continue;
+    }
+    const id = clampText(act.id, 80);
+    const title = clampText(act.title, 80);
+    if (!id || !title) {
+      continue;
+    }
+    const clean: HarmonyFloatingBarAction = {
+      id,
+      title,
+      icon: act.icon !== undefined ? clampText(act.icon, 64) : undefined,
+      role: act.role,
+      disabled: act.disabled === true,
+      loading: act.loading === true,
+    };
+    out.push(clean);
+  }
+  return out;
+}
+
+function sanitizeAlertActions(raw: HarmonyAlertAction[] | undefined, maxCount: number): HarmonyAlertAction[] {
+  if (!Array.isArray(raw)) {
+    return [];
+  }
+  const out: HarmonyAlertAction[] = [];
+  for (let i = 0; i < raw.length && out.length < maxCount; i += 1) {
+    const act = raw[i];
+    if (!act || typeof act !== 'object') {
+      continue;
+    }
+    const id = clampText(act.id, 80);
+    if (!id) {
+      continue;
+    }
+    const clean: HarmonyAlertAction = {
+      id,
+      title: clampText(act.title, 80),
+      style: act.style,
+    };
+    out.push(clean);
+  }
+  return out;
 }
 
 function hasAuthorizationHeader(headers: Record<string, string>): boolean {
@@ -459,26 +780,10 @@ export class NativeHarmonyBridge {
       return;
     }
     if (Array.isArray(payload.leftItems)) {
-      payload.leftItems = payload.leftItems.slice(0, MAX_TOP_BAR_ITEMS);
-      for (const item of payload.leftItems) {
-        if (item.title !== undefined) {
-          item.title = clampText(item.title, MAX_TITLE_LEN);
-        }
-        if (Array.isArray(item.menu)) {
-          item.menu = item.menu.slice(0, MAX_MENU_OPTIONS);
-        }
-      }
+      payload.leftItems = sanitizeTopBarItems(payload.leftItems);
     }
     if (Array.isArray(payload.rightItems)) {
-      payload.rightItems = payload.rightItems.slice(0, MAX_TOP_BAR_ITEMS);
-      for (const item of payload.rightItems) {
-        if (item.title !== undefined) {
-          item.title = clampText(item.title, MAX_TITLE_LEN);
-        }
-        if (Array.isArray(item.menu)) {
-          item.menu = item.menu.slice(0, MAX_MENU_OPTIONS);
-        }
-      }
+      payload.rightItems = sanitizeTopBarItems(payload.rightItems);
     }
     if (payload.centerTitle !== undefined) {
       payload.centerTitle = clampText(payload.centerTitle, MAX_TITLE_LEN);
@@ -522,10 +827,10 @@ export class NativeHarmonyBridge {
       payload.buttonTitle = clampText(payload.buttonTitle, 80);
     }
     if (Array.isArray(payload.actions)) {
-      payload.actions = payload.actions.slice(0, MAX_ACTION_BAR_ACTIONS);
+      payload.actions = sanitizeFloatingActions(payload.actions);
     }
     if (Array.isArray(payload.subtitleMenu)) {
-      payload.subtitleMenu = payload.subtitleMenu.slice(0, MAX_MENU_OPTIONS);
+      payload.subtitleMenu = sanitizeMenuOptions(payload.subtitleMenu);
     }
     this.shellHost?.onSetActionBar(payload);
   }
@@ -583,9 +888,10 @@ export class NativeHarmonyBridge {
       return JSON.stringify(fail);
     }
 
+    const sanitizedActions = sanitizeAlertActions(payload.actions, MAX_ALERT_ACTIONS);
     const rawActions: HarmonyAlertAction[] =
-      Array.isArray(payload.actions) && payload.actions.length > 0
-        ? payload.actions.slice(0, MAX_ALERT_ACTIONS)
+      sanitizedActions.length > 0
+        ? sanitizedActions
         : [{ id: 'ok', title: this.defaultAlertOkTitle, style: 'default' }];
 
     // HarmonyOS showDialog 最佳展示为 1–3 个按钮；超过 3 项自动转交 ActionMenu 防止截断
@@ -648,9 +954,10 @@ export class NativeHarmonyBridge {
       return JSON.stringify(fail);
     }
 
-    const rawActions: HarmonyAlertAction[] = Array.isArray(payload.actions)
-      ? payload.actions.slice(0, MAX_ALERT_ACTIONS + 2)
-      : [];
+    const rawActions: HarmonyAlertAction[] = sanitizeAlertActions(
+      payload.actions,
+      MAX_ALERT_ACTIONS + 2,
+    );
     const menuActions: HarmonyAlertAction[] = [];
     let cancelId: string | null = null;
 
@@ -1153,6 +1460,9 @@ export class NativeHarmonyBridge {
         }
       }
 
+      // 注：HarmonyOS API 14 @kit.NetworkKit 的 http.HttpRequestOptions 尚未暴露禁用自动重定向字段
+      // （无 followRedirects / maxRedirects 选项），因此无法在 API 14 上关闭底层自动跳转；
+      // 此处已对首跳 URL 做完整 IPv4/IPv6 CIDR SSRF 拦截、超时范围夹紧与明文公网 Authorization 阻断。
       const options: http.HttpRequestOptions = {
         method: resolveHttpMethod(req.method),
         header: requestHeaders,

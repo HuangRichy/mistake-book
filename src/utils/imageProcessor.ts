@@ -894,6 +894,29 @@ export interface CropAndCleanOptions {
   clampBoundsBBox?: BBox;
 }
 
+const MAX_INK_AWARE_CROP_CONCURRENCY = 2;
+let activeInkAwareCropCount = 0;
+const inkAwareCropWaiters: Array<() => void> = [];
+
+async function acquireInkAwareCropSlot(): Promise<() => void> {
+  if (activeInkAwareCropCount < MAX_INK_AWARE_CROP_CONCURRENCY) {
+    activeInkAwareCropCount += 1;
+  } else {
+    await new Promise<void>((resolve) => {
+      inkAwareCropWaiters.push(resolve);
+    });
+    activeInkAwareCropCount += 1;
+  }
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    activeInkAwareCropCount = Math.max(0, activeInkAwareCropCount - 1);
+    const next = inkAwareCropWaiters.shift();
+    if (next) next();
+  };
+}
+
 /**
  * 按 0-1000 归一化 BBox ([ymin, xmin, ymax, xmax]) 裁剪图像并执行像素净化
  * 同源 sourceBlob 复用单次解码缓存，避免一页多题重复解码原图
@@ -904,10 +927,15 @@ export async function cropAndCleanBBox(
   cleanMode: CleanMode,
   options?: CropAndCleanOptions,
 ): Promise<Blob> {
-  const { decoded, release } = await acquireDecodedSource(sourceBlob);
+  const releaseInkSlot = options?.inkAwarePadding ? await acquireInkAwareCropSlot() : null;
+  let releaseSource: (() => void) | null = null;
   let canvas: HTMLCanvasElement | null = null;
   let haloCanvas: HTMLCanvasElement | null = null;
   try {
+    const acquired = await acquireDecodedSource(sourceBlob);
+    const decoded = acquired.decoded;
+    releaseSource = acquired.release;
+
     validateDecodedDimensions(decoded.width, decoded.height, '裁剪原图');
 
     const ymin = clampCoord(bbox[0]);
@@ -917,8 +945,8 @@ export async function cropAndCleanBBox(
 
     let sx = Math.min(decoded.width - 1, Math.round((xmin / 1000) * decoded.width));
     let sy = Math.min(decoded.height - 1, Math.round((ymin / 1000) * decoded.height));
-    let ex = Math.min(decoded.width, Math.round((xmax / 1000) * decoded.width));
-    let ey = Math.min(decoded.height, Math.round((ymax / 1000) * decoded.height));
+    let ex = Math.min(decoded.width, Math.max(sx + 1, Math.round((xmax / 1000) * decoded.width)));
+    let ey = Math.min(decoded.height, Math.max(sy + 1, Math.round((ymax / 1000) * decoded.height)));
 
     if (options?.inkAwarePadding) {
       const maxExpandRatio = 0.038;
@@ -930,18 +958,35 @@ export async function cropAndCleanBBox(
       let boundR = decoded.width;
       let boundB = decoded.height;
       if (options.clampBoundsBBox) {
-        // 允许在所属题框外微扩 1.2%，兼顾紧贴题框边缘的化学结构式末端符号
-        const qPadX = Math.round(decoded.width * 0.012);
-        const qPadY = Math.round(decoded.height * 0.012);
-        boundL = Math.max(0, Math.round((clampCoord(options.clampBoundsBBox[1]) / 1000) * decoded.width) - qPadX);
-        boundT = Math.max(0, Math.round((clampCoord(options.clampBoundsBBox[0]) / 1000) * decoded.height) - qPadY);
-        boundR = Math.min(decoded.width, Math.round((clampCoord(options.clampBoundsBBox[3]) / 1000) * decoded.width) + qPadX);
-        boundB = Math.min(decoded.height, Math.round((clampCoord(options.clampBoundsBBox[2]) / 1000) * decoded.height) + qPadY);
-        if (boundR <= boundL + 2 || boundB <= boundT + 2) {
-          boundL = 0;
-          boundT = 0;
-          boundR = decoded.width;
-          boundB = decoded.height;
+        // 与阶段二 OCR 裁剪留白对齐（至少 1.8%），兼顾紧贴题框边缘的化学结构式末端符号
+        const qPadX = Math.round(decoded.width * 0.018);
+        const qPadY = Math.round(decoded.height * 0.014);
+        const candL = Math.max(
+          0,
+          Math.round((clampCoord(options.clampBoundsBBox[1]) / 1000) * decoded.width) - qPadX,
+        );
+        const candT = Math.max(
+          0,
+          Math.round((clampCoord(options.clampBoundsBBox[0]) / 1000) * decoded.height) - qPadY,
+        );
+        const candR = Math.min(
+          decoded.width,
+          Math.round((clampCoord(options.clampBoundsBBox[3]) / 1000) * decoded.width) + qPadX,
+        );
+        const candB = Math.min(
+          decoded.height,
+          Math.round((clampCoord(options.clampBoundsBBox[2]) / 1000) * decoded.height) + qPadY,
+        );
+        const hasOverlap =
+          candR > candL + 2 &&
+          candB > candT + 2 &&
+          Math.min(candR, ex) > Math.max(candL, sx) &&
+          Math.min(candB, ey) > Math.max(candT, sy);
+        if (hasOverlap) {
+          boundL = candL;
+          boundT = candT;
+          boundR = candR;
+          boundB = candB;
         }
       }
 
@@ -952,49 +997,78 @@ export async function cropAndCleanBBox(
       const haloW = Math.max(1, haloRight - haloLeft);
       const haloH = Math.max(1, haloBottom - haloTop);
 
-      // 仅对局部光晕区域建立小型离屏 Canvas 运行 CCA，兼顾精度与移动端显存
-      if (haloW * haloH <= 2_500_000) {
-        haloCanvas = document.createElement('canvas');
-        haloCanvas.width = haloW;
-        haloCanvas.height = haloH;
-        const haloCtx = haloCanvas.getContext('2d');
-        if (haloCtx) {
-          haloCtx.fillStyle = '#ffffff';
-          haloCtx.fillRect(0, 0, haloW, haloH);
-          haloCtx.drawImage(
-            decoded.source,
-            haloLeft,
-            haloTop,
-            haloW,
-            haloH,
-            0,
-            0,
-            haloW,
-            haloH,
-          );
-          const haloData = haloCtx.getImageData(0, 0, haloW, haloH);
-          const refined = computeInkAwareExpandedCropRect(
-            haloData.data,
-            haloW,
-            haloH,
-            {
-              x: sx - haloLeft,
-              y: sy - haloTop,
-              width: Math.max(1, ex - sx),
-              height: Math.max(1, ey - sy),
-            },
-            { width: decoded.width, height: decoded.height },
-            {
-              defaultPadRatio: 0.015,
-              maxExpandRatio,
-              breathingPx: 2,
-            },
-          );
-          sx = Math.max(0, haloLeft + refined.x);
-          sy = Math.max(0, haloTop + refined.y);
-          ex = Math.min(decoded.width, sx + refined.width);
-          ey = Math.min(decoded.height, sy + refined.height);
-        }
+      // 对超过 2.5MP 的大图按等比降采样至 <= 1.5MP 掩码计算 CCA，避免静默丢失防切边外扩
+      const MAX_HALO_PIXELS = 2_500_000;
+      const DOWNSAMPLED_TARGET_PIXELS = 1_500_000;
+      const haloPixels = haloW * haloH;
+      const maskScale =
+        haloPixels > MAX_HALO_PIXELS ? Math.sqrt(DOWNSAMPLED_TARGET_PIXELS / haloPixels) : 1;
+      const maskW = Math.max(1, Math.round(haloW * maskScale));
+      const maskH = Math.max(1, Math.round(haloH * maskScale));
+
+      haloCanvas = document.createElement('canvas');
+      haloCanvas.width = maskW;
+      haloCanvas.height = maskH;
+      const haloCtx = haloCanvas.getContext('2d');
+      let haloRgba: Uint8ClampedArray | null = null;
+      if (haloCtx) {
+        haloCtx.fillStyle = '#ffffff';
+        haloCtx.fillRect(0, 0, maskW, maskH);
+        haloCtx.drawImage(
+          decoded.source,
+          haloLeft,
+          haloTop,
+          haloW,
+          haloH,
+          0,
+          0,
+          maskW,
+          maskH,
+        );
+        haloRgba = haloCtx.getImageData(0, 0, maskW, maskH).data;
+      }
+      // 读取 ImageData 后立即释放光晕 Canvas 纹理，降低移动端 WebKit 显存峰值
+      haloCanvas.width = 0;
+      haloCanvas.height = 0;
+      haloCanvas = null;
+
+      if (haloRgba) {
+        const scaleX = maskW / haloW;
+        const scaleY = maskH / haloH;
+        const refined = computeInkAwareExpandedCropRect(
+          haloRgba,
+          maskW,
+          maskH,
+          {
+            x: (sx - haloLeft) * scaleX,
+            y: (sy - haloTop) * scaleY,
+            width: Math.max(1, (ex - sx) * scaleX),
+            height: Math.max(1, (ey - sy) * scaleY),
+          },
+          {
+            width: Math.max(1, Math.round(decoded.width * scaleX)),
+            height: Math.max(1, Math.round(decoded.height * scaleY)),
+          },
+          {
+            defaultPadRatio: 0.015,
+            maxExpandRatio,
+            breathingPx: 2,
+          },
+        );
+        const mappedLeft = Math.max(boundL, Math.floor(haloLeft + refined.x / scaleX));
+        const mappedTop = Math.max(boundT, Math.floor(haloTop + refined.y / scaleY));
+        const mappedRight = Math.min(
+          boundR,
+          Math.max(mappedLeft + 1, Math.ceil(haloLeft + (refined.x + refined.width) / scaleX)),
+        );
+        const mappedBottom = Math.min(
+          boundB,
+          Math.max(mappedTop + 1, Math.ceil(haloTop + (refined.y + refined.height) / scaleY)),
+        );
+        sx = mappedLeft;
+        sy = mappedTop;
+        ex = mappedRight;
+        ey = mappedBottom;
       }
     }
 
@@ -1030,7 +1104,12 @@ export async function cropAndCleanBBox(
     // 净化后的图片使用 PNG 避免文字和线条边缘出现压缩噪点
     return await canvasToBlob(canvas, 'image/png');
   } finally {
-    release();
+    if (releaseSource) {
+      releaseSource();
+    }
+    if (releaseInkSlot) {
+      releaseInkSlot();
+    }
     if (haloCanvas) {
       haloCanvas.width = 0;
       haloCanvas.height = 0;

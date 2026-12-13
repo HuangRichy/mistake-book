@@ -58,6 +58,7 @@ public class NativeIOSKitPlugin: CAPPlugin, CAPBridgedPlugin {
     @MainActor private var defaultSaveButtonTitle: String = "存入错题本"
     @MainActor private var lastInjectedSafeTop: CGFloat?
     @MainActor private var lastInjectedSafeBottom: CGFloat?
+    @MainActor private var isExportingPdf: Bool = false
 
     private static let safeTopDefaultsPrefix = "NativeIOSKit.safeAreaTop."
     private static let safeBottomDefaultsPrefix = "NativeIOSKit.safeAreaBottom."
@@ -876,35 +877,58 @@ public class NativeIOSKitPlugin: CAPPlugin, CAPBridgedPlugin {
                 return
             }
 
-            let finalPdfData: Data
-            let finalPageCount: Int
+            if self.isExportingPdf {
+                call.reject("当前正在导出 PDF，请稍候完成后再试")
+                return
+            }
+            self.isExportingPdf = true
+
+            var releaseLockOnExit = true
+            defer {
+                if releaseLockOnExit {
+                    self.isExportingPdf = false
+                }
+            }
+
+            let safeFileName = Self.sanitizePdfFileName(rawFilename)
+            let exportDirURL = FileManager.default.temporaryDirectory
+                .appendingPathComponent("mistake-pdf-\(UUID().uuidString)", isDirectory: true)
+            do {
+                try FileManager.default.createDirectory(
+                    at: exportDirURL,
+                    withIntermediateDirectories: true,
+                    attributes: nil
+                )
+            } catch {
+                call.reject("创建临时 PDF 导出目录失败：\(error.localizedDescription)", nil, error)
+                return
+            }
+
+            let fileURL = exportDirURL.appendingPathComponent(safeFileName)
+            var cleanupTempDirOnExit = true
+            defer {
+                if cleanupTempDirOnExit {
+                    try? FileManager.default.removeItem(at: exportDirURL)
+                }
+            }
+
+            let renderedPageCount: Int
 
             if !parsedPageRects.isEmpty {
                 do {
-                    let (assembledData, assembledCount) = try await Self.renderDeterministicVectorPdf(
+                    renderedPageCount = try await Self.renderDeterministicVectorPdfToDisk(
                         webView: webView,
                         pageRects: parsedPageRects,
                         paperSize: paperSize,
-                        contentHeightMm: requestedContentHeightMm
+                        contentHeightMm: requestedContentHeightMm,
+                        outputURL: fileURL
                     )
-                    guard let verifiedDoc = PDFDocument(data: assembledData),
-                          verifiedDoc.pageCount == assembledCount else {
-                        let actual = PDFDocument(data: assembledData)?.pageCount ?? 0
-                        call.reject("PDF 页数校验失败：预期 \(assembledCount) 页，实际 \(actual) 页")
-                        return
-                    }
-                    if let expected = expectedPageCount, expected > 0, verifiedDoc.pageCount != expected {
-                        call.reject("PDF 页数与排版页数不一致：预期 \(expected) 页，实际 \(verifiedDoc.pageCount) 页")
-                        return
-                    }
-                    finalPdfData = assembledData
-                    finalPageCount = verifiedDoc.pageCount
                 } catch {
                     call.reject("逐页矢量 PDF 生成失败：\(error.localizedDescription)", nil, error)
                     return
                 }
             } else {
-                // 兜底路径（未传 pageRects 时走 UIPrintPageRenderer，外部边距固定为 0，由前端 .print-page 唯一控制页边距）
+                // 兜底路径（未传 pageRects 时走 UIPrintPageRenderer 直接写盘，外部边距固定为 0，由前端 .print-page 唯一控制页边距）
                 let geometry = Self.resolvePaperGeometry(
                     for: paperSize,
                     contentHeightMm: requestedContentHeightMm
@@ -924,48 +948,57 @@ public class NativeIOSKitPlugin: CAPPlugin, CAPBridgedPlugin {
                     return
                 }
 
-                let pdfData = NSMutableData()
-                UIGraphicsBeginPDFContextToData(pdfData, geometry.paperRect, nil)
+                guard UIGraphicsBeginPDFContextToFile(fileURL.path, geometry.paperRect, nil) else {
+                    call.reject("无法创建临时 PDF 输出文件")
+                    return
+                }
                 renderer.prepare(forDrawingPages: NSRange(location: 0, length: pageCount))
                 let pdfBounds = UIGraphicsGetPDFContextBounds()
 
                 for pageIndex in 0..<pageCount {
-                    UIGraphicsBeginPDFPage()
-                    renderer.drawPage(at: pageIndex, in: pdfBounds)
+                    autoreleasepool {
+                        UIGraphicsBeginPDFPage()
+                        renderer.drawPage(at: pageIndex, in: pdfBounds)
+                    }
                 }
                 UIGraphicsEndPDFContext()
-
-                finalPdfData = pdfData as Data
-                finalPageCount = PDFDocument(data: finalPdfData)?.pageCount ?? pageCount
+                renderedPageCount = pageCount
             }
 
-            guard !finalPdfData.isEmpty else {
-                call.reject("生成的 PDF 文件为空")
+            // 脱离 @MainActor 在后台线程通过轻量 CGPDFDocument 校验页数与文件大小
+            let (verifiedPageCount, fileSizeBytes): (Int, Int) = await Task.detached(priority: .userInitiated) {
+                let pages = CGPDFDocument(fileURL as CFURL)?.numberOfPages ?? 0
+                let attrs = try? FileManager.default.attributesOfItem(atPath: fileURL.path)
+                let size = (attrs?[.size] as? NSNumber)?.intValue ?? 0
+                return (pages, size)
+            }.value
+
+            guard fileSizeBytes > 0, verifiedPageCount > 0 else {
+                call.reject("生成的 PDF 文件为空或已损坏")
                 return
             }
 
-            let safeFileName = Self.sanitizePdfFileName(rawFilename)
-            let fileURL = FileManager.default.temporaryDirectory.appendingPathComponent(safeFileName)
+            if !parsedPageRects.isEmpty && verifiedPageCount != renderedPageCount {
+                call.reject("PDF 页数校验失败：预期 \(renderedPageCount) 页，实际 \(verifiedPageCount) 页")
+                return
+            }
 
-            do {
-                try finalPdfData.write(to: fileURL, options: .atomic)
-            } catch {
-                call.reject("写入临时 PDF 文件失败：\(error.localizedDescription)", nil, error)
+            if let expected = expectedPageCount, expected > 0, verifiedPageCount != expected {
+                call.reject("PDF 页数与排版页数不一致：预期 \(expected) 页，实际 \(verifiedPageCount) 页")
                 return
             }
 
             var presenter = self.bridge?.viewController
             while let presented = presenter?.presentedViewController {
                 if presented is UIActivityViewController {
-                    try? FileManager.default.removeItem(at: fileURL)
                     call.reject("当前正在分享文件，请先关闭分享面板后再试")
                     return
                 }
                 presenter = presented
             }
 
-            guard let presentingVC = presenter else {
-                try? FileManager.default.removeItem(at: fileURL)
+            guard let presentingVC = presenter,
+                  !presentingVC.isBeingDismissed else {
                 call.reject("未找到可用的顶层视图控制器以弹出分享面板")
                 return
             }
@@ -974,8 +1007,27 @@ public class NativeIOSKitPlugin: CAPPlugin, CAPBridgedPlugin {
                 activityItems: [fileURL],
                 applicationActivities: nil
             )
+
+            // 严禁在分享面板展示期间删除临时 PDF；待 completionWithItemsHandler 触发后再清理临时目录、释放互斥锁并回传前端恢复原生 TopBar
+            let gate = MainActorOnceGate()
+            let completeShare: @MainActor () -> Void = { [weak self] in
+                guard !gate.hasResolved else { return }
+                gate.hasResolved = true
+                try? FileManager.default.removeItem(at: exportDirURL)
+                self?.isExportingPdf = false
+                call.resolve([
+                    "fileName": safeFileName,
+                    "pageCount": verifiedPageCount,
+                    "sizeBytes": fileSizeBytes
+                ])
+            }
+
             activityVC.completionWithItemsHandler = { _, _, _, _ in
-                try? FileManager.default.removeItem(at: fileURL)
+                DispatchQueue.main.async {
+                    MainActor.assumeIsolated {
+                        completeShare()
+                    }
+                }
             }
 
             if let popover = activityVC.popoverPresentationController, let sourceView = presentingVC.view {
@@ -989,13 +1041,10 @@ public class NativeIOSKitPlugin: CAPPlugin, CAPBridgedPlugin {
                 popover.permittedArrowDirections = []
             }
 
-            presentingVC.present(activityVC, animated: true) {
-                call.resolve([
-                    "fileName": safeFileName,
-                    "pageCount": finalPageCount,
-                    "sizeBytes": finalPdfData.count
-                ])
-            }
+            // 移交临时目录与互斥锁生命周期给 Share Sheet 回调
+            cleanupTempDirOnExit = false
+            releaseLockOnExit = false
+            presentingVC.present(activityVC, animated: true, completion: nil)
         }
     }
 
@@ -1018,6 +1067,37 @@ public class NativeIOSKitPlugin: CAPPlugin, CAPBridgedPlugin {
         return rects
     }
 
+    private static func resolveTargetPageRect(
+        paperSize: String,
+        pageRect: CGRect,
+        contentHeightMm: Double?
+    ) -> CGRect {
+        let ptPerMm: CGFloat = 72.0 / 25.4
+        let normalizedPaper = paperSize.lowercased()
+        switch normalizedPaper {
+        case "b5":
+            // ISO B5: 176mm × 250mm = 498.90pt × 708.66pt
+            return CGRect(x: 0, y: 0, width: 498.90, height: 708.66)
+        case "thermal80", "thermal58":
+            let widthMm: CGFloat = normalizedPaper == "thermal58" ? 58.0 : 80.0
+            let targetWidthPt = widthMm * ptPerMm
+            let ratioHeightPt = targetWidthPt * (pageRect.height / max(pageRect.width, 1.0))
+            let measuredHeightPt: CGFloat
+            if let measuredMm = contentHeightMm, measuredMm.isFinite, measuredMm > 0 {
+                measuredHeightPt = max(ratioHeightPt, CGFloat(measuredMm) * ptPerMm)
+            } else {
+                measuredHeightPt = ratioHeightPt
+            }
+            let minHeightPt = 60.0 * ptPerMm
+            let maxHeightPt = 2000.0 * ptPerMm
+            let clampedHeightPt = min(maxHeightPt, max(minHeightPt, measuredHeightPt))
+            return CGRect(x: 0, y: 0, width: targetWidthPt, height: clampedHeightPt)
+        default:
+            // ISO A4: 210mm × 297mm = 595.28pt × 841.89pt
+            return CGRect(x: 0, y: 0, width: 595.28, height: 841.89)
+        }
+    }
+
     @MainActor
     private static func createWebViewPdfData(
         webView: WKWebView,
@@ -1035,18 +1115,40 @@ public class NativeIOSKitPlugin: CAPPlugin, CAPBridgedPlugin {
         }
     }
 
+    /// 磁盘流式逐页矢量 PDF 生成：每页经 WKWebView.createPDF 渲染后立即在 autoreleasepool 内写入 CGContext 磁盘流并释放单页缓冲
     @MainActor
-    private static func renderDeterministicVectorPdf(
+    private static func renderDeterministicVectorPdfToDisk(
         webView: WKWebView,
         pageRects: [CGRect],
         paperSize: String,
-        contentHeightMm: Double?
-    ) async throws -> (Data, Int) {
-        var capturedPages: [(cgPage: CGPDFPage, targetRect: CGRect)] = []
-        capturedPages.reserveCapacity(pageRects.count)
+        contentHeightMm: Double?,
+        outputURL: URL
+    ) async throws -> Int {
+        guard let firstRect = pageRects.first else {
+            throw NSError(
+                domain: "NativeIOSKit.ExportPdf",
+                code: -2,
+                userInfo: [NSLocalizedDescriptionKey: "未检测到可导出的打印页面内容"]
+            )
+        }
 
-        let ptPerMm: CGFloat = 72.0 / 25.4
-        let normalizedPaper = paperSize.lowercased()
+        var initialMediaBox = Self.resolveTargetPageRect(
+            paperSize: paperSize,
+            pageRect: firstRect,
+            contentHeightMm: contentHeightMm
+        )
+        guard let pdfContext = CGContext(outputURL as CFURL, mediaBox: &initialMediaBox, nil) else {
+            throw NSError(
+                domain: "NativeIOSKit.ExportPdf",
+                code: -3,
+                userInfo: [NSLocalizedDescriptionKey: "无法初始化磁盘流式 PDF 上下文"]
+            )
+        }
+
+        var writtenPages = 0
+        defer {
+            pdfContext.closePDF()
+        }
 
         for pageRect in pageRects {
             let config = WKPDFConfiguration()
@@ -1056,84 +1158,57 @@ public class NativeIOSKitPlugin: CAPPlugin, CAPBridgedPlugin {
                 webView: webView,
                 configuration: config
             )
-            guard let provider = CGDataProvider(data: singlePageData as CFData),
-                  let cgDoc = CGPDFDocument(provider),
-                  let cgPage = cgDoc.page(at: 1) else {
-                throw NSError(
-                    domain: "NativeIOSKit.ExportPdf",
-                    code: -1,
-                    userInfo: [NSLocalizedDescriptionKey: "无法解析单页矢量 PDF 渲染结果"]
-                )
-            }
 
-            let targetRect: CGRect
-            switch normalizedPaper {
-            case "b5":
-                // ISO B5: 176mm × 250mm = 498.90pt × 708.66pt
-                targetRect = CGRect(x: 0, y: 0, width: 498.90, height: 708.66)
-            case "thermal80", "thermal58":
-                let widthMm: CGFloat = normalizedPaper == "thermal58" ? 58.0 : 80.0
-                let targetWidthPt = widthMm * ptPerMm
-                let ratioHeightPt = targetWidthPt * (pageRect.height / max(pageRect.width, 1.0))
-                let measuredHeightPt: CGFloat
-                if let measuredMm = contentHeightMm, measuredMm.isFinite, measuredMm > 0 {
-                    measuredHeightPt = max(ratioHeightPt, CGFloat(measuredMm) * ptPerMm)
-                } else {
-                    measuredHeightPt = ratioHeightPt
+            try autoreleasepool {
+                guard let provider = CGDataProvider(data: singlePageData as CFData),
+                      let cgDoc = CGPDFDocument(provider),
+                      let cgPage = cgDoc.page(at: 1) else {
+                    throw NSError(
+                        domain: "NativeIOSKit.ExportPdf",
+                        code: -1,
+                        userInfo: [NSLocalizedDescriptionKey: "无法解析单页矢量 PDF 渲染结果"]
+                    )
                 }
-                let minHeightPt = 60.0 * ptPerMm
-                let maxHeightPt = 2000.0 * ptPerMm
-                let clampedHeightPt = min(maxHeightPt, max(minHeightPt, measuredHeightPt))
-                targetRect = CGRect(x: 0, y: 0, width: targetWidthPt, height: clampedHeightPt)
-            default:
-                // ISO A4: 210mm × 297mm = 595.28pt × 841.89pt
-                targetRect = CGRect(x: 0, y: 0, width: 595.28, height: 841.89)
-            }
 
-            capturedPages.append((cgPage: cgPage, targetRect: targetRect))
-        }
+                var targetRect = Self.resolveTargetPageRect(
+                    paperSize: paperSize,
+                    pageRect: pageRect,
+                    contentHeightMm: contentHeightMm
+                )
+                let mediaBoxData = Data(bytes: &targetRect, count: MemoryLayout<CGRect>.size)
+                let pageInfo: [CFString: Any] = [
+                    kCGPDFContextMediaBox: mediaBoxData
+                ]
+                pdfContext.beginPDFPage(pageInfo as CFDictionary)
+                pdfContext.saveGState()
 
-        guard let firstRect = capturedPages.first?.targetRect else {
-            throw NSError(
-                domain: "NativeIOSKit.ExportPdf",
-                code: -2,
-                userInfo: [NSLocalizedDescriptionKey: "未检测到可导出的打印页面内容"]
-            )
-        }
+                // 纯白物理纸底（CGContext PDF 坐标系本身为左下角原点、Y 轴向上，与 drawPDFPage 一致，无需翻转）
+                pdfContext.setFillColor(UIColor.white.cgColor)
+                pdfContext.fill(targetRect)
 
-        let renderer = UIGraphicsPDFRenderer(bounds: firstRect)
-        let combinedData = renderer.pdfData { context in
-            for entry in capturedPages {
-                let targetRect = entry.targetRect
-                context.beginPage(withBounds: targetRect, pageInfo: [:])
-
-                let cgCtx = context.cgContext
-                cgCtx.saveGState()
-                UIColor.white.setFill()
-                cgCtx.fill(targetRect)
-
-                // UIKit 坐标系为左上角原点，CGContext.drawPDFPage 为左下角原点，做垂直翻转后按比例无损贴合绘制
-                cgCtx.translateBy(x: 0, y: targetRect.height)
-                cgCtx.scaleBy(x: 1.0, y: -1.0)
-
-                let sourceBox = entry.cgPage.getBoxRect(.mediaBox)
+                let sourceBox = cgPage.getBoxRect(.mediaBox)
                 let srcW = max(sourceBox.width, 1.0)
                 let srcH = max(sourceBox.height, 1.0)
                 let scale = min(targetRect.width / srcW, targetRect.height / srcH)
                 let drawnW = srcW * scale
                 let drawnH = srcH * scale
                 let offsetX = (targetRect.width - drawnW) * 0.5
+                // 顶对齐：PDF 左下角坐标系中顶部位于 y = targetRect.height
                 let offsetY = targetRect.height - drawnH
 
-                cgCtx.translateBy(x: offsetX, y: offsetY)
-                cgCtx.scaleBy(x: scale, y: scale)
-                cgCtx.translateBy(x: -sourceBox.origin.x, y: -sourceBox.origin.y)
-                cgCtx.drawPDFPage(entry.cgPage)
-                cgCtx.restoreGState()
+                pdfContext.translateBy(x: offsetX, y: offsetY)
+                pdfContext.scaleBy(x: scale, y: scale)
+                pdfContext.translateBy(x: -sourceBox.origin.x, y: -sourceBox.origin.y)
+                pdfContext.drawPDFPage(cgPage)
+
+                pdfContext.restoreGState()
+                pdfContext.endPDFPage()
             }
+
+            writtenPages += 1
         }
 
-        return (combinedData, capturedPages.count)
+        return writtenPages
     }
 
     private static func resolvePaperGeometry(
@@ -1171,17 +1246,84 @@ public class NativeIOSKitPlugin: CAPPlugin, CAPBridgedPlugin {
         }
     }
 
-    private static func sanitizePdfFileName(_ raw: String) -> String {
-        let invalidChars = CharacterSet(charactersIn: "/\\:*?\"<>|\r\n\t")
-        let parts = raw.components(separatedBy: invalidChars)
-        let collapsed = parts
-            .joined(separator: "_")
-            .trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: ".")))
+    private static let windowsReservedDeviceNames: Set<String> = [
+        "CON", "PRN", "AUX", "NUL",
+        "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
+        "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9"
+    ]
 
-        let baseName = collapsed.isEmpty ? "mistake-book" : String(collapsed.prefix(80))
-        if baseName.lowercased().hasSuffix(".pdf") {
-            return baseName
+    private static func isBlockedControlOrBidiScalar(_ scalar: Unicode.Scalar) -> Bool {
+        let v = scalar.value
+        if v <= 0x1F || (v >= 0x7F && v <= 0x9F) {
+            return true
         }
+        if v == 0x061C || v == 0x200E || v == 0x200F {
+            return true
+        }
+        if (v >= 0x202A && v <= 0x202E) || (v >= 0x2066 && v <= 0x2069) {
+            return true
+        }
+        return false
+    }
+
+    private static func truncateUtf8Safe(_ input: String, maxBytes: Int) -> String {
+        guard maxBytes > 0, !input.isEmpty else { return "" }
+        var used = 0
+        var out = ""
+        for ch in input {
+            let bytes = ch.utf8.count
+            if used + bytes > maxBytes {
+                break
+            }
+            out.append(ch)
+            used += bytes
+        }
+        return out
+    }
+
+    private static func sanitizePdfFileName(_ raw: String) -> String {
+        let bounded = String(raw.prefix(512))
+        var filteredScalars = String.UnicodeScalarView()
+        let invalidPunctuation: Set<Unicode.Scalar> = ["/", "\\", ":", "*", "?", "\"", "<", ">", "|"]
+        for scalar in bounded.unicodeScalars {
+            if isBlockedControlOrBidiScalar(scalar) {
+                continue
+            }
+            if invalidPunctuation.contains(scalar) {
+                filteredScalars.append(" ")
+            } else {
+                filteredScalars.append(scalar)
+            }
+        }
+
+        let trimmedChars = CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: "."))
+        var cleaned = String(filteredScalars)
+            .replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
+            .trimmingCharacters(in: trimmedChars)
+
+        if cleaned.lowercased().hasSuffix(".pdf") {
+            cleaned = String(cleaned.dropLast(4)).trimmingCharacters(in: trimmedChars)
+        }
+
+        if cleaned.isEmpty {
+            cleaned = "mistake-book"
+        }
+
+        let stem = cleaned.split(separator: ".", maxSplits: 1, omittingEmptySubsequences: false)
+            .first
+            .map { String($0).uppercased() } ?? ""
+        if windowsReservedDeviceNames.contains(stem) {
+            cleaned = "_\(cleaned)"
+        }
+
+        // UTF-8 字节预算（总长含 `.pdf` 严格 ≤ 200 字节），按 Character 边界截断防止切碎多字节码点或触发 ENAMETOOLONG
+        let maxBaseBytes = 196
+        var baseName = truncateUtf8Safe(cleaned, maxBytes: maxBaseBytes)
+            .trimmingCharacters(in: trimmedChars)
+        if baseName.isEmpty {
+            baseName = "mistake-book"
+        }
+
         return "\(baseName).pdf"
     }
 }

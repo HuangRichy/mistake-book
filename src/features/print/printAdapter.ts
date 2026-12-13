@@ -14,6 +14,8 @@ import { setNativePdfExportSuppressed } from '../../utils/nativeIOSKit';
 
 export interface ExecutePrintOptions {
   title: string;
+  paperSize?: NativePdfPaperSize;
+  measureContentHeightMm?: () => number | undefined;
   onBeforeCapture?: () => void;
 }
 
@@ -52,7 +54,7 @@ function nextAnimationFrame(): Promise<void> {
 }
 
 /**
- * 等待 KaTeX 字体与打印区内所有图片加载并完成 decode()，随后执行一次长公式缩放，
+ * 等待 KaTeX 字体与打印区（含离屏测量沙箱）内所有图片加载并完成 decode()，随后执行一次长公式缩放，
  * 确保导出矢量 PDF 或打印时无缺图、无字体回退、无公式溢出
  */
 async function waitForPrintAssetsReady(onBeforeCapture?: () => void): Promise<void> {
@@ -62,7 +64,9 @@ async function waitForPrintAssetsReady(onBeforeCapture?: () => void): Promise<vo
 
   if (typeof document !== 'undefined') {
     const imgs = Array.from(
-      document.querySelectorAll<HTMLImageElement>('.print-preview-stage img'),
+      document.querySelectorAll<HTMLImageElement>(
+        '.print-preview-stage img, .print-measure-sandbox img',
+      ),
     );
     await Promise.all(
       imgs.map(async (img) => {
@@ -101,6 +105,17 @@ export async function executePrint(
     typeof titleOrOptions === 'string' ? { title: titleOrOptions } : titleOrOptions;
   const safeTitle = options.title.trim() || t('print.defaultDocTitle');
 
+  // 原生鸿蒙端通过 API 14+ ArkWeb createPdf() 导出矢量 PDF 并调起系统分享/打印面板（透传实际纸张规格）
+  if (isNativeHarmonyPlatform()) {
+    await exportMistakePdf({
+      title: safeTitle,
+      paperSize: options.paperSize ?? 'a4',
+      onBeforeCapture: options.onBeforeCapture,
+      measureContentHeightMm: options.measureContentHeightMm,
+    });
+    return;
+  }
+
   await waitForPrintAssetsReady(options.onBeforeCapture);
 
   const savedScrollX = window.scrollX;
@@ -109,15 +124,6 @@ export async function executePrint(
   await nextAnimationFrame();
 
   try {
-    // 原生鸿蒙端通过 API 14+ ArkWeb createPdf() 导出矢量 PDF 并调起系统分享/打印面板
-    if (isNativeHarmonyPlatform()) {
-      await exportMistakePdf({
-        title: safeTitle,
-        paperSize: 'a4',
-      });
-      return;
-    }
-
     // 原生环境（iOS / Android）一律通过原生打印插件唤起系统打印服务，严禁在 Android WebView 退回 window.print()
     if (Capacitor.isNativePlatform() || Capacitor.getPlatform() === 'android') {
       await Printer.printWebView({ name: safeTitle });
@@ -181,8 +187,8 @@ function measureExportPageRects(): Array<{ x: number; y: number; width: number; 
 /**
  * 一键导出无损多页矢量 PDF：
  * - iOS 原生端：临时加 .native-pdf-export 展开 1:1 物理尺寸纸张、等待字体/KaTeX/图片就绪后精确测量每张 `.print-page` 边界，
- *   交由原生 WKWebView.createPDF + UIGraphicsPDFRenderer 逐页矢量绘制并经 PDFDocument 校验总页数 == N，彻底消除空白页；
- * - HarmonyOS 原生端：外部边距 0，由 `.print-page` 内部 padding 唯一控制留白；
+ *   交由原生 WKWebView.createPDF + 磁盘流式 CGContext 逐页矢量写盘并经后台 CGPDFDocument 校验总页数 == N，待系统分享面板关闭后再恢复原生 TopBar；
+ * - HarmonyOS 原生端：外部边距 0，导出期间同步抑制鸿蒙原生 TopBar，由 `.print-page` 内部 padding 唯一控制留白；
  * - Android 原生端：通过 @capgo/capacitor-printer 唤起安卓系统原生打印服务（内置「另存为 PDF」）；
  * - Web 浏览器端：回退调用浏览器打印面板并提示用户选择「另存为 PDF」。
  */
@@ -260,9 +266,13 @@ export async function exportMistakePdf(
     rootEl.classList.add('native-pdf-export');
     document.head.appendChild(overrideStyle);
     window.scrollTo(0, 0);
+    setNativePdfExportSuppressed(true);
 
     try {
       await nextAnimationFrame();
+      await nextAnimationFrame();
+
+      options.onBeforeCapture?.();
       await nextAnimationFrame();
 
       const measuredContentHeightMm = options.measureContentHeightMm?.();
@@ -283,6 +293,7 @@ export async function exportMistakePdf(
         }),
       };
     } finally {
+      setNativePdfExportSuppressed(false);
       rootEl.classList.remove('native-pdf-export');
       overrideStyle.remove();
       window.scrollTo(savedScrollX, savedScrollY);

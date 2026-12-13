@@ -225,6 +225,9 @@ export function selectPluralCategory(
   if (rules) {
     return rules.select(safeCount);
   }
+  if (locale.toLowerCase().startsWith('zh')) {
+    return 'other';
+  }
   return Math.abs(safeCount) === 1 ? 'one' : 'other';
 }
 

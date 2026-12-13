@@ -252,7 +252,9 @@ export function harmonySetTopBar(options: SetTopBarOptions): void {
   }
 }
 
-export function harmonyHideTopBar(options?: HideTopBarOptions): void {
+export function harmonyHideTopBar(
+  options?: HideTopBarOptions & { force?: boolean },
+): void {
   try {
     getProxy()?.hideTopBar?.(JSON.stringify(options ?? {}));
   } catch {

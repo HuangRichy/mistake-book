@@ -350,6 +350,8 @@ pub struct AppState {
     pub twofa_nonce: AtomicU64,
     pub cert_revoke_tx: Mutex<Option<(u64, oneshot::Sender<Option<Vec<String>>>)>>,
     pub cert_revoke_nonce: AtomicU64,
+    pub clipboard_op_lock: Mutex<()>,
+    pub clipboard_sync_lock: StdMutex<()>,
     pub clipboard_clear_gen: AtomicU64,
     pub pending_clipboard: StdMutex<Option<(u64, Zeroizing<String>)>>,
     #[cfg(target_os = "linux")]
@@ -367,6 +369,8 @@ impl AppState {
             twofa_nonce: AtomicU64::new(1),
             cert_revoke_tx: Mutex::new(None),
             cert_revoke_nonce: AtomicU64::new(1),
+            clipboard_op_lock: Mutex::new(()),
+            clipboard_sync_lock: StdMutex::new(()),
             clipboard_clear_gen: AtomicU64::new(0),
             pending_clipboard: StdMutex::new(None),
             #[cfg(target_os = "linux")]

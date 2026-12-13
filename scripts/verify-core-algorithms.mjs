@@ -1,40 +1,119 @@
 #!/usr/bin/env node
 /**
- * 轻量自动化单测脚本：校验 v0.3.4 新增与加固的核心纯算法模块
- * 1. PDF 自定义文件名模板引擎（空变量折叠、非法字符净化、多语言格式）
- * 2. Ink-Aware CCA 防切边算法（印刷墨迹追踪、红/蓝彩笔过滤、最大扩边上限、紧凑结构式分类）
- * 3. 显式打印分页高度预算与全端唯一零外部页边距真相源
- * 4. 阶段一检测框后处理（高 IoU 去重、教辅总结框过滤、纵排选择题选项碎片归并）
- * 5. i18n 单遍 ICU plural 安全插值（防二次递归、空串不强转 0、缺参不泄漏原始语法）
+ * 轻量自动化单测脚本：校验 v0.3.4 新增与加固的核心纯算法模块（零未声明依赖，基于仓库 typescript 转译）
+ * 1. PDF 自定义文件名模板引擎（空变量折叠、非法/Bidi/控制字符净化、Windows 保留设备名、UTF-8 200 字节码点安全截断）
+ * 2. Ink-Aware CCA 防切边算法（入参/越界/NaN 校验、自适应 Otsu 阈值、红/蓝彩笔过滤、水平断笔桥接、横线纸抑制）
+ * 3. Markdown 插图查表防原型链属性崩溃（{{toString}} / {{constructor}} / {{__proto__}}）
+ * 4. 显式打印分页高度预算与全端唯一零外部页边距真相源
+ * 5. 阶段一检测框后处理（高 IoU 去重、教辅总结框过滤、纵排选择题选项碎片归并）
+ * 6. i18n 单遍 ICU plural 安全插值（防二次递归、空串不强转 0、缺参不泄漏原始语法、zh-* 回退）
  */
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { pathToFileURL } from 'node:url';
-import { build } from 'esbuild';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import ts from 'typescript';
 
-const rootDir = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..');
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const rootDir = path.resolve(__dirname, '..');
 const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mistake-book-algo-test-'));
 
-async function bundleTsModule(relEntry, outName) {
-  const outfile = path.join(tmpDir, outName);
-  await build({
-    entryPoints: [path.join(rootDir, relEntry)],
-    bundle: true,
-    format: 'esm',
-    platform: 'node',
-    target: 'node20',
-    outfile,
-    logLevel: 'silent',
+// 将 node_modules 以 junction 方式挂载至临时转译目录，兼容 Linux/macOS/Windows 外部依赖解析
+fs.symlinkSync(
+  path.join(rootDir, 'node_modules'),
+  path.join(tmpDir, 'node_modules'),
+  process.platform === 'win32' ? 'junction' : 'dir',
+);
+
+const transpiledCache = new Map();
+
+function resolveLocalTsFile(fromFileAbs, specifier) {
+  const baseDir = path.dirname(fromFileAbs);
+  const rawTarget = path.resolve(baseDir, specifier);
+  const candidates = [
+    rawTarget,
+    `${rawTarget}.ts`,
+    `${rawTarget}.tsx`,
+    path.join(rawTarget, 'index.ts'),
+    path.join(rawTarget, 'index.tsx'),
+  ];
+  for (const cand of candidates) {
+    if (fs.existsSync(cand) && fs.statSync(cand).isFile()) {
+      return cand;
+    }
+  }
+  return null;
+}
+
+function getOutPathForSource(absSourcePath) {
+  const relFromRoot = path.relative(rootDir, absSourcePath);
+  const withoutExt = relFromRoot.replace(/\.(tsx?|mts)$/i, '');
+  return path.join(tmpDir, 'src_out', `${withoutExt}.mjs`);
+}
+
+function transpileGraph(absEntryPath) {
+  if (transpiledCache.has(absEntryPath)) {
+    return transpiledCache.get(absEntryPath);
+  }
+  const outPath = getOutPathForSource(absEntryPath);
+  transpiledCache.set(absEntryPath, outPath);
+
+  const sourceText = fs.readFileSync(absEntryPath, 'utf8');
+  const result = ts.transpileModule(sourceText, {
+    fileName: absEntryPath,
+    compilerOptions: {
+      module: ts.ModuleKind.ESNext,
+      target: ts.ScriptTarget.ES2022,
+      moduleResolution: ts.ModuleResolutionKind.Bundler,
+      esModuleInterop: true,
+      verbatimModuleSyntax: false,
+      jsx: ts.JsxEmit.ReactJSX,
+    },
   });
-  return import(pathToFileURL(outfile).href);
+
+  let code = result.outputText;
+  // 移除纯样式副作用导入（如 katex.min.css），Node ESM 环境下不加载 CSS
+  code = code.replace(/^\s*import\s+['"][^'"]+\.css['"];?\s*$/gm, '');
+
+  // 递归转译本地相对路径导入并重写为 .mjs
+  const rewriteSpecifier = (spec) => {
+    if (!spec.startsWith('.')) return spec;
+    const resolved = resolveLocalTsFile(absEntryPath, spec);
+    if (!resolved) return spec;
+    const targetOut = transpileGraph(resolved);
+    let rel = path.relative(path.dirname(outPath), targetOut).replace(/\\/g, '/');
+    if (!rel.startsWith('.')) {
+      rel = `./${rel}`;
+    }
+    return rel;
+  };
+
+  code = code.replace(
+    /((?:import|export)\s+(?:[\s\S]*?\s+from\s+)?)(['"])(\.[^'"]+)\2/g,
+    (_m, prefix, quote, spec) => `${prefix}${quote}${rewriteSpecifier(spec)}${quote}`,
+  );
+  code = code.replace(
+    /(import\s*\(\s*)(['"])(\.[^'"]+)\2(\s*\))/g,
+    (_m, pre, quote, spec, post) => `${pre}${quote}${rewriteSpecifier(spec)}${quote}${post}`,
+  );
+
+  fs.mkdirSync(path.dirname(outPath), { recursive: true });
+  fs.writeFileSync(outPath, code, 'utf8');
+  return outPath;
+}
+
+async function loadTsModule(relEntry) {
+  const absEntry = path.join(rootDir, relEntry);
+  const outPath = transpileGraph(absEntry);
+  return import(pathToFileURL(outPath).href);
 }
 
 try {
-  // 1. PDF 文件名模板引擎测试
-  const filenameMod = await bundleTsModule('src/features/print/printFilename.ts', 'printFilename.mjs');
-  const { buildPdfExportFilename, DEFAULT_PDF_FILENAME_TEMPLATE } = filenameMod;
+  // 1. PDF 文件名模板引擎测试（含 UTF-8 截断、Windows 保留名、Bidi/控制字符过滤）
+  const filenameMod = await loadTsModule('src/features/print/printFilename.ts');
+  const { buildPdfExportFilename, truncateUtf8Safe, DEFAULT_PDF_FILENAME_TEMPLATE } = filenameMod;
 
   assert.equal(DEFAULT_PDF_FILENAME_TEMPLATE, '{folder}-{title}-{date}');
 
@@ -73,24 +152,64 @@ try {
   assert.equal(bracketCollapse, 'Organic Review (5Q).pdf');
 
   const sanitized = buildPdfExportFilename('{folder}-{title}.pdf', {
-    folder: 'A/B:C*D?E',
-    title: 'Test<1>|2"3',
+    folder: 'A/B:C*D?E\u202E\u0000\u0085',
+    title: 'Test<1>|2"3\u200F',
     date: '2026-12-12',
     locale: 'en-US',
   });
-  assert.ok(!/[\\/:*?"<>|]/.test(sanitized), `非法字符未净化: ${sanitized}`);
+  assert.ok(!/[\\/:*?"<>|\u0000-\u001f\u007f-\u009f\u200e\u200f\u202a-\u202e]/.test(sanitized), `非法或 Bidi 字符未净化: ${sanitized}`);
   assert.ok(sanitized.endsWith('.pdf') && !sanitized.endsWith('.pdf.pdf'));
 
-  const noExt = buildPdfExportFilename('{folder}-{title}-{date}', {
-    folder: '',
-    title: '错题卷',
-    date: '2026-12-12',
-    locale: 'zh-CN',
-  }, { includeExtension: false });
+  // Windows 保留设备名防护（大小写无关）
+  for (const reserved of ['CON', 'con', 'nul', 'PRN', 'COM1', 'lpt9']) {
+    const out = buildPdfExportFilename('{title}', { title: reserved, locale: 'en-US' });
+    assert.ok(out.startsWith('_'), `Windows 保留名 ${reserved} 应加前缀保护，实际 ${out}`);
+    assert.ok(out.endsWith('.pdf'));
+  }
+
+  // UTF-8 200 字节上限与代理对完整保护（4 字节 Emoji + 3 字节中文）
+  const longEmojiTitle = '错题集🧪'.repeat(60);
+  const longOut = buildPdfExportFilename('{title}', { title: longEmojiTitle, locale: 'zh-CN' });
+  const utf8Bytes = Buffer.byteLength(longOut, 'utf8');
+  assert.ok(utf8Bytes <= 200, `导出文件名 UTF-8 字节应 <= 200，实际 ${utf8Bytes}`);
+  assert.ok(longOut.endsWith('.pdf'));
+  // 确保未劈断 UTF-16 代理对（不包含孤立高低代理码元）
+  assert.ok(
+    !/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(longOut),
+    '截断不得劈断 UTF-16 代理对',
+  );
+  assert.equal(truncateUtf8Safe('🧪A', 3), '', '3 字节预算不足以容纳 4 字节 Emoji，不得劈断');
+  assert.equal(truncateUtf8Safe('🧪A', 4), '🧪');
+
+  const noExt = buildPdfExportFilename(
+    '{folder}-{title}-{date}',
+    {
+      folder: '',
+      title: '错题卷',
+      date: '2026-12-12',
+      locale: 'zh-CN',
+    },
+    { includeExtension: false },
+  );
   assert.equal(noExt, '错题卷-2026-12-12');
 
-  // 2. Ink-Aware CCA 防切边算法测试
-  const cropMod = await bundleTsModule('src/utils/inkAwareCrop.ts', 'inkAwareCrop.mjs');
+  // 2. Markdown 插图原型链查找崩溃回归测试（P0-2）
+  const mdMod = await loadTsModule('src/utils/markdown.ts');
+  const { isAllowedFigureUrl, createSafeFigureUrlMap, resolveSafeFigureUrl } = mdMod;
+  const plainObjMap = { FIG_1: 'blob:https://example.com/1' };
+  const safeMap = createSafeFigureUrlMap(plainObjMap);
+  assert.equal(Object.getPrototypeOf(safeMap), null, 'safeFigureUrlMap 必须为 null 原型对象');
+  assert.equal(resolveSafeFigureUrl('toString', plainObjMap), '', '{{toString}} 不得命中原型方法');
+  assert.equal(resolveSafeFigureUrl('constructor', plainObjMap), '', '{{constructor}} 不得命中原型方法');
+  assert.equal(resolveSafeFigureUrl('__proto__', plainObjMap), '', '{{__proto__}} 不得命中原型属性');
+  assert.equal(resolveSafeFigureUrl('toString', safeMap), '');
+  assert.equal(resolveSafeFigureUrl('FIG_1', safeMap), 'blob:https://example.com/1');
+  assert.equal(isAllowedFigureUrl(Object.prototype.toString), false, '非字符串入参必须安全返回 false');
+  assert.equal(isAllowedFigureUrl('data:image/svg+xml,<svg/>'), false, '必须继续拒绝 SVG Data URL');
+  assert.equal(isAllowedFigureUrl('data:image/png;base64,iVBOR'), true);
+
+  // 3. Ink-Aware CCA 防切边算法测试（含 P0-3 入参/越界防护、断笔桥接与横线纸抑制）
+  const cropMod = await loadTsModule('src/utils/inkAwareCrop.ts');
   const {
     computeInkAwareExpandedCropRect,
     isPrintedDarkInkPixel,
@@ -103,9 +222,16 @@ try {
   assert.equal(isPrintedDarkInkPixel(25, 70, 225), false, '蓝色手写笔迹应被过滤');
   assert.equal(isPrintedDarkInkPixel(245, 245, 245), false, '白纸背景应被过滤');
 
-  // 构造 200x100 合成图像：初始裁剪框 [50..150, 20..80]（经 1.5% 默认扩边为 [47..153, 18..82]），
-  // 左侧放置黑色印刷笔画穿过 x=47 向左延伸至 x=42（模拟 HO- 的 H 被压边），
-  // 右侧放置红色手写笔画穿过 x=153 向右延伸至 x=165（模拟红笔圈画）。
+  // P0-3 回归：非法/NaN/短数组/不交集 boundsRect 不得崩溃或反转矩形
+  const invalidGuard = computeInkAwareExpandedCropRect(
+    new Uint8ClampedArray(8),
+    200,
+    100,
+    { x: Number.NaN, y: -10, width: Number.NaN, height: 40 },
+    { width: 200, height: 100 },
+  );
+  assert.ok(invalidGuard.width >= 1 && invalidGuard.height >= 1 && Number.isFinite(invalidGuard.x));
+
   const W = 200;
   const H = 100;
   const rgba = new Uint8ClampedArray(W * H * 4).fill(255);
@@ -116,12 +242,18 @@ try {
     rgba[idx + 2] = b;
     rgba[idx + 3] = 255;
   };
-  for (let x = 42; x <= 52; x += 1) {
+  // 左侧：黑色印刷笔画穿过 x=47，并在 x=44..45 留 2px 断笔间隙延伸至 x=41（模拟 HO— 断裂字母）
+  for (let x = 46; x <= 52; x += 1) {
     setPx(x, 50, 15, 15, 15);
     setPx(x, 51, 15, 15, 15);
   }
+  for (let x = 41; x <= 43; x += 1) {
+    setPx(x, 50, 18, 18, 18);
+    setPx(x, 51, 18, 18, 18);
+  }
+  // 右侧：红笔干扰
   for (let x = 148; x <= 165; x += 1) {
-    setPx(x, 50, 225, 20, 20); // 红笔干扰
+    setPx(x, 50, 225, 20, 20);
     setPx(x, 51, 225, 20, 20);
   }
 
@@ -131,18 +263,55 @@ try {
     H,
     { x: 50, y: 20, width: 100, height: 60 },
     { width: 200, height: 100 },
-    { defaultPadRatio: 0.015, maxExpandRatio: 0.05, breathingPx: 2 },
+    { defaultPadRatio: 0.015, maxExpandRatio: 0.06, breathingPx: 2 },
   );
   assert.equal(expanded.expandedEdges.left, true, '左边界黑色印刷笔画应触发 CCA 向左扩边');
-  assert.ok(expanded.x <= 42, `左边界应完整包住 x=42 的印刷笔画，实际 x=${expanded.x}`);
+  assert.ok(expanded.x <= 41, `短距桥接应完整包住 x=41 的断裂字母，实际 x=${expanded.x}`);
   assert.equal(expanded.expandedEdges.right, false, '右边界红笔手写干扰不得触发 CCA 扩边');
+
+  // 非相交 boundsRect 应自动回退全缓冲区而绝不产生空/反转矩形
+  const nonOverlapping = computeInkAwareExpandedCropRect(
+    rgba,
+    W,
+    H,
+    { x: 50, y: 20, width: 40, height: 40 },
+    { width: 200, height: 100 },
+    { boundsRect: { x: 150, y: 70, width: 40, height: 20 } },
+  );
+  assert.ok(nonOverlapping.width >= 40 && nonOverlapping.height >= 40);
+
+  // 横线纸长细横线应被抑制，不得把右边界拖到搜索上限
+  const ruledRgba = new Uint8ClampedArray(W * H * 4).fill(255);
+  for (let x = 35; x <= 170; x += 1) {
+    const idx = (50 * W + x) * 4;
+    ruledRgba[idx] = 40;
+    ruledRgba[idx + 1] = 40;
+    ruledRgba[idx + 2] = 40;
+  }
+  const ruledRes = computeInkAwareExpandedCropRect(
+    ruledRgba,
+    W,
+    H,
+    { x: 50, y: 20, width: 100, height: 60 },
+    { width: 200, height: 100 },
+    { defaultPadRatio: 0.015, maxExpandRatio: 0.08, breathingPx: 2 },
+  );
+  assert.equal(ruledRes.expandedEdges.left, false, '横线作业纸长细水平线不应触发失控左扩');
+  assert.equal(ruledRes.expandedEdges.right, false, '横线作业纸长细水平线不应触发失控右扩');
 
   assert.equal(isCompactFigureBBox([100, 100, 180, 320]), true, '矮小有机环应识别为紧凑插图');
   assert.equal(isCompactFigureBBox([100, 100, 480, 620]), false, '大图不应被限高');
   assert.deepEqual(expandQuestionBBoxForOcr([10, 5, 995, 990], 18, 14), [0, 0, 1000, 1000]);
+  const nanExpanded = expandQuestionBBoxForOcr([Number.NaN, -50, 1200, Number.POSITIVE_INFINITY]);
+  assert.ok(
+    nanExpanded.every((v) => Number.isFinite(v) && v >= 0 && v <= 1000) &&
+      nanExpanded[2] > nanExpanded[0] &&
+      nanExpanded[3] > nanExpanded[1],
+    `expandQuestionBBoxForOcr 必须安全处理 NaN/越界: ${JSON.stringify(nanExpanded)}`,
+  );
 
-  // 3. 打印纸张唯一页边距与显式分页预算测试
-  const layoutMod = await bundleTsModule('src/features/print/printLayout.ts', 'printLayout.mjs');
+  // 4. 打印纸张唯一页边距与显式分页预算测试
+  const layoutMod = await loadTsModule('src/features/print/printLayout.ts');
   const { PAPER_SPECS, buildExplicitPrintSheets } = layoutMod;
 
   for (const key of ['a4', 'b5', 'thermal80', 'thermal58']) {
@@ -162,20 +331,21 @@ try {
   assert.ok(sheetsDouble.length >= 2, '双栏 6 题 + 解析页应正确分页');
   assert.equal(sheetsDouble.filter((s) => s.kind === 'answers').length, 1);
 
-  // 4. 阶段一检测框后处理测试（总结框过滤 + 高 IoU 去重 + 纵排选择题碎片归并）
-  const vlmMod = await bundleTsModule('src/features/capture/vlmService.ts', 'vlmService.mjs');
-  const { postProcessLayoutQuestions } = vlmMod;
+  // 5. 阶段一检测框后处理测试（总结框过滤 + 高 IoU 去重 + 纵排选择题碎片归并）
+  const vlmMod = await loadTsModule('src/features/capture/vlmService.ts');
+  const { postProcessLayoutQuestions, isSummaryBoxLabel } = vlmMod;
+
+  assert.equal(isSummaryBoxLabel('【感悟进阶】'), true);
+  assert.equal(isSummaryBoxLabel('判断途径'), true);
+  assert.equal(isSummaryBoxLabel('7'), false);
 
   const processed = postProcessLayoutQuestions([
-    // 纵排多选题被拆成题干 + A + B + C + D 碎片
     { label: '7', bbox: [100, 50, 210, 900], figureBBoxes: [], isMarked: true, markReason: '黑圈' },
     { label: 'A.', bbox: [220, 60, 265, 880], figureBBoxes: [], isMarked: false },
     { label: 'B.', bbox: [272, 60, 318, 880], figureBBoxes: [], isMarked: false },
     { label: 'C.', bbox: [325, 60, 370, 880], figureBBoxes: [], isMarked: false },
     { label: 'D.', bbox: [378, 60, 425, 880], figureBBoxes: [], isMarked: false },
-    // 重复嵌套框
     { label: '7', bbox: [105, 55, 420, 895], figureBBoxes: [[140, 200, 200, 350]], isMarked: false },
-    // 教辅知识点总结框误检
     { label: '【感悟进阶】', bbox: [460, 50, 620, 920], figureBBoxes: [], isMarked: false },
     { label: '判断途径', bbox: [640, 50, 740, 920], figureBBoxes: [], isMarked: false },
   ]);
@@ -185,14 +355,20 @@ try {
   assert.equal(processed[0].isMarked, true, '应保留原题标记状态');
   assert.equal(processed[0].figureBBoxes.length, 1, '合并重复框时应保留插图框');
 
-  // 5. i18n 单遍 ICU plural 安全插值测试
-  const i18nMod = await bundleTsModule('src/i18n/index.ts', 'i18n.mjs');
-  const { translateForLocale } = i18nMod;
+  // 6. i18n 单遍 ICU plural 安全插值与 zh-* 回退测试
+  const i18nMod = await loadTsModule('src/i18n/index.ts');
+  const { translateForLocale, selectPluralCategory } = i18nMod;
 
-  const singlePageEn = translateForLocale('en-US', 'print.pagesUnit', { count: 1 });
-  const multiPageEn = translateForLocale('en-US', 'print.pagesUnit', { count: 3 });
-  assert.equal(singlePageEn, '1 page');
-  assert.equal(multiPageEn, '3 pages');
+  assert.equal(translateForLocale('en-US', 'print.pagesUnit', { count: 1 }), '1 page');
+  assert.equal(translateForLocale('en-US', 'print.pagesUnit', { count: 3 }), '3 pages');
+  assert.equal(translateForLocale('zh-CN', 'print.pagesUnit', { count: 1 }), '1 页');
+
+  // 即使运行环境缺失 Intl.PluralRules，zh-* 回退也必须返回 'other' 而非 'one'
+  assert.equal(selectPluralCategory(1, 'zh-CN'), 'other');
+  assert.equal(selectPluralCategory(1, 'zh-HK'), 'other');
+  assert.equal(selectPluralCategory(1, 'zh-TW'), 'other');
+  assert.equal(selectPluralCategory(1, 'en-US'), 'one');
+  assert.equal(selectPluralCategory(2, 'en-US'), 'other');
 
   // 参数值中携带 {count} / # 字面量不得触发二次递归插值
   const injected = translateForLocale('en-US', 'print.adapter.iosExported', {
@@ -209,7 +385,9 @@ try {
   const emptyParam = translateForLocale('en-US', 'print.pagesUnit', { count: '' });
   assert.ok(!emptyParam.includes('plural') && !emptyParam.startsWith('0'), `空字符串不应强转为 0: ${emptyParam}`);
 
-  console.log('✅ Core algorithm verification passed (filename template, ink-aware CCA, print layout, choice anti-split, i18n ICU plural).');
+  console.log(
+    '✅ Core algorithm verification passed (filename template/UTF-8/Windows, Markdown prototype guard, ink-aware CCA/Otsu/bridge/ruled-line, print layout, choice anti-split, i18n ICU plural).',
+  );
 } finally {
   fs.rmSync(tmpDir, { recursive: true, force: true });
 }

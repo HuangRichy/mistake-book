@@ -1025,6 +1025,10 @@ function safeParseVlmJson(
     }
   });
 
+  const processedQuestions = options?.isSingleCrop
+    ? questions
+    : postProcessSinglePassQuestions(questions);
+
   if (filteredEdgeBoxes.length > 0) {
     appLogger.info('vlm', `已过滤 ${filteredEdgeBoxes.length} 个翻页边缘残片题框`, {
       stage: 'single_pass',
@@ -1033,7 +1037,7 @@ function safeParseVlmJson(
     });
   }
 
-  if (options?.truncated && questions.length === 0) {
+  if (options?.truncated && processedQuestions.length === 0) {
     return {
       ok: false,
       error: '模型输出达到长度上限被截断，未能提取到完整错题，请重试或单题框选识别。',
@@ -1043,7 +1047,7 @@ function safeParseVlmJson(
 
   return {
     ok: true,
-    questions,
+    questions: processedQuestions,
     rawText,
   };
 }
@@ -1132,6 +1136,71 @@ const SUMMARY_BOX_LABEL_RE =
   /^[【[\s]*(?:感悟进阶|规律方法|思维方法|知识梳理|方法点拨|解题模板|判断途径|名师点睛|易错警示|易错点拨|考点突破|核心素养|知识拓展|规律总结|注意|温馨提示|方法总结)[】\]\s：:]*$/;
 
 const CHOICE_OPTION_FRAGMENT_LABEL_RE = /^\(?[A-D]\)?[.)、．:]?$/i;
+
+/**
+ * 轻量判定题框标签是否属于教辅知识点总结框/方法点拨栏（供流式派发门控与几何后处理共用）
+ */
+export function isSummaryBoxLabel(label?: string | null): boolean {
+  const trimmed = (label ?? '').trim();
+  return trimmed.length > 0 && SUMMARY_BOX_LABEL_RE.test(trimmed);
+}
+
+/**
+ * 单轮整页模式几何后处理：与两段式阶段一对齐，过滤明显教辅总结框误检并收敛高 IoU / 嵌套重复题框
+ */
+function postProcessSinglePassQuestions(
+  rawQuestions: VlmRecognizedQuestion[],
+): VlmRecognizedQuestion[] {
+  if (rawQuestions.length === 0) return [];
+
+  const filtered = rawQuestions.filter((q) => {
+    const firstLine = (q.markdown_content ?? '').trim().split(/\r?\n/, 1)[0]?.trim() ?? '';
+    if (firstLine && isSummaryBoxLabel(firstLine) && (q.markdown_content ?? '').trim().length < 60) {
+      return false;
+    }
+    return true;
+  });
+
+  if (filtered.length <= 1) return filtered;
+
+  const sorted = [...filtered].sort((a, b) => {
+    const dy = a.question_bbox[0] - b.question_bbox[0];
+    if (Math.abs(dy) > 15) return dy;
+    return a.question_bbox[1] - b.question_bbox[1];
+  });
+
+  const merged: VlmRecognizedQuestion[] = [];
+  for (const item of sorted) {
+    let absorbed = false;
+    for (let i = 0; i < merged.length; i += 1) {
+      const existing = merged[i];
+      const { iou, containment } = computeBoxIoUAndContainment(
+        existing.question_bbox,
+        item.question_bbox,
+      );
+      if (iou >= 0.60 || containment >= 0.85) {
+        const keepNewText =
+          (item.markdown_content?.length ?? 0) > (existing.markdown_content?.length ?? 0);
+        const primary = keepNewText ? item : existing;
+        const secondary = keepNewText ? existing : item;
+        merged[i] = {
+          ...primary,
+          question_bbox: unionBBox(existing.question_bbox, item.question_bbox),
+          is_marked: Boolean(existing.is_marked || item.is_marked),
+          mark_reason: primary.mark_reason || secondary.mark_reason,
+          figures: primary.figures.length >= secondary.figures.length ? primary.figures : secondary.figures,
+        };
+        absorbed = true;
+        break;
+      }
+    }
+    if (!absorbed) {
+      merged.push(item);
+    }
+  }
+
+  return merged;
+}
 
 function computeBoxIoUAndContainment(a: BBox, b: BBox): {
   iou: number;
@@ -3147,10 +3216,10 @@ export async function detectPageLayoutFastStream(
     };
   }
 
-  // 正常流式完成：以全量解析为准并与已推送题框校对去重，保留稳定 tempId；若全量 JSON 末尾被截断但流式已切出有效题框，保留流式题框
+  // 正常流式完成：以全量解析为准并与已推送题框校对去重，保留稳定 tempId；若全量 JSON 末尾被截断但流式已切出有效题框，同样走几何后处理门控
   const finalItems = fullParsed.ok
     ? reconcileStreamedLayoutItems(streamResult.streamedItems, fullParsed.items)
-    : streamResult.streamedItems;
+    : postProcessLayoutQuestions(streamResult.streamedItems);
 
   appLogger.info(
     'vlm',

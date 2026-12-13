@@ -121,21 +121,69 @@ function normalizeDateToken(rawDate?: string | null): { iso: string; compact: st
   return { iso: today, compact: today.replace(/-/g, '') };
 }
 
+const MAX_TEMPLATE_INPUT_CHARS = 512;
+const MAX_FILENAME_UTF8_BYTES = 200;
+const PDF_EXT_BYTES = 4; // ".pdf"
+const MAX_BASE_FILENAME_UTF8_BYTES = MAX_FILENAME_UTF8_BYTES - PDF_EXT_BYTES;
+
+// C0/C1 控制字符与 Unicode Bidi 双向控制符（含 RLO \u202E 等防文件名欺骗）
+const CONTROL_AND_BIDI_RE =
+  /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g;
+
+// Windows 保留设备名（大小写无关，包含带扩展名的 CON.txt / lpt1.pdf）
+const WINDOWS_RESERVED_NAME_RE = /^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|$)/i;
+
+function utf8ByteLengthOfCodePoint(cp: number): number {
+  if (cp <= 0x7f) return 1;
+  if (cp <= 0x7ff) return 2;
+  if (cp <= 0xffff) return 3;
+  return 4;
+}
+
 /**
- * 净化单个片段中的文件系统非法字符与控制字符
+ * 按 UTF-8 字节预算在 Unicode 码点边界安全截断，绝不劈断 UTF-16 代理对，避免 POSIX ENAMETOOLONG
+ */
+export function truncateUtf8Safe(input: string, maxBytes: number): string {
+  if (maxBytes <= 0 || !input) return '';
+  let used = 0;
+  let out = '';
+  for (const ch of input) {
+    const cp = ch.codePointAt(0) ?? 0;
+    const bytes = utf8ByteLengthOfCodePoint(cp);
+    if (used + bytes > maxBytes) {
+      break;
+    }
+    out += ch;
+    used += bytes;
+  }
+  return out;
+}
+
+/**
+ * 净化单个片段中的文件系统非法字符、控制字符与 Bidi 控制符
  */
 function sanitizeFilenameFragment(raw: string): string {
   return raw
-    .replace(/[\\/:*?"<>|\u0000-\u001f\u007f]/g, ' ')
+    .slice(0, MAX_TEMPLATE_INPUT_CHARS)
+    .replace(CONTROL_AND_BIDI_RE, '')
+    .replace(/[\\/:*?"<>|]/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
+}
+
+function guardWindowsReservedName(baseName: string): string {
+  if (!baseName) return baseName;
+  if (WINDOWS_RESERVED_NAME_RE.test(baseName)) {
+    return `_${baseName}`;
+  }
+  return baseName;
 }
 
 /**
  * 格式化导出 PDF 文件名：
  * 1. 支持 `{folder}`、`{title}`、`{subject}`、`{date}`、`{dateCompact}`、`{count}` 占位符与自由字面量；
  * 2. 当 `{folder}` 或 `{subject}` 为空时智能折叠相邻的 `-` / `_` / 空格与空括号，并剔除首尾残留分隔符；
- * 3. 净化文件系统非法字符（`/ \ : * ? " < > |`）并规范 `.pdf` 后缀。
+ * 3. 过滤 `\0`、C0/C1 及 Bidi 控制符与非法字符，屏蔽 Windows 保留设备名，按 UTF-8 字节预算（≤ 200 字节）在码点边界安全截断并规范 `.pdf` 后缀。
  */
 export function buildPdfExportFilename(
   template: string | null | undefined,
@@ -144,10 +192,12 @@ export function buildPdfExportFilename(
 ): string {
   const includeExtension = options.includeExtension ?? true;
   const locale = context.locale ?? getResolvedLocale();
+  const boundedRaw =
+    typeof template === 'string'
+      ? template.slice(0, MAX_TEMPLATE_INPUT_CHARS).replace(CONTROL_AND_BIDI_RE, '')
+      : '';
   const activeTemplate =
-    typeof template === 'string' && template.trim().length > 0
-      ? template.trim()
-      : DEFAULT_PDF_FILENAME_TEMPLATE;
+    boundedRaw.trim().length > 0 ? boundedRaw.trim() : DEFAULT_PDF_FILENAME_TEMPLATE;
 
   const { iso: dateIso, compact: dateCompact } = normalizeDateToken(context.date);
   const safeCount =
@@ -202,9 +252,10 @@ export function buildPdfExportFilename(
     .replace(new RegExp(`${SEP_CLASS}*\\uE000+${SEP_CLASS}*$`, 'g'), '')
     .replace(/\uE000+/g, '');
 
-  // 净化非法文件系统字符并折叠连续分隔符与连续点号
+  // 净化非法文件系统字符、控制符并折叠连续分隔符与连续点号
   let cleaned = rendered
-    .replace(/[\\/:*?"<>|\u0000-\u001f\u007f]/g, ' ')
+    .replace(CONTROL_AND_BIDI_RE, '')
+    .replace(/[\\/:*?"<>|]/g, ' ')
     .replace(/-{2,}/g, '-')
     .replace(/_{2,}/g, '_')
     .replace(/\s{2,}/g, ' ')
@@ -219,9 +270,18 @@ export function buildPdfExportFilename(
     cleaned = fallbackTitle;
   }
 
-  // 控制最大基础文件名长度，兼容各端文件系统与分享面板
-  if (cleaned.length > 96) {
-    cleaned = cleaned.slice(0, 96).replace(/[\s\-_·—–.]+$/g, '') || fallbackTitle;
+  cleaned = guardWindowsReservedName(cleaned);
+
+  // 按 UTF-8 字节预算在码点边界安全截断（总长度含 `.pdf` 严格 ≤ 200 UTF-8 字节）
+  cleaned = truncateUtf8Safe(cleaned, MAX_BASE_FILENAME_UTF8_BYTES)
+    .replace(/[\s\-_·—–.]+$/g, '')
+    .trim();
+
+  if (!cleaned) {
+    cleaned = truncateUtf8Safe(guardWindowsReservedName(fallbackTitle), MAX_BASE_FILENAME_UTF8_BYTES) || 'mistake-book';
+  } else {
+    cleaned = guardWindowsReservedName(cleaned);
+    cleaned = truncateUtf8Safe(cleaned, MAX_BASE_FILENAME_UTF8_BYTES).replace(/[\s\-_·—–.]+$/g, '').trim() || 'mistake-book';
   }
 
   return includeExtension ? `${cleaned}.pdf` : cleaned;

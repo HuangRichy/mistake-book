@@ -180,7 +180,17 @@ export function PrintPage({ questionIds, initialFolderId = null, onBack }: Print
   }, []);
   const handleFilenameTemplateChange = useCallback((next: string) => {
     setFilenameTemplate(next);
-    savePdfFilenameTemplate(next);
+    if (next.trim().length > 0) {
+      savePdfFilenameTemplate(next);
+    }
+  }, []);
+  const handleFilenameTemplateBlur = useCallback(() => {
+    setFilenameTemplate((prev) => {
+      if (prev.trim().length === 0) {
+        return savePdfFilenameTemplate('');
+      }
+      return prev;
+    });
   }, []);
   const effectiveDocTitle = docTitle.trim() || t('print.defaultDocTitle');
 
@@ -1053,6 +1063,10 @@ export function PrintPage({ questionIds, initialFolderId = null, onBack }: Print
       await waitForBlobsMounted();
       await executePrint({
         title: exportFilenameBase,
+        paperSize: paperType,
+        measureContentHeightMm: paperSpec.isThermal
+          ? measureThermalContentHeightMm
+          : undefined,
         onBeforeCapture: () => fitOverflowingKatex(previewStackRef.current),
       });
     } catch (err) {
@@ -2022,6 +2036,7 @@ export function PrintPage({ questionIds, initialFolderId = null, onBack }: Print
                         <PdfFilenameTemplateEditor
                           value={filenameTemplate}
                           onChange={handleFilenameTemplateChange}
+                          onBlur={handleFilenameTemplateBlur}
                           inputId="print-pdf-filename-template"
                           previewContext={{
                             folder: resolvedFolderName,

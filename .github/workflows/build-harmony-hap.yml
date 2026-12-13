@@ -73,7 +73,7 @@ jobs:
         run: |
           set -euo pipefail
           OUT_DIR="harmony/entry/build/default/outputs/default"
-          RAW_UNSIGNED=$(find "${OUT_DIR}" -maxdepth 1 -name '*-unsigned.hap' | head -n 1)
+          RAW_UNSIGNED=$(find "${OUT_DIR}" -maxdepth 1 -name '*-unsigned.hap' -print -quit)
           if [ -z "${RAW_UNSIGNED}" ]; then
             echo "::error::未找到 Hvigor 生成的未签名 HAP 产物"
             exit 1
@@ -116,7 +116,7 @@ jobs:
           fi
 
           SIGNED_HAP="harmony/entry/build/default/outputs/default/MistakeBook-harmony-${BUILD_MODE}-signed.hap"
-          SIGN_TOOL=$(find "${HOS_SDK_HOME:-/home/runner/ohos-sdk}" /home/runner/ohos-sdk -name 'hap-sign-tool.jar' 2>/dev/null | head -n 1)
+          SIGN_TOOL=$(find "${HOS_SDK_HOME:-/home/runner/ohos-sdk}" /home/runner/ohos-sdk -name 'hap-sign-tool.jar' -print -quit 2>/dev/null)
           if [ -z "${SIGN_TOOL}" ]; then
             echo "::error::已配置鸿蒙签名 Secrets，但未找到 hap-sign-tool.jar"
             exit 1

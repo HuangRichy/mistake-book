@@ -405,16 +405,22 @@ function flushTopBarNow(force = false): void {
   if (!winner) {
     if (force || lastPushedTopBarSig !== null || clearIndices.length > 0) {
       lastPushedTopBarSig = null;
-      const hideOpts: HideTopBarOptions = {};
-      if (clearIndices.length > 0) hideOpts.clearTabIndex = clearIndices[0];
-      if (instant) hideOpts.animated = false;
       if (isNativeIOSPlatform()) {
+        const hideOpts: HideTopBarOptions = {};
+        if (clearIndices.length > 0) hideOpts.clearTabIndex = clearIndices[0];
+        if (instant) hideOpts.animated = false;
         void NativeIOSKit.hideTopBar(hideOpts).catch(() => undefined);
+        for (let i = 1; i < clearIndices.length; i += 1) {
+          clearTabCacheOnly(clearIndices[i]!);
+        }
       } else if (hasHarmonyNativeShell()) {
-        harmonyHideTopBar(hideOpts);
-      }
-      for (let i = 1; i < clearIndices.length; i += 1) {
-        clearTabCacheOnly(clearIndices[i]!);
+        for (const clearIdx of clearIndices) {
+          clearTabCacheOnly(clearIdx);
+        }
+        harmonyHideTopBar({
+          ...(instant ? { animated: false } : {}),
+          force: true,
+        });
       }
     }
     return;
