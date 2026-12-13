@@ -21,7 +21,7 @@ import { useBodyScrollLock } from '../../utils/bodyScrollLock';
 import { haptics } from '../../utils/haptics';
 import { cropAndCleanBBox } from '../../utils/imageProcessor';
 import { isCompactFigureBBox } from '../../utils/inkAwareCrop';
-import { renderMistakeHtml } from '../../utils/markdown';
+import { fitCardOverflowingKatex, renderMistakeHtml } from '../../utils/markdown';
 import { useHideNativeTabBar } from '../../utils/nativeTabBar';
 import { useIsAndroidM3 } from '../../utils/platform';
 import { MaskEraserModal } from './MaskEraserModal';
@@ -343,6 +343,19 @@ export function QuestionReviewCard({
     return renderMistakeHtml(question.markdownContent, figureUrlMap, figureMetaMap);
   }, [question.renderMode, question.markdownContent, figureUrlMap, figureMetaMap, locale]);
 
+  const readingRef = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    if (question.renderMode !== 'hybrid' || !renderedHtml) return;
+    const el = readingRef.current;
+    if (!el) return;
+    const runFit = () => fitCardOverflowingKatex(el);
+    runFit();
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(runFit);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [question.renderMode, renderedHtml]);
+
   const handleSetFigureCleanMode = (figureId: string, cleanMode: CleanMode) => {
     onChange((prev) => ({
       ...prev,
@@ -396,7 +409,7 @@ export function QuestionReviewCard({
     setPreparingEraserKey(`fig_${figureId}`);
     setCropError(null);
     try {
-      const sig = `${fig.bbox.join(',')}:${fig.cleanMode}`;
+      const sig = `${fig.bbox.join(',')}:${fig.cleanMode}:${questionBBoxKey}`;
       let baseBlob =
         baseFigureBlobsRef.current[figureId]?.sig === sig
           ? baseFigureBlobsRef.current[figureId].blob
@@ -488,7 +501,7 @@ export function QuestionReviewCard({
         onClick={onSelect}
         className={`${
           isAndroidM3 && isSelected ? 'm3-card-elevated' : 'lg-card'
-        } overflow-hidden transition-all duration-200 ${
+        } min-w-0 w-full overflow-hidden transition-all duration-200 ${
           isSelected
             ? isAndroidM3
               ? 'ring-2 ring-[var(--md-sys-color-primary)]'
@@ -587,7 +600,7 @@ export function QuestionReviewCard({
         </div>
 
         {/* 单层卡片主体：阅读级排版与清透分隔，零卡片套卡片 */}
-        <div className="px-4 py-3.5">
+        <div className="min-w-0 px-4 py-3.5">
           {question.renderMode === 'crop_only' ? (
             <div className="space-y-3">
               <div className="relative min-h-[4.5rem] overflow-hidden rounded-[12px] bg-white p-2">
@@ -687,13 +700,14 @@ export function QuestionReviewCard({
               </div>
             </div>
           ) : (
-            <div>
-              {/* 题干正文预览（阅读级公式与行高排版） */}
-              <div className="relative">
+            <div className="min-w-0 w-full">
+              {/* 题干正文预览（阅读级公式与行高排版，超宽公式由自身独立缩放/滚动，绝不裁切普通正文左侧） */}
+              <div className="relative min-w-0 w-full">
                 {question.markdownContent.trim() ? (
                   <div
+                    ref={readingRef}
                     data-size="compact"
-                    className="lg-reading no-scrollbar overflow-x-auto"
+                    className="lg-reading min-w-0 w-full overflow-x-hidden"
                     dangerouslySetInnerHTML={{ __html: renderedHtml }}
                   />
                 ) : question.recognizing ? (

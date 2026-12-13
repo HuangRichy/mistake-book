@@ -25,7 +25,7 @@ import { useBodyScrollLock } from '../../utils/bodyScrollLock';
 import { haptics } from '../../utils/haptics';
 import { createVersionedBlobKey } from '../../utils/id';
 import { cropAndCleanBBox } from '../../utils/imageProcessor';
-import { renderMistakeHtml } from '../../utils/markdown';
+import { fitCardOverflowingKatex, renderMistakeHtml } from '../../utils/markdown';
 import { useI18n } from '../../i18n';
 import { useHideNativeTabBar } from '../../utils/nativeTabBar';
 import { useIsAndroidM3 } from '../../utils/platform';
@@ -265,6 +265,33 @@ export function QuestionEditSheet({
     () => (previewAnalysis ? renderMistakeHtml(aiAnalysis, figureUrlMap) : ''),
     [previewAnalysis, aiAnalysis, figureUrlMap, locale],
   );
+
+  const markdownPreviewRef = useRef<HTMLDivElement | null>(null);
+  const analysisPreviewRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!previewMarkdown || !renderedMarkdownHtml) return;
+    const el = markdownPreviewRef.current;
+    if (!el) return;
+    const runFit = () => fitCardOverflowingKatex(el);
+    runFit();
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(runFit);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [previewMarkdown, renderedMarkdownHtml]);
+
+  useEffect(() => {
+    if (!previewAnalysis || !renderedAnalysisHtml) return;
+    const el = analysisPreviewRef.current;
+    if (!el) return;
+    const runFit = () => fitCardOverflowingKatex(el);
+    runFit();
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(runFit);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [previewAnalysis, renderedAnalysisHtml]);
 
   // 对比当前草稿与打开抽屉时的初始快照，判断是否有未保存的改动（不受后台云同步刷新 prop 干扰）
   const isDirty = useMemo(() => {
@@ -899,12 +926,13 @@ export function QuestionEditSheet({
                 {previewMarkdown ? t('editSheet.contentEdit') : t('editSheet.contentPreview')}
               </button>
             </div>
-            <div className="lg-card p-3.5">
+            <div className="lg-card min-w-0 w-full overflow-hidden p-3.5">
               {previewMarkdown ? (
                 renderedMarkdownHtml ? (
                   <div
+                    ref={markdownPreviewRef}
                     data-size="compact"
-                    className="lg-reading no-scrollbar min-h-[112px] overflow-x-auto"
+                    className="lg-reading min-h-[112px] min-w-0 w-full overflow-x-hidden"
                     dangerouslySetInnerHTML={{ __html: renderedMarkdownHtml }}
                   />
                 ) : (
@@ -1123,12 +1151,13 @@ export function QuestionEditSheet({
                 {previewAnalysis ? t('editSheet.analysisEdit') : t('editSheet.analysisPreview')}
               </button>
             </div>
-            <div className="lg-card p-3.5">
+            <div className="lg-card min-w-0 w-full overflow-hidden p-3.5">
               {previewAnalysis ? (
                 renderedAnalysisHtml ? (
                   <div
+                    ref={analysisPreviewRef}
                     data-size="compact"
-                    className="lg-reading no-scrollbar min-h-[96px] overflow-x-auto"
+                    className="lg-reading min-h-[96px] min-w-0 w-full overflow-x-hidden"
                     dangerouslySetInnerHTML={{ __html: renderedAnalysisHtml }}
                   />
                 ) : (

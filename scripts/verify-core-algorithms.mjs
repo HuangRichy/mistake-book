@@ -632,8 +632,123 @@ try {
   assert.equal(mergedDup.figureBBoxes.length, 1, '跨缝去重后应保留完整侧的插图框');
   assert.ok(mergedDup.bbox[3] > 800, `应优先保留非切口边缘更完整的右半页框，实际 xmax=${mergedDup.bbox[3]}`);
 
+  // 10. 白隙防吞行回归测试（模拟青蒿琥酯 FIG_0：左侧压字 HO，底边处于干净白隙、下方 5px 为选项 A 正文行，并有暗红笔斜线桥接）
+  {
+    const chemW = 280;
+    const chemH = 180;
+    const chemRgba = new Uint8ClampedArray(chemW * chemH * 4).fill(255);
+    // 初始框：{ x: 60, y: 30, width: 160, height: 80 } -> left=60, top=30, right=220, bottom=110
+    // 1) 结构式主体键线（距离底边留有 6px 干净白隙，y <= 103）
+    drawRectRgba(chemRgba, chemW, chemH, 60, 56, 175, 58, 22, 22, 22);
+    drawRectRgba(chemRgba, chemW, chemH, 80, 56, 82, 102, 22, 22, 22);
+    drawRectRgba(chemRgba, chemW, chemH, 80, 101, 165, 103, 22, 22, 22);
+    // 2) 左侧贴边并向外延伸的 `HO` 官能团（跨越 x=60 延伸至 x=48）
+    drawRectRgba(chemRgba, chemW, chemH, 55, 52, 62, 62, 20, 20, 20); // 'O' 压在左边界 x=60 上
+    drawRectRgba(chemRgba, chemW, chemH, 48, 52, 53, 62, 20, 20, 20); // 'H' 与 'O' 间有 1px 缝隙
+    // 3) 底边（y=110）处于干净白隙，下方 5px（y=115..126）有一整行黑色选项正文 `A. 青蒿琥酯属于有机高分子`
+    for (let cx = 56; cx <= 230; cx += 12) {
+      drawRectRgba(chemRgba, chemW, chemH, cx, 115, cx + 7, 126, 20, 20, 20);
+    }
+    // 4) 一条叠画变暗的偏棕红低饱和红笔斜线从结构式左下角贯穿底边 y=110 连到选项 A 正文行
+    for (let t = 0; t <= 26; t += 1) {
+      const rx = 74 + Math.round(t * 0.4);
+      const ry = 98 + t;
+      // 模拟叠画变暗的棕红笔迹 rgb(118, 86, 84)（低饱和但明显红通道优势）
+      drawRectRgba(chemRgba, chemW, chemH, rx, ry, rx + 1, ry + 1, 118, 86, 84);
+    }
+    assert.equal(isPrintedDarkInkPixel(118, 86, 84), false, '偏棕红叠画暗红笔必须被过滤，不得充当连通桥');
+
+    const chemRes = computeInkAwareExpandedCropRect(
+      chemRgba,
+      chemW,
+      chemH,
+      { x: 60, y: 30, width: 160, height: 80 },
+      { width: 1600, height: 2048 }, // 模拟高清大图：旧版 1.5% 默认外扩会盲目下扩 31px 直接吞掉选项 A
+      { maxExpandRatio: 0.038, breathingPx: 2, idleWhiteMarginPx: 3 },
+    );
+    assert.equal(chemRes.expandedEdges.left, true, '左侧压在 HO 上的边必须触发连通域向左扩边');
+    assert.ok(chemRes.x <= 48, `左侧扩边必须完整保住 x=48 的字符 H，实际 x=${chemRes.x}`);
+    assert.equal(chemRes.expandedEdges.bottom, false, '干净白隙底边绝不得因红笔桥或默认留白触发底边扩边');
+    const chemBottom = chemRes.y + chemRes.height;
+    assert.ok(
+      chemBottom <= 114,
+      `底边绝不得侵入下方 y=115 的选项 A 正文行，实际 bottom=${chemBottom}`,
+    );
+  }
+
+  // 11. 细线条小结构式防洗白回归测试（模拟环氧乙烷 90×60px、1–2px 细线环状结构，墨迹占比 < 5%）
+  {
+    const imgProcMod = await loadTsModule('src/utils/imageProcessor.ts');
+    const { cleanImageBufferWithGuard } = imgProcMod;
+
+    const buildFineLineRingBuffer = (bgR, bgG, bgB, lineR, lineG, lineB) => {
+      const w = 90;
+      const h = 60;
+      const data = new Uint8ClampedArray(w * h * 4);
+      for (let i = 0; i < w * h; i += 1) {
+        const p = i * 4;
+        data[p] = bgR;
+        data[p + 1] = bgG;
+        data[p + 2] = bgB;
+        data[p + 3] = 255;
+      }
+      const plot = (x, y) => {
+        if (x < 0 || x >= w || y < 0 || y >= h) return;
+        const p = (y * w + x) * 4;
+        data[p] = lineR;
+        data[p + 1] = lineG;
+        data[p + 2] = lineB;
+        data[p + 3] = 255;
+      };
+      // 绘制 1–2px 细线条环氧乙烷三元环（底边 H2C—CH2 + 左右斜键连顶氧 O，墨迹占比 ~2.5% < 5%）
+      for (let x = 24; x <= 66; x += 1) {
+        plot(x, 42);
+      }
+      for (let step = 0; step <= 20; step += 1) {
+        plot(24 + step, 42 - step);
+        plot(66 - step, 42 - step);
+      }
+      // 顶部 'O' 原子 1px 细框
+      for (let x = 42; x <= 48; x += 1) {
+        plot(x, 14);
+        plot(x, 21);
+      }
+      for (let y = 14; y <= 21; y += 1) {
+        plot(42, y);
+        plot(48, y);
+      }
+      return { width: w, height: h, data };
+    };
+
+    // 11a. 抗锯齿偏浅细黑线（rgb 185,185,185 在 236 白纸上，旧版 bw_enhance 与 remove_red_blue 都会直接洗成纯白！）
+    const bwBuf = buildFineLineRingBuffer(236, 236, 236, 185, 185, 185);
+    const bwReport = cleanImageBufferWithGuard(bwBuf, 'bw_enhance');
+    assert.ok(bwReport.origNeutralDarkCount > 0 && bwReport.origNeutralDarkCount < 90 * 60 * 0.05);
+    assert.ok(
+      bwReport.finalDarkCount >= Math.round(bwReport.origNeutralDarkCount * 0.6),
+      `bw_enhance 防洗白守卫必须保留细线条环状结构墨迹，实际 orig=${bwReport.origNeutralDarkCount}, final=${bwReport.finalDarkCount}`,
+    );
+
+    // 11b. 冷光阴影微偏蓝细黑线（rgb 112,126,148 在冷色温纸面 216,226,238 上，旧版 remove_red_blue 会误当蓝笔整图洗白！）
+    const rbBuf = buildFineLineRingBuffer(216, 226, 238, 112, 126, 148);
+    const rbReport = cleanImageBufferWithGuard(rbBuf, 'remove_red_blue');
+    assert.ok(rbReport.origNeutralDarkCount > 0 && rbReport.origNeutralDarkCount < 90 * 60 * 0.05);
+    assert.ok(
+      rbReport.finalDarkCount >= Math.round(rbReport.origNeutralDarkCount * 0.7),
+      `remove_red_blue 必须保留冷光下细线条结构式，绝不得整图洗白，实际 orig=${rbReport.origNeutralDarkCount}, final=${rbReport.finalDarkCount}`,
+    );
+
+    // 11c. 极端低对比度浅灰细线在 remove_red_blue 下也必须由防洗白保底守卫兜住
+    const faintRbBuf = buildFineLineRingBuffer(242, 242, 242, 196, 196, 196);
+    const faintRbReport = cleanImageBufferWithGuard(faintRbBuf, 'remove_red_blue');
+    assert.ok(
+      faintRbReport.finalDarkCount >= Math.round(faintRbReport.origNeutralDarkCount * 0.6),
+      `极细浅灰结构式经 remove_red_blue 后必须仍保留清晰暗色笔画，实际 orig=${faintRbReport.origNeutralDarkCount}, final=${faintRbReport.finalDarkCount}`,
+    );
+  }
+
   console.log(
-    '✅ Core algorithm verification passed (filename template/UTF-8/Windows, Markdown prototype guard, ink-aware CCA/Otsu/bridge/ruled-line, print layout, choice anti-split, i18n ICU plural, question bbox ink snap, XY-Cut sort & edge-stub filter, dual-page seam split & merge).',
+    '✅ Core algorithm verification passed (filename template/UTF-8/Windows, Markdown prototype guard, ink-aware CCA/Otsu/bridge/ruled-line/white-gap wall, small fine-line anti-whiteout guard, print layout, choice anti-split, i18n ICU plural, question bbox ink snap, XY-Cut sort & edge-stub filter, dual-page seam split & merge).',
   );
 } finally {
   fs.rmSync(tmpDir, { recursive: true, force: true });

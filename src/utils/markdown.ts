@@ -39,6 +39,15 @@ export function resolveSafeFigureUrl(
   return typeof candidate === 'string' ? candidate : '';
 }
 
+// 判断行内公式是否属于超长化学多步转化/反应方程式，需要独立横向隔离容器
+const WIDE_INLINE_MATH_RE =
+  /\\(?:xrightarrow|xleftarrow|xrightleftharpoons|longrightarrow|longleftarrow|Longrightarrow|Longleftarrow|rightleftharpoons|leftrightharpoons)|\\ce\{[^}]*(?:->|<-|<=>|⇌|→)/;
+
+function isPotentiallyWideInlineMath(tex: string): boolean {
+  if (tex.length >= 48) return true;
+  return WIDE_INLINE_MATH_RE.test(tex);
+}
+
 // 保护块级与行内数学公式，避免被 marked 解析器破坏（同时绕开代码块）
 function extractAndRenderMath(
   markdown: string,
@@ -46,10 +55,10 @@ function extractAndRenderMath(
 ): {
   protectedText: string;
   blockMathMap: Map<string, string>;
-  inlineMathMap: Map<string, string>;
+  inlineMathMap: Map<string, { html: string; wide: boolean }>;
 } {
   const blockMathMap = new Map<string, string>();
-  const inlineMathMap = new Map<string, string>();
+  const inlineMathMap = new Map<string, { html: string; wide: boolean }>();
   let result = '';
   let i = 0;
   let tokenIndex = 0;
@@ -73,7 +82,7 @@ function extractAndRenderMath(
       throwOnError: false,
       trust: false,
     });
-    inlineMathMap.set(token, rendered);
+    inlineMathMap.set(token, { html: rendered, wide: isPotentiallyWideInlineMath(tex) });
     result += token;
   };
 
@@ -420,7 +429,13 @@ export function renderMistakeHtml(
         fragment.appendChild(blockDiv);
         insertedAnyBlock = true;
       } else if (inlineMathMap.has(token)) {
-        fragment.appendChild(createHtmlFragment(inlineMathMap.get(token)!));
+        const inlineEntry = inlineMathMap.get(token)!;
+        const inlineSpan = document.createElement('span');
+        inlineSpan.className = inlineEntry.wide
+          ? 'mistake-math-inline mistake-math-inline-wide'
+          : 'mistake-math-inline';
+        inlineSpan.appendChild(createHtmlFragment(inlineEntry.html));
+        fragment.appendChild(inlineSpan);
       } else {
         fragment.appendChild(document.createTextNode(token));
       }
@@ -441,4 +456,52 @@ export function renderMistakeHtml(
   }
 
   return template.innerHTML;
+}
+
+function getCardBlockAvailableWidth(el: HTMLElement, fallbackRoot: HTMLElement): number {
+  const block = el.closest<HTMLElement>('li, p, td, .lg-reading') ?? fallbackRoot;
+  const style = typeof window !== 'undefined' ? window.getComputedStyle(block) : null;
+  const padL = style ? parseFloat(style.paddingLeft) || 0 : 0;
+  const padR = style ? parseFloat(style.paddingRight) || 0 : 0;
+  return Math.max(0, block.clientWidth - padL - padR);
+}
+
+/**
+ * 题卡预览区（拍题核对卡 / 错题本卡片 / 编辑预览）超宽 KaTeX 公式自适应：
+ * - 先在可读下限（0.80）内按容器真实可用宽度轻量等比缩小公式字号（KaTeX 原生 em 缩放，零幽灵留白）；
+ * - 若多步化学转化方程式缩至 0.80 仍超出卡片宽度，则仅给该条公式启用独立横向滚动，
+ *   绝不撑偏或裁切普通中文题干与选项左侧。
+ */
+export function fitCardOverflowingKatex(rootEl: HTMLElement | null): void {
+  if (!rootEl || rootEl.clientWidth <= 0) return;
+
+  const wrappers = rootEl.querySelectorAll<HTMLElement>(
+    '.mistake-math-block, .mistake-math-inline',
+  );
+  if (wrappers.length === 0) return;
+
+  wrappers.forEach((wrapper) => {
+    const innerKatex = wrapper.querySelector<HTMLElement>('.katex');
+    if (!innerKatex) return;
+
+    // 重置旧缩放状态后重新测量真实宽度
+    innerKatex.style.fontSize = '';
+    wrapper.removeAttribute('data-overflow-scroll');
+
+    const availableWidth = getCardBlockAvailableWidth(wrapper, rootEl);
+    if (availableWidth <= 0) return;
+
+    const katexWidth = innerKatex.scrollWidth;
+    if (katexWidth <= availableWidth - 2) return;
+
+    const isBlock = wrapper.classList.contains('mistake-math-block');
+    const baseEm = isBlock ? 1.1 : 1.06;
+    const scale = Math.max(0.8, (availableWidth - 4) / katexWidth);
+    innerKatex.style.fontSize = `${(baseEm * scale).toFixed(3)}em`;
+
+    if (innerKatex.scrollWidth > availableWidth - 2) {
+      wrapper.setAttribute('data-overflow-scroll', 'true');
+      wrapper.scrollLeft = 0;
+    }
+  });
 }
