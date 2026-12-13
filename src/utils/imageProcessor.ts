@@ -1395,25 +1395,19 @@ export async function cropAndCleanBBox(
     let ey = Math.min(decoded.height, Math.max(sy + 1, Math.round((ymax / 1000) * decoded.height)));
 
     if (options?.inkAwarePadding) {
-      const initFigW = ex - sx;
-      const initFigH = ey - sy;
-      const isSmallFigure = initFigW < 300 || initFigH < 150;
-      const maxExpandRatio = 0.038;
-      const maxExtX = isSmallFigure
-        ? Math.max(28, Math.round(decoded.width * maxExpandRatio))
-        : Math.max(10, Math.round(decoded.width * maxExpandRatio));
-      const maxExtY = isSmallFigure
-        ? Math.max(24, Math.round(decoded.height * maxExpandRatio))
-        : Math.max(10, Math.round(decoded.height * maxExpandRatio));
+      // Seeded CC Grouping 宽松局部 ROI 探测窗口：四面至少外扩 max(36px, 原图对应边 * 0.04)
+      const maxExpandRatio = 0.04;
+      const maxExtX = Math.max(36, Math.round(decoded.width * maxExpandRatio));
+      const maxExtY = Math.max(36, Math.round(decoded.height * maxExpandRatio));
 
       let boundL = 0;
       let boundT = 0;
       let boundR = decoded.width;
       let boundB = decoded.height;
       if (options.clampBoundsBBox) {
-        // 与阶段二 OCR 裁剪留白对齐（至少 1.8%），且约束框仅限制外扩、绝不向内裁切显式 fig.bbox
-        const qPadX = Math.round(decoded.width * 0.018);
-        const qPadY = Math.round(decoded.height * 0.014);
+        // 与阶段二 OCR 裁剪留白对齐（至少 1.8%，且对贴近题框边缘的小结构式保留 36px 探测裕度）
+        const qPadX = Math.max(36, Math.round(decoded.width * 0.022));
+        const qPadY = Math.max(32, Math.round(decoded.height * 0.018));
         const qY0 = Math.min(clampCoord(options.clampBoundsBBox[0]), clampCoord(options.clampBoundsBBox[2]));
         const qY1 = Math.max(clampCoord(options.clampBoundsBBox[0]), clampCoord(options.clampBoundsBBox[2]));
         const qX0 = Math.min(clampCoord(options.clampBoundsBBox[1]), clampCoord(options.clampBoundsBBox[3]));
@@ -1496,7 +1490,7 @@ export async function cropAndCleanBBox(
           },
           {
             maxExpandRatio,
-            breathingPx: 4,
+            breathingPx: 5,
             idleWhiteMarginPx: 3,
           },
         );

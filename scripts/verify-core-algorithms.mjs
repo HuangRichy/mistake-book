@@ -1046,8 +1046,91 @@ try {
     assert.equal(borderInkCount, 0, `微型环氧乙烷四边最外缘绝不得压字，实际压字像素=${borderInkCount}`);
   }
 
+  // 18. Seeded CC Grouping 专项回归测试：
+  //     - 阴影灰纸底（RGB 230,228,222）+ 左框劈半 `H`（含发灰断横杠 RGB 188,188,188 与 4px 断缝左竖）
+  //     - 左侧隔 10px 存在反应箭头 `→`（必须停在箭尾右侧宽白槽处，绝不把 `→` 吸进来）
+  //     - 环氧乙烷顶部隔 3px 白隙的 `O`，且 `O` 上方 14px 处存在一整行题干文字（必须吸收 `O`、拒收上方文本行）
+  {
+    const sW = 280;
+    const sH = 160;
+    const sRgba = new Uint8ClampedArray(sW * sH * 4);
+    for (let i = 0; i < sW * sH; i += 1) {
+      const p = i * 4;
+      sRgba[p] = 230;
+      sRgba[p + 1] = 228;
+      sRgba[p + 2] = 222;
+      sRgba[p + 3] = 255;
+    }
+
+    // 上方题干正文行（y=12..25，位于顶部 O 上方 14px 处，多字符高跨度）
+    for (let cx = 60; cx <= 230; cx += 14) {
+      drawRectRgba(sRgba, sW, sH, cx, 12, cx + 8, 25, 34, 34, 34);
+    }
+
+    // 初始 VLM 框：{ x: 86, y: 54, width: 118, height: 46 } -> left=86, right=204, top=54, bottom=100
+    // 1) 左侧反应箭头 `→`（x=40..66, y=76..86，箭尖止于 x=66，距离 H 左竖 x=77 为 10px 宽白槽）
+    drawRectRgba(sRgba, sW, sH, 40, 80, 64, 81, 32, 32, 32); // 箭杆
+    drawRectRgba(sRgba, sW, sH, 60, 77, 66, 84, 32, 32, 32); // 箭头
+
+    // 2) 被左框 x=86 劈开的 `H`：
+    //    - 左竖 x=77..79, y=70..90（位于左框外 7px，与右竖间由发灰断横杠隔 4px 断缝）
+    //    - 发灰抗锯齿断横杠 x=81..86, y=79..80（RGB 184,184,184，与左竖 x=79 有 1px 断裂）
+    //    - 右竖 x=87..89, y=70..90（位于左框内）
+    drawRectRgba(sRgba, sW, sH, 77, 70, 79, 90, 35, 35, 35); // H 左竖
+    drawRectRgba(sRgba, sW, sH, 81, 79, 86, 80, 184, 184, 184); // 发灰断横杠
+    drawRectRgba(sRgba, sW, sH, 87, 70, 89, 90, 35, 35, 35); // H 右竖
+    // 框内主骨架：₂C—CH₂ + 斜键向上指向顶氧（止于 y=54）
+    drawRectRgba(sRgba, sW, sH, 92, 78, 99, 91, 34, 34, 34); // '2'
+    drawRectRgba(sRgba, sW, sH, 102, 72, 112, 88, 34, 34, 34); // 'C'
+    drawRectRgba(sRgba, sW, sH, 115, 80, 168, 82, 34, 34, 34); // '—'
+    drawRectRgba(sRgba, sW, sH, 171, 72, 194, 88, 34, 34, 34); // 'CH₂'
+    for (let s = 0; s <= 18; s += 1) {
+      drawRectRgba(sRgba, sW, sH, 118 + s, 72 - s, 119 + s, 73 - s, 34, 34, 34);
+      drawRectRgba(sRgba, sW, sH, 164 - s, 72 - s, 165 - s, 73 - s, 34, 34, 34);
+    }
+
+    // 3) 顶部孤立杂原子 `O`（y=40..50, x=135..147），距斜键顶端 y=54 仅 3px 白隙，距上方题干 y=25 有 14px 白隙
+    drawRectRgba(sRgba, sW, sH, 135, 40, 147, 42, 34, 34, 34);
+    drawRectRgba(sRgba, sW, sH, 135, 48, 147, 50, 34, 34, 34);
+    drawRectRgba(sRgba, sW, sH, 135, 40, 137, 50, 34, 34, 34);
+    drawRectRgba(sRgba, sW, sH, 145, 40, 147, 50, 34, 34, 34);
+
+    // 4) 红笔斜线穿过左框与顶部白隙（必须被 ROI 去彩笔彻底剥离，不污染聚类）
+    for (let k = 0; k <= 32; k += 1) {
+      drawRectRgba(sRgba, sW, sH, 62 + k, 74, 63 + k, 75, 218, 42, 42);
+    }
+
+    const seededRes = computeInkAwareExpandedCropRect(
+      sRgba,
+      sW,
+      sH,
+      { x: 86, y: 54, width: 118, height: 46 },
+      { width: 1400, height: 1800 },
+      { maxExpandRatio: 0.04, breathingPx: 5, idleWhiteMarginPx: 3 },
+    );
+
+    assert.equal(seededRes.expandedEdges.left, true, 'Seeded CC Grouping 必须完整聚合被劈半且断横杠的 H');
+    assert.ok(
+      seededRes.x <= 72,
+      `左边界必须包全 x=77 的 H 左竖并留 >=5px 纯白边，实际 x=${seededRes.x}`,
+    );
+    assert.ok(
+      seededRes.x > 66,
+      `左边界必须停在左侧 10px 反应箭头（止于 x=66）右侧，绝不得吞入箭头，实际 x=${seededRes.x}`,
+    );
+    assert.equal(seededRes.expandedEdges.top, true, 'Seeded CC Grouping 必须聚合隔 3px 白隙的顶部 O');
+    assert.ok(
+      seededRes.y <= 35,
+      `上边界必须包全 y=40 的 O 并留 >=5px 纯白边，实际 y=${seededRes.y}`,
+    );
+    assert.ok(
+      seededRes.y > 25,
+      `上边界绝不得吞入 y=12..25 的上方题干正文行，实际 y=${seededRes.y}`,
+    );
+  }
+
   console.log(
-    '✅ Core algorithm verification passed (filename template/UTF-8/Windows, Markdown prototype guard, ink-aware CCA/Otsu/bridge/ruled-line/white-gap wall/inward option trim/atomic & vertical heteroatom bridge/small-figure floor, local background division white-paper cleaner, print layout anti-collapse, Stage-1/2 figures merge protection, choice anti-split, i18n ICU plural, question bbox ink snap, XY-Cut sort & edge-stub filter, dual-page seam split & merge).',
+    '✅ Core algorithm verification passed (filename template/UTF-8/Windows, Markdown prototype guard, Seeded CC Grouping ROI-whitened crop/Otsu/bridge/ruled-line/white-gap wall/inward option trim/heteroatom & reaction-arrow guard, local background division white-paper cleaner, print layout anti-collapse, Stage-1/2 figures merge protection, choice anti-split, i18n ICU plural, question bbox ink snap, XY-Cut sort & edge-stub filter, dual-page seam split & merge).',
   );
 } finally {
   fs.rmSync(tmpDir, { recursive: true, force: true });
