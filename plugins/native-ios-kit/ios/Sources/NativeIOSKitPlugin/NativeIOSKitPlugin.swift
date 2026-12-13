@@ -20,6 +20,7 @@ public class NativeIOSKitPlugin: CAPPlugin, CAPBridgedPlugin {
         CAPPluginMethod(name: "setGlassStyle", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "getSystemGlassPreferences", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "exportPdf", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "printPdf", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "setTopBar", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "hideTopBar", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "showFloatingActionBar", returnType: CAPPluginReturnPromise),
@@ -861,7 +862,153 @@ public class NativeIOSKitPlugin: CAPPlugin, CAPBridgedPlugin {
         return coordinator
     }
 
-    // MARK: - Lossless Multi-Page Vector PDF Export
+    // MARK: - Lossless Multi-Page Vector PDF Export & AirPrint
+
+    private struct GeneratedVectorPdfArtifact {
+        let exportDirURL: URL
+        let fileURL: URL
+        let safeFileName: String
+        let pageCount: Int
+        let fileSizeBytes: Int
+    }
+
+    @MainActor
+    private func generateVerifiedVectorPdfToTempDir(
+        webView: WKWebView,
+        rawFilename: String,
+        paperSize: String,
+        requestedContentHeightMm: Double?,
+        expectedPageCount: Int?,
+        parsedPageRects: [CGRect]
+    ) async throws -> GeneratedVectorPdfArtifact {
+        let safeFileName = Self.sanitizePdfFileName(rawFilename)
+        let exportDirURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("mistake-pdf-\(UUID().uuidString)", isDirectory: true)
+        do {
+            try FileManager.default.createDirectory(
+                at: exportDirURL,
+                withIntermediateDirectories: true,
+                attributes: nil
+            )
+        } catch {
+            throw NSError(
+                domain: "NativeIOSKit.ExportPdf",
+                code: -10,
+                userInfo: [NSLocalizedDescriptionKey: "创建临时 PDF 导出目录失败：\(error.localizedDescription)"]
+            )
+        }
+
+        let fileURL = exportDirURL.appendingPathComponent(safeFileName)
+        var cleanupTempDirOnExit = true
+        defer {
+            if cleanupTempDirOnExit {
+                try? FileManager.default.removeItem(at: exportDirURL)
+            }
+        }
+
+        let renderedPageCount: Int
+
+        if !parsedPageRects.isEmpty {
+            do {
+                renderedPageCount = try await Self.renderDeterministicVectorPdfToDisk(
+                    webView: webView,
+                    pageRects: parsedPageRects,
+                    paperSize: paperSize,
+                    contentHeightMm: requestedContentHeightMm,
+                    outputURL: fileURL
+                )
+            } catch {
+                throw NSError(
+                    domain: "NativeIOSKit.ExportPdf",
+                    code: -11,
+                    userInfo: [NSLocalizedDescriptionKey: "逐页矢量 PDF 生成失败：\(error.localizedDescription)"]
+                )
+            }
+        } else {
+            // 兜底路径（未传 pageRects 时走 UIPrintPageRenderer 直接写盘，外部边距固定为 0，由前端 .print-page 唯一控制页边距）
+            let geometry = Self.resolvePaperGeometry(
+                for: paperSize,
+                contentHeightMm: requestedContentHeightMm
+            )
+            let formatter = webView.viewPrintFormatter()
+            formatter.perPageContentInsets = .zero
+
+            let renderer = VectorPDFPrintPageRenderer(
+                paperRect: geometry.paperRect,
+                printableRect: geometry.printableRect
+            )
+            renderer.addPrintFormatter(formatter, startingAtPageAt: 0)
+
+            let pageCount = renderer.numberOfPages
+            guard pageCount > 0 else {
+                throw NSError(
+                    domain: "NativeIOSKit.ExportPdf",
+                    code: -12,
+                    userInfo: [NSLocalizedDescriptionKey: "未检测到可导出的打印页面内容"]
+                )
+            }
+
+            guard UIGraphicsBeginPDFContextToFile(fileURL.path, geometry.paperRect, nil) else {
+                throw NSError(
+                    domain: "NativeIOSKit.ExportPdf",
+                    code: -13,
+                    userInfo: [NSLocalizedDescriptionKey: "无法创建临时 PDF 输出文件"]
+                )
+            }
+            renderer.prepare(forDrawingPages: NSRange(location: 0, length: pageCount))
+            let pdfBounds = UIGraphicsGetPDFContextBounds()
+
+            for pageIndex in 0..<pageCount {
+                autoreleasepool {
+                    UIGraphicsBeginPDFPage()
+                    renderer.drawPage(at: pageIndex, in: pdfBounds)
+                }
+            }
+            UIGraphicsEndPDFContext()
+            renderedPageCount = pageCount
+        }
+
+        // 脱离 @MainActor 在后台线程通过轻量 CGPDFDocument 校验页数与文件大小
+        let (verifiedPageCount, fileSizeBytes): (Int, Int) = await Task.detached(priority: .userInitiated) {
+            let pages = CGPDFDocument(fileURL as CFURL)?.numberOfPages ?? 0
+            let attrs = try? FileManager.default.attributesOfItem(atPath: fileURL.path)
+            let size = (attrs?[.size] as? NSNumber)?.intValue ?? 0
+            return (pages, size)
+        }.value
+
+        guard fileSizeBytes > 0, verifiedPageCount > 0 else {
+            throw NSError(
+                domain: "NativeIOSKit.ExportPdf",
+                code: -14,
+                userInfo: [NSLocalizedDescriptionKey: "生成的 PDF 文件为空或已损坏"]
+            )
+        }
+
+        if !parsedPageRects.isEmpty && verifiedPageCount != renderedPageCount {
+            throw NSError(
+                domain: "NativeIOSKit.ExportPdf",
+                code: -15,
+                userInfo: [NSLocalizedDescriptionKey: "PDF 页数校验失败：预期 \(renderedPageCount) 页，实际 \(verifiedPageCount) 页"]
+            )
+        }
+
+        if let expected = expectedPageCount, expected > 0, verifiedPageCount != expected {
+            throw NSError(
+                domain: "NativeIOSKit.ExportPdf",
+                code: -16,
+                userInfo: [NSLocalizedDescriptionKey: "PDF 页数与排版页数不一致：预期 \(expected) 页，实际 \(verifiedPageCount) 页"]
+            )
+        }
+
+        cleanupTempDirOnExit = false
+        return GeneratedVectorPdfArtifact(
+            exportDirURL: exportDirURL,
+            fileURL: fileURL,
+            safeFileName: safeFileName,
+            pageCount: verifiedPageCount,
+            fileSizeBytes: fileSizeBytes
+        )
+    }
 
     @objc public func exportPdf(_ call: CAPPluginCall) {
         let rawFilename = call.getString("filename") ?? "mistake-book"
@@ -878,7 +1025,7 @@ public class NativeIOSKitPlugin: CAPPlugin, CAPBridgedPlugin {
             }
 
             if self.isExportingPdf {
-                call.reject("当前正在导出 PDF，请稍候完成后再试")
+                call.reject("当前正在导出或打印 PDF，请稍候完成后再试")
                 return
             }
             self.isExportingPdf = true
@@ -890,102 +1037,26 @@ public class NativeIOSKitPlugin: CAPPlugin, CAPBridgedPlugin {
                 }
             }
 
-            let safeFileName = Self.sanitizePdfFileName(rawFilename)
-            let exportDirURL = FileManager.default.temporaryDirectory
-                .appendingPathComponent("mistake-pdf-\(UUID().uuidString)", isDirectory: true)
+            let artifact: GeneratedVectorPdfArtifact
             do {
-                try FileManager.default.createDirectory(
-                    at: exportDirURL,
-                    withIntermediateDirectories: true,
-                    attributes: nil
+                artifact = try await self.generateVerifiedVectorPdfToTempDir(
+                    webView: webView,
+                    rawFilename: rawFilename,
+                    paperSize: paperSize,
+                    requestedContentHeightMm: requestedContentHeightMm,
+                    expectedPageCount: expectedPageCount,
+                    parsedPageRects: parsedPageRects
                 )
             } catch {
-                call.reject("创建临时 PDF 导出目录失败：\(error.localizedDescription)", nil, error)
+                call.reject(error.localizedDescription, nil, error)
                 return
             }
 
-            let fileURL = exportDirURL.appendingPathComponent(safeFileName)
             var cleanupTempDirOnExit = true
             defer {
                 if cleanupTempDirOnExit {
-                    try? FileManager.default.removeItem(at: exportDirURL)
+                    try? FileManager.default.removeItem(at: artifact.exportDirURL)
                 }
-            }
-
-            let renderedPageCount: Int
-
-            if !parsedPageRects.isEmpty {
-                do {
-                    renderedPageCount = try await Self.renderDeterministicVectorPdfToDisk(
-                        webView: webView,
-                        pageRects: parsedPageRects,
-                        paperSize: paperSize,
-                        contentHeightMm: requestedContentHeightMm,
-                        outputURL: fileURL
-                    )
-                } catch {
-                    call.reject("逐页矢量 PDF 生成失败：\(error.localizedDescription)", nil, error)
-                    return
-                }
-            } else {
-                // 兜底路径（未传 pageRects 时走 UIPrintPageRenderer 直接写盘，外部边距固定为 0，由前端 .print-page 唯一控制页边距）
-                let geometry = Self.resolvePaperGeometry(
-                    for: paperSize,
-                    contentHeightMm: requestedContentHeightMm
-                )
-                let formatter = webView.viewPrintFormatter()
-                formatter.perPageContentInsets = .zero
-
-                let renderer = VectorPDFPrintPageRenderer(
-                    paperRect: geometry.paperRect,
-                    printableRect: geometry.printableRect
-                )
-                renderer.addPrintFormatter(formatter, startingAtPageAt: 0)
-
-                let pageCount = renderer.numberOfPages
-                guard pageCount > 0 else {
-                    call.reject("未检测到可导出的打印页面内容")
-                    return
-                }
-
-                guard UIGraphicsBeginPDFContextToFile(fileURL.path, geometry.paperRect, nil) else {
-                    call.reject("无法创建临时 PDF 输出文件")
-                    return
-                }
-                renderer.prepare(forDrawingPages: NSRange(location: 0, length: pageCount))
-                let pdfBounds = UIGraphicsGetPDFContextBounds()
-
-                for pageIndex in 0..<pageCount {
-                    autoreleasepool {
-                        UIGraphicsBeginPDFPage()
-                        renderer.drawPage(at: pageIndex, in: pdfBounds)
-                    }
-                }
-                UIGraphicsEndPDFContext()
-                renderedPageCount = pageCount
-            }
-
-            // 脱离 @MainActor 在后台线程通过轻量 CGPDFDocument 校验页数与文件大小
-            let (verifiedPageCount, fileSizeBytes): (Int, Int) = await Task.detached(priority: .userInitiated) {
-                let pages = CGPDFDocument(fileURL as CFURL)?.numberOfPages ?? 0
-                let attrs = try? FileManager.default.attributesOfItem(atPath: fileURL.path)
-                let size = (attrs?[.size] as? NSNumber)?.intValue ?? 0
-                return (pages, size)
-            }.value
-
-            guard fileSizeBytes > 0, verifiedPageCount > 0 else {
-                call.reject("生成的 PDF 文件为空或已损坏")
-                return
-            }
-
-            if !parsedPageRects.isEmpty && verifiedPageCount != renderedPageCount {
-                call.reject("PDF 页数校验失败：预期 \(renderedPageCount) 页，实际 \(verifiedPageCount) 页")
-                return
-            }
-
-            if let expected = expectedPageCount, expected > 0, verifiedPageCount != expected {
-                call.reject("PDF 页数与排版页数不一致：预期 \(expected) 页，实际 \(verifiedPageCount) 页")
-                return
             }
 
             var presenter = self.bridge?.viewController
@@ -1004,7 +1075,7 @@ public class NativeIOSKitPlugin: CAPPlugin, CAPBridgedPlugin {
             }
 
             let activityVC = UIActivityViewController(
-                activityItems: [fileURL],
+                activityItems: [artifact.fileURL],
                 applicationActivities: nil
             )
 
@@ -1013,12 +1084,12 @@ public class NativeIOSKitPlugin: CAPPlugin, CAPBridgedPlugin {
             let completeShare: @MainActor () -> Void = { [weak self] in
                 guard !gate.hasResolved else { return }
                 gate.hasResolved = true
-                try? FileManager.default.removeItem(at: exportDirURL)
+                try? FileManager.default.removeItem(at: artifact.exportDirURL)
                 self?.isExportingPdf = false
                 call.resolve([
-                    "fileName": safeFileName,
-                    "pageCount": verifiedPageCount,
-                    "sizeBytes": fileSizeBytes
+                    "fileName": artifact.safeFileName,
+                    "pageCount": artifact.pageCount,
+                    "sizeBytes": artifact.fileSizeBytes
                 ])
             }
 
@@ -1045,6 +1116,134 @@ public class NativeIOSKitPlugin: CAPPlugin, CAPBridgedPlugin {
             cleanupTempDirOnExit = false
             releaseLockOnExit = false
             presentingVC.present(activityVC, animated: true, completion: nil)
+        }
+    }
+
+    /// 确定性矢量 PDF 直连系统打印（弃用 webView.viewPrintFormatter，杜绝 AirPrint 默认页边距差值导致每页后翻倍裂出空白页）
+    @objc public func printPdf(_ call: CAPPluginCall) {
+        let rawFilename = call.getString("filename") ?? "mistake-book"
+        let paperSize = call.getString("paperSize") ?? "a4"
+        let requestedContentHeightMm = call.getDouble("contentHeightMm")
+        let expectedPageCount = call.getInt("expectedPageCount")
+        let parsedPageRects = Self.parsePageRects(call.getArray("pageRects"))
+
+        Task { @MainActor [weak self] in
+            guard let self = self,
+                  let webView = self.bridge?.webView else {
+                call.reject("WebView 当前不可用，无法调用系统打印")
+                return
+            }
+
+            guard UIPrintInteractionController.isPrintingAvailable else {
+                call.reject("当前设备暂不支持系统打印服务")
+                return
+            }
+
+            if self.isExportingPdf {
+                call.reject("当前正在导出或打印 PDF，请稍候完成后再试")
+                return
+            }
+            self.isExportingPdf = true
+
+            var releaseLockOnExit = true
+            defer {
+                if releaseLockOnExit {
+                    self.isExportingPdf = false
+                }
+            }
+
+            let artifact: GeneratedVectorPdfArtifact
+            do {
+                artifact = try await self.generateVerifiedVectorPdfToTempDir(
+                    webView: webView,
+                    rawFilename: rawFilename,
+                    paperSize: paperSize,
+                    requestedContentHeightMm: requestedContentHeightMm,
+                    expectedPageCount: expectedPageCount,
+                    parsedPageRects: parsedPageRects
+                )
+            } catch {
+                call.reject(error.localizedDescription, nil, error)
+                return
+            }
+
+            var cleanupTempDirOnExit = true
+            defer {
+                if cleanupTempDirOnExit {
+                    try? FileManager.default.removeItem(at: artifact.exportDirURL)
+                }
+            }
+
+            guard UIPrintInteractionController.canPrint(artifact.fileURL) else {
+                call.reject("系统打印服务无法读取生成的矢量 PDF 文件")
+                return
+            }
+
+            let printController = UIPrintInteractionController.shared
+            let printInfo = UIPrintInfo(dictionary: nil)
+            let jobTitle = artifact.safeFileName.hasSuffix(".pdf")
+                ? String(artifact.safeFileName.dropLast(4))
+                : artifact.safeFileName
+            printInfo.jobName = jobTitle.isEmpty ? "mistake-book" : jobTitle
+            printInfo.outputType = .general
+            printInfo.orientation = .portrait
+            printController.printInfo = printInfo
+            printController.printFormatter = nil
+            printController.printPageRenderer = nil
+            printController.printingItem = artifact.fileURL
+            printController.showsNumberOfCopies = true
+
+            // 打印面板关闭后再清理临时 PDF 文件并释放互斥锁，前端在 resolve 后恢复原生 TopBar
+            let gate = MainActorOnceGate()
+            let completePrint: @MainActor (Bool, Error?) -> Void = { [weak self] completed, error in
+                guard !gate.hasResolved else { return }
+                gate.hasResolved = true
+                printController.printingItem = nil
+                try? FileManager.default.removeItem(at: artifact.exportDirURL)
+                self?.isExportingPdf = false
+                if let error = error {
+                    call.reject("系统打印失败：\(error.localizedDescription)", nil, error)
+                } else {
+                    call.resolve([
+                        "printed": completed,
+                        "fileName": artifact.safeFileName,
+                        "pageCount": artifact.pageCount
+                    ])
+                }
+            }
+
+            let completionHandler: UIPrintInteractionController.CompletionHandler = { _, completed, error in
+                DispatchQueue.main.async {
+                    MainActor.assumeIsolated {
+                        completePrint(completed, error)
+                    }
+                }
+            }
+
+            // 移交临时目录与互斥锁生命周期给系统打印面板回调
+            cleanupTempDirOnExit = false
+            releaseLockOnExit = false
+
+            if UIDevice.current.userInterfaceIdiom == .pad,
+               let sourceView = self.bridge?.viewController?.view {
+                let anchorRect = CGRect(
+                    x: sourceView.bounds.midX,
+                    y: sourceView.bounds.midY,
+                    width: 1,
+                    height: 1
+                )
+                printController.present(
+                    from: anchorRect,
+                    in: sourceView,
+                    animated: true,
+                    completionHandler: completionHandler
+                )
+            } else {
+                printController.present(
+                    animated: true,
+                    completionHandler: completionHandler
+                )
+            }
         }
     }
 

@@ -252,6 +252,8 @@ function packSectionIntoSheets(
 
   const firstCap = Math.max(80, firstPageBodyHeightPx);
   const normalCap = Math.max(80, normalPageBodyHeightPx);
+  // 异常 0px / NaN 测量兜底高度：防止沙箱意外折叠（如导出态 display:none）时将全部题目当成 1px 挤入第 1 页左栏
+  const invalidHeightFallbackPx = Math.max(96, Math.round(normalCap * 0.36));
 
   const sheets: PrintPageSheet[] = [];
   let currentSheet: PrintPageSheet = {
@@ -264,7 +266,11 @@ function packSectionIntoSheets(
   let colCapacityPx = firstCap;
 
   for (let i = 0; i < itemHeightsPx.length; i += 1) {
-    const itemHeight = Math.max(1, itemHeightsPx[i]);
+    const rawHeight = itemHeightsPx[i];
+    const itemHeight =
+      Number.isFinite(rawHeight) && rawHeight > 0
+        ? Math.max(1, rawHeight)
+        : invalidHeightFallbackPx;
 
     // 情况 1：单题真实高度超过整个普通页单栏可用高度 -> 单独置于一页并标记 isOversized: true
     if (itemHeight > normalCap) {
@@ -415,13 +421,24 @@ export function serializePrintSheets(sheets: PrintPageSheet[]): string {
     .join(';');
 }
 
+function getInnerBlockContentWidth(blockEl: HTMLElement): number {
+  const style = typeof window !== 'undefined' ? window.getComputedStyle(blockEl) : null;
+  const padL = style ? parseFloat(style.paddingLeft) || 0 : 0;
+  const padR = style ? parseFloat(style.paddingRight) || 0 : 0;
+  return Math.max(0, blockEl.clientWidth - padL - padR);
+}
+
 /**
- * 检测并等比缩放超出栏宽的 KaTeX 公式（含块级 .katex-display 与行内 .katex）：
- * - 块级公式基于原有 2mm 上下间距扣除缩放产生的垂直空白，并加 overflow: hidden 防止越界；
- * - 行内超宽公式缩放后同步设置负 marginRight 抵消幽灵宽度，防止后续文字穿破双栏中缝。
+ * 检测并等比缩放超出栏宽的 KaTeX 公式（覆盖题干、题内解析、卷尾答案中的块级 .katex-display 与行内 .katex）：
+ * - 按真实所在块（li / p / td / .print-inline-analysis / .print-question-body）可用内宽计算，避免列表缩进漏缩；
+ * - 块级公式强制左对齐防左侧裁切，并扣除缩放垂直空白；
+ * - 行内超宽公式同时检测自身宽度与同行右侧越界（如选项前缀 `A. ` + 长化学方程式），缩放后以负 marginRight 抵消幽灵宽度。
  */
 export function fitOverflowingKatex(rootEl: HTMLElement | null): void {
   if (!rootEl) return;
+
+  const PRINT_MATH_CONTAINER_SEL =
+    '.print-question-body, .print-inline-analysis, .print-answer-item';
 
   // 先重置所有旧缩放样式，再按最新栏宽重新计算
   const displayBlocks = rootEl.querySelectorAll<HTMLElement>('.katex-display');
@@ -431,6 +448,7 @@ export function fitOverflowingKatex(rootEl: HTMLElement | null): void {
     el.style.marginTop = '';
     el.style.marginBottom = '';
     el.style.width = '';
+    el.style.minWidth = '';
     el.style.overflow = '';
     el.style.textAlign = '';
     const innerKatex = el.querySelector<HTMLElement>('.katex');
@@ -442,7 +460,9 @@ export function fitOverflowingKatex(rootEl: HTMLElement | null): void {
     }
   });
 
-  const inlineBlocks = rootEl.querySelectorAll<HTMLElement>('.print-question-body .katex');
+  const inlineBlocks = rootEl.querySelectorAll<HTMLElement>(
+    '.print-question-body .katex, .print-inline-analysis .katex, .print-answer-item .katex',
+  );
   inlineBlocks.forEach((el) => {
     if (el.closest('.katex-display')) return;
     el.style.transform = '';
@@ -451,11 +471,13 @@ export function fitOverflowingKatex(rootEl: HTMLElement | null): void {
     el.style.marginRight = '';
   });
 
-  // 1) 块级公式：测量内部 .katex 真实宽度与容器可用宽度
+  // 1) 块级公式：测量内部 .katex 真实宽度与真实父块可用内宽
   displayBlocks.forEach((el) => {
-    const body = el.closest<HTMLElement>('.print-question-body') ?? el.parentElement;
-    if (!body) return;
-    const availableWidth = body.clientWidth;
+    const block =
+      el.closest<HTMLElement>('li, td, .print-inline-analysis, .print-answer-item, .print-question-body') ??
+      el.parentElement;
+    if (!block) return;
+    const availableWidth = getInnerBlockContentWidth(block);
     if (availableWidth <= 0) return;
 
     const innerKatex = el.querySelector<HTMLElement>('.katex');
@@ -468,9 +490,11 @@ export function fitOverflowingKatex(rootEl: HTMLElement | null): void {
       const scale = Math.max(0.42, (availableWidth - 2) / contentWidth);
       const origHeight = el.offsetHeight;
       el.style.overflow = 'hidden';
+      el.style.textAlign = 'left';
+      el.style.width = `${availableWidth}px`;
+      el.style.minWidth = '0';
 
       if (innerKatex) {
-        el.style.textAlign = 'left';
         innerKatex.style.display = 'inline-block';
         innerKatex.style.width = `${contentWidth}px`;
         innerKatex.style.transformOrigin = 'left center';
@@ -491,17 +515,37 @@ export function fitOverflowingKatex(rootEl: HTMLElement | null): void {
     }
   });
 
-  // 2) 行内超长公式：仅当单个行内公式宽度超过整栏宽度时等比缩放，并用负 marginRight 抵消幽灵宽度
+  // 2) 行内超长公式：兼顾列表缩进与同行选项前缀（如 `A. `），按真实可用行宽等比缩放并抵消幽灵宽度
   inlineBlocks.forEach((el) => {
     if (el.closest('.katex-display')) return;
-    const body = el.closest<HTMLElement>('.print-question-body');
+    const body = el.closest<HTMLElement>(PRINT_MATH_CONTAINER_SEL);
     if (!body) return;
-    const availableWidth = body.clientWidth;
-    if (availableWidth <= 0) return;
+    const innerBlock = el.closest<HTMLElement>('li, p, td') ?? body;
+    const blockAvailableWidth = Math.min(
+      getInnerBlockContentWidth(body),
+      getInnerBlockContentWidth(innerBlock) || getInnerBlockContentWidth(body),
+    );
+    if (blockAvailableWidth <= 0) return;
 
     const contentWidth = el.scrollWidth;
-    if (contentWidth > availableWidth + 1) {
-      const scale = Math.max(0.45, (availableWidth - 2) / contentWidth);
+    if (contentWidth <= 0) return;
+
+    let targetWidth = blockAvailableWidth;
+    const blockRect = innerBlock.getBoundingClientRect();
+    const elRect = el.getBoundingClientRect();
+    if (blockRect.width > 0 && elRect.width > 0) {
+      const style = typeof window !== 'undefined' ? window.getComputedStyle(innerBlock) : null;
+      const padR = style ? parseFloat(style.paddingRight) || 0 : 0;
+      const rightEdge = blockRect.right - padR;
+      const remainingOnLine = rightEdge - elRect.left;
+      // 若公式与前导短前缀（如 `A. `）同处一行且仅略微超出右边界，按同行剩余宽度缩放避免折行或溢出
+      if (remainingOnLine >= blockAvailableWidth * 0.65 && remainingOnLine < blockAvailableWidth) {
+        targetWidth = Math.min(targetWidth, remainingOnLine);
+      }
+    }
+
+    if (contentWidth > targetWidth + 1) {
+      const scale = Math.max(0.42, (targetWidth - 2) / contentWidth);
       const ghostWidthPx = contentWidth * (1 - scale);
       el.style.display = 'inline-block';
       el.style.transformOrigin = 'left center';

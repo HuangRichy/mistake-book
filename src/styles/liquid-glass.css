@@ -878,10 +878,16 @@ body {
      高中数理阅读级排版：题干 / 核对预览 / 解析共用
      ========================================================================== */
   .lg-reading {
+    display: block;
+    width: 100%;
+    max-width: 100%;
+    min-width: 0;
     font-size: 16px;
     line-height: 1.72;
     letter-spacing: 0.004em;
     color: var(--lg-text);
+    text-align: left;
+    overflow-x: hidden;
     overflow-wrap: anywhere;
   }
 
@@ -892,6 +898,8 @@ body {
 
   .lg-reading p {
     margin: 0 0 0.6em;
+    min-width: 0;
+    max-width: 100%;
   }
 
   .lg-reading > :last-child,
@@ -903,6 +911,8 @@ body {
   .lg-reading ul {
     margin: 0.35em 0 0.6em;
     padding-left: 1.35em;
+    min-width: 0;
+    max-width: 100%;
   }
 
   .lg-reading ol {
@@ -915,6 +925,8 @@ body {
 
   .lg-reading li {
     margin: 0.2em 0;
+    min-width: 0;
+    max-width: 100%;
   }
 
   .lg-reading li::marker {
@@ -929,13 +941,18 @@ body {
     font-size: 1.06em;
   }
 
-  .lg-reading .katex-display,
   .lg-reading .mistake-math-block {
     margin: 0.7em 0;
     padding: 0.2em 0;
+    max-width: 100%;
     overflow-x: auto;
     overflow-y: hidden;
+    -webkit-overflow-scrolling: touch;
     scrollbar-width: none;
+  }
+
+  .lg-reading .katex-display {
+    margin: 0;
   }
 
   .lg-reading .katex-display > .katex {

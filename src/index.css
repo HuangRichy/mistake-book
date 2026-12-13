@@ -55,8 +55,65 @@
 }
 
 .mistake-math-block {
+  display: block;
+  max-width: 100%;
+  min-width: 0;
   margin: 0.5rem 0;
   overflow-x: auto;
+  overflow-y: hidden;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: none;
+}
+
+.mistake-math-block::-webkit-scrollbar {
+  display: none;
+}
+
+/* 短块级公式居中；超宽多步反应方程式靠左起排并在自身容器内横向滚动，绝不裁切左侧首项 */
+.mistake-math-block > .katex-display {
+  display: block;
+  width: max-content;
+  min-width: 100%;
+  margin: 0;
+  text-align: center;
+}
+
+.mistake-math-block[data-overflow-scroll='true'] > .katex-display {
+  text-align: left;
+}
+
+.mistake-math-inline {
+  display: inline;
+  max-width: 100%;
+}
+
+.mistake-math-inline-wide,
+.mistake-math-inline[data-overflow-scroll='true'] {
+  display: inline-block;
+  max-width: 100%;
+  padding: 0.14em 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+  vertical-align: middle;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: none;
+}
+
+.mistake-math-inline[data-overflow-fit='scaled'] {
+  display: inline-block;
+  max-width: 100%;
+  padding: 0.12em 0;
+  overflow: visible;
+  vertical-align: middle;
+}
+
+.mistake-math-block[data-overflow-fit='scaled'] {
+  overflow: visible;
+}
+
+.mistake-math-inline-wide::-webkit-scrollbar,
+.mistake-math-inline[data-overflow-scroll='true']::-webkit-scrollbar {
+  display: none;
 }
 
 /* 选框编辑器防长按选中/弹出菜单与流式逐框入场动效 */

@@ -49,6 +49,12 @@ export interface ExportPdfResult {
   sizeBytes: number;
 }
 
+export interface PrintPdfResult {
+  printed: boolean;
+  fileName: string;
+  pageCount: number;
+}
+
 export interface NativeTopBarMenuOption {
   id: string;
   title: string;
@@ -462,6 +468,7 @@ export interface NativeIOSKitPlugin {
   setGlassStyle(options: SetGlassStyleOptions): Promise<void>;
   getSystemGlassPreferences(): Promise<SystemGlassPreferences>;
   exportPdf(options: ExportPdfOptions): Promise<ExportPdfResult>;
+  printPdf(options: ExportPdfOptions): Promise<PrintPdfResult>;
   setTopBar(options: SetTopBarOptions): Promise<void>;
   hideTopBar(options?: HideTopBarOptions): Promise<void>;
   showFloatingActionBar(options: ShowFloatingActionBarOptions): Promise<void>;

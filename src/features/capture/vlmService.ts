@@ -84,6 +84,8 @@ export type VlmLayoutParseResult =
 export interface VlmCallOptions {
   thinkingMode?: ThinkingPreference;
   imageSizeKb?: number;
+  /** 阶段一已预先定位的插图坐标（整页 0–1000 内部 [ymin, xmin, ymax, xmax]），供阶段二准确写入 {{FIG_X}} 占位符 */
+  existingFigures?: Array<{ id: string; bbox: BBox }>;
 }
 
 /**
@@ -97,7 +99,7 @@ const PAGE_LAYOUT_SYSTEM_PROMPT = `你是试卷版面定位专家。按阅读顺
 3. 【严禁误框教辅总结框】彻底排除教辅知识点总结框、方法框与提示栏（如【感悟进阶】【判断途径】【方法点拨】【解题模板】【规律方法】【思维方法】【知识梳理】【考点】【名师点睛】【易错警示】【注意】等），严禁将其输出为题目或 f 插图框。
 4. 逐题细查标记（高召回）：仔细检查每题题号/标签（如 例1/例2/变式/训练/1./(1)）周围及题干，识别任意颜色（黑/蓝/铅/红/荧光笔）的小圆圈、椭圆、打勾、打叉×、星号★、三角△、括号、下划线或手写演算——有则填2–4字极简短语（如"黑圈"/"蓝圈"/"红叉"/"星号"/"演算"），宁可略保守也勿漏黑笔圈题号；完全干净无标记填""。
 5. 坐标必须为0–1000整数[xmin,ymin,xmax,ymax]（左、上、右、下），严禁像素坐标。
-6. f为真实插图框数组（几何图/坐标系/函数图/化学有机结构式/反应机理图/电路力学实验图/图表）；化学结构式与图示必须包全所有末端原子符号、官能团（如 HO-、-COOH、H2C—CH2）、电荷与标注字母，宁留少量白边绝不紧贴骨架裁切；无插图可省略或填[]。
+6. f为真实插图框数组（几何图/坐标系/函数图/化学有机结构式/反应机理图/电路力学实验图/图表）；位于题干与选项 A. 之间的化学结构式 f，底边必须严格停在结构式最下方化学键/原子与选项 A. 之间的空白处，绝不能框进 A. 选项文字；左右两端必须完整包全末端的 H₂、HO、CH₃、-COOH、H2C—CH2 等原子符号、下标与电荷，宁留少量白边绝不紧贴骨架裁切；无插图可省略或填[]。
 
 仅输出单行紧凑JSON：
 {"q":[{"l":"例2","b":[xmin,ymin,xmax,ymax],"f":[[xmin,ymin,xmax,ymax]],"m":"黑圈"}]}`;
@@ -134,7 +136,7 @@ const PAGE_RECOGNITION_SYSTEM_PROMPT = `你是一位极其严谨的中小学理�
    - \`ymin\` 与 \`ymax\` 为垂直方向（纵向）坐标，满足 \`0 <= ymin < ymax <= 1000\`；
    - **禁止**输出绝对像素坐标，**禁止**颠倒 X/Y 顺序。
 2. \`question_bbox\` 应紧贴并完整包住该题的印刷体题号、题干、全部选项/小问及配套印刷图，尽量不要包进下方大段手写草稿，也不要切掉题号与边缘文字。
-3. **印刷配图与化学结构式包全规则**：\`figures\` 仅框选真正的印刷几何图形、函数图像/坐标系、化学有机结构式/键线式/反应机理图、电路/力学/实验装置图或数据图表，并在 \`markdown_content\` 对应位置插入 \`{{FIG_0}}\`（多图依次 \`{{FIG_1}}\`）；**化学结构式与配图必须包全所有末端原子符号、官能团（如 \`HO-\`、\`H2C—CH2\`、\`-COOH\`）、电荷与字母标注，宁可四周多留少量白边也不紧贴骨架裁切**；**严禁将纯文字总结框或纯手写草图识别为 \`figures\`**；无真实配图时返回 \`[]\`。
+3. **印刷配图与化学结构式包全规则**：\`figures\` 仅框选真正的印刷几何图形、函数图像/坐标系、化学有机结构式/键线式/反应机理图、电路/力学/实验装置图或数据图表，并在 \`markdown_content\` 对应位置插入 \`{{FIG_0}}\`（多图依次 \`{{FIG_1}}\`）；**位于题干与选项 \`A.\` 之间的化学结构式 \`figures[].bbox\`，底边必须严格停在结构式最下方化学键/原子与选项 \`A.\` 之间的空白处，绝不能框进 \`A.\` 选项文字；左右两端必须完整包含末端的 \`H₂\`、\`HO\`、\`CH₃\`、\`H2C—CH2\`、\`-COOH\` 等原子符号及下标，宁留少量白边也不紧贴骨架裁切**；**严禁将纯文字总结框或纯手写草图识别为 \`figures\`**；无真实配图时返回 \`[]\`。
 
 【输出 JSON 协议（仅输出纯 JSON，禁止输出 JSON 以外的解释文字）】
 {
@@ -184,7 +186,7 @@ const SINGLE_QUESTION_SYSTEM_PROMPT = `你是一位严谨的错题 OCR 专家。
 要求：
 1. 仅转写印刷体原题，彻底去除学生手写答案、圈画与解题步骤，还原为空白未做过的题目，不要编造解析；选择题务必完整输出题干与全部选项（A/B/C/D）。
 2. 【化学方程式与有机结构式硬规则】化学方程式每个反应箭头上下条件（如 催化剂、Δ、通电、试剂）以及**箭头右侧的全部最终产物**（哪怕只有 1–2 个字母如 Ag、H2、O2、CO2）必须完整输出，严禁省略；复杂环状/支链有机结构式在对应位置准确插入 {{FIG_0}} / {{FIG_1}} 占位符，绝不覆盖相邻文字。
-3. figures[].bbox 为相对于当前单题裁剪图的 0–1000 整数归一化坐标，严格按 [xmin, ymin, xmax, ymax]（左、上、右、下）顺序，禁止使用绝对像素坐标；化学结构式、键线式、反应机理图及电路/几何图必须包全所有末端原子符号、官能团（如 HO-、H2C—CH2、-COOH）、电荷与字母标注，宁可四周留少量白边绝不紧贴骨架裁切；严禁将知识点总结框或纯手写草图识别为 figures，无印刷配图时 figures 为 []。
+3. figures[].bbox 为相对于当前单题裁剪图的 0–1000 整数归一化坐标，严格按 [xmin, ymin, xmax, ymax]（左、上、右、下）顺序，禁止使用绝对像素坐标；位于题干与选项 A. 之间的化学结构式，底边必须严格停在结构式最下方化学键/原子与选项 A. 之间的空白处，绝不能框进 A. 选项文字；结构式左右两端必须完整包含末端的 H₂、HO、CH₃、H2C—CH2、-COOH 等原子符号及下标，宁留少量白边绝不紧贴骨架裁切；严禁将知识点总结框或纯手写草图识别为 figures，无印刷配图时 figures 为 []。
 4. JSON 字符串中的 LaTeX 反斜杠请双写转义（如 \\\\frac、\\\\sqrt、\\\\times、\\\\ce）。`;
 
 /**
@@ -3291,19 +3293,184 @@ export async function recognizeMistakesFromImage(
 }
 
 /**
- * 将单题裁剪图中的相对 0-1000 插图坐标映射回整页原图的 0-1000 坐标系
+ * 将单题裁剪图中的相对 0-1000 插图坐标（内部 [ymin, xmin, ymax, xmax]）映射回整页原图的 0-1000 坐标系
  */
-function mapLocalBBoxToPage(localBBox: BBox, questionBBox: BBox): BBox {
-  const [qYmin, qXmin, qYmax, qXmax] = questionBBox;
+export function mapLocalBBoxToPage(localBBox: BBox, questionBBox: BBox): BBox {
+  const safeQ = normalizeBBox(questionBBox);
+  const safeLocal = normalizeBBox(localBBox);
+  const [qYmin, qXmin, qYmax, qXmax] = safeQ;
   const qH = Math.max(1, qYmax - qYmin);
   const qW = Math.max(1, qXmax - qXmin);
 
-  return normalizeBBox([
-    qYmin + (localBBox[0] / 1000) * qH,
-    qXmin + (localBBox[1] / 1000) * qW,
-    qYmin + (localBBox[2] / 1000) * qH,
-    qXmin + (localBBox[3] / 1000) * qW,
+  const mapped = normalizeBBox([
+    qYmin + (safeLocal[0] / 1000) * qH,
+    qXmin + (safeLocal[1] / 1000) * qW,
+    qYmin + (safeLocal[2] / 1000) * qH,
+    qXmin + (safeLocal[3] / 1000) * qW,
   ]);
+  return [
+    clampCoord1000(mapped[0]),
+    clampCoord1000(mapped[1]),
+    clampCoord1000(mapped[2]),
+    clampCoord1000(mapped[3]),
+  ];
+}
+
+/**
+ * 将整页 0-1000 内部坐标 [ymin, xmin, ymax, xmax] 换算为相对单题裁剪图的 VLM 提示词顺序 [xmin, ymin, xmax, ymax]
+ */
+export function mapPageBBoxToLocal(
+  pageBBox: BBox,
+  questionBBox: BBox,
+): [number, number, number, number] {
+  const safeQ = normalizeBBox(questionBBox);
+  const safeFig = normalizeBBox(pageBBox);
+  const [qYmin, qXmin, qYmax, qXmax] = safeQ;
+  const qH = Math.max(1, qYmax - qYmin);
+  const qW = Math.max(1, qXmax - qXmin);
+
+  const x1 = Math.round(clampCoord1000(((safeFig[1] - qXmin) / qW) * 1000));
+  const y1 = Math.round(clampCoord1000(((safeFig[0] - qYmin) / qH) * 1000));
+  const x2 = Math.round(clampCoord1000(((safeFig[3] - qXmin) / qW) * 1000));
+  const y2 = Math.round(clampCoord1000(((safeFig[2] - qYmin) / qH) * 1000));
+
+  const xmin = Math.min(x1, x2);
+  const xmax = Math.max(xmin + 1, Math.max(x1, x2));
+  const ymin = Math.min(y1, y2);
+  const ymax = Math.max(ymin + 1, Math.max(y1, y2));
+  return [
+    Math.min(999, xmin),
+    Math.min(999, ymin),
+    Math.min(1000, xmax),
+    Math.min(1000, ymax),
+  ];
+}
+
+function escapeRegExpLiteral(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function isValidNonDegenerateBBox(bbox: BBox | undefined | null): bbox is BBox {
+  if (!Array.isArray(bbox) || bbox.length < 4) return false;
+  const [y1, x1, y2, x2] = bbox;
+  if (
+    !Number.isFinite(y1) ||
+    !Number.isFinite(x1) ||
+    !Number.isFinite(y2) ||
+    !Number.isFinite(x2)
+  ) {
+    return false;
+  }
+  return Math.abs(y2 - y1) >= 4 && Math.abs(x2 - x1) >= 4;
+}
+
+/**
+ * 兜底确保所有已保留插图 ID 的 `{{FIG_X}}` 占位符都存在于 Markdown 正文中：
+ * - 先将误写的方括号形式 `[FIG_X]` 自动规范化为 `{{FIG_X}}`；
+ * - 若正文仍遗漏占位符，则在题末反应箭头后（如 `→` / `\xrightarrow{...}$`）或正文末尾安全补回，防止图片丢失。
+ */
+export function ensureFigurePlaceholdersInMarkdown(
+  markdownContent: string,
+  figureIds: readonly string[],
+): { markdownContent: string; restoredPlaceholders: string[] } {
+  let text = typeof markdownContent === 'string' ? markdownContent : '';
+  const restoredPlaceholders: string[] = [];
+
+  for (const figId of figureIds) {
+    const cleanId = figId.trim();
+    if (!cleanId) continue;
+    const escaped = escapeRegExpLiteral(cleanId);
+    const mustacheRe = new RegExp(`\\{\\{\\s*${escaped}\\s*\\}\\}`);
+    if (mustacheRe.test(text)) continue;
+
+    // 兼容模型偶发写成 [FIG_0] 的情况，原地规范化为 {{FIG_0}}
+    const bracketRe = new RegExp(`\\[\\s*${escaped}\\s*\\]`);
+    if (bracketRe.test(text)) {
+      text = text.replace(bracketRe, `{{${cleanId}}}`);
+      continue;
+    }
+
+    restoredPlaceholders.push(cleanId);
+    const trimmed = text.trimEnd();
+    if (!trimmed) {
+      text = `{{${cleanId}}}`;
+      continue;
+    }
+
+    // 若题末紧接化学反应箭头（如 `→`、`->`、`\rightarrow$`、`\xrightarrow{...}$`），紧跟箭头后补回占位符
+    const endsWithReactionArrow =
+      /(?:→|->|⟶|\\(?:x?right|longright)arrow(?:\[[^\]]*\])?(?:\{[^}]*\})*)\s*\${0,2}\s*$/.test(
+        trimmed,
+      );
+    text = endsWithReactionArrow
+      ? `${trimmed} {{${cleanId}}}`
+      : `${trimmed}\n\n{{${cleanId}}}`;
+  }
+
+  return { markdownContent: text, restoredPlaceholders };
+}
+
+export interface Stage2MergeResult<T extends { id: string; bbox: BBox }> {
+  figures: T[];
+  markdownContent: string;
+  restoredPlaceholders: string[];
+}
+
+/**
+ * 阶段一与阶段二 `figures` 与 Markdown 占位符安全合并规则：
+ * 1. 将阶段一已有合法 `figures` 作为坐标主真相源：
+ *    - 阶段二返回空数组或遗漏 `{{FIG_X}}` 时绝不删除阶段一插图，并自动补回缺失占位符；
+ *    - 阶段二返回异常拉宽/漂移的新框时默认直接复用阶段一紧致坐标，绝不允许阶段二框把紧致框拉歪或放大（严禁宽/高/面积暴涨）；
+ * 2. 仅当阶段一完全未检出 `figures` 时，采纳阶段二新发现的合法插图坐标。
+ */
+export function mergeStage2OcrFiguresAndMarkdown<T extends { id: string; bbox: BBox }>(
+  stage1Figures: readonly T[],
+  stage2Figures: readonly VlmRecognizedFigure[],
+  stage2Markdown: string,
+  createStage2Figure: (fig: VlmRecognizedFigure) => T,
+): Stage2MergeResult<T> {
+  const validStage1 = stage1Figures.filter((fig) => isValidNonDegenerateBBox(fig.bbox));
+  const validStage2 = stage2Figures
+    .filter((fig) => isValidNonDegenerateBBox(fig.bbox))
+    .map((fig) => ({
+      id: fig.id,
+      bbox: normalizeBBox(fig.bbox),
+    }));
+
+  let finalFigures: T[];
+  if (validStage1.length > 0) {
+    // 阶段一已有合法插图：默认直接复用阶段一坐标，彻底杜绝阶段二覆写拉歪或误删
+    finalFigures = validStage1.map((fig) => ({
+      ...fig,
+      bbox: normalizeBBox(fig.bbox),
+    }));
+  } else if (validStage2.length > 0) {
+    // 阶段一未检出插图：采纳阶段二新发现的合法插图（并保证 ID 唯一）
+    const usedIds = new Set<string>();
+    finalFigures = validStage2.map((fig, idx) => {
+      let id = fig.id.trim() || `FIG_${idx}`;
+      if (usedIds.has(id)) {
+        let suffix = idx;
+        while (usedIds.has(`FIG_${suffix}`)) suffix += 1;
+        id = `FIG_${suffix}`;
+      }
+      usedIds.add(id);
+      return createStage2Figure({ id, bbox: fig.bbox });
+    });
+  } else {
+    finalFigures = [];
+  }
+
+  const { markdownContent, restoredPlaceholders } = ensureFigurePlaceholdersInMarkdown(
+    stage2Markdown,
+    finalFigures.map((fig) => fig.id),
+  );
+
+  return {
+    figures: finalFigures,
+    markdownContent,
+    restoredPlaceholders,
+  };
 }
 
 /**
@@ -3317,8 +3484,24 @@ export async function recognizeSingleQuestionCrop(
   cropSize?: ImageDimensions,
   options?: VlmCallOptions,
 ): Promise<VlmParseResult> {
+  const existingFigures = (options?.existingFigures ?? []).filter((fig) =>
+    isValidNonDegenerateBBox(fig.bbox),
+  );
+  const existingFiguresHint =
+    existingFigures.length > 0
+      ? `\n\n【已预定位插图（严禁遗漏或删除）】本题已在一阶段预先定位 ${existingFigures.length} 张印刷插图：${existingFigures
+          .map((fig) => {
+            const [lx1, ly1, lx2, ly2] = mapPageBBoxToLocal(fig.bbox, questionBBox);
+            return `{{${fig.id}}}（相对当前单题图位置 [${lx1}, ${ly1}, ${lx2}, ${ly2}]）`;
+          })
+          .join('、')}。请务必在 markdown_content 正文对应位置准确写入这些占位符（${existingFigures
+          .map((fig) => `{{${fig.id}}}`)
+          .join('、')}），不要遗漏、不要自行删除或改名。`
+      : '';
+
   const userPrompt =
-    '请识别这张裁剪出的单道错题印刷体内容，彻底剔除手写答案和解题过程还原空白原题，不要生成解析；选择题须完整输出题干与全部选项，化学方程式须完整输出每个反应箭头上下条件与箭头右侧全部产物（哪怕只有 1–2 个字母如 Ag、H2、O2），有机结构式及配图框必须包全所有末端原子与官能团并留少量白边；输出学科、知识点标签、完整 LaTeX 题干（含 {{FIG_X}} 占位符）以及印刷配图 0–1000 归一化坐标 [xmin, ymin, xmax, ymax]。';
+    '请识别这张裁剪出的单道错题印刷体内容，彻底剔除手写答案和解题过程还原空白原题，不要生成解析；选择题须完整输出题干与全部选项，化学方程式须完整输出每个反应箭头上下条件与箭头右侧全部产物（哪怕只有 1–2 个字母如 Ag、H2、O2），有机结构式及配图框必须包全所有末端原子与官能团并留少量白边；输出学科、知识点标签、完整 LaTeX 题干（含 {{FIG_X}} 占位符）以及印刷配图 0–1000 归一化坐标 [xmin, ymin, xmax, ymax]。' +
+    existingFiguresHint;
 
   const { rawText, truncated, durationMs } = await invokeVlm(
     croppedDataUrl,
@@ -3358,7 +3541,7 @@ export async function recognizeSingleQuestionCrop(
 
   const mappedQuestion: VlmRecognizedQuestion = {
     ...first,
-    question_bbox: questionBBox,
+    question_bbox: normalizeBBox(questionBBox),
     figures: first.figures.map((fig) => ({
       ...fig,
       bbox: mapLocalBBoxToPage(fig.bbox, questionBBox),

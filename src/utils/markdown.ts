@@ -39,6 +39,15 @@ export function resolveSafeFigureUrl(
   return typeof candidate === 'string' ? candidate : '';
 }
 
+// 判断行内公式是否属于超长化学多步转化/反应方程式，需要独立横向隔离容器
+const WIDE_INLINE_MATH_RE =
+  /\\(?:xrightarrow|xleftarrow|xrightleftharpoons|longrightarrow|longleftarrow|Longrightarrow|Longleftarrow|rightleftharpoons|leftrightharpoons)|\\ce\{[^}]*(?:->|<-|<=>|⇌|→)/;
+
+function isPotentiallyWideInlineMath(tex: string): boolean {
+  if (tex.length >= 48) return true;
+  return WIDE_INLINE_MATH_RE.test(tex);
+}
+
 // 保护块级与行内数学公式，避免被 marked 解析器破坏（同时绕开代码块）
 function extractAndRenderMath(
   markdown: string,
@@ -46,10 +55,10 @@ function extractAndRenderMath(
 ): {
   protectedText: string;
   blockMathMap: Map<string, string>;
-  inlineMathMap: Map<string, string>;
+  inlineMathMap: Map<string, { html: string; wide: boolean }>;
 } {
   const blockMathMap = new Map<string, string>();
-  const inlineMathMap = new Map<string, string>();
+  const inlineMathMap = new Map<string, { html: string; wide: boolean }>();
   let result = '';
   let i = 0;
   let tokenIndex = 0;
@@ -73,7 +82,7 @@ function extractAndRenderMath(
       throwOnError: false,
       trust: false,
     });
-    inlineMathMap.set(token, rendered);
+    inlineMathMap.set(token, { html: rendered, wide: isPotentiallyWideInlineMath(tex) });
     result += token;
   };
 
@@ -420,7 +429,13 @@ export function renderMistakeHtml(
         fragment.appendChild(blockDiv);
         insertedAnyBlock = true;
       } else if (inlineMathMap.has(token)) {
-        fragment.appendChild(createHtmlFragment(inlineMathMap.get(token)!));
+        const inlineEntry = inlineMathMap.get(token)!;
+        const inlineSpan = document.createElement('span');
+        inlineSpan.className = inlineEntry.wide
+          ? 'mistake-math-inline mistake-math-inline-wide'
+          : 'mistake-math-inline';
+        inlineSpan.appendChild(createHtmlFragment(inlineEntry.html));
+        fragment.appendChild(inlineSpan);
       } else {
         fragment.appendChild(document.createTextNode(token));
       }
@@ -441,4 +456,169 @@ export function renderMistakeHtml(
   }
 
   return template.innerHTML;
+}
+
+function getCardBlockAvailableWidth(el: HTMLElement, fallbackRoot: HTMLElement): number {
+  const block = el.closest<HTMLElement>('li, p, td, .lg-reading') ?? fallbackRoot;
+  const style = typeof window !== 'undefined' ? window.getComputedStyle(block) : null;
+  const padL = style ? parseFloat(style.paddingLeft) || 0 : 0;
+  const padR = style ? parseFloat(style.paddingRight) || 0 : 0;
+  return Math.max(0, block.clientWidth - padL - padR);
+}
+
+const CARD_KATEX_MIN_SCALE = 0.72;
+
+/**
+ * 题卡预览区（拍题核对卡 / 错题本卡片 / 编辑预览）超宽 KaTeX 公式自适应：
+ * - 先测量真实所在块（p / li / td / .lg-reading）可用宽度，若自然宽度超出则按比例等比缩字，最低缩至 0.72 倍；
+ * - 若因字体舍入或 iOS 最小字号限制仍略宽，补充 transform: scale 并同步修正占位高度（消除底部留白）；
+ * - 仅当缩至 0.72 仍超出容器宽度时，才给该条公式单独开启横向滚动，确保常规多步化学反应式（含末尾 → Ag）一眼完整可见。
+ */
+export function fitCardOverflowingKatex(rootEl: HTMLElement | null): void {
+  if (!rootEl || rootEl.clientWidth <= 0) return;
+
+  const wrappers = rootEl.querySelectorAll<HTMLElement>(
+    '.mistake-math-block, .mistake-math-inline',
+  );
+  if (wrappers.length === 0) return;
+
+  wrappers.forEach((wrapper) => {
+    const innerKatex = wrapper.querySelector<HTMLElement>('.katex');
+    if (!innerKatex) return;
+
+    // 重置旧缩放状态后重新测量自然宽度
+    innerKatex.style.fontSize = '';
+    innerKatex.style.transform = '';
+    innerKatex.style.transformOrigin = '';
+    innerKatex.style.display = '';
+    wrapper.style.height = '';
+    wrapper.style.marginBottom = '';
+    wrapper.removeAttribute('data-overflow-scroll');
+    wrapper.removeAttribute('data-overflow-fit');
+
+    const blockWidth = getCardBlockAvailableWidth(wrapper, rootEl);
+    if (blockWidth <= 0) return;
+
+    const isBlock = wrapper.classList.contains('mistake-math-block');
+    const baseEm = isBlock ? 1.1 : 1.06;
+
+    // 计算可用宽度：若行内公式紧跟短前缀（如 `C. `）且同处一行，优先考虑同行剩余宽度
+    let targetWidth = blockWidth;
+    if (!isBlock) {
+      const parentBlock = wrapper.closest<HTMLElement>('li, p, td, .lg-reading') ?? rootEl;
+      const parentRect = parentBlock.getBoundingClientRect();
+      const wrapRect = wrapper.getBoundingClientRect();
+      if (parentRect.width > 0 && wrapRect.width > 0) {
+        const style = typeof window !== 'undefined' ? window.getComputedStyle(parentBlock) : null;
+        const padR = style ? parseFloat(style.paddingRight) || 0 : 0;
+        const remaining = parentRect.right - padR - wrapRect.left;
+        if (remaining >= blockWidth * 0.72 && remaining < blockWidth) {
+          targetWidth = remaining;
+        }
+      }
+    }
+
+    const naturalWidth = Math.max(innerKatex.scrollWidth, innerKatex.getBoundingClientRect().width);
+    if (naturalWidth <= targetWidth - 2) {
+      if (wrapper.classList.contains('mistake-math-inline-wide')) {
+        wrapper.setAttribute('data-overflow-fit', 'scaled');
+      }
+      return;
+    }
+
+    // 若公式宽于同行剩余宽度但缩至 >= 0.72 可在整行宽度内完整显示，则让行内宽公式独占可用宽度
+    if (!isBlock && naturalWidth * CARD_KATEX_MIN_SCALE > targetWidth - 2 && targetWidth < blockWidth) {
+      targetWidth = blockWidth;
+    }
+
+    const desiredScale = Math.max(CARD_KATEX_MIN_SCALE, (targetWidth - 4) / naturalWidth);
+    innerKatex.style.fontSize = `${(baseEm * desiredScale).toFixed(3)}em`;
+
+    let fittedWidth = Math.max(innerKatex.scrollWidth, innerKatex.getBoundingClientRect().width);
+
+    // 兜底：若 WebKit 最小字号或字体舍入导致字号缩放未达目标比例，使用 transform 补齐至最低 0.72 并修正占位高度
+    if (fittedWidth > targetWidth - 2) {
+      const effectiveRatio = fittedWidth / Math.max(1, naturalWidth);
+      const remainingScaleBudget = CARD_KATEX_MIN_SCALE / Math.max(0.01, effectiveRatio);
+      const neededTransformScale = (targetWidth - 4) / Math.max(1, fittedWidth);
+      const transformScale = Math.max(remainingScaleBudget, Math.min(1, neededTransformScale));
+
+      if (transformScale < 0.99) {
+        const origH = innerKatex.offsetHeight;
+        innerKatex.style.display = 'inline-block';
+        innerKatex.style.transformOrigin = 'left center';
+        innerKatex.style.transform = `scale(${transformScale.toFixed(4)})`;
+        if (origH > 0) {
+          const shrinkPx = Math.floor(origH * (1 - transformScale));
+          if (shrinkPx > 1) {
+            if (isBlock) {
+              wrapper.style.height = `${Math.ceil(origH * transformScale + 6)}px`;
+            } else {
+              wrapper.style.marginBottom = `-${Math.floor(shrinkPx / 2)}px`;
+            }
+          }
+        }
+        fittedWidth = fittedWidth * transformScale;
+      }
+    }
+
+    if (fittedWidth > blockWidth - 1) {
+      wrapper.setAttribute('data-overflow-scroll', 'true');
+      wrapper.scrollLeft = 0;
+    } else {
+      wrapper.setAttribute('data-overflow-fit', 'scaled');
+    }
+  });
+}
+
+/**
+ * 统一挂载题卡 KaTeX 公式自适应监听：
+ * - 立即执行 + 下一帧执行；
+ * - 监听 ResizeObserver 容器尺寸变化；
+ * - 监听 document.fonts.ready 与 loadingdone，防止 KaTeX 字体异步加载后撑宽公式导致右侧漏字。
+ */
+export function observeCardOverflowingKatex(
+  el: HTMLElement | null,
+  onAfterFit?: () => void,
+): () => void {
+  if (!el) return () => {};
+  let disposed = false;
+
+  const runFit = () => {
+    if (disposed || el.clientWidth <= 0) return;
+    fitCardOverflowingKatex(el);
+    onAfterFit?.();
+  };
+
+  runFit();
+  const rafId =
+    typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function'
+      ? window.requestAnimationFrame(runFit)
+      : 0;
+
+  let observer: ResizeObserver | null = null;
+  if (typeof ResizeObserver !== 'undefined') {
+    observer = new ResizeObserver(runFit);
+    observer.observe(el);
+  }
+
+  const fontSet = typeof document !== 'undefined' ? document.fonts : undefined;
+  const handleFontsDone = () => runFit();
+  if (fontSet?.ready) {
+    void fontSet.ready.then(handleFontsDone);
+  }
+  if (fontSet && typeof fontSet.addEventListener === 'function') {
+    fontSet.addEventListener('loadingdone', handleFontsDone);
+  }
+
+  return () => {
+    disposed = true;
+    if (rafId && typeof window !== 'undefined' && typeof window.cancelAnimationFrame === 'function') {
+      window.cancelAnimationFrame(rafId);
+    }
+    observer?.disconnect();
+    if (fontSet && typeof fontSet.removeEventListener === 'function') {
+      fontSet.removeEventListener('loadingdone', handleFontsDone);
+    }
+  };
 }

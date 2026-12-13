@@ -738,12 +738,12 @@ export function App() {
       <main
         className={
           isPrintPreview
-            ? 'flex-1'
+            ? 'min-w-0 flex-1'
             : isAndroidM3
-              ? 'm3-main-content flex-1'
+              ? 'm3-main-content min-w-0 flex-1'
               : isHarmonyDesign
-                ? 'hm-main-content flex-1 pb-[calc(6rem+var(--safe-bottom))]'
-                : 'flex-1 pb-[calc(6.25rem+var(--safe-bottom))]'
+                ? 'hm-main-content min-w-0 flex-1 pb-[calc(6rem+var(--safe-bottom))]'
+                : 'min-w-0 flex-1 pb-[calc(6.25rem+var(--safe-bottom))]'
         }
       >
         {/* iOS / HarmonyOS / Web 动态收敛大标题头部（Android 已由上方 M3 Top App Bar 接管） */}

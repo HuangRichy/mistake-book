@@ -541,9 +541,32 @@
   width: auto;
 }
 
-.print-question-body .katex-display {
+.print-question-body .katex-display,
+.print-inline-analysis .katex-display,
+.print-answer-item .katex-display {
   margin: 2mm 0;
   overflow: visible;
+}
+
+.print-sheet .mistake-math-block {
+  margin: 2mm 0;
+  overflow: visible;
+  max-width: 100%;
+}
+
+.print-sheet .mistake-math-block > .katex-display {
+  width: auto;
+  min-width: 0;
+  margin: 0;
+}
+
+.print-sheet .mistake-math-inline,
+.print-sheet .mistake-math-inline-wide,
+.print-sheet .mistake-math-inline[data-overflow-scroll='true'] {
+  display: inline;
+  overflow: visible;
+  max-width: none;
+  vertical-align: baseline;
 }
 
 /* 纯净作答留白区（固定 8.5mm 物理行距点状横线，始终保留完整物理留白高度） */

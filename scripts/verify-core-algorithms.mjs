@@ -632,8 +632,505 @@ try {
   assert.equal(mergedDup.figureBBoxes.length, 1, '跨缝去重后应保留完整侧的插图框');
   assert.ok(mergedDup.bbox[3] > 800, `应优先保留非切口边缘更完整的右半页框，实际 xmax=${mergedDup.bbox[3]}`);
 
+  // 10. 白隙防吞行回归测试（模拟青蒿琥酯 FIG_0：左侧压字 HO，底边处于干净白隙、下方 5px 为选项 A 正文行，并有暗红笔斜线桥接）
+  {
+    const chemW = 280;
+    const chemH = 180;
+    const chemRgba = new Uint8ClampedArray(chemW * chemH * 4).fill(255);
+    // 初始框：{ x: 60, y: 30, width: 160, height: 80 } -> left=60, top=30, right=220, bottom=110
+    // 1) 结构式主体键线（距离底边留有 6px 干净白隙，y <= 103）
+    drawRectRgba(chemRgba, chemW, chemH, 60, 56, 175, 58, 22, 22, 22);
+    drawRectRgba(chemRgba, chemW, chemH, 80, 56, 82, 102, 22, 22, 22);
+    drawRectRgba(chemRgba, chemW, chemH, 80, 101, 165, 103, 22, 22, 22);
+    // 2) 左侧贴边并向外延伸的 `HO` 官能团（跨越 x=60 延伸至 x=48）
+    drawRectRgba(chemRgba, chemW, chemH, 55, 52, 62, 62, 20, 20, 20); // 'O' 压在左边界 x=60 上
+    drawRectRgba(chemRgba, chemW, chemH, 48, 52, 53, 62, 20, 20, 20); // 'H' 与 'O' 间有 1px 缝隙
+    // 3) 底边（y=110）处于干净白隙，下方 5px（y=115..126）有一整行黑色选项正文 `A. 青蒿琥酯属于有机高分子`
+    for (let cx = 56; cx <= 230; cx += 12) {
+      drawRectRgba(chemRgba, chemW, chemH, cx, 115, cx + 7, 126, 20, 20, 20);
+    }
+    // 4) 一条叠画变暗的偏棕红低饱和红笔斜线从结构式左下角贯穿底边 y=110 连到选项 A 正文行
+    for (let t = 0; t <= 26; t += 1) {
+      const rx = 74 + Math.round(t * 0.4);
+      const ry = 98 + t;
+      // 模拟叠画变暗的棕红笔迹 rgb(118, 86, 84)（低饱和但明显红通道优势）
+      drawRectRgba(chemRgba, chemW, chemH, rx, ry, rx + 1, ry + 1, 118, 86, 84);
+    }
+    assert.equal(isPrintedDarkInkPixel(118, 86, 84), false, '偏棕红叠画暗红笔必须被过滤，不得充当连通桥');
+
+    const chemRes = computeInkAwareExpandedCropRect(
+      chemRgba,
+      chemW,
+      chemH,
+      { x: 60, y: 30, width: 160, height: 80 },
+      { width: 1600, height: 2048 }, // 模拟高清大图：旧版 1.5% 默认外扩会盲目下扩 31px 直接吞掉选项 A
+      { maxExpandRatio: 0.038, breathingPx: 2, idleWhiteMarginPx: 3 },
+    );
+    assert.equal(chemRes.expandedEdges.left, true, '左侧压在 HO 上的边必须触发连通域向左扩边');
+    assert.ok(chemRes.x <= 48, `左侧扩边必须完整保住 x=48 的字符 H，实际 x=${chemRes.x}`);
+    assert.equal(chemRes.expandedEdges.bottom, false, '干净白隙底边绝不得因红笔桥或默认留白触发底边扩边');
+    const chemBottom = chemRes.y + chemRes.height;
+    assert.ok(
+      chemBottom <= 114,
+      `底边绝不得侵入下方 y=115 的选项 A 正文行，实际 bottom=${chemBottom}`,
+    );
+  }
+
+  // 11. 细线条小结构式防洗白回归测试（模拟环氧乙烷 90×60px、1–2px 细线环状结构，墨迹占比 < 5%）
+  {
+    const imgProcMod = await loadTsModule('src/utils/imageProcessor.ts');
+    const { cleanImageBufferWithGuard } = imgProcMod;
+
+    const buildFineLineRingBuffer = (bgR, bgG, bgB, lineR, lineG, lineB) => {
+      const w = 90;
+      const h = 60;
+      const data = new Uint8ClampedArray(w * h * 4);
+      for (let i = 0; i < w * h; i += 1) {
+        const p = i * 4;
+        data[p] = bgR;
+        data[p + 1] = bgG;
+        data[p + 2] = bgB;
+        data[p + 3] = 255;
+      }
+      const plot = (x, y) => {
+        if (x < 0 || x >= w || y < 0 || y >= h) return;
+        const p = (y * w + x) * 4;
+        data[p] = lineR;
+        data[p + 1] = lineG;
+        data[p + 2] = lineB;
+        data[p + 3] = 255;
+      };
+      // 绘制 1–2px 细线条环氧乙烷三元环（底边 H2C—CH2 + 左右斜键连顶氧 O，墨迹占比 ~2.5% < 5%）
+      for (let x = 24; x <= 66; x += 1) {
+        plot(x, 42);
+      }
+      for (let step = 0; step <= 20; step += 1) {
+        plot(24 + step, 42 - step);
+        plot(66 - step, 42 - step);
+      }
+      // 顶部 'O' 原子 1px 细框
+      for (let x = 42; x <= 48; x += 1) {
+        plot(x, 14);
+        plot(x, 21);
+      }
+      for (let y = 14; y <= 21; y += 1) {
+        plot(42, y);
+        plot(48, y);
+      }
+      return { width: w, height: h, data };
+    };
+
+    // 11a. 抗锯齿偏浅细黑线（rgb 185,185,185 在 236 白纸上，旧版 bw_enhance 与 remove_red_blue 都会直接洗成纯白！）
+    const bwBuf = buildFineLineRingBuffer(236, 236, 236, 185, 185, 185);
+    const bwReport = cleanImageBufferWithGuard(bwBuf, 'bw_enhance');
+    assert.ok(bwReport.origNeutralDarkCount > 0 && bwReport.origNeutralDarkCount < 90 * 60 * 0.05);
+    assert.ok(
+      bwReport.finalDarkCount >= Math.round(bwReport.origNeutralDarkCount * 0.6),
+      `bw_enhance 防洗白守卫必须保留细线条环状结构墨迹，实际 orig=${bwReport.origNeutralDarkCount}, final=${bwReport.finalDarkCount}`,
+    );
+
+    // 11b. 冷光阴影微偏蓝细黑线（rgb 112,126,148 在冷色温纸面 216,226,238 上，旧版 remove_red_blue 会误当蓝笔整图洗白！）
+    const rbBuf = buildFineLineRingBuffer(216, 226, 238, 112, 126, 148);
+    const rbReport = cleanImageBufferWithGuard(rbBuf, 'remove_red_blue');
+    assert.ok(rbReport.origNeutralDarkCount > 0 && rbReport.origNeutralDarkCount < 90 * 60 * 0.05);
+    assert.ok(
+      rbReport.finalDarkCount >= Math.round(rbReport.origNeutralDarkCount * 0.7),
+      `remove_red_blue 必须保留冷光下细线条结构式，绝不得整图洗白，实际 orig=${rbReport.origNeutralDarkCount}, final=${rbReport.finalDarkCount}`,
+    );
+
+    // 11c. 极端低对比度浅灰细线在 remove_red_blue 下也必须由防洗白保底守卫兜住
+    const faintRbBuf = buildFineLineRingBuffer(242, 242, 242, 196, 196, 196);
+    const faintRbReport = cleanImageBufferWithGuard(faintRbBuf, 'remove_red_blue');
+    assert.ok(
+      faintRbReport.finalDarkCount >= Math.round(faintRbReport.origNeutralDarkCount * 0.6),
+      `极细浅灰结构式经 remove_red_blue 后必须仍保留清晰暗色笔画，实际 orig=${faintRbReport.origNeutralDarkCount}, final=${faintRbReport.finalDarkCount}`,
+    );
+
+    // 12. 局部背景归一化白底测试：灰底 RGB(195,195,190) + 1px 细黑环状结构 + 红笔划线
+    {
+      const grayRingBuf = buildFineLineRingBuffer(195, 195, 190, 42, 42, 42);
+      // 加一条贯穿的红笔划线（y=50, x=10..80，RGB 205,60,58）
+      const redPixels = [];
+      for (let x = 10; x <= 80; x += 1) {
+        const p = (50 * grayRingBuf.width + x) * 4;
+        grayRingBuf.data[p] = 205;
+        grayRingBuf.data[p + 1] = 60;
+        grayRingBuf.data[p + 2] = 58;
+        redPixels.push(p);
+      }
+
+      const grayReport = cleanImageBufferWithGuard(grayRingBuf, 'remove_red_blue');
+      // 1) 校验纸底区域全部达到接近纯白（>= 245）
+      let paperSamples = 0;
+      let paperWhiteCount = 0;
+      for (let y = 2; y <= 10; y += 1) {
+        for (let x = 2; x <= 85; x += 1) {
+          const p = (y * grayRingBuf.width + x) * 4;
+          const luma = (77 * grayRingBuf.data[p] + 150 * grayRingBuf.data[p + 1] + 29 * grayRingBuf.data[p + 2]) >> 8;
+          paperSamples += 1;
+          if (luma >= 245) paperWhiteCount += 1;
+        }
+      }
+      assert.equal(
+        paperWhiteCount,
+        paperSamples,
+        `局部背景归一化后灰纸底应全部拉平至 >= 245 纯白，实际 ${paperWhiteCount}/${paperSamples}`,
+      );
+
+      // 2) 校验红笔划线已基本清除（>= 245）
+      let clearedRed = 0;
+      for (const p of redPixels) {
+        const luma = (77 * grayRingBuf.data[p] + 150 * grayRingBuf.data[p + 1] + 29 * grayRingBuf.data[p + 2]) >> 8;
+        if (luma >= 245) clearedRed += 1;
+      }
+      assert.ok(
+        clearedRed >= Math.round(redPixels.length * 0.95),
+        `红笔划线应基本清除为纯白，实际清除 ${clearedRed}/${redPixels.length}`,
+      );
+
+      // 3) 校验 1px 细黑环笔画完整保留
+      assert.ok(
+        grayReport.finalDarkCount >= Math.round(grayReport.origNeutralDarkCount * 0.8),
+        `局部背景归一化后细黑环笔画必须完整保留，实际 orig=${grayReport.origNeutralDarkCount}, final=${grayReport.finalDarkCount}`,
+      );
+    }
+  }
+
+  // 13. 底部误框选项行自动内裁回归测试（上方结构式 + 6px 白隙含红笔穿过 + 底部单行黑字均在初始框内）
+  {
+    const trimW = 280;
+    const trimH = 180;
+    const trimRgba = new Uint8ClampedArray(trimW * trimH * 4).fill(255);
+    // 初始框：{ x: 40, y: 20, width: 200, height: 118 } -> top=20, bottom=138（把底部选项行 y=118..131 一并框进来了）
+    // 上方结构式主体（y=34..110）
+    drawRectRgba(trimRgba, trimW, trimH, 68, 40, 190, 42, 22, 22, 22);
+    drawRectRgba(trimRgba, trimW, trimH, 68, 40, 70, 108, 22, 22, 22);
+    drawRectRgba(trimRgba, trimW, trimH, 188, 40, 190, 108, 22, 22, 22);
+    drawRectRgba(trimRgba, trimW, trimH, 68, 108, 190, 110, 22, 22, 22);
+    // 6px 干净黑墨白隙（y=111..117），期间有红笔斜线穿过
+    for (let t = 0; t <= 22; t += 1) {
+      drawRectRgba(trimRgba, trimW, trimH, 92 + Math.round(t * 0.5), 104 + t, 94 + Math.round(t * 0.5), 105 + t, 215, 45, 45);
+    }
+    // 底部被 VLM 误框进来的单行黑色选项正文（y=118..131，多字符簇覆盖宽度 > 65%）
+    for (let cx = 48; cx <= 220; cx += 13) {
+      drawRectRgba(trimRgba, trimW, trimH, cx, 118, cx + 7, 131, 20, 20, 20);
+    }
+
+    const trimRes = computeInkAwareExpandedCropRect(
+      trimRgba,
+      trimW,
+      trimH,
+      { x: 40, y: 20, width: 200, height: 118 },
+      { width: 1400, height: 1800 },
+      { maxExpandRatio: 0.038, breathingPx: 2, idleWhiteMarginPx: 3 },
+    );
+    const trimmedBottom = trimRes.y + trimRes.height;
+    assert.ok(
+      trimmedBottom >= 111 && trimmedBottom <= 117,
+      `底部误框选项行必须自动内裁至 y=111..117 白隙处且不保留 y=118 选项行，实际 bottom=${trimmedBottom}`,
+    );
+  }
+
+  // 14. 左侧 3px 字间隙 H₂ 探测回归测试（框内 C—CH₂ + 框左外侧 3px 处孤立 H₂，左边界未压字但应自动纳入 H₂）
+  {
+    const gapW = 240;
+    const gapH = 120;
+    const gapRgba = new Uint8ClampedArray(gapW * gapH * 4).fill(255);
+    // 初始框：{ x: 70, y: 30, width: 110, height: 60 } -> left=70, right=180
+    // 框内主骨架 C—CH₂（起始于 x=73，距离左边界 x=70 有 3px 白隙，未压字）
+    drawRectRgba(gapRgba, gapW, gapH, 73, 52, 82, 68, 22, 22, 22); // 'C'
+    drawRectRgba(gapRgba, gapW, gapH, 84, 59, 128, 61, 22, 22, 22); // '—'
+    drawRectRgba(gapRgba, gapW, gapH, 130, 52, 162, 68, 22, 22, 22); // 'CH₂'
+    // 框左外侧 3px（x=61..66）处的下标 '2'，以及再向左 2px（x=50..58）处的字母 'H'
+    drawRectRgba(gapRgba, gapW, gapH, 61, 60, 66, 70, 22, 22, 22); // '2'
+    drawRectRgba(gapRgba, gapW, gapH, 50, 50, 58, 66, 22, 22, 22); // 'H'
+
+    const gapRes = computeInkAwareExpandedCropRect(
+      gapRgba,
+      gapW,
+      gapH,
+      { x: 70, y: 30, width: 110, height: 60 },
+      { width: 1200, height: 1600 },
+      { maxExpandRatio: 0.038, breathingPx: 2, idleWhiteMarginPx: 3 },
+    );
+    assert.equal(gapRes.expandedEdges.left, true, '左侧 3px 字间隙外存在孤立 H₂ 时必须触发原子间隙桥接左扩');
+    assert.ok(
+      gapRes.x <= 50,
+      `左边界自动外扩后必须完整包住 x=50 的 H₂，实际 x=${gapRes.x}`,
+    );
+  }
+
+  // 15. 一/二阶段 figures 合并保护测试（防二阶段误删 FIG_0 / 拉宽覆盖一阶段紧致框 / 遗漏 {{FIG_0}} 占位符）
+  {
+    const vlmMod = await loadTsModule('src/features/capture/vlmService.ts');
+    const {
+      mergeStage2OcrFiguresAndMarkdown,
+      mapLocalBBoxToPage,
+      mapPageBBoxToLocal,
+    } = vlmMod;
+
+    // 15a. 一阶段已有 FIG_0，二阶段返回空数组且正文漏写 {{FIG_0}} -> 绝不删除插图且自动补回占位符
+    const stage1Epoxy = [
+      { id: 'FIG_0', bbox: [420, 680, 466, 797], cleanMode: 'remove_red_blue' },
+    ];
+    const mergedEmptyStage2 = mergeStage2OcrFiguresAndMarkdown(
+      stage1Epoxy,
+      [],
+      '乙烯催化氧化生成环氧乙烷：$\\ce{2CH2=CH2 + O2 ->[Ag]}$',
+      (fig) => ({ id: fig.id, bbox: fig.bbox, cleanMode: 'remove_red_blue' }),
+    );
+    assert.equal(mergedEmptyStage2.figures.length, 1, '阶段二返回空 figures 时绝不得删除阶段一 FIG_0');
+    assert.deepEqual(
+      mergedEmptyStage2.figures[0].bbox,
+      [420, 680, 466, 797],
+      '阶段一 FIG_0 坐标必须原样保留',
+    );
+    assert.ok(
+      mergedEmptyStage2.markdownContent.includes('{{FIG_0}}'),
+      `正文漏写 {{FIG_0}} 时必须自动兜底补回，实际=${mergedEmptyStage2.markdownContent}`,
+    );
+    assert.deepEqual(mergedEmptyStage2.restoredPlaceholders, ['FIG_0']);
+
+    // 15b. 一阶段有紧致青蒿琥酯框，二阶段返回异常拉宽 1.8x 的框 -> 保持一阶段紧致框不被覆写
+    const stage1Tight = [
+      { id: 'FIG_0', bbox: [210, 120, 380, 410], cleanMode: 'remove_red_blue' },
+    ];
+    const stage2Stretched = [
+      { id: 'FIG_0', bbox: [205, 120, 385, 642] }, // 宽度 522 vs 原宽 290 = 1.80x
+    ];
+    const mergedTightProtected = mergeStage2OcrFiguresAndMarkdown(
+      stage1Tight,
+      stage2Stretched,
+      '青蒿琥酯的结构简式如图所示：\n[FIG_0]\nA. 属于有机高分子',
+      (fig) => ({ id: fig.id, bbox: fig.bbox, cleanMode: 'remove_red_blue' }),
+    );
+    assert.deepEqual(
+      mergedTightProtected.figures[0].bbox,
+      [210, 120, 380, 410],
+      '阶段二返回 1.8x 拉宽框绝不得覆盖阶段一紧致 FIG_0 坐标',
+    );
+    assert.ok(
+      mergedTightProtected.markdownContent.includes('{{FIG_0}}') &&
+        !mergedTightProtected.markdownContent.includes('[FIG_0]'),
+      '方括号 [FIG_0] 应自动规范化为 {{FIG_0}}',
+    );
+
+    // 15c. 一阶段无插图、二阶段新发现插图 -> 正常采纳二阶段合法坐标并补全占位符
+    const mergedNewFromStage2 = mergeStage2OcrFiguresAndMarkdown(
+      [],
+      [{ id: 'FIG_0', bbox: [500, 300, 620, 480] }],
+      '根据图示判断下列说法正确的是（  ）',
+      (fig) => ({ id: fig.id, bbox: fig.bbox, cleanMode: 'remove_red_blue' }),
+    );
+    assert.equal(mergedNewFromStage2.figures.length, 1);
+    assert.deepEqual(mergedNewFromStage2.figures[0].bbox, [500, 300, 620, 480]);
+    assert.ok(mergedNewFromStage2.markdownContent.includes('{{FIG_0}}'));
+
+    // 15d. 单题裁剪图局部坐标 <-> 整页坐标双向换算一致性校验
+    const qBox = [100, 50, 500, 850];
+    const origPageFig = [200, 250, 300, 450];
+    const [lx1, ly1, lx2, ly2] = mapPageBBoxToLocal(origPageFig, qBox);
+    assert.deepEqual([lx1, ly1, lx2, ly2], [250, 250, 500, 500]);
+    const roundTripped = mapLocalBBoxToPage([ly1, lx1, ly2, lx2], qBox);
+    assert.deepEqual(roundTripped, origPageFig);
+  }
+
+  // 16. 双栏 5 题分页防塌缩测试（正常测量流向左栏 -> 右栏 -> 下一页；异常 0px 测量绝不得全部塞入第 1 页左栏）
+  {
+    const printMod = await loadTsModule('src/features/print/printLayout.ts');
+    const { buildExplicitPrintSheets } = printMod;
+
+    // 16a. 5 题正常高度双栏分页：第 1 页左栏满后必须流向第 1 页右栏并换至第 2 页
+    const normalSheets = buildExplicitPrintSheets({
+      questionHeightsPx: [380, 380, 380, 380, 380],
+      answerHeightsPx: [],
+      columnCount: 2,
+      contentHeightPx: 1032,
+      docHeaderHeightPx: 120,
+      answersHeaderHeightPx: 0,
+      footerHeightPx: 28,
+      safetyMarginPx: 14,
+    });
+    assert.ok(normalSheets.length >= 2, `双栏 5 题正常高度应分布至少 2 页，实际 ${normalSheets.length} 页`);
+    assert.ok(
+      normalSheets[0].columns[0].length > 0 && normalSheets[0].columns[1].length > 0,
+      `第 1 页左右双栏均应有题，实际 col0=${JSON.stringify(normalSheets[0].columns[0])}, col1=${JSON.stringify(normalSheets[0].columns[1])}`,
+    );
+    const normalAllIds = normalSheets.flatMap((s) => s.columns.flat()).sort((a, b) => a - b);
+    assert.deepEqual(normalAllIds, [0, 1, 2, 3, 4], '双栏分页必须完整保留全部 5 道题且无重复');
+
+    // 16b. 异常 0px / NaN 测量数组（模拟沙箱意外隐藏塌缩）-> 保守非零兜底高度确保正常分栏与换页，绝不全挤第 1 页左栏
+    const zeroSheets = buildExplicitPrintSheets({
+      questionHeightsPx: [0, 0, 0, 0, 0],
+      answerHeightsPx: [],
+      columnCount: 2,
+      contentHeightPx: 1032,
+      docHeaderHeightPx: 120,
+      answersHeaderHeightPx: 0,
+      footerHeightPx: 28,
+      safetyMarginPx: 14,
+    });
+    assert.ok(
+      zeroSheets[0].columns[0].length < 5,
+      `0px 异常测量绝不得把全部 5 题塞入第 1 页左栏，实际 col0=${JSON.stringify(zeroSheets[0].columns[0])}`,
+    );
+    assert.ok(
+      zeroSheets[0].columns[1].length > 0,
+      `0px 异常测量兜底后第 1 页右栏不得为空，实际 col1=${JSON.stringify(zeroSheets[0].columns[1])}`,
+    );
+    const zeroAllIds = zeroSheets.flatMap((s) => s.columns.flat()).sort((a, b) => a - b);
+    assert.deepEqual(zeroAllIds, [0, 1, 2, 3, 4], '0px 兜底分页后仍须完整保留全部 5 道题');
+  }
+
+  // 17. 微型环氧乙烷（117×46）防切 O / 防劈 H 回归测试（含绝对像素扩边下限、垂直杂原子桥接、4px 外缘零压字与禁用小图内裁）
+  {
+    const epoxyBufW = 240;
+    const epoxyBufH = 140;
+    const epoxyRgba = new Uint8ClampedArray(epoxyBufW * epoxyBufH * 4).fill(255);
+    // 初始 FIG 框：{ x: 52, y: 46, width: 117, height: 46 } -> left=52, right=169, top=46, bottom=92
+    // 1) 左侧字符 'H' 被左边界 x=52 劈成两半（x=41..55, y=64..82），需向左扩边并留 >=4px 纯白边
+    drawRectRgba(epoxyRgba, epoxyBufW, epoxyBufH, 41, 64, 43, 82, 20, 20, 20); // H 左竖
+    drawRectRgba(epoxyRgba, epoxyBufW, epoxyBufH, 53, 64, 55, 82, 20, 20, 20); // H 右竖
+    drawRectRgba(epoxyRgba, epoxyBufW, epoxyBufH, 43, 72, 53, 74, 20, 20, 20); // H 横杠
+    // 框内主骨架：₂C—CH₂ + 两条斜键向上指向顶部 O（止于 y=48，距顶边 2px）
+    drawRectRgba(epoxyRgba, epoxyBufW, epoxyBufH, 58, 72, 65, 84, 20, 20, 20); // '2'
+    drawRectRgba(epoxyRgba, epoxyBufW, epoxyBufH, 68, 66, 78, 82, 20, 20, 20); // 'C'
+    drawRectRgba(epoxyRgba, epoxyBufW, epoxyBufH, 80, 74, 134, 76, 20, 20, 20); // '—'
+    drawRectRgba(epoxyRgba, epoxyBufW, epoxyBufH, 136, 66, 158, 82, 20, 20, 20); // 'CH₂'
+    for (let s = 0; s <= 18; s += 1) {
+      drawRectRgba(epoxyRgba, epoxyBufW, epoxyBufH, 84 + s, 66 - s, 85 + s, 67 - s, 20, 20, 20);
+      drawRectRgba(epoxyRgba, epoxyBufW, epoxyBufH, 130 - s, 66 - s, 131 - s, 67 - s, 20, 20, 20);
+    }
+    // 2) 顶部孤立杂原子 'O'（y=30..40, x=101..113），与顶边 y=46 及斜键顶端存在 5px 干净白隙
+    drawRectRgba(epoxyRgba, epoxyBufW, epoxyBufH, 101, 30, 113, 32, 20, 20, 20);
+    drawRectRgba(epoxyRgba, epoxyBufW, epoxyBufH, 101, 38, 113, 40, 20, 20, 20);
+    drawRectRgba(epoxyRgba, epoxyBufW, epoxyBufH, 101, 30, 103, 40, 20, 20, 20);
+    drawRectRgba(epoxyRgba, epoxyBufW, epoxyBufH, 111, 30, 113, 40, 20, 20, 20);
+
+    const epoxyRes = computeInkAwareExpandedCropRect(
+      epoxyRgba,
+      epoxyBufW,
+      epoxyBufH,
+      { x: 52, y: 46, width: 117, height: 46 },
+      // 小原图尺寸（3.8% 仅 19px，验证小图绝对像素下限 >=28px X / >=24px Y 生效）
+      { width: 520, height: 480 },
+      { maxExpandRatio: 0.038, breathingPx: 2, idleWhiteMarginPx: 3 },
+    );
+    assert.equal(epoxyRes.expandedEdges.left, true, '左侧劈半的 H 必须触发向左扩边');
+    assert.equal(epoxyRes.expandedEdges.top, true, '顶部隔缝的孤立杂原子 O 必须触发垂直杂原子桥接上扩');
+    assert.ok(
+      epoxyRes.x <= 37,
+      `微型环氧乙烷左边界必须包全 x=41 的 H 并保留 >=4px 纯白留白，实际 x=${epoxyRes.x}`,
+    );
+    assert.ok(
+      epoxyRes.y <= 26,
+      `微型环氧乙烷上边界必须包全 y=30 的 O 并保留 >=4px 纯白留白，实际 y=${epoxyRes.y}`,
+    );
+
+    // 校验四条最外缘像素全部为纯白（零压字）
+    const outL = epoxyRes.x;
+    const outT = epoxyRes.y;
+    const outR = epoxyRes.x + epoxyRes.width - 1;
+    const outB = epoxyRes.y + epoxyRes.height - 1;
+    let borderInkCount = 0;
+    for (let x = outL; x <= outR; x += 1) {
+      const pTop = (outT * epoxyBufW + x) * 4;
+      const pBot = (outB * epoxyBufW + x) * 4;
+      if (epoxyRgba[pTop] < 200 || epoxyRgba[pBot] < 200) borderInkCount += 1;
+    }
+    for (let y = outT; y <= outB; y += 1) {
+      const pLeft = (y * epoxyBufW + outL) * 4;
+      const pRight = (y * epoxyBufW + outR) * 4;
+      if (epoxyRgba[pLeft] < 200 || epoxyRgba[pRight] < 200) borderInkCount += 1;
+    }
+    assert.equal(borderInkCount, 0, `微型环氧乙烷四边最外缘绝不得压字，实际压字像素=${borderInkCount}`);
+  }
+
+  // 18. Seeded CC Grouping 专项回归测试：
+  //     - 阴影灰纸底（RGB 230,228,222）+ 左框劈半 `H`（含发灰断横杠 RGB 188,188,188 与 4px 断缝左竖）
+  //     - 左侧隔 10px 存在反应箭头 `→`（必须停在箭尾右侧宽白槽处，绝不把 `→` 吸进来）
+  //     - 环氧乙烷顶部隔 3px 白隙的 `O`，且 `O` 上方 14px 处存在一整行题干文字（必须吸收 `O`、拒收上方文本行）
+  {
+    const sW = 280;
+    const sH = 160;
+    const sRgba = new Uint8ClampedArray(sW * sH * 4);
+    for (let i = 0; i < sW * sH; i += 1) {
+      const p = i * 4;
+      sRgba[p] = 230;
+      sRgba[p + 1] = 228;
+      sRgba[p + 2] = 222;
+      sRgba[p + 3] = 255;
+    }
+
+    // 上方题干正文行（y=12..25，位于顶部 O 上方 14px 处，多字符高跨度）
+    for (let cx = 60; cx <= 230; cx += 14) {
+      drawRectRgba(sRgba, sW, sH, cx, 12, cx + 8, 25, 34, 34, 34);
+    }
+
+    // 初始 VLM 框：{ x: 86, y: 54, width: 118, height: 46 } -> left=86, right=204, top=54, bottom=100
+    // 1) 左侧反应箭头 `→`（x=40..66, y=76..86，箭尖止于 x=66，距离 H 左竖 x=77 为 10px 宽白槽）
+    drawRectRgba(sRgba, sW, sH, 40, 80, 64, 81, 32, 32, 32); // 箭杆
+    drawRectRgba(sRgba, sW, sH, 60, 77, 66, 84, 32, 32, 32); // 箭头
+
+    // 2) 被左框 x=86 劈开的 `H`：
+    //    - 左竖 x=77..79, y=70..90（位于左框外 7px，与右竖间由发灰断横杠隔 4px 断缝）
+    //    - 发灰抗锯齿断横杠 x=81..86, y=79..80（RGB 184,184,184，与左竖 x=79 有 1px 断裂）
+    //    - 右竖 x=87..89, y=70..90（位于左框内）
+    drawRectRgba(sRgba, sW, sH, 77, 70, 79, 90, 35, 35, 35); // H 左竖
+    drawRectRgba(sRgba, sW, sH, 81, 79, 86, 80, 184, 184, 184); // 发灰断横杠
+    drawRectRgba(sRgba, sW, sH, 87, 70, 89, 90, 35, 35, 35); // H 右竖
+    // 框内主骨架：₂C—CH₂ + 斜键向上指向顶氧（止于 y=54）
+    drawRectRgba(sRgba, sW, sH, 92, 78, 99, 91, 34, 34, 34); // '2'
+    drawRectRgba(sRgba, sW, sH, 102, 72, 112, 88, 34, 34, 34); // 'C'
+    drawRectRgba(sRgba, sW, sH, 115, 80, 168, 82, 34, 34, 34); // '—'
+    drawRectRgba(sRgba, sW, sH, 171, 72, 194, 88, 34, 34, 34); // 'CH₂'
+    for (let s = 0; s <= 18; s += 1) {
+      drawRectRgba(sRgba, sW, sH, 118 + s, 72 - s, 119 + s, 73 - s, 34, 34, 34);
+      drawRectRgba(sRgba, sW, sH, 164 - s, 72 - s, 165 - s, 73 - s, 34, 34, 34);
+    }
+
+    // 3) 顶部孤立杂原子 `O`（y=40..50, x=135..147），距斜键顶端 y=54 仅 3px 白隙，距上方题干 y=25 有 14px 白隙
+    drawRectRgba(sRgba, sW, sH, 135, 40, 147, 42, 34, 34, 34);
+    drawRectRgba(sRgba, sW, sH, 135, 48, 147, 50, 34, 34, 34);
+    drawRectRgba(sRgba, sW, sH, 135, 40, 137, 50, 34, 34, 34);
+    drawRectRgba(sRgba, sW, sH, 145, 40, 147, 50, 34, 34, 34);
+
+    // 4) 红笔斜线穿过左框与顶部白隙（必须被 ROI 去彩笔彻底剥离，不污染聚类）
+    for (let k = 0; k <= 32; k += 1) {
+      drawRectRgba(sRgba, sW, sH, 62 + k, 74, 63 + k, 75, 218, 42, 42);
+    }
+
+    const seededRes = computeInkAwareExpandedCropRect(
+      sRgba,
+      sW,
+      sH,
+      { x: 86, y: 54, width: 118, height: 46 },
+      { width: 1400, height: 1800 },
+      { maxExpandRatio: 0.04, breathingPx: 5, idleWhiteMarginPx: 3 },
+    );
+
+    assert.equal(seededRes.expandedEdges.left, true, 'Seeded CC Grouping 必须完整聚合被劈半且断横杠的 H');
+    assert.ok(
+      seededRes.x <= 72,
+      `左边界必须包全 x=77 的 H 左竖并留 >=5px 纯白边，实际 x=${seededRes.x}`,
+    );
+    assert.ok(
+      seededRes.x > 66,
+      `左边界必须停在左侧 10px 反应箭头（止于 x=66）右侧，绝不得吞入箭头，实际 x=${seededRes.x}`,
+    );
+    assert.equal(seededRes.expandedEdges.top, true, 'Seeded CC Grouping 必须聚合隔 3px 白隙的顶部 O');
+    assert.ok(
+      seededRes.y <= 35,
+      `上边界必须包全 y=40 的 O 并留 >=5px 纯白边，实际 y=${seededRes.y}`,
+    );
+    assert.ok(
+      seededRes.y > 25,
+      `上边界绝不得吞入 y=12..25 的上方题干正文行，实际 y=${seededRes.y}`,
+    );
+  }
+
   console.log(
-    '✅ Core algorithm verification passed (filename template/UTF-8/Windows, Markdown prototype guard, ink-aware CCA/Otsu/bridge/ruled-line, print layout, choice anti-split, i18n ICU plural, question bbox ink snap, XY-Cut sort & edge-stub filter, dual-page seam split & merge).',
+    '✅ Core algorithm verification passed (filename template/UTF-8/Windows, Markdown prototype guard, Seeded CC Grouping ROI-whitened crop/Otsu/bridge/ruled-line/white-gap wall/inward option trim/heteroatom & reaction-arrow guard, local background division white-paper cleaner, print layout anti-collapse, Stage-1/2 figures merge protection, choice anti-split, i18n ICU plural, question bbox ink snap, XY-Cut sort & edge-stub filter, dual-page seam split & merge).',
   );
 } finally {
   fs.rmSync(tmpDir, { recursive: true, force: true });

@@ -26,6 +26,7 @@ import type {
   PrepareRenewalOrUpdateOptions,
   PresentAlertOptions,
   PresentAlertResult,
+  PrintPdfResult,
   RenewCachedThirdPartyAppOptions,
   ScheduleExpiryReminderOptions,
   ScheduleExpiryReminderResult,
@@ -77,6 +78,10 @@ class NativeIOSKitWeb extends WebPlugin implements NativeIOSKitPlugin {
 
   async exportPdf(_options: ExportPdfOptions): Promise<ExportPdfResult> {
     throw this.unavailable('原生矢量 PDF 导出仅在 iOS App 内可用');
+  }
+
+  async printPdf(_options: ExportPdfOptions): Promise<PrintPdfResult> {
+    throw this.unavailable('原生矢量 PDF 直连打印仅在 iOS App 内可用');
   }
 
   async setTopBar(_options: SetTopBarOptions): Promise<void> {

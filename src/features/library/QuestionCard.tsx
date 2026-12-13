@@ -4,7 +4,7 @@ import { useI18n } from '../../i18n';
 import type { FolderItem, MistakeQuestion } from '../../types/schema';
 import { useBlobUrls } from '../../utils/blobUrlPool';
 import { isCompactFigureBBox } from '../../utils/inkAwareCrop';
-import { renderMistakeHtml } from '../../utils/markdown';
+import { observeCardOverflowingKatex, renderMistakeHtml } from '../../utils/markdown';
 import { useIsAndroidM3 } from '../../utils/platform';
 import { useIsTabActive } from '../../utils/tabActive';
 
@@ -81,9 +81,10 @@ export const QuestionCard = memo(function QuestionCard({
       ? blobUrlMap[question.croppedQuestionBlobKey || question.sourceBlobKey]
       : undefined;
 
-  // 仅当图文内容真实超出 max-h-64 时显示底部渐隐遮罩，短题卡片保持清爽
+  // 仅当图文内容真实超出 max-h-64 时显示底部渐隐遮罩，并隔离适配超宽 KaTeX 化学方程式
   const isTabActive = useIsTabActive();
   const contentContainerRef = useRef<HTMLDivElement | null>(null);
+  const readingRef = useRef<HTMLDivElement | null>(null);
   const [isContentOverflowing, setIsContentOverflowing] = useState(false);
 
   useEffect(() => {
@@ -95,21 +96,26 @@ export const QuestionCard = memo(function QuestionCard({
     const el = contentContainerRef.current;
     if (!el) return;
 
-    const checkOverflow = () => {
+    const checkVerticalOverflow = () => {
       if (el.clientWidth === 0 && el.clientHeight === 0) return;
       setIsContentOverflowing(el.scrollHeight > el.clientHeight + 2);
     };
-    checkOverflow();
+
+    const cleanupKatex = observeCardOverflowingKatex(readingRef.current, checkVerticalOverflow);
+    checkVerticalOverflow();
 
     if (typeof ResizeObserver === 'undefined') {
-      return;
+      return cleanupKatex;
     }
-    const observer = new ResizeObserver(checkOverflow);
+    const observer = new ResizeObserver(checkVerticalOverflow);
     observer.observe(el);
     if (el.firstElementChild) {
       observer.observe(el.firstElementChild);
     }
-    return () => observer.disconnect();
+    return () => {
+      cleanupKatex();
+      observer.disconnect();
+    };
   }, [question.renderMode, renderedHtml, isTabActive]);
 
   const userNote = question.userNote?.trim();
@@ -139,7 +145,7 @@ export const QuestionCard = memo(function QuestionCard({
         isAndroidM3
           ? `${selected ? 'm3-card-elevated ring-2 ring-[var(--md-sys-color-primary)]' : 'lg-card'} m3-state-layer`
           : `lg-card active:scale-[0.992] ${selected ? 'ring-[1.5px] ring-[var(--lg-accent)]' : ''}`
-      } group relative cursor-pointer p-4 transition-all duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--lg-accent)]`}
+      } group relative min-w-0 w-full cursor-pointer overflow-hidden p-4 transition-all duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--lg-accent)]`}
     >
       {/* 极简顶行：勾选圈 + 微字学科/来源 + 日期 */}
       <div className="mb-3 flex items-center justify-between gap-2">
@@ -195,11 +201,12 @@ export const QuestionCard = memo(function QuestionCard({
           )}
         </div>
       ) : (
-        <div ref={contentContainerRef} className="relative max-h-64 overflow-hidden">
+        <div ref={contentContainerRef} className="relative min-w-0 w-full max-h-64 overflow-hidden">
           {renderedHtml ? (
             <div
+              ref={readingRef}
               data-size="compact"
-              className="lg-reading no-scrollbar overflow-x-auto"
+              className="lg-reading min-w-0 w-full overflow-x-hidden"
               dangerouslySetInnerHTML={{ __html: renderedHtml }}
             />
           ) : (
