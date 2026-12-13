@@ -20,18 +20,23 @@ import {
   Wifi,
 } from 'lucide-react';
 import { isNativeIOSPlatform } from 'native-ios-kit';
+import { LiquidSegmented } from '../../../components/LiquidSegmented';
 import { DEFAULT_SELF_SIGNING_CONFIG } from '../../../db';
 import { t as i18nT, useI18n } from '../../../i18n';
 import type {
   InstalledThirdPartyAppRecord,
   SelfSigningConfig,
+  UpdateChannel,
 } from '../../../types/schema';
 import {
   EXPIRY_URGENT_SECONDS,
+  getCurrentAppVersion,
   getSigningRuntimeSnapshot,
   isAppIdLimitError,
   isNewerVersion,
+  isPrereleaseVersion,
   normalizeVersionTag,
+  resolveEffectiveInstalledVersion,
   selfSigningService,
   setSigningRuntime,
   subscribeSigningRuntime,
@@ -96,6 +101,9 @@ export function SigningUpdateSubpage({ onBack }: SigningUpdateSubpageProps) {
   const [statusLoading, setStatusLoading] = useState(true);
   const [nowSec, setNowSec] = useState(() => Math.floor(Date.now() / 1000));
 
+  const [updateChannel, setUpdateChannel] = useState<UpdateChannel>(() =>
+    isPrereleaseVersion(getCurrentAppVersion()) ? 'snapshot' : 'stable',
+  );
   const [latestRelease, setLatestRelease] = useState<AppReleaseInfo | null>(null);
   const [checkingRelease, setCheckingRelease] = useState(false);
   const [releaseError, setReleaseError] = useState<string | null>(null);
@@ -169,19 +177,23 @@ export function SigningUpdateSubpage({ onBack }: SigningUpdateSubpageProps) {
   }, []);
 
   const refreshLatestRelease = useCallback(
-    async (mirrorUrl: string, force = false) => {
+    async (mirrorUrl: string, force = false, channelOverride?: UpdateChannel) => {
       if (mountedRef.current) {
         setCheckingRelease(true);
         setReleaseError(null);
       }
       try {
-        const rel = await selfSigningService.fetchLatestRelease(mirrorUrl, force);
+        const rel = await selfSigningService.fetchLatestRelease(mirrorUrl, force, {
+          channel: channelOverride,
+          platform: 'ios',
+        });
         if (mountedRef.current) {
           setLatestRelease(rel);
         }
         return rel;
       } catch (err) {
         if (mountedRef.current) {
+          setLatestRelease(null);
           setReleaseError(
             err instanceof Error ? err.message : i18nT('signing.notice.releaseCheckFailed'),
           );
@@ -196,19 +208,21 @@ export function SigningUpdateSubpage({ onBack }: SigningUpdateSubpageProps) {
     [],
   );
 
-  // 初始加载配置、签名状态、第三方已安装应用列表与 GitHub 最新版本，并在满足到期前 3 天条件时静默自动准备（绝不自动安装）
+  // 初始加载配置、更新通道、签名状态、第三方已安装应用列表与 GitHub 最新版本，并在满足到期前 3 天条件时静默自动准备（绝不自动安装）
   useEffect(() => {
     mountedRef.current = true;
     let active = true;
     selfSigningService.ensureForegroundAutoPrepareListener();
 
     void (async () => {
-      const [loadedCfg, thirdPartyList] = await Promise.all([
+      const [loadedCfg, loadedChannel, thirdPartyList] = await Promise.all([
         selfSigningService.getConfig(),
+        selfSigningService.getUpdateChannel(),
         selfSigningService.getInstalledThirdPartyApps(),
       ]);
       if (!active) return;
       setConfig(loadedCfg);
+      setUpdateChannel(loadedChannel);
       setAnisetteDraft(loadedCfg.anisetteUrl);
       setMirrorDraft(loadedCfg.githubMirror);
       setLoopbackIpDraft(loadedCfg.loopbackIp);
@@ -217,7 +231,7 @@ export function SigningUpdateSubpage({ onBack }: SigningUpdateSubpageProps) {
 
       const [nextStatus, nextRel] = await Promise.all([
         refreshStatus(),
-        refreshLatestRelease(loadedCfg.githubMirror, false),
+        refreshLatestRelease(loadedCfg.githubMirror, false, loadedChannel),
       ]);
       if (!active) return;
 
@@ -281,10 +295,28 @@ export function SigningUpdateSubpage({ onBack }: SigningUpdateSubpageProps) {
   const isExpiryUrgent =
     liveRemainingSeconds !== null && liveRemainingSeconds <= EXPIRY_URGENT_SECONDS;
 
+  const effectiveInstalledVersion = useMemo(
+    () => resolveEffectiveInstalledVersion(status?.appVersion),
+    [status?.appVersion],
+  );
+  const isInstalledPrerelease = useMemo(
+    () => isPrereleaseVersion(effectiveInstalledVersion),
+    [effectiveInstalledVersion],
+  );
+
   const hasUpdate = useMemo(() => {
-    if (!status || !latestRelease) return false;
-    return isNewerVersion(status.appVersion, latestRelease.tag);
-  }, [status, latestRelease]);
+    if (!latestRelease) return false;
+    return isNewerVersion(effectiveInstalledVersion, latestRelease.tag);
+  }, [effectiveInstalledVersion, latestRelease]);
+
+  const snapshotWaitingForStable = useMemo(
+    () =>
+      isInstalledPrerelease &&
+      updateChannel === 'stable' &&
+      !hasUpdate &&
+      Boolean(latestRelease),
+    [isInstalledPrerelease, updateChannel, hasUpdate, latestRelease],
+  );
 
   const preparedMatchesUpdate = useMemo(() => {
     if (!status?.hasPreparedPackage || !status.preparedPackage || !latestRelease) return false;
@@ -293,6 +325,19 @@ export function SigningUpdateSubpage({ onBack }: SigningUpdateSubpageProps) {
       normalizeVersionTag(latestRelease.tag)
     );
   }, [status, latestRelease]);
+
+  const handleChangeUpdateChannel = async (nextChannel: UpdateChannel) => {
+    if (nextChannel === updateChannel) return;
+    void haptics.selection();
+    setUpdateChannel(nextChannel);
+    setNotice(null);
+    try {
+      await selfSigningService.saveUpdateChannel(nextChannel);
+    } catch {
+      // 忽略持久化异常，仍按新通道即时检查
+    }
+    void refreshLatestRelease(config.githubMirror, true, nextChannel);
+  };
 
   const isBusy = activeTask !== 'none' || authBusy;
 
@@ -699,7 +744,7 @@ export function SigningUpdateSubpage({ onBack }: SigningUpdateSubpageProps) {
       setMirrorDraft(next.githubMirror);
       setLoopbackIpDraft(next.loopbackIp);
       setNotice({ type: 'success', text: i18nT('signing.notice.advancedSaved') });
-      void refreshLatestRelease(next.githubMirror, true);
+      void refreshLatestRelease(next.githubMirror, true, updateChannel);
     } catch (err) {
       if (mountedRef.current) {
         setNotice({
@@ -971,8 +1016,8 @@ export function SigningUpdateSubpage({ onBack }: SigningUpdateSubpageProps) {
 
   const handleRefreshAll = useCallback(() => {
     void refreshStatus();
-    void refreshLatestRelease(config.githubMirror, true);
-  }, [config.githubMirror, refreshLatestRelease, refreshStatus]);
+    void refreshLatestRelease(config.githubMirror, true, updateChannel);
+  }, [config.githubMirror, refreshLatestRelease, refreshStatus, updateChannel]);
 
   const nativeRightItems = useMemo(
     () => [
@@ -1064,11 +1109,20 @@ export function SigningUpdateSubpage({ onBack }: SigningUpdateSubpageProps) {
         <div className="lg-inset-group">
           {/* 当前版本 */}
           <div className="lg-list-row justify-between py-3">
-            <span className="lg-row-title">{t('signing.row.version')}</span>
+            <div className="flex min-w-0 items-center gap-2">
+              <span className="lg-row-title flex-none">{t('signing.row.version')}</span>
+              {isInstalledPrerelease && (
+                <span
+                  className="inline-flex items-center rounded-full bg-[var(--lg-orange-soft)] px-2 py-0.5 text-[11px] font-semibold text-[var(--lg-orange)]"
+                >
+                  {t('updateChannel.snapshotBadge')}
+                </span>
+              )}
+            </div>
             <div className="text-right">
               <span className="font-mono text-[14px] font-medium text-[var(--lg-text)]">
-                {status
-                  ? `v${normalizeVersionTag(status.appVersion) || status.appVersion}`
+                {effectiveInstalledVersion
+                  ? `v${effectiveInstalledVersion}`
                   : t('signing.reading')}
               </span>
               {status?.buildNumber && status.buildNumber !== '0' && (
@@ -1082,14 +1136,47 @@ export function SigningUpdateSubpage({ onBack }: SigningUpdateSubpageProps) {
             </div>
           </div>
 
+          {/* 更新通道：正式版 / 快照版 */}
+          <div className="lg-list-row flex-col items-stretch gap-2 py-3.5">
+            <span className="text-[15px] font-medium text-[var(--lg-text)]">
+              {t('updateChannel.label')}
+            </span>
+            <LiquidSegmented<UpdateChannel>
+              ariaLabel={t('updateChannel.aria')}
+              size="sm"
+              value={updateChannel}
+              onChange={(next) => void handleChangeUpdateChannel(next)}
+              options={[
+                {
+                  value: 'stable',
+                  label: t('updateChannel.stable'),
+                  disabled: !configLoaded || checkingRelease,
+                },
+                {
+                  value: 'snapshot',
+                  label: t('updateChannel.snapshot'),
+                  disabled: !configLoaded || checkingRelease,
+                },
+              ]}
+            />
+            <p className="text-[12px] leading-snug text-[var(--lg-text-secondary)]">
+              {t('updateChannel.desc')}
+            </p>
+          </div>
+
           {/* 最新版本 */}
           <div className="lg-list-row justify-between py-3">
-            <div className="flex min-w-0 items-center gap-2">
+            <div className="flex min-w-0 flex-wrap items-center gap-1.5">
               <span className="lg-row-title flex-none">{t('signing.row.latest')}</span>
               {hasUpdate && latestRelease && (
                 <span className="lg-tag" data-tone="accent">
                   <Sparkles className="h-3 w-3" />
                   {t('signing.tagNew')}
+                </span>
+              )}
+              {latestRelease?.isPrerelease && (
+                <span className="inline-flex items-center rounded-full bg-[var(--lg-orange-soft)] px-2 py-0.5 text-[11px] font-semibold text-[var(--lg-orange)]">
+                  {t('updateChannel.snapshotBadge')}
                 </span>
               )}
             </div>
@@ -1114,7 +1201,9 @@ export function SigningUpdateSubpage({ onBack }: SigningUpdateSubpageProps) {
                 <div className="flex flex-col items-end">
                   <button
                     type="button"
-                    onClick={() => void refreshLatestRelease(config.githubMirror, true)}
+                    onClick={() =>
+                      void refreshLatestRelease(config.githubMirror, true, updateChannel)
+                    }
                     className="text-[13px] font-medium text-[var(--lg-accent)] active:opacity-65"
                   >
                     {releaseError ? t('signing.checkFailedRetry') : t('signing.checkNow')}
@@ -1128,6 +1217,17 @@ export function SigningUpdateSubpage({ onBack }: SigningUpdateSubpageProps) {
               )}
             </div>
           </div>
+
+          {/* 运行快照版并切回正式版通道且尚无更高正式版时的明确说明（不触发降级） */}
+          {snapshotWaitingForStable && (
+            <div className="lg-list-row py-2.5">
+              <p className="text-[12.5px] leading-relaxed text-[var(--lg-text-secondary)]">
+                {t('updateChannel.snapshotWaitingStable', {
+                  current: effectiveInstalledVersion,
+                })}
+              </p>
+            </div>
+          )}
 
           {/* 安装签名有效期至 */}
           <div className="lg-list-row justify-between py-3">

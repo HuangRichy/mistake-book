@@ -9,16 +9,28 @@ import {
   DEFAULT_SELF_SIGNING_CONFIG,
   getInstalledThirdPartyApps,
   getSelfSigningConfig,
+  getUpdateChannel,
   removeInstalledThirdPartyAppRecord,
   saveSelfSigningConfig,
+  saveUpdateChannel,
   upsertInstalledThirdPartyApp,
 } from '../../db';
 import type {
   InstalledThirdPartyAppRecord,
   SelfSigningConfig,
+  UpdateChannel,
 } from '../../types/schema';
 import { appLogger } from '../../utils/appLogger';
 import { t } from '../../i18n';
+import {
+  compareSemVer,
+  getCurrentAppVersion,
+  isNewerVersion as isNewerSemVer,
+  isPrereleaseVersion,
+  normalizeVersionTag,
+  resolveEffectiveInstalledVersion,
+  selectBestReleaseForChannel,
+} from './versionCompare';
 import {
   checkNativeLoopbackAndPairing,
   clearNativePreparedPackage,
@@ -56,8 +68,15 @@ export const AUTO_RENEW_LEAD_SECONDS = 3 * 24 * 3600; // 到期前 3 天自动�
 export const EXPIRY_URGENT_SECONDS = 24 * 3600; // 不足 24 小时标红提示
 
 const RELEASE_CACHE_TTL_MS = 10 * 60 * 1000; // 10 分钟缓存
-const RELEASE_CACHE_STORAGE_KEY = 'mistake_book_ios_release_cache_v1';
+const RELEASE_CACHE_STORAGE_KEY = 'mistake_book_release_cache_v2';
 const AUTO_PREPARE_COOLDOWN_MS = 15 * 60 * 1000; // 后台静默失败退避 15 分钟，避免高频打苹果接口
+
+export type UpdatePlatform = 'ios' | 'android' | 'harmonyos' | 'web';
+
+export interface FetchReleaseOptions {
+  channel?: UpdateChannel;
+  platform?: UpdatePlatform;
+}
 
 export type SigningActiveTask =
   | 'none'
@@ -79,16 +98,19 @@ export interface AppReleaseInfo {
   name: string;
   assetName: string;
   downloadUrl: string;
+  releaseUrl: string;
   size: number;
   publishedAt: string;
   sha256: string | null;
   sha256Official: boolean;
   sha256SumsUrl: string | null;
   checkedAt: number;
+  isPrerelease: boolean;
+  channel: UpdateChannel;
 }
 
 interface ReleaseCacheEntry {
-  mirrorKey: string;
+  cacheKey: string;
   fetchedAt: number;
   info: AppReleaseInfo;
 }
@@ -163,35 +185,19 @@ export function setSigningRuntime(
   emitSigningRuntime();
 }
 
-export function normalizeVersionTag(raw: string | null | undefined): string {
-  if (!raw) return '';
-  return raw.trim().replace(/^v/i, '');
-}
-
-function parseSemverParts(raw: string): number[] {
-  const cleaned = normalizeVersionTag(raw).split('-')[0] ?? '';
-  return cleaned
-    .split('.')
-    .map((seg) => {
-      const m = seg.match(/^\d+/);
-      return m ? Number.parseInt(m[0], 10) : 0;
-    });
-}
+export {
+  compareSemVer,
+  getCurrentAppVersion,
+  isPrereleaseVersion,
+  normalizeVersionTag,
+  resolveEffectiveInstalledVersion,
+};
 
 /**
- * 比较两个语义化版本号：a > b 返回 1，a < b 返回 -1，相等返回 0
+ * 比较两个语义化版本号（完整 SemVer 2.0，含预发布版本排序）：a > b 返回正数，a < b 返回负数，相等返回 0
  */
 export function compareVersions(a: string, b: string): number {
-  const pa = parseSemverParts(a);
-  const pb = parseSemverParts(b);
-  const len = Math.max(pa.length, pb.length);
-  for (let i = 0; i < len; i += 1) {
-    const va = pa[i] ?? 0;
-    const vb = pb[i] ?? 0;
-    if (va > vb) return 1;
-    if (va < vb) return -1;
-  }
-  return 0;
+  return compareSemVer(a, b);
 }
 
 export function isNewerVersion(currentVersion: string, latestTagOrVersion: string): boolean {
@@ -200,7 +206,7 @@ export function isNewerVersion(currentVersion: string, latestTagOrVersion: strin
   if (!lat || !cur || cur === 'web' || cur === '0.0.0') {
     return Boolean(lat && cur !== lat);
   }
-  return compareVersions(lat, cur) > 0;
+  return isNewerSemVer(cur, lat);
 }
 
 export function validateHttpsMirrorUrl(raw: string): { ok: true; value: string } | { ok: false; error: string } {
@@ -480,34 +486,77 @@ function extractTagFromReleaseUrl(raw: string): string | null {
   return tag;
 }
 
-function extractAppTagFromAtom(xml: string): string | null {
+function extractAllAppTagsFromAtom(xml: string): string[] {
   const marker = '/releases/tag/';
+  const tags: string[] = [];
+  const seen = new Set<string>();
   let offset = 0;
   while (true) {
     const pos = xml.indexOf(marker, offset);
     if (pos < 0) break;
     const tag = extractTagFromReleaseUrl(xml.slice(pos));
-    if (tag) return tag;
+    if (tag && !seen.has(tag)) {
+      seen.add(tag);
+      tags.push(tag);
+    }
     offset = pos + marker.length;
   }
-  return null;
+  return tags;
 }
 
-function extractIpaAssetFromExpandedHtml(html: string, tag: string): string | null {
+function selectPlatformAssetFromList(
+  assets: readonly GhAsset[],
+  platform: UpdatePlatform,
+): GhAsset | null {
+  const validAssets = assets.filter(
+    (a): a is GhAsset & { name: string } =>
+      typeof a?.name === 'string' && isSafePathSegment(a.name),
+  );
+  if (platform === 'ios') {
+    return (
+      validAssets.find((a) => a.name.toLowerCase() === DEFAULT_IPA_ASSET_NAME.toLowerCase()) ??
+      validAssets.find((a) => a.name.toLowerCase().endsWith('.ipa')) ??
+      null
+    );
+  }
+  if (platform === 'android') {
+    return validAssets.find((a) => a.name.toLowerCase().endsWith('.apk')) ?? null;
+  }
+  if (platform === 'harmonyos') {
+    return validAssets.find((a) => a.name.toLowerCase().endsWith('.hap')) ?? null;
+  }
+  // Web：匹配任意主流安装包资产即可
+  return (
+    validAssets.find((a) => /\.(ipa|apk|hap|dmg|exe)$/i.test(a.name)) ??
+    validAssets[0] ??
+    null
+  );
+}
+
+function extractPlatformAssetFromExpandedHtml(
+  html: string,
+  tag: string,
+  platform: UpdatePlatform,
+): string | null {
   const prefix = `/releases/download/${tag}/`;
   let offset = 0;
+  const candidates: string[] = [];
   while (true) {
     const pos = html.indexOf(prefix, offset);
     if (pos < 0) break;
     const start = pos + prefix.length;
     const tail = html.slice(start);
     const name = tail.split(/["'?#<>\s]/)[0]?.trim() ?? '';
-    if (name && isSafePathSegment(name) && name.toLowerCase().endsWith('.ipa')) {
-      return name;
+    if (name && isSafePathSegment(name)) {
+      candidates.push(name);
     }
     offset = start;
   }
-  return null;
+  const matched = selectPlatformAssetFromList(
+    candidates.map((name) => ({ name })),
+    platform,
+  );
+  return matched?.name ?? null;
 }
 
 function isValidCachedReleaseInfo(info: unknown): info is AppReleaseInfo {
@@ -526,6 +575,12 @@ function isValidCachedReleaseInfo(info: unknown): info is AppReleaseInfo {
   if (typeof rec.downloadUrl !== 'string' || !isOfficialGitHubUrl(rec.downloadUrl)) {
     return false;
   }
+  if (typeof rec.isPrerelease !== 'boolean') {
+    return false;
+  }
+  if (rec.channel !== 'stable' && rec.channel !== 'snapshot') {
+    return false;
+  }
   if (rec.sha256SumsUrl !== null && rec.sha256SumsUrl !== undefined) {
     if (typeof rec.sha256SumsUrl !== 'string' || !isOfficialGitHubUrl(rec.sha256SumsUrl)) {
       return false;
@@ -542,11 +597,11 @@ function isValidCachedReleaseInfo(info: unknown): info is AppReleaseInfo {
   return true;
 }
 
-function readCachedRelease(mirrorKey: string): AppReleaseInfo | null {
+function readCachedRelease(cacheKey: string): AppReleaseInfo | null {
   const now = Date.now();
   if (
     memoryReleaseCache &&
-    memoryReleaseCache.mirrorKey === mirrorKey &&
+    memoryReleaseCache.cacheKey === cacheKey &&
     now - memoryReleaseCache.fetchedAt < RELEASE_CACHE_TTL_MS &&
     isValidCachedReleaseInfo(memoryReleaseCache.info)
   ) {
@@ -558,7 +613,7 @@ function readCachedRelease(mirrorKey: string): AppReleaseInfo | null {
       if (raw) {
         const parsed = JSON.parse(raw) as Partial<ReleaseCacheEntry>;
         if (
-          parsed.mirrorKey === mirrorKey &&
+          parsed.cacheKey === cacheKey &&
           typeof parsed.fetchedAt === 'number' &&
           now - parsed.fetchedAt < RELEASE_CACHE_TTL_MS &&
           isValidCachedReleaseInfo(parsed.info)
@@ -577,9 +632,9 @@ function readCachedRelease(mirrorKey: string): AppReleaseInfo | null {
   return null;
 }
 
-function writeCachedRelease(mirrorKey: string, info: AppReleaseInfo): void {
+function writeCachedRelease(cacheKey: string, info: AppReleaseInfo): void {
   const entry: ReleaseCacheEntry = {
-    mirrorKey,
+    cacheKey,
     fetchedAt: Date.now(),
     info,
   };
@@ -607,6 +662,8 @@ export function invalidateReleaseCache(): void {
 async function buildReleaseInfoFromTag(
   tag: string,
   mirrorKey: string,
+  channel: UpdateChannel,
+  platform: UpdatePlatform,
 ): Promise<AppReleaseInfo> {
   let assetName = DEFAULT_IPA_ASSET_NAME;
   const expandedDirectUrl = `https://github.com/${GITHUB_REPO}/releases/expanded_assets/${tag}`;
@@ -618,7 +675,7 @@ async function buildReleaseInfoFromTag(
     try {
       const expResp = await httpGetText(expUrl, {}, 10000);
       if (expResp.ok) {
-        const found = extractIpaAssetFromExpandedHtml(expResp.text, tag);
+        const found = extractPlatformAssetFromExpandedHtml(expResp.text, tag, platform);
         if (found) {
           assetName = found;
           break;
@@ -630,6 +687,7 @@ async function buildReleaseInfoFromTag(
   }
 
   const downloadUrl = `https://github.com/${GITHUB_REPO}/releases/download/${tag}/${assetName}`;
+  const releaseUrl = `https://github.com/${GITHUB_REPO}/releases/tag/${encodeURIComponent(tag)}`;
   const sumsUrl = `https://github.com/${GITHUB_REPO}/releases/download/${tag}/SHA256SUMS.txt`;
   // 即使版本发现走镜像或网页降级，SHA-256 仍严格只从 GitHub 官方源直连拉取
   const officialSha = await fetchOfficialSha256FromSums(sumsUrl, assetName);
@@ -640,16 +698,23 @@ async function buildReleaseInfoFromTag(
     name: `MistakeBook ${tag}`,
     assetName,
     downloadUrl,
+    releaseUrl,
     size: 0,
     publishedAt: '',
     sha256: officialSha,
     sha256Official: officialSha !== null,
     sha256SumsUrl: sumsUrl,
     checkedAt: Date.now(),
+    isPrerelease: isPrereleaseVersion(tag),
+    channel,
   };
 }
 
-async function discoverReleaseViaAtom(mirrorKey: string): Promise<AppReleaseInfo | null> {
+async function discoverReleaseViaAtom(
+  mirrorKey: string,
+  channel: UpdateChannel,
+  platform: UpdatePlatform,
+): Promise<AppReleaseInfo | null> {
   const directAtomUrl = `https://github.com/${GITHUB_REPO}/releases.atom`;
   const candidates = mirrorKey
     ? [directAtomUrl, applyMirrorPrefix(directAtomUrl, mirrorKey)]
@@ -657,11 +722,23 @@ async function discoverReleaseViaAtom(mirrorKey: string): Promise<AppReleaseInfo
 
   for (const atomUrl of candidates) {
     try {
-      const resp = await httpGetText(atomUrl, { Accept: 'application/atom+xml,application/xml,text/xml' }, 12000);
+      const resp = await httpGetText(
+        atomUrl,
+        { Accept: 'application/atom+xml,application/xml,text/xml' },
+        12000,
+      );
       if (!resp.ok) continue;
-      const tag = extractAppTagFromAtom(resp.text);
-      if (!tag) continue;
-      return await buildReleaseInfoFromTag(tag, mirrorKey);
+      const tags = extractAllAppTagsFromAtom(resp.text);
+      const picked = selectBestReleaseForChannel(
+        tags.map((tag_name) => ({
+          tag_name,
+          draft: false,
+          prerelease: isPrereleaseVersion(tag_name),
+        })),
+        channel,
+      );
+      if (!picked?.tag_name) continue;
+      return await buildReleaseInfoFromTag(picked.tag_name, mirrorKey, channel, platform);
     } catch {
       // 尝试下一个候选
     }
@@ -669,7 +746,11 @@ async function discoverReleaseViaAtom(mirrorKey: string): Promise<AppReleaseInfo
   return null;
 }
 
-async function discoverReleaseViaLatestRedirect(mirrorKey: string): Promise<AppReleaseInfo | null> {
+async function discoverReleaseViaLatestRedirect(
+  mirrorKey: string,
+  channel: UpdateChannel,
+  platform: UpdatePlatform,
+): Promise<AppReleaseInfo | null> {
   const directLatestUrl = `https://github.com/${GITHUB_REPO}/releases/latest`;
   const candidates = mirrorKey
     ? [directLatestUrl, applyMirrorPrefix(directLatestUrl, mirrorKey)]
@@ -681,9 +762,13 @@ async function discoverReleaseViaLatestRedirect(mirrorKey: string): Promise<AppR
       if (!resp.ok) continue;
       const tag =
         (resp.finalUrl ? extractTagFromReleaseUrl(resp.finalUrl) : null) ??
-        extractAppTagFromAtom(resp.text);
+        extractAllAppTagsFromAtom(resp.text).find((tItem) =>
+          channel === 'stable' ? !isPrereleaseVersion(tItem) : true,
+        ) ??
+        null;
       if (!tag) continue;
-      return await buildReleaseInfoFromTag(tag, mirrorKey);
+      if (channel === 'stable' && isPrereleaseVersion(tag)) continue;
+      return await buildReleaseInfoFromTag(tag, mirrorKey, channel, platform);
     } catch {
       // 尝试下一个候选
     }
@@ -692,26 +777,31 @@ async function discoverReleaseViaLatestRedirect(mirrorKey: string): Promise<AppR
 }
 
 /**
- * 检查 GitHub Releases 最新 iOS App 版本：
- * - 自动跳过 draft 与 setup-v* 桌面安装器标签；
- * - 原生端使用 CapacitorHttp 绕过 WKWebView CORS 并兼容 JSON 自动反序列化；
+ * 按当前/指定更新通道检查 GitHub Releases 最新版本：
+ * - `stable` 通道：仅检索非 draft 且非 prerelease 的正式版，完全忽略快照/预发布版；
+ * - `snapshot` 通道：拉取 `/releases?per_page=20`（过滤 draft），按完整 SemVer 2.0 规则统一比较正式版与快照版，
+ *   选出版本号最高且包含当前平台有效安装包资产（iOS `.ipa` / Android `.apk` / HarmonyOS `.hap`）的 Release；
  * - 当 api.github.com 限流 (403/429) 或超时时，自动无缝降级到 releases.atom 与 releases/latest 重定向解析；
  * - 强制仅采信官方 API digest 或直连 GitHub 官方 SHA256SUMS.txt；
- * - 内置 10 分钟缓存并在读取时重校验官方域与哈希格式。
+ * - 内置 10 分钟缓存（按 channel|platform|mirror 分桶）并在读取时重校验官方域与哈希格式。
  */
 export async function fetchLatestAppRelease(
   mirrorUrl?: string,
   forceRefresh = false,
+  options?: FetchReleaseOptions,
 ): Promise<AppReleaseInfo> {
   const mirrorCheck = validateHttpsMirrorUrl(mirrorUrl ?? '');
   const mirrorKey = mirrorCheck.ok ? mirrorCheck.value : '';
+  const channel: UpdateChannel = options?.channel ?? (await getUpdateChannel());
+  const platform: UpdatePlatform = options?.platform ?? 'ios';
+  const cacheKey = `${channel}|${platform}|${mirrorKey}`;
 
   if (!forceRefresh) {
-    const cached = readCachedRelease(mirrorKey);
+    const cached = readCachedRelease(cacheKey);
     if (cached) return cached;
   }
 
-  const officialApiUrl = `https://api.github.com/repos/${GITHUB_REPO}/releases?per_page=30`;
+  const officialApiUrl = `https://api.github.com/repos/${GITHUB_REPO}/releases?per_page=20`;
   const candidates: Array<{ url: string; official: boolean }> = [
     { url: officialApiUrl, official: true },
   ];
@@ -740,6 +830,7 @@ export async function fetchLatestAppRelease(
         appLogger.warn('system', 'GitHub Releases API 限流，准备尝试降级源', {
           status: resp.status,
           official: candidate.official,
+          channel,
         });
         continue;
       }
@@ -749,6 +840,7 @@ export async function fetchLatestAppRelease(
         appLogger.warn('system', 'GitHub Releases API 返回非 2xx 状态码', {
           status: resp.status,
           official: candidate.official,
+          channel,
         });
         continue;
       }
@@ -773,89 +865,115 @@ export async function fetchLatestAppRelease(
       appLogger.warn('system', 'GitHub Releases API 请求失败，尝试降级', {
         reason: shortReason,
         official: candidate.official,
+        channel,
         error: err instanceof Error ? err.message : String(err),
       });
     }
   }
 
-  // API 限流、超时或解析异常时，无论是否配置镜像均自动降级到 releases.atom 与 releases/latest 重定向解析
+  // API 限流、超时或解析异常时，按所选通道降级到 releases/latest 或 releases.atom
   if (!releases) {
-    const atomFallback = await discoverReleaseViaAtom(mirrorKey);
+    if (channel === 'stable') {
+      const latestFallback = await discoverReleaseViaLatestRedirect(mirrorKey, channel, platform);
+      if (latestFallback) {
+        appLogger.info('system', '已通过 releases/latest 重定向降级获取最新正式版', {
+          tag: latestFallback.tag,
+          sha256Official: latestFallback.sha256Official,
+        });
+        writeCachedRelease(cacheKey, latestFallback);
+        return latestFallback;
+      }
+    }
+    const atomFallback = await discoverReleaseViaAtom(mirrorKey, channel, platform);
     if (atomFallback) {
       appLogger.info('system', '已通过 releases.atom 降级获取最新版本', {
         tag: atomFallback.tag,
+        channel,
+        isPrerelease: atomFallback.isPrerelease,
         sha256Official: atomFallback.sha256Official,
       });
-      writeCachedRelease(mirrorKey, atomFallback);
+      writeCachedRelease(cacheKey, atomFallback);
       return atomFallback;
     }
-    const latestFallback = await discoverReleaseViaLatestRedirect(mirrorKey);
-    if (latestFallback) {
-      appLogger.info('system', '已通过 releases/latest 重定向降级获取最新版本', {
-        tag: latestFallback.tag,
-        sha256Official: latestFallback.sha256Official,
-      });
-      writeCachedRelease(mirrorKey, latestFallback);
-      return latestFallback;
+    if (channel === 'snapshot') {
+      const latestFallback = await discoverReleaseViaLatestRedirect(mirrorKey, channel, platform);
+      if (latestFallback) {
+        writeCachedRelease(cacheKey, latestFallback);
+        return latestFallback;
+      }
     }
 
     const reasonLabel = shortReason || t('signingService.errNetwork');
     appLogger.error('system', '检测最新版本失败（API 与降级源均不可用）', {
       reason: reasonLabel,
       detail: lastError,
+      channel,
     });
     throw new Error(`${reasonLabel}: ${lastError || t('signingService.errCheckHint')}`);
   }
 
-  for (const rel of releases) {
-    if (rel.draft) continue;
+  const eligibleReleases = releases.filter((rel) => {
+    if (!rel || rel.draft) return false;
     const tag = (rel.tag_name ?? '').trim();
-    if (!tag || tag.startsWith('setup-v') || !isSafePathSegment(tag)) continue;
+    if (!tag || tag.startsWith('setup-v') || !isSafePathSegment(tag)) return false;
+    return true;
+  });
+
+  const bestRel = selectBestReleaseForChannel(eligibleReleases, channel, (rel) => {
     const assets = Array.isArray(rel.assets) ? rel.assets : [];
-    const ipaAsset = assets.find((a) => (a.name ?? '').toLowerCase().endsWith('.ipa'));
-    if (!ipaAsset || !ipaAsset.name || !isSafePathSegment(ipaAsset.name)) continue;
+    return Boolean(selectPlatformAssetFromList(assets, platform));
+  });
 
-    const canonicalDownloadUrl = `https://github.com/${GITHUB_REPO}/releases/download/${tag}/${ipaAsset.name}`;
-    const canonicalSumsUrl = `https://github.com/${GITHUB_REPO}/releases/download/${tag}/SHA256SUMS.txt`;
-    const sumsAsset = assets.find((a) => (a.name ?? '').toLowerCase() === 'sha256sums.txt');
-
-    // 非官方 API 响应时绝不采信其返回 URL，按官方模板重构
-    const downloadUrl =
-      fromOfficialApi &&
-      ipaAsset.browser_download_url &&
-      isOfficialGitHubUrl(ipaAsset.browser_download_url)
-        ? ipaAsset.browser_download_url
-        : canonicalDownloadUrl;
-    const sumsUrl =
-      fromOfficialApi &&
-      sumsAsset?.browser_download_url &&
-      isOfficialGitHubUrl(sumsAsset.browser_download_url)
-        ? sumsAsset.browser_download_url
-        : canonicalSumsUrl;
-
-    let officialSha = fromOfficialApi ? parseSha256Hex(ipaAsset.digest) : null;
-    if (!officialSha && sumsUrl) {
-      officialSha = await fetchOfficialSha256FromSums(sumsUrl, ipaAsset.name);
-    }
-
-    const info: AppReleaseInfo = {
-      tag,
-      version: normalizeVersionTag(tag),
-      name: (rel.name ?? '').trim() || `MistakeBook ${tag}`,
-      assetName: ipaAsset.name,
-      downloadUrl,
-      size: typeof ipaAsset.size === 'number' ? ipaAsset.size : 0,
-      publishedAt: rel.published_at ?? '',
-      sha256: officialSha,
-      sha256Official: officialSha !== null,
-      sha256SumsUrl: sumsUrl,
-      checkedAt: Date.now(),
-    };
-    writeCachedRelease(mirrorKey, info);
-    return info;
+  if (!bestRel) {
+    throw new Error(t('signingService.errNoIpaAsset'));
   }
 
-  throw new Error(t('signingService.errNoIpaAsset'));
+  const tag = (bestRel.tag_name ?? '').trim();
+  const assets = Array.isArray(bestRel.assets) ? bestRel.assets : [];
+  const targetAsset = selectPlatformAssetFromList(assets, platform)!;
+  const assetName = targetAsset.name!;
+
+  const canonicalDownloadUrl = `https://github.com/${GITHUB_REPO}/releases/download/${tag}/${assetName}`;
+  const canonicalSumsUrl = `https://github.com/${GITHUB_REPO}/releases/download/${tag}/SHA256SUMS.txt`;
+  const sumsAsset = assets.find((a) => (a.name ?? '').toLowerCase() === 'sha256sums.txt');
+
+  // 非官方 API 响应时绝不采信其返回 URL，按官方模板重构
+  const downloadUrl =
+    fromOfficialApi &&
+    targetAsset.browser_download_url &&
+    isOfficialGitHubUrl(targetAsset.browser_download_url)
+      ? targetAsset.browser_download_url
+      : canonicalDownloadUrl;
+  const sumsUrl =
+    fromOfficialApi &&
+    sumsAsset?.browser_download_url &&
+    isOfficialGitHubUrl(sumsAsset.browser_download_url)
+      ? sumsAsset.browser_download_url
+      : canonicalSumsUrl;
+
+  let officialSha = fromOfficialApi ? parseSha256Hex(targetAsset.digest) : null;
+  if (!officialSha && sumsUrl && platform === 'ios') {
+    officialSha = await fetchOfficialSha256FromSums(sumsUrl, assetName);
+  }
+
+  const info: AppReleaseInfo = {
+    tag,
+    version: normalizeVersionTag(tag),
+    name: (bestRel.name ?? '').trim() || `MistakeBook ${tag}`,
+    assetName,
+    downloadUrl,
+    releaseUrl: `https://github.com/${GITHUB_REPO}/releases/tag/${encodeURIComponent(tag)}`,
+    size: typeof targetAsset.size === 'number' ? targetAsset.size : 0,
+    publishedAt: bestRel.published_at ?? '',
+    sha256: officialSha,
+    sha256Official: officialSha !== null,
+    sha256SumsUrl: sumsUrl,
+    checkedAt: Date.now(),
+    isPrerelease: Boolean(bestRel.prerelease) || isPrereleaseVersion(tag),
+    channel,
+  };
+  writeCachedRelease(cacheKey, info);
+  return info;
 }
 
 export interface AutoPrepareDecision {
@@ -879,6 +997,7 @@ export function evaluateAutoPrepareNeed(
     return { shouldPrepare: false, reason: 'none', targetRelease: null };
   }
 
+  const effectiveVersion = resolveEffectiveInstalledVersion(status.appVersion);
   const preparedVersion = normalizeVersionTag(status.preparedPackage?.version);
   const preparedExpiresAt = status.preparedPackage?.expiresAt ?? null;
   const nowSec = Math.floor(Date.now() / 1000);
@@ -891,7 +1010,7 @@ export function evaluateAutoPrepareNeed(
   // 1. 优先判断是否有可用的官方新版本（且官方 SHA-256 就绪，且尚未为该版本准备好新鲜预签包）
   if (
     latestRelease &&
-    isNewerVersion(status.appVersion, latestRelease.tag) &&
+    isNewerVersion(effectiveVersion, latestRelease.tag) &&
     latestRelease.sha256Official &&
     !(preparedVersion === normalizeVersionTag(latestRelease.tag) && preparedStillFresh)
   ) {
@@ -1091,6 +1210,11 @@ export const selfSigningService = {
   getConfig: getSelfSigningConfig,
   saveConfig: async (cfg: SelfSigningConfig): Promise<void> => {
     await saveSelfSigningConfig(cfg);
+    invalidateReleaseCache();
+  },
+  getUpdateChannel,
+  saveUpdateChannel: async (channel: UpdateChannel): Promise<void> => {
+    await saveUpdateChannel(channel);
     invalidateReleaseCache();
   },
   getStatus: (): Promise<SigningStatusResult> =>

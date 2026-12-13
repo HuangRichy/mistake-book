@@ -15,6 +15,8 @@ import {
   Archive,
   ChevronRight,
   Cloud,
+  ExternalLink,
+  Loader2,
   Palette,
   Printer,
   RefreshCw,
@@ -24,6 +26,7 @@ import {
   type LucideIcon,
 } from 'lucide-react';
 import { isNativeIOSPlatform } from 'native-ios-kit';
+import { LiquidSegmented } from '../../components/LiquidSegmented';
 import {
   DEFAULT_ACTIVE_MODEL_BINDINGS,
   DEFAULT_ADVANCED_CAPTURE_CONFIG,
@@ -48,10 +51,11 @@ import {
   type SyncLogEntry,
 } from '../../services/sync';
 import {
-  GITHUB_REPO,
+  getCurrentAppVersion,
   isNewerVersion,
-  normalizeVersionTag,
+  isPrereleaseVersion,
   selfSigningService,
+  type AppReleaseInfo,
 } from '../../services/update/selfSigningService';
 import type {
   ActiveModelBindings,
@@ -59,6 +63,7 @@ import type {
   AnalysisModelConfig,
   ModelProviderProfile,
   SyncConfig,
+  UpdateChannel,
   VlmConfig,
 } from '../../types/schema';
 import { useBackHandler } from '../../utils/androidBack';
@@ -1092,73 +1097,146 @@ export function SettingsPage() {
       : t('advanced.pipeline.singlePass');
 
   const hideIosSigning = isAndroidM3 || isHarmonyDesign;
-  const currentAppVersion = normalizeVersionTag(
-    typeof __APP_VERSION__ === 'string' ? __APP_VERSION__ : '0.3.2',
+  const currentAppVersion = getCurrentAppVersion();
+  const isInstalledPrerelease = isPrereleaseVersion(currentAppVersion);
+  const [updateChannel, setUpdateChannel] = useState<UpdateChannel>(() =>
+    isInstalledPrerelease ? 'snapshot' : 'stable',
   );
-  const [harmonyCheckingUpdate, setHarmonyCheckingUpdate] = useState(false);
-  const [harmonyLatestTag, setHarmonyLatestTag] = useState<string | null>(null);
-  const [harmonyUpdateNotice, setHarmonyUpdateNotice] = useState<StatusNotice | null>(null);
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [latestReleaseInfo, setLatestReleaseInfo] = useState<AppReleaseInfo | null>(null);
+  const [platformUpdateNotice, setPlatformUpdateNotice] = useState<StatusNotice | null>(null);
 
-  const handleCheckHarmonyUpdate = useCallback(async () => {
-    if (harmonyCheckingUpdate) return;
+  useEffect(() => {
+    if (isNativeIOS) return;
+    let active = true;
+    void selfSigningService.getUpdateChannel().then((ch) => {
+      if (active) setUpdateChannel(ch);
+    });
+    return () => {
+      active = false;
+    };
+  }, [isNativeIOS]);
+
+  const handleOpenReleaseDownload = useCallback((release: AppReleaseInfo) => {
     void haptics.selection();
-    setHarmonyCheckingUpdate(true);
-    setHarmonyUpdateNotice(null);
-    try {
-      const release = await selfSigningService.fetchLatestRelease('', true);
-      if (!mountedRef.current) return;
-      if (isNewerVersion(currentAppVersion, release.tag)) {
-        setHarmonyLatestTag(release.tag);
-        const releaseUrl = `https://github.com/${GITHUB_REPO}/releases/tag/${encodeURIComponent(release.tag)}`;
-        if (hasNativeShellChrome()) {
-          const actionId = await presentNativeAlert({
-            title: i18nT('settings.harmonyUpdate.dialogTitle', { tag: release.tag }),
-            message: i18nT('settings.harmonyUpdate.dialogMessage', {
-              current: currentAppVersion,
-              tag: release.tag,
-            }),
-            actions: [
-              { id: 'cancel', title: i18nT('common.cancel'), style: 'cancel' },
-              { id: 'open', title: i18nT('settings.harmonyUpdate.openReleases'), style: 'default' },
-            ],
-          });
-          if (actionId === 'open') {
-            window.location.href = releaseUrl;
-          }
-        } else {
-          setHarmonyUpdateNotice({
-            type: 'info',
-            text: i18nT('settings.harmonyUpdate.available', { tag: release.tag }),
-          });
-        }
-      } else {
-        setHarmonyLatestTag(null);
-        const latestMsg = i18nT('settings.harmonyUpdate.latest', {
-          version: currentAppVersion,
-        });
-        if (!(isNativeHarmonyPlatform() && harmonyShowToast(latestMsg, 2200))) {
-          setHarmonyUpdateNotice({ type: 'success', text: latestMsg });
-        }
-      }
-    } catch {
-      if (!mountedRef.current) return;
-      void haptics.notifyWarning();
-      const errMsg = i18nT('settings.harmonyUpdate.failed');
-      if (!(isNativeHarmonyPlatform() && harmonyShowToast(errMsg, 2400))) {
-        setHarmonyUpdateNotice({ type: 'error', text: errMsg });
-      }
-    } finally {
-      if (mountedRef.current) {
-        setHarmonyCheckingUpdate(false);
-      }
+    if (isNativeHarmonyPlatform()) {
+      window.location.href = release.releaseUrl;
+      return;
     }
-  }, [harmonyCheckingUpdate, currentAppVersion]);
+    const opened = window.open(release.releaseUrl, '_blank', 'noopener,noreferrer');
+    if (!opened) {
+      window.location.href = release.releaseUrl;
+    }
+  }, []);
 
-  const harmonyVersionSummary = harmonyCheckingUpdate
-    ? t('settings.harmonyUpdate.checking')
-    : harmonyLatestTag
-      ? t('settings.harmonyUpdate.available', { tag: harmonyLatestTag })
-      : `v${currentAppVersion}`;
+  const handleCheckPlatformUpdate = useCallback(
+    async (channelOverride?: UpdateChannel) => {
+      if (checkingUpdate) return;
+      const targetChannel = channelOverride ?? updateChannel;
+      void haptics.selection();
+      setCheckingUpdate(true);
+      setPlatformUpdateNotice(null);
+      try {
+        const runtimePlatform = getRuntimePlatform();
+        const updatePlatform =
+          runtimePlatform === 'android' ||
+          runtimePlatform === 'harmonyos' ||
+          runtimePlatform === 'ios'
+            ? runtimePlatform
+            : 'web';
+        const release = await selfSigningService.fetchLatestRelease('', true, {
+          channel: targetChannel,
+          platform: updatePlatform,
+        });
+        if (!mountedRef.current) return;
+        setLatestReleaseInfo(release);
+        if (isNewerVersion(currentAppVersion, release.tag)) {
+          if (hasNativeShellChrome()) {
+            const actionId = await presentNativeAlert({
+              title: i18nT('settings.harmonyUpdate.dialogTitle', { tag: release.tag }),
+              message: i18nT('settings.harmonyUpdate.dialogMessage', {
+                current: currentAppVersion,
+                tag: release.tag,
+              }),
+              actions: [
+                { id: 'cancel', title: i18nT('common.cancel'), style: 'cancel' },
+                { id: 'open', title: i18nT('settings.harmonyUpdate.openReleases'), style: 'default' },
+              ],
+            });
+            if (actionId === 'open') {
+              handleOpenReleaseDownload(release);
+            }
+          }
+        } else if (isInstalledPrerelease && targetChannel === 'stable') {
+          setPlatformUpdateNotice({
+            type: 'info',
+            text: i18nT('updateChannel.snapshotWaitingStable', {
+              current: currentAppVersion,
+            }),
+          });
+        } else {
+          const latestMsg = i18nT('settings.harmonyUpdate.latest', {
+            version: currentAppVersion,
+          });
+          if (!(isNativeHarmonyPlatform() && harmonyShowToast(latestMsg, 2200))) {
+            setPlatformUpdateNotice({ type: 'success', text: latestMsg });
+          }
+        }
+      } catch {
+        if (!mountedRef.current) return;
+        void haptics.notifyWarning();
+        const errMsg = i18nT('settings.harmonyUpdate.failed');
+        if (!(isNativeHarmonyPlatform() && harmonyShowToast(errMsg, 2400))) {
+          setPlatformUpdateNotice({ type: 'error', text: errMsg });
+        }
+      } finally {
+        if (mountedRef.current) {
+          setCheckingUpdate(false);
+        }
+      }
+    },
+    [
+      checkingUpdate,
+      updateChannel,
+      currentAppVersion,
+      isInstalledPrerelease,
+      handleOpenReleaseDownload,
+    ],
+  );
+
+  const handleChangePlatformUpdateChannel = useCallback(
+    async (nextChannel: UpdateChannel) => {
+      if (nextChannel === updateChannel) return;
+      void haptics.selection();
+      setUpdateChannel(nextChannel);
+      setLatestReleaseInfo(null);
+      setPlatformUpdateNotice(null);
+      try {
+        await selfSigningService.saveUpdateChannel(nextChannel);
+      } catch {
+        // 忽略持久化异常，仍按新通道即时检查
+      }
+      void handleCheckPlatformUpdate(nextChannel);
+    },
+    [updateChannel, handleCheckPlatformUpdate],
+  );
+
+  const hasPlatformUpdate = useMemo(
+    () =>
+      Boolean(
+        latestReleaseInfo && isNewerVersion(currentAppVersion, latestReleaseInfo.tag),
+      ),
+    [latestReleaseInfo, currentAppVersion],
+  );
+
+  const platformSnapshotWaitingStable = useMemo(
+    () =>
+      isInstalledPrerelease &&
+      updateChannel === 'stable' &&
+      !hasPlatformUpdate &&
+      Boolean(latestReleaseInfo),
+    [isInstalledPrerelease, updateChannel, hasPlatformUpdate, latestReleaseInfo],
+  );
 
   useEffect(() => {
     if (hideIosSigning && activeSubpage === 'signing_update') {
@@ -1180,10 +1258,6 @@ export function SettingsPage() {
             <span>{t('settings.reloadConfig')}</span>
           </button>
         </div>
-      )}
-
-      {isHarmonyDesign && harmonyUpdateNotice && (
-        <NoticeBanner notice={harmonyUpdateNotice} />
       )}
 
       {/* 分组 1：外观与语言 & 打印与 PDF 导出 */}
@@ -1232,7 +1306,7 @@ export function SettingsPage() {
         </div>
       </section>
 
-      {/* 分组 3：数据与备份 & 高级与诊断（Android / HarmonyOS 端自动隐藏 iOS 专属「安装签名与更新」，HarmonyOS 保留版本检测） */}
+      {/* 分组 3：数据与备份 & 高级与诊断（iOS 端保留「安装签名与更新」） */}
       <section aria-label={t('settings.group.dataAndSystem')}>
         {(isAndroidM3 || isHarmonyDesign) && (
           <h2 className="lg-group-header">{t('settings.group.dataAndSystem')}</h2>
@@ -1252,15 +1326,6 @@ export function SettingsPage() {
             iconColor="var(--lg-icon-gray)"
             onClick={() => handleOpenSubpage('advanced')}
           />
-          {isHarmonyDesign && (
-            <SettingsIndexRow
-              title={t('settings.harmonyUpdate.rowTitle')}
-              value={harmonyVersionSummary}
-              icon={RefreshCw}
-              iconColor="var(--lg-icon-indigo)"
-              onClick={() => void handleCheckHarmonyUpdate()}
-            />
-          )}
           {!hideIosSigning && (
             <SettingsIndexRow
               title={t('settings.row.signingUpdate')}
@@ -1272,6 +1337,125 @@ export function SettingsPage() {
           )}
         </div>
       </section>
+
+      {/* 分组 4（Android / HarmonyOS / Web）：版本更新与正式版/快照版通道选择 */}
+      {!isNativeIOS && (
+        <section aria-label={t('settings.harmonyUpdate.rowTitle')}>
+          <h2 className="lg-group-header">{t('settings.harmonyUpdate.rowTitle')}</h2>
+          <div className="lg-inset-group">
+            {/* 当前版本 + 手动检测更新 */}
+            <div className="lg-list-row justify-between gap-2 py-3">
+              <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+                <span className="lg-row-title flex-none">{t('signing.row.version')}</span>
+                <span className="font-mono text-[13.5px] font-medium text-[var(--lg-text-secondary)]">
+                  v{currentAppVersion}
+                </span>
+                {isInstalledPrerelease && (
+                  <span className="inline-flex items-center rounded-full bg-[var(--lg-orange-soft)] px-2 py-0.5 text-[11px] font-semibold text-[var(--lg-orange)]">
+                    {t('updateChannel.snapshotBadge')}
+                  </span>
+                )}
+              </div>
+              <button
+                type="button"
+                disabled={checkingUpdate}
+                onClick={() => void handleCheckPlatformUpdate()}
+                className={
+                  isAndroidM3
+                    ? 'm3-btn-text shrink-0'
+                    : 'lg-pill-btn min-h-[34px] shrink-0 px-3 text-[12.5px] font-semibold text-[var(--lg-accent)]'
+                }
+              >
+                {checkingUpdate ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <RefreshCw className="h-3.5 w-3.5" />
+                )}
+                <span>
+                  {checkingUpdate
+                    ? t('settings.harmonyUpdate.checking')
+                    : t('updateChannel.checkUpdateBtn')}
+                </span>
+              </button>
+            </div>
+
+            {/* 更新通道：正式版 / 快照版 */}
+            <div className="lg-list-row flex-col items-stretch gap-2 py-3.5">
+              <span className="text-[15px] font-medium text-[var(--lg-text)]">
+                {t('updateChannel.label')}
+              </span>
+              <LiquidSegmented<UpdateChannel>
+                ariaLabel={t('updateChannel.aria')}
+                size="sm"
+                value={updateChannel}
+                onChange={(next) => void handleChangePlatformUpdateChannel(next)}
+                options={[
+                  {
+                    value: 'stable',
+                    label: t('updateChannel.stable'),
+                    disabled: checkingUpdate,
+                  },
+                  {
+                    value: 'snapshot',
+                    label: t('updateChannel.snapshot'),
+                    disabled: checkingUpdate,
+                  },
+                ]}
+              />
+              <p className="text-[12px] leading-snug text-[var(--lg-text-secondary)]">
+                {t('updateChannel.desc')}
+              </p>
+            </div>
+
+            {/* 检测到更新结果（带快照版标签与跳转下载页入口） */}
+            {latestReleaseInfo && hasPlatformUpdate && (
+              <div className="lg-list-row flex-col items-stretch gap-2.5 py-3.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="font-mono text-[14px] font-semibold text-[var(--lg-text)]">
+                      {latestReleaseInfo.tag}
+                    </span>
+                    <span className="lg-tag" data-tone="accent">
+                      <Sparkles className="h-3 w-3" />
+                      {t('signing.tagNew')}
+                    </span>
+                    {latestReleaseInfo.isPrerelease && (
+                      <span className="inline-flex items-center rounded-full bg-[var(--lg-orange-soft)] px-2 py-0.5 text-[11px] font-semibold text-[var(--lg-orange)]">
+                        {t('updateChannel.snapshotBadge')}
+                      </span>
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => handleOpenReleaseDownload(latestReleaseInfo)}
+                    className="lg-primary-pill min-h-[36px] px-3.5 text-[13px] font-semibold"
+                  >
+                    <ExternalLink className="h-3.5 w-3.5" />
+                    <span>{t('settings.harmonyUpdate.openReleases')}</span>
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {/* 当前运行快照版且切回正式版通道、暂无更高正式版时的明确提示 */}
+            {platformSnapshotWaitingStable && (
+              <div className="lg-list-row py-2.5">
+                <p className="text-[12.5px] leading-relaxed text-[var(--lg-text-secondary)]">
+                  {t('updateChannel.snapshotWaitingStable', {
+                    current: currentAppVersion,
+                  })}
+                </p>
+              </div>
+            )}
+          </div>
+
+          {platformUpdateNotice && !platformSnapshotWaitingStable && (
+            <div className="mt-2.5">
+              <NoticeBanner notice={platformUpdateNotice} />
+            </div>
+          )}
+        </section>
+      )}
 
       {/* ==================== 原生风格二级子页 ==================== */}
       {activeSubpage === 'appearance' && (

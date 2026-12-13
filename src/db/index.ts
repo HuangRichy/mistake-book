@@ -12,8 +12,10 @@ import type {
   SavedModelItem,
   SelfSigningConfig,
   SyncConfig,
+  UpdateChannel,
   VlmConfig,
 } from '../types/schema';
+import { getDefaultUpdateChannel } from '../services/update/versionCompare';
 import { generateLocalId } from '../utils/id';
 
 // 元数据配置表记录结构
@@ -31,7 +33,9 @@ const META_KEY_SYNC_CONFIG = 'sync_config';
 const META_KEY_ADVANCED_CAPTURE_CONFIG = 'advanced_capture_config';
 const META_KEY_SELF_SIGNING_CONFIG = 'self_signing_config';
 const META_KEY_INSTALLED_THIRD_PARTY_APPS = 'installed_third_party_apps';
+const META_KEY_UPDATE_CHANNEL = 'update_channel';
 const ADVANCED_CONFIG_MIRROR_KEY = 'mistake_book_advanced_capture_config_v1';
+const UPDATE_CHANNEL_MIRROR_KEY = 'mistake_book_update_channel_v1';
 
 const DEFAULT_VLM_CONFIG: VlmConfig = {
   provider: 'openai',
@@ -59,6 +63,11 @@ export const DEFAULT_ADVANCED_CAPTURE_CONFIG: AdvancedCaptureConfig = {
   vlmImageQuality: 'balanced',
   dualPageSplitMode: 'auto',
   enableVerboseLog: true,
+  enableOnnxLayout: false,
+  onnxLayoutModelId: 'pp_doclayout_s',
+  onnxLayoutDownloadSource: 'huggingface',
+  onnxLayoutCustomUrl: '',
+  showOnnxLayoutOverlay: false,
 };
 
 export const DEFAULT_SELF_SIGNING_CONFIG: SelfSigningConfig = {
@@ -1001,6 +1010,27 @@ export async function getAdvancedCaptureConfig(): Promise<AdvancedCaptureConfig>
       typeof raw.enableVerboseLog === 'boolean'
         ? raw.enableVerboseLog
         : DEFAULT_ADVANCED_CAPTURE_CONFIG.enableVerboseLog,
+    enableOnnxLayout:
+      typeof raw.enableOnnxLayout === 'boolean'
+        ? raw.enableOnnxLayout
+        : DEFAULT_ADVANCED_CAPTURE_CONFIG.enableOnnxLayout,
+    onnxLayoutModelId:
+      raw.onnxLayoutModelId === 'pp_doclayout_m'
+        ? 'pp_doclayout_m'
+        : 'pp_doclayout_s',
+    onnxLayoutDownloadSource:
+      raw.onnxLayoutDownloadSource === 'hf_mirror' ||
+      raw.onnxLayoutDownloadSource === 'custom'
+        ? raw.onnxLayoutDownloadSource
+        : 'huggingface',
+    onnxLayoutCustomUrl:
+      typeof raw.onnxLayoutCustomUrl === 'string'
+        ? raw.onnxLayoutCustomUrl.trim()
+        : '',
+    showOnnxLayoutOverlay:
+      typeof raw.showOnnxLayoutOverlay === 'boolean'
+        ? raw.showOnnxLayoutOverlay
+        : DEFAULT_ADVANCED_CAPTURE_CONFIG.showOnnxLayoutOverlay,
   };
   mirrorAdvancedCaptureConfig(resolved);
   return resolved;
@@ -1016,6 +1046,52 @@ export async function saveAdvancedCaptureConfig(cfg: AdvancedCaptureConfig): Pro
     updatedAt: Date.now(),
   });
   mirrorAdvancedCaptureConfig(cfg);
+}
+
+function mirrorUpdateChannel(channel: UpdateChannel): void {
+  try {
+    window.localStorage.setItem(UPDATE_CHANNEL_MIRROR_KEY, channel);
+  } catch {
+    // 忽略无痕模式或存储受限错误
+  }
+}
+
+/**
+ * 读取用户持久化保存的软件更新通道（`stable` | `snapshot`）。
+ * 若用户从未手动设置过，则根据当前安装版本是否为预发布/快照版自动初始化。
+ */
+export async function getUpdateChannel(): Promise<UpdateChannel> {
+  try {
+    const record = await db.meta.get(META_KEY_UPDATE_CHANNEL);
+    if (record?.value === 'stable' || record?.value === 'snapshot') {
+      mirrorUpdateChannel(record.value);
+      return record.value;
+    }
+  } catch {
+    // fallback below
+  }
+  try {
+    const mirrored = window.localStorage.getItem(UPDATE_CHANNEL_MIRROR_KEY);
+    if (mirrored === 'stable' || mirrored === 'snapshot') {
+      return mirrored;
+    }
+  } catch {
+    // ignore
+  }
+  return getDefaultUpdateChannel();
+}
+
+/**
+ * 保存用户手动选择的软件更新通道（同步写入 IndexedDB 与 localStorage 镜像）
+ */
+export async function saveUpdateChannel(channel: UpdateChannel): Promise<void> {
+  const normalized: UpdateChannel = channel === 'snapshot' ? 'snapshot' : 'stable';
+  await db.meta.put({
+    key: META_KEY_UPDATE_CHANNEL,
+    value: normalized,
+    updatedAt: Date.now(),
+  });
+  mirrorUpdateChannel(normalized);
 }
 
 /**

@@ -1129,8 +1129,205 @@ try {
     );
   }
 
+  // 12. SemVer 2.0 预发布版本排序、真相源对齐与正式版/快照版更新通道筛选测试
+  {
+    const verMod = await loadTsModule('src/services/update/versionCompare.ts');
+    const {
+      compareSemVer,
+      isPrereleaseVersion,
+      isNewerVersion,
+      resolveEffectiveInstalledVersion,
+      getDefaultUpdateChannel,
+      selectBestReleaseForChannel,
+    } = verMod;
+
+    const ordered = [
+      '0.3.5',
+      '0.4.0-snapshot.1',
+      '0.4.0-snapshot.2',
+      '0.4.0-snapshot.10',
+      '0.4.0',
+      '0.4.1-snapshot.1',
+    ];
+    for (let i = 0; i < ordered.length - 1; i += 1) {
+      assert.ok(
+        compareSemVer(ordered[i], ordered[i + 1]) < 0,
+        `SemVer 排序断言失败：期望 ${ordered[i]} < ${ordered[i + 1]}`,
+      );
+      assert.equal(isNewerVersion(ordered[i], ordered[i + 1]), true);
+      assert.equal(isNewerVersion(ordered[i + 1], ordered[i]), false);
+    }
+    assert.equal(compareSemVer('v0.4.0-snapshot.1', '0.4.0-snapshot.1'), 0);
+    assert.equal(isPrereleaseVersion('v0.4.0-snapshot.1'), true);
+    assert.equal(isPrereleaseVersion('0.4.0-beta.2'), true);
+    assert.equal(isPrereleaseVersion('0.3.5'), false);
+    assert.equal(isPrereleaseVersion('v0.4.0'), false);
+
+    // 本机版本真相源对齐：iOS 原生 CFBundleShortVersionString='0.4.0' 不得掩盖 '__APP_VERSION__'='0.4.0-snapshot.1'
+    assert.equal(
+      resolveEffectiveInstalledVersion('0.4.0', '0.4.0-snapshot.1'),
+      '0.4.0-snapshot.1',
+      '必须优先采信 Vite 注入的完整快照版本号，防止漏掉 snapshot.2 或正式版 0.4.0',
+    );
+    assert.equal(getDefaultUpdateChannel('0.4.0-snapshot.1'), 'snapshot');
+    assert.equal(getDefaultUpdateChannel('0.3.5'), 'stable');
+
+    const mockReleases = [
+      { tag_name: 'v0.4.0-snapshot.3', draft: true, prerelease: true, assets: ['MistakeBook-unsigned.ipa'] },
+      { tag_name: 'v0.4.0-snapshot.2', draft: false, prerelease: true, assets: ['MistakeBook-unsigned.ipa'] },
+      { tag_name: 'v0.4.0-snapshot.1', draft: false, prerelease: true, assets: ['MistakeBook-unsigned.ipa'] },
+      { tag_name: 'v0.3.5', draft: false, prerelease: false, assets: ['MistakeBook-unsigned.ipa'] },
+      { tag_name: 'v0.5.0-snapshot.1', draft: false, prerelease: true, assets: ['only-android.apk'] },
+    ];
+    const hasIpa = (r) => r.assets.some((a) => a.endsWith('.ipa'));
+
+    const pickedStable = selectBestReleaseForChannel(mockReleases, 'stable', hasIpa);
+    assert.equal(pickedStable?.tag_name, 'v0.3.5', '正式版通道必须跳过全部快照版与草稿');
+
+    const pickedSnapshot = selectBestReleaseForChannel(mockReleases, 'snapshot', hasIpa);
+    assert.equal(
+      pickedSnapshot?.tag_name,
+      'v0.4.0-snapshot.2',
+      '快照版通道必须过滤缺失当前平台资产的 release 并选出最高版本号',
+    );
+
+    // 正式版 v0.4.0 发布后，快照通道设备应自动选出更高的正式版 v0.4.0
+    const withStable040 = [
+      ...mockReleases,
+      { tag_name: 'v0.4.0', draft: false, prerelease: false, assets: ['MistakeBook-unsigned.ipa'] },
+    ];
+    const pickedAfterStable = selectBestReleaseForChannel(withStable040, 'snapshot', hasIpa);
+    assert.equal(
+      pickedAfterStable?.tag_name,
+      'v0.4.0',
+      '更高正式版发布后，快照通道必须平滑升级至正式版 v0.4.0',
+    );
+  }
+
+  // 13. 端侧 PP-DocLayout ONNX 输出解码、类内 NMS、跨类去重与端云题框融合测试
+  {
+    const layoutMod = await loadTsModule('src/services/layout/layoutPostprocess.ts');
+    const {
+      decodePPDocLayoutOutput,
+      fuseQuestionsWithOnnxLayout,
+      buildFigureExclusionBoxes,
+    } = layoutMod;
+
+    // 构造第 0 步实测格式 [N, 6] Float32Array: [class_id, score, x1, y1, x2, y2]（原图 1000×1000）
+    const rawDetections = new Float32Array([
+      // image (1) 与 chart (18) 在同一位置重叠 -> 跨类去重保留更高分 image
+      1, 0.89, 200, 300, 500, 460,
+      18, 0.72, 202, 302, 498, 458,
+      // 两个高重叠 text (2) -> 类内 NMS 保留 0.92
+      2, 0.92, 100, 120, 900, 260,
+      2, 0.65, 104, 122, 896, 258,
+      // formula (7)
+      7, 0.84, 120, 480, 880, 560,
+      // header (13) -> header_footer
+      13, 0.91, 100, 10, 900, 48,
+      // 低分尾部噪声 -> 过滤
+      2, 0.14, 100, 600, 400, 650,
+    ]);
+    const decoded = decodePPDocLayoutOutput(rawDetections, 7, 1000, 1000);
+    assert.equal(decoded.length, 4, `解码+NMS+跨类去重后应剩 4 个有效版面块，实际 ${decoded.length}`);
+    assert.equal(decoded.filter((b) => b.category === 'figure').length, 1, '重叠 image/chart 应去重为 1 个 figure');
+    assert.equal(decoded.filter((b) => b.category === 'header_footer').length, 1, 'header 应归类为 header_footer');
+
+    // 端云题框融合：应补全被切半的底行 formula，但绝不吞入上方 header_footer，且能对齐高重合 figure
+    const vlmQuestions = [
+      {
+        label: '1',
+        bbox: [120, 100, 520, 900], // 底部切掉了 y=520..560 的 formula
+        figureBBoxes: [[305, 208, 455, 492]], // 略窄于端侧 figure [300, 200, 460, 500]
+      },
+    ];
+    const fused = fuseQuestionsWithOnnxLayout(vlmQuestions, decoded);
+    assert.ok(
+      fused[0].bbox[2] >= 556,
+      `融合后题框底边应包全被切半的 formula (ymax=560)，实际 ymax=${fused[0].bbox[2]}`,
+    );
+    assert.ok(
+      fused[0].bbox[0] >= 100,
+      `融合后题框顶边绝不得吞入 y=10..48 的 header_footer，实际 ymin=${fused[0].bbox[0]}`,
+    );
+    assert.equal(fused[0].figureBBoxes[0][0], 300, '插图应与高重合端侧 figure 像素对齐');
+
+    // 无感降级：当 onnxBlocks 为空或 undefined 时保持 VLM 结果原样返回
+    const fallbackSame = fuseQuestionsWithOnnxLayout(vlmQuestions, null);
+    assert.deepEqual(fallbackSame, vlmQuestions, '端侧无输出时必须原样无感降级回纯 VLM');
+
+    // 14. 硬禁区防吞行 + 防自我抹白守卫 + 残留墨迹定点抹白双重测试
+    const figBBox = [400, 300, 470, 440]; // 行内小结构式（环氧乙烷）
+    const qBBox = [250, 80, 620, 920];
+    const layoutForExclusion = [
+      // 上方相邻反应条件行 `OH(aq) → Ag`（重心在 FIG_0 外部）-> 必须纳入硬禁区
+      { category: 'formula', rawLabel: 'formula', classId: 7, bbox: [350, 260, 396, 480], score: 0.88 },
+      // 下方相邻选项 A 正文行（重心在 FIG_0 外部）-> 必须纳入硬禁区
+      { category: 'text', rawLabel: 'text', classId: 2, bbox: [476, 100, 520, 860], score: 0.91 },
+      // 覆盖整条选项 D（含行内 FIG_0 核心中心）的大 formula 块 -> 防自我抹白守卫必须豁免！
+      { category: 'formula', rawLabel: 'formula', classId: 7, bbox: [392, 110, 482, 840], score: 0.85 },
+    ];
+    const exclusions = buildFigureExclusionBoxes(figBBox, qBBox, layoutForExclusion);
+    assert.equal(
+      exclusions.length,
+      2,
+      `硬禁区必须纳入上下相邻行并豁免覆盖 FIG_0 中心的大 formula 块，实际数量=${exclusions.length}`,
+    );
+    assert.ok(
+      exclusions.every((b) => !(b[0] <= 435 && b[2] >= 435 && b[1] <= 370 && b[3] >= 370)),
+      '任何硬禁区都绝不得覆盖 FIG_0 核心中心点',
+    );
+
+    // 验证 inkAwareCrop.ts 硬禁区防吞行 + eraseResidualInkInExclusionBoxes 定点洗白（保护主体骨架）
+    const { eraseResidualInkInExclusionBoxes } = await loadTsModule('src/utils/inkAwareCrop.ts');
+    const exW = 200;
+    const exH = 140;
+    const exRgba = new Uint8ClampedArray(exW * exH * 4).fill(255);
+    // 初始框：{ x: 50, y: 50, width: 100, height: 40 } -> top=50, bottom=90
+    // 上方紧邻 2px 处（y=34..48）有反应条件 `OH(aq) → Ag`，无禁区时极易被上扩吞入
+    drawRectRgba(exRgba, exW, exH, 62, 34, 136, 47, 24, 24, 24);
+    // 主体结构式骨架（y=56..84）
+    drawRectRgba(exRgba, exW, exH, 68, 56, 132, 60, 22, 22, 22);
+    drawRectRgba(exRgba, exW, exH, 68, 56, 72, 84, 22, 22, 22);
+    drawRectRgba(exRgba, exW, exH, 128, 56, 132, 84, 22, 22, 22);
+
+    const topExclusionPx = [{ x: 40, y: 30, width: 120, height: 19 }]; // 覆盖 y=30..49
+    const guardedCrop = computeInkAwareExpandedCropRect(
+      exRgba,
+      exW,
+      exH,
+      { x: 50, y: 50, width: 100, height: 40 },
+      { width: 1000, height: 1000 },
+      {
+        maxExpandRatio: 0.06,
+        breathingPx: 3,
+        idleWhiteMarginPx: 2,
+        exclusionBoxes: topExclusionPx,
+      },
+    );
+    assert.ok(
+      guardedCrop.y >= 47,
+      `存在上方硬禁区时，聚类绝不得向上吞入 y=34..47 的反应条件，实际 y=${guardedCrop.y}`,
+    );
+
+    // 验证裁剪后残留墨迹定点洗白：仅抹白禁区内独立残留，绝不洗白主体骨架
+    const postRgba = new Uint8ClampedArray(exW * exH * 4).fill(255);
+    drawRectRgba(postRgba, exW, exH, 70, 8, 120, 18, 22, 22, 22); // 顶边残留孤立墨迹（落入外部禁区）
+    drawRectRgba(postRgba, exW, exH, 70, 54, 130, 60, 22, 22, 22); // 主体骨架（位于主体核心区）
+    const erasedCount = eraseResidualInkInExclusionBoxes(
+      { width: exW, height: exH, data: postRgba },
+      [{ x: 50, y: 0, width: 100, height: 24 }],
+      { x: 50, y: 40, width: 100, height: 50 },
+    );
+    assert.ok(erasedCount > 0, '必须擦除落入外部禁区内的孤立残留墨迹');
+    const residualIdx = (12 * exW + 90) * 4;
+    assert.equal(postRgba[residualIdx], 255, '外部禁区内的孤立残留墨迹应被洗白为纯白');
+    const skeletonIdx = (57 * exW + 90) * 4;
+    assert.ok(postRgba[skeletonIdx] < 50, '主体结构式骨架像素绝不得被误洗白');
+  }
+
   console.log(
-    '✅ Core algorithm verification passed (filename template/UTF-8/Windows, Markdown prototype guard, Seeded CC Grouping ROI-whitened crop/Otsu/bridge/ruled-line/white-gap wall/inward option trim/heteroatom & reaction-arrow guard, local background division white-paper cleaner, print layout anti-collapse, Stage-1/2 figures merge protection, choice anti-split, i18n ICU plural, question bbox ink snap, XY-Cut sort & edge-stub filter, dual-page seam split & merge).',
+    '✅ Core algorithm verification passed (filename template/UTF-8/Windows, Markdown prototype guard, Seeded CC Grouping ROI-whitened crop/Otsu/bridge/ruled-line/white-gap wall/inward option trim/heteroatom & reaction-arrow guard, local background division white-paper cleaner, print layout anti-collapse, Stage-1/2 figures merge protection, choice anti-split, i18n ICU plural, question bbox ink snap, XY-Cut sort & edge-stub filter, dual-page seam split & merge, SemVer 2.0 prerelease & channel selection, ONNX PP-DocLayout decode/NMS/fusion, hard exclusion zone & anti-self-whitening guardrail).',
   );
 } finally {
   fs.rmSync(tmpDir, { recursive: true, force: true });
