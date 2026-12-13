@@ -168,7 +168,7 @@ jobs:
             fi
             APP_VERSION="$TAG_VERSION"
           fi
-          read -r IOS_SHORT_VERSION BUILD_NUMBER < <(APP_VERSION="$APP_VERSION" node -e '
+          VER_PAIR=$(APP_VERSION="$APP_VERSION" node -e '
             const v = String(process.env.APP_VERSION || "").trim().replace(/^v/i, "");
             const m = v.match(/^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+.*)?$/);
             if (!m) {
@@ -184,8 +184,10 @@ jobs:
               const preNum = numMatch ? Math.min(99, Math.max(1, Number(numMatch[1]))) : 1;
               code = Math.max(1, baseCode - 100 + preNum);
             }
-            process.stdout.write(`${shortVer} ${code}`);
+            console.log(`${shortVer} ${code}`);
           ')
+          IOS_SHORT_VERSION="${VER_PAIR%% *}"
+          BUILD_NUMBER="${VER_PAIR##* }"
           echo "APP_VERSION=$APP_VERSION" >> "$GITHUB_ENV"
           echo "IOS_SHORT_VERSION=$IOS_SHORT_VERSION" >> "$GITHUB_ENV"
           echo "BUILD_NUMBER=$BUILD_NUMBER" >> "$GITHUB_ENV"
