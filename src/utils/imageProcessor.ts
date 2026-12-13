@@ -1395,9 +1395,16 @@ export async function cropAndCleanBBox(
     let ey = Math.min(decoded.height, Math.max(sy + 1, Math.round((ymax / 1000) * decoded.height)));
 
     if (options?.inkAwarePadding) {
+      const initFigW = ex - sx;
+      const initFigH = ey - sy;
+      const isSmallFigure = initFigW < 300 || initFigH < 150;
       const maxExpandRatio = 0.038;
-      const maxExtX = Math.max(10, Math.round(decoded.width * maxExpandRatio));
-      const maxExtY = Math.max(10, Math.round(decoded.height * maxExpandRatio));
+      const maxExtX = isSmallFigure
+        ? Math.max(28, Math.round(decoded.width * maxExpandRatio))
+        : Math.max(10, Math.round(decoded.width * maxExpandRatio));
+      const maxExtY = isSmallFigure
+        ? Math.max(24, Math.round(decoded.height * maxExpandRatio))
+        : Math.max(10, Math.round(decoded.height * maxExpandRatio));
 
       let boundL = 0;
       let boundT = 0;
@@ -1489,7 +1496,7 @@ export async function cropAndCleanBBox(
           },
           {
             maxExpandRatio,
-            breathingPx: 2,
+            breathingPx: 4,
             idleWhiteMarginPx: 3,
           },
         );

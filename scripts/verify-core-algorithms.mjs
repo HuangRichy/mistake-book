@@ -860,8 +860,194 @@ try {
     );
   }
 
+  // 15. 一/二阶段 figures 合并保护测试（防二阶段误删 FIG_0 / 拉宽覆盖一阶段紧致框 / 遗漏 {{FIG_0}} 占位符）
+  {
+    const vlmMod = await loadTsModule('src/features/capture/vlmService.ts');
+    const {
+      mergeStage2OcrFiguresAndMarkdown,
+      mapLocalBBoxToPage,
+      mapPageBBoxToLocal,
+    } = vlmMod;
+
+    // 15a. 一阶段已有 FIG_0，二阶段返回空数组且正文漏写 {{FIG_0}} -> 绝不删除插图且自动补回占位符
+    const stage1Epoxy = [
+      { id: 'FIG_0', bbox: [420, 680, 466, 797], cleanMode: 'remove_red_blue' },
+    ];
+    const mergedEmptyStage2 = mergeStage2OcrFiguresAndMarkdown(
+      stage1Epoxy,
+      [],
+      '乙烯催化氧化生成环氧乙烷：$\\ce{2CH2=CH2 + O2 ->[Ag]}$',
+      (fig) => ({ id: fig.id, bbox: fig.bbox, cleanMode: 'remove_red_blue' }),
+    );
+    assert.equal(mergedEmptyStage2.figures.length, 1, '阶段二返回空 figures 时绝不得删除阶段一 FIG_0');
+    assert.deepEqual(
+      mergedEmptyStage2.figures[0].bbox,
+      [420, 680, 466, 797],
+      '阶段一 FIG_0 坐标必须原样保留',
+    );
+    assert.ok(
+      mergedEmptyStage2.markdownContent.includes('{{FIG_0}}'),
+      `正文漏写 {{FIG_0}} 时必须自动兜底补回，实际=${mergedEmptyStage2.markdownContent}`,
+    );
+    assert.deepEqual(mergedEmptyStage2.restoredPlaceholders, ['FIG_0']);
+
+    // 15b. 一阶段有紧致青蒿琥酯框，二阶段返回异常拉宽 1.8x 的框 -> 保持一阶段紧致框不被覆写
+    const stage1Tight = [
+      { id: 'FIG_0', bbox: [210, 120, 380, 410], cleanMode: 'remove_red_blue' },
+    ];
+    const stage2Stretched = [
+      { id: 'FIG_0', bbox: [205, 120, 385, 642] }, // 宽度 522 vs 原宽 290 = 1.80x
+    ];
+    const mergedTightProtected = mergeStage2OcrFiguresAndMarkdown(
+      stage1Tight,
+      stage2Stretched,
+      '青蒿琥酯的结构简式如图所示：\n[FIG_0]\nA. 属于有机高分子',
+      (fig) => ({ id: fig.id, bbox: fig.bbox, cleanMode: 'remove_red_blue' }),
+    );
+    assert.deepEqual(
+      mergedTightProtected.figures[0].bbox,
+      [210, 120, 380, 410],
+      '阶段二返回 1.8x 拉宽框绝不得覆盖阶段一紧致 FIG_0 坐标',
+    );
+    assert.ok(
+      mergedTightProtected.markdownContent.includes('{{FIG_0}}') &&
+        !mergedTightProtected.markdownContent.includes('[FIG_0]'),
+      '方括号 [FIG_0] 应自动规范化为 {{FIG_0}}',
+    );
+
+    // 15c. 一阶段无插图、二阶段新发现插图 -> 正常采纳二阶段合法坐标并补全占位符
+    const mergedNewFromStage2 = mergeStage2OcrFiguresAndMarkdown(
+      [],
+      [{ id: 'FIG_0', bbox: [500, 300, 620, 480] }],
+      '根据图示判断下列说法正确的是（  ）',
+      (fig) => ({ id: fig.id, bbox: fig.bbox, cleanMode: 'remove_red_blue' }),
+    );
+    assert.equal(mergedNewFromStage2.figures.length, 1);
+    assert.deepEqual(mergedNewFromStage2.figures[0].bbox, [500, 300, 620, 480]);
+    assert.ok(mergedNewFromStage2.markdownContent.includes('{{FIG_0}}'));
+
+    // 15d. 单题裁剪图局部坐标 <-> 整页坐标双向换算一致性校验
+    const qBox = [100, 50, 500, 850];
+    const origPageFig = [200, 250, 300, 450];
+    const [lx1, ly1, lx2, ly2] = mapPageBBoxToLocal(origPageFig, qBox);
+    assert.deepEqual([lx1, ly1, lx2, ly2], [250, 250, 500, 500]);
+    const roundTripped = mapLocalBBoxToPage([ly1, lx1, ly2, lx2], qBox);
+    assert.deepEqual(roundTripped, origPageFig);
+  }
+
+  // 16. 双栏 5 题分页防塌缩测试（正常测量流向左栏 -> 右栏 -> 下一页；异常 0px 测量绝不得全部塞入第 1 页左栏）
+  {
+    const printMod = await loadTsModule('src/features/print/printLayout.ts');
+    const { buildExplicitPrintSheets } = printMod;
+
+    // 16a. 5 题正常高度双栏分页：第 1 页左栏满后必须流向第 1 页右栏并换至第 2 页
+    const normalSheets = buildExplicitPrintSheets({
+      questionHeightsPx: [380, 380, 380, 380, 380],
+      answerHeightsPx: [],
+      columnCount: 2,
+      contentHeightPx: 1032,
+      docHeaderHeightPx: 120,
+      answersHeaderHeightPx: 0,
+      footerHeightPx: 28,
+      safetyMarginPx: 14,
+    });
+    assert.ok(normalSheets.length >= 2, `双栏 5 题正常高度应分布至少 2 页，实际 ${normalSheets.length} 页`);
+    assert.ok(
+      normalSheets[0].columns[0].length > 0 && normalSheets[0].columns[1].length > 0,
+      `第 1 页左右双栏均应有题，实际 col0=${JSON.stringify(normalSheets[0].columns[0])}, col1=${JSON.stringify(normalSheets[0].columns[1])}`,
+    );
+    const normalAllIds = normalSheets.flatMap((s) => s.columns.flat()).sort((a, b) => a - b);
+    assert.deepEqual(normalAllIds, [0, 1, 2, 3, 4], '双栏分页必须完整保留全部 5 道题且无重复');
+
+    // 16b. 异常 0px / NaN 测量数组（模拟沙箱意外隐藏塌缩）-> 保守非零兜底高度确保正常分栏与换页，绝不全挤第 1 页左栏
+    const zeroSheets = buildExplicitPrintSheets({
+      questionHeightsPx: [0, 0, 0, 0, 0],
+      answerHeightsPx: [],
+      columnCount: 2,
+      contentHeightPx: 1032,
+      docHeaderHeightPx: 120,
+      answersHeaderHeightPx: 0,
+      footerHeightPx: 28,
+      safetyMarginPx: 14,
+    });
+    assert.ok(
+      zeroSheets[0].columns[0].length < 5,
+      `0px 异常测量绝不得把全部 5 题塞入第 1 页左栏，实际 col0=${JSON.stringify(zeroSheets[0].columns[0])}`,
+    );
+    assert.ok(
+      zeroSheets[0].columns[1].length > 0,
+      `0px 异常测量兜底后第 1 页右栏不得为空，实际 col1=${JSON.stringify(zeroSheets[0].columns[1])}`,
+    );
+    const zeroAllIds = zeroSheets.flatMap((s) => s.columns.flat()).sort((a, b) => a - b);
+    assert.deepEqual(zeroAllIds, [0, 1, 2, 3, 4], '0px 兜底分页后仍须完整保留全部 5 道题');
+  }
+
+  // 17. 微型环氧乙烷（117×46）防切 O / 防劈 H 回归测试（含绝对像素扩边下限、垂直杂原子桥接、4px 外缘零压字与禁用小图内裁）
+  {
+    const epoxyBufW = 240;
+    const epoxyBufH = 140;
+    const epoxyRgba = new Uint8ClampedArray(epoxyBufW * epoxyBufH * 4).fill(255);
+    // 初始 FIG 框：{ x: 52, y: 46, width: 117, height: 46 } -> left=52, right=169, top=46, bottom=92
+    // 1) 左侧字符 'H' 被左边界 x=52 劈成两半（x=41..55, y=64..82），需向左扩边并留 >=4px 纯白边
+    drawRectRgba(epoxyRgba, epoxyBufW, epoxyBufH, 41, 64, 43, 82, 20, 20, 20); // H 左竖
+    drawRectRgba(epoxyRgba, epoxyBufW, epoxyBufH, 53, 64, 55, 82, 20, 20, 20); // H 右竖
+    drawRectRgba(epoxyRgba, epoxyBufW, epoxyBufH, 43, 72, 53, 74, 20, 20, 20); // H 横杠
+    // 框内主骨架：₂C—CH₂ + 两条斜键向上指向顶部 O（止于 y=48，距顶边 2px）
+    drawRectRgba(epoxyRgba, epoxyBufW, epoxyBufH, 58, 72, 65, 84, 20, 20, 20); // '2'
+    drawRectRgba(epoxyRgba, epoxyBufW, epoxyBufH, 68, 66, 78, 82, 20, 20, 20); // 'C'
+    drawRectRgba(epoxyRgba, epoxyBufW, epoxyBufH, 80, 74, 134, 76, 20, 20, 20); // '—'
+    drawRectRgba(epoxyRgba, epoxyBufW, epoxyBufH, 136, 66, 158, 82, 20, 20, 20); // 'CH₂'
+    for (let s = 0; s <= 18; s += 1) {
+      drawRectRgba(epoxyRgba, epoxyBufW, epoxyBufH, 84 + s, 66 - s, 85 + s, 67 - s, 20, 20, 20);
+      drawRectRgba(epoxyRgba, epoxyBufW, epoxyBufH, 130 - s, 66 - s, 131 - s, 67 - s, 20, 20, 20);
+    }
+    // 2) 顶部孤立杂原子 'O'（y=30..40, x=101..113），与顶边 y=46 及斜键顶端存在 5px 干净白隙
+    drawRectRgba(epoxyRgba, epoxyBufW, epoxyBufH, 101, 30, 113, 32, 20, 20, 20);
+    drawRectRgba(epoxyRgba, epoxyBufW, epoxyBufH, 101, 38, 113, 40, 20, 20, 20);
+    drawRectRgba(epoxyRgba, epoxyBufW, epoxyBufH, 101, 30, 103, 40, 20, 20, 20);
+    drawRectRgba(epoxyRgba, epoxyBufW, epoxyBufH, 111, 30, 113, 40, 20, 20, 20);
+
+    const epoxyRes = computeInkAwareExpandedCropRect(
+      epoxyRgba,
+      epoxyBufW,
+      epoxyBufH,
+      { x: 52, y: 46, width: 117, height: 46 },
+      // 小原图尺寸（3.8% 仅 19px，验证小图绝对像素下限 >=28px X / >=24px Y 生效）
+      { width: 520, height: 480 },
+      { maxExpandRatio: 0.038, breathingPx: 2, idleWhiteMarginPx: 3 },
+    );
+    assert.equal(epoxyRes.expandedEdges.left, true, '左侧劈半的 H 必须触发向左扩边');
+    assert.equal(epoxyRes.expandedEdges.top, true, '顶部隔缝的孤立杂原子 O 必须触发垂直杂原子桥接上扩');
+    assert.ok(
+      epoxyRes.x <= 37,
+      `微型环氧乙烷左边界必须包全 x=41 的 H 并保留 >=4px 纯白留白，实际 x=${epoxyRes.x}`,
+    );
+    assert.ok(
+      epoxyRes.y <= 26,
+      `微型环氧乙烷上边界必须包全 y=30 的 O 并保留 >=4px 纯白留白，实际 y=${epoxyRes.y}`,
+    );
+
+    // 校验四条最外缘像素全部为纯白（零压字）
+    const outL = epoxyRes.x;
+    const outT = epoxyRes.y;
+    const outR = epoxyRes.x + epoxyRes.width - 1;
+    const outB = epoxyRes.y + epoxyRes.height - 1;
+    let borderInkCount = 0;
+    for (let x = outL; x <= outR; x += 1) {
+      const pTop = (outT * epoxyBufW + x) * 4;
+      const pBot = (outB * epoxyBufW + x) * 4;
+      if (epoxyRgba[pTop] < 200 || epoxyRgba[pBot] < 200) borderInkCount += 1;
+    }
+    for (let y = outT; y <= outB; y += 1) {
+      const pLeft = (y * epoxyBufW + outL) * 4;
+      const pRight = (y * epoxyBufW + outR) * 4;
+      if (epoxyRgba[pLeft] < 200 || epoxyRgba[pRight] < 200) borderInkCount += 1;
+    }
+    assert.equal(borderInkCount, 0, `微型环氧乙烷四边最外缘绝不得压字，实际压字像素=${borderInkCount}`);
+  }
+
   console.log(
-    '✅ Core algorithm verification passed (filename template/UTF-8/Windows, Markdown prototype guard, ink-aware CCA/Otsu/bridge/ruled-line/white-gap wall/inward option trim/atomic gap bridge, local background division white-paper cleaner, print layout, choice anti-split, i18n ICU plural, question bbox ink snap, XY-Cut sort & edge-stub filter, dual-page seam split & merge).',
+    '✅ Core algorithm verification passed (filename template/UTF-8/Windows, Markdown prototype guard, ink-aware CCA/Otsu/bridge/ruled-line/white-gap wall/inward option trim/atomic & vertical heteroatom bridge/small-figure floor, local background division white-paper cleaner, print layout anti-collapse, Stage-1/2 figures merge protection, choice anti-split, i18n ICU plural, question bbox ink snap, XY-Cut sort & edge-stub filter, dual-page seam split & merge).',
   );
 } finally {
   fs.rmSync(tmpDir, { recursive: true, force: true });

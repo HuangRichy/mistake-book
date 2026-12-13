@@ -252,6 +252,8 @@ function packSectionIntoSheets(
 
   const firstCap = Math.max(80, firstPageBodyHeightPx);
   const normalCap = Math.max(80, normalPageBodyHeightPx);
+  // 异常 0px / NaN 测量兜底高度：防止沙箱意外折叠（如导出态 display:none）时将全部题目当成 1px 挤入第 1 页左栏
+  const invalidHeightFallbackPx = Math.max(96, Math.round(normalCap * 0.36));
 
   const sheets: PrintPageSheet[] = [];
   let currentSheet: PrintPageSheet = {
@@ -264,7 +266,11 @@ function packSectionIntoSheets(
   let colCapacityPx = firstCap;
 
   for (let i = 0; i < itemHeightsPx.length; i += 1) {
-    const itemHeight = Math.max(1, itemHeightsPx[i]);
+    const rawHeight = itemHeightsPx[i];
+    const itemHeight =
+      Number.isFinite(rawHeight) && rawHeight > 0
+        ? Math.max(1, rawHeight)
+        : invalidHeightFallbackPx;
 
     // 情况 1：单题真实高度超过整个普通页单栏可用高度 -> 单独置于一页并标记 isOversized: true
     if (itemHeight > normalCap) {

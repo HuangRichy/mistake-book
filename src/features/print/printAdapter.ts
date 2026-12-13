@@ -17,6 +17,8 @@ export interface ExecutePrintOptions {
   paperSize?: NativePdfPaperSize;
   measureContentHeightMm?: () => number | undefined;
   onBeforeCapture?: () => void;
+  /** 导出前自检：期望渲染在打印卷面中的题目卡片总数，防止塌缩残卷 */
+  expectedQuestionCount?: number;
 }
 
 export interface ExportMistakePdfOptions {
@@ -24,6 +26,8 @@ export interface ExportMistakePdfOptions {
   paperSize: NativePdfPaperSize;
   onBeforeCapture?: () => void;
   measureContentHeightMm?: () => number | undefined;
+  /** 导出前自检：期望渲染在打印卷面中的题目卡片总数，防止塌缩残卷 */
+  expectedQuestionCount?: number;
 }
 
 export interface ExportMistakePdfResult {
@@ -51,6 +55,30 @@ function nextAnimationFrame(): Promise<void> {
   return new Promise<void>((resolve) => {
     window.requestAnimationFrame(() => resolve());
   });
+}
+
+/**
+ * 导出前轻量完整性自检：确认实际渲染在打印舞台中的题卡总数与选中题数一致，避免输出残卷
+ */
+function assertRenderedPrintQuestionCount(expectedQuestionCount?: number): void {
+  if (
+    typeof document === 'undefined' ||
+    typeof expectedQuestionCount !== 'number' ||
+    expectedQuestionCount <= 0
+  ) {
+    return;
+  }
+  const renderedCount = document.querySelectorAll(
+    '.print-preview-stage .print-question-item',
+  ).length;
+  if (renderedCount !== expectedQuestionCount) {
+    console.warn(
+      `[printAdapter] rendered question count mismatch: expected=${expectedQuestionCount}, actual=${renderedCount}`,
+    );
+    throw new Error(
+      `Print layout verification failed (${renderedCount}/${expectedQuestionCount})`,
+    );
+  }
 }
 
 /**
@@ -134,6 +162,7 @@ async function withNativeIosPdfLayout<T>(
     paperSize: NativePdfPaperSize;
     onBeforeCapture?: () => void;
     measureContentHeightMm?: () => number | undefined;
+    expectedQuestionCount?: number;
   },
   invokeNative: (payload: {
     filename: string;
@@ -162,10 +191,11 @@ async function withNativeIosPdfLayout<T>(
     await nextAnimationFrame();
     await nextAnimationFrame();
 
-    // 1:1 物理展开后再执行一次公式贴合与页面矩形测量
+    // 1:1 物理展开后再执行一次公式贴合、题卡总数完整性自检与页面矩形测量
     options.onBeforeCapture?.();
     await nextAnimationFrame();
 
+    assertRenderedPrintQuestionCount(options.expectedQuestionCount);
     const pageRects = measureExportPageRects();
     const measuredContentHeightMm = options.measureContentHeightMm?.();
 
@@ -212,6 +242,7 @@ export async function executePrint(
         paperSize: options.paperSize ?? 'a4',
         onBeforeCapture: options.onBeforeCapture,
         measureContentHeightMm: options.measureContentHeightMm,
+        expectedQuestionCount: options.expectedQuestionCount,
       },
       (payload) => NativeIOSKit.printPdf(payload),
     );
@@ -225,6 +256,7 @@ export async function executePrint(
       paperSize: options.paperSize ?? 'a4',
       onBeforeCapture: options.onBeforeCapture,
       measureContentHeightMm: options.measureContentHeightMm,
+      expectedQuestionCount: options.expectedQuestionCount,
     });
     return;
   }
@@ -285,6 +317,7 @@ export async function exportMistakePdf(
         paperSize: options.paperSize,
         onBeforeCapture: options.onBeforeCapture,
         measureContentHeightMm: options.measureContentHeightMm,
+        expectedQuestionCount: options.expectedQuestionCount,
       },
       (payload) => NativeIOSKit.exportPdf(payload),
     );
@@ -321,6 +354,7 @@ export async function exportMistakePdf(
       options.onBeforeCapture?.();
       await nextAnimationFrame();
 
+      assertRenderedPrintQuestionCount(options.expectedQuestionCount);
       const measuredContentHeightMm = options.measureContentHeightMm?.();
       const res = await harmonyExportPdf({
         filename: safeTitle,
@@ -355,6 +389,7 @@ export async function exportMistakePdf(
     await nextAnimationFrame();
 
     try {
+      assertRenderedPrintQuestionCount(options.expectedQuestionCount);
       await Printer.printWebView({ name: safeTitle });
       return {
         mode: 'android_print',
@@ -368,6 +403,7 @@ export async function exportMistakePdf(
   await executePrint({
     title: safeTitle,
     onBeforeCapture: options.onBeforeCapture,
+    expectedQuestionCount: options.expectedQuestionCount,
   });
   return {
     mode: 'web_fallback',

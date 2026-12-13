@@ -718,33 +718,42 @@ export function PrintPage({ questionIds, initialFolderId = null, onBack }: Print
   // ===== 显式双栏分页测量与装箱（仅 A4 / B5，热敏纸走连续卷纸流） =====
   const measureRef = useRef<HTMLDivElement | null>(null);
   const previewStackRef = useRef<HTMLDivElement | null>(null);
+  // 导出/打印期间冻结分页快照：阻止 .native-pdf-export 隐藏测量沙箱触发 ResizeObserver -> 0px 重分页塌缩
+  const exportFrozenRef = useRef<boolean>(false);
   const [measureVersion, setMeasureVersion] = useState(0);
   const [oversizedTipDismissed, setOversizedTipDismissed] = useState(false);
   const bumpMeasureVersion = useCallback(() => {
+    if (
+      exportFrozenRef.current ||
+      (typeof document !== 'undefined' &&
+        document.documentElement.classList.contains('native-pdf-export'))
+    ) {
+      return;
+    }
     setMeasureVersion((v) => v + 1);
   }, []);
 
-  // 首帧未测量前的兜底分页结构，避免初始闪空
+  // 首帧未测量前的兜底分页结构，避免初始闪空（双栏均分至左右栏防止全挤左栏）
   const fallbackSheets = useMemo<PrintPageSheet[]>(() => {
     if (paperSpec.isThermal || printQuestions.length === 0) return EMPTY_PRINT_SHEETS;
+    const splitColumns = (count: number): number[][] => {
+      const indices = Array.from({ length: count }, (_, i) => i);
+      if (numericColumnCount !== 2) return [indices];
+      const leftCount = Math.ceil(count / 2);
+      return [indices.slice(0, leftCount), indices.slice(leftCount)];
+    };
     const sheets: PrintPageSheet[] = [
       {
         kind: 'questions',
         showHeader: true,
-        columns:
-          numericColumnCount === 2
-            ? [printQuestions.map((_, i) => i), []]
-            : [printQuestions.map((_, i) => i)],
+        columns: splitColumns(printQuestions.length),
       },
     ];
     if (analysisPosition === 'end' && questionsWithAnswers.length > 0) {
       sheets.push({
         kind: 'answers',
         showHeader: true,
-        columns:
-          numericColumnCount === 2
-            ? [questionsWithAnswers.map((_, i) => i), []]
-            : [questionsWithAnswers.map((_, i) => i)],
+        columns: splitColumns(questionsWithAnswers.length),
       });
     }
     return sheets;
@@ -787,8 +796,24 @@ export function PrintPage({ questionIds, initialFolderId = null, onBack }: Print
     if (!el || typeof ResizeObserver === 'undefined') return;
     let rafId = 0;
     const observer = new ResizeObserver(() => {
+      if (
+        exportFrozenRef.current ||
+        document.documentElement.classList.contains('native-pdf-export') ||
+        el.offsetWidth <= 0 ||
+        el.offsetHeight <= 0
+      ) {
+        return;
+      }
       if (rafId) window.cancelAnimationFrame(rafId);
       rafId = window.requestAnimationFrame(() => {
+        if (
+          exportFrozenRef.current ||
+          document.documentElement.classList.contains('native-pdf-export') ||
+          el.offsetWidth <= 0 ||
+          el.offsetHeight <= 0
+        ) {
+          return;
+        }
         bumpMeasureVersion();
       });
     });
@@ -801,6 +826,15 @@ export function PrintPage({ questionIds, initialFolderId = null, onBack }: Print
 
   // 实测离屏容器内每题与每条解析的真实高度并执行贪心装箱
   useLayoutEffect(() => {
+    // 导出/打印期间严格冻结分页快照，防止 .native-pdf-export 隐藏沙箱触发 0px 塌缩重分页
+    if (
+      exportFrozenRef.current ||
+      (typeof document !== 'undefined' &&
+        document.documentElement.classList.contains('native-pdf-export'))
+    ) {
+      return;
+    }
+
     if (paperSpec.isThermal || printQuestions.length === 0) {
       lastSheetsSigRef.current = '';
       setPaginatedSheets((prev) => (prev.length === 0 ? prev : EMPTY_PRINT_SHEETS));
@@ -808,14 +842,16 @@ export function PrintPage({ questionIds, initialFolderId = null, onBack }: Print
     }
 
     const sandbox = measureRef.current;
-    if (!sandbox) return;
-
-    // 先对测量沙箱内的超长 KaTeX 施加等比缩放，确保实测高度与最终渲染高度一致
-    fitOverflowingKatex(sandbox);
+    if (!sandbox || sandbox.offsetWidth <= 0 || sandbox.offsetHeight <= 0) return;
 
     const ruler = sandbox.querySelector<HTMLElement>('[data-measure-ruler]');
     const rulerHeight = ruler?.getBoundingClientRect().height ?? 0;
-    const pxPerMm = rulerHeight > 10 ? rulerHeight / 100 : 96 / 25.4;
+    // 标尺高度异常（如沙箱被隐藏/display:none）时直接跳过，绝不用 0px 污染已稳定分页
+    if (rulerHeight <= 10) return;
+    const pxPerMm = rulerHeight / 100;
+
+    // 先对测量沙箱内的超长 KaTeX 施加等比缩放，确保实测高度与最终渲染高度一致
+    fitOverflowingKatex(sandbox);
 
     const docHeaderHeightPx = measureElementOuterHeightPx(
       sandbox.querySelector<HTMLElement>('[data-measure-doc-header]'),
@@ -842,6 +878,14 @@ export function PrintPage({ questionIds, initialFolderId = null, onBack }: Print
             ),
           )
         : [];
+
+    // 若任意题卡/解析实测为 0px（通常说明沙箱处于不可见折叠态），保留上一次稳定分页快照
+    if (
+      questionHeightsPx.some((h) => !Number.isFinite(h) || h <= 0) ||
+      answerHeightsPx.some((h) => !Number.isFinite(h) || h <= 0)
+    ) {
+      return;
+    }
 
     const nextSheets = buildExplicitPrintSheets({
       questionHeightsPx,
@@ -1061,6 +1105,8 @@ export function PrintPage({ questionIds, initialFolderId = null, onBack }: Print
     setIsPrinting(true);
     try {
       await waitForBlobsMounted();
+      // 等待图片挂载并提交最后一次有效测量后再冻结分页快照，防止 .native-pdf-export 隐藏沙箱触发 0px 塌缩
+      exportFrozenRef.current = true;
       await executePrint({
         title: exportFilenameBase,
         paperSize: paperType,
@@ -1068,11 +1114,13 @@ export function PrintPage({ questionIds, initialFolderId = null, onBack }: Print
           ? measureThermalContentHeightMm
           : undefined,
         onBeforeCapture: () => fitOverflowingKatex(previewStackRef.current),
+        expectedQuestionCount: printQuestions.length,
       });
     } catch (err) {
       void haptics.notifyWarning();
       setPrintError(err instanceof Error ? err.message : t('print.errPrintService'));
     } finally {
+      exportFrozenRef.current = false;
       setIsPrinting(false);
     }
   };
@@ -1087,6 +1135,8 @@ export function PrintPage({ questionIds, initialFolderId = null, onBack }: Print
     setIsExportingPdf(true);
     try {
       await waitForBlobsMounted();
+      // 等待图片挂载并提交最后一次有效测量后再冻结分页快照，防止 .native-pdf-export 隐藏沙箱触发 0px 塌缩
+      exportFrozenRef.current = true;
       const res = await exportMistakePdf({
         title: exportFilenameBase,
         paperSize: paperType,
@@ -1094,6 +1144,7 @@ export function PrintPage({ questionIds, initialFolderId = null, onBack }: Print
         measureContentHeightMm: paperSpec.isThermal
           ? measureThermalContentHeightMm
           : undefined,
+        expectedQuestionCount: printQuestions.length,
       });
       if (res.message) {
         setPdfNotice(res.message);
@@ -1105,6 +1156,7 @@ export function PrintPage({ questionIds, initialFolderId = null, onBack }: Print
       void haptics.notifyWarning();
       setPrintError(err instanceof Error ? err.message : t('print.errExportPdf'));
     } finally {
+      exportFrozenRef.current = false;
       setIsExportingPdf(false);
     }
   };

@@ -52,7 +52,9 @@ import {
 } from './types';
 import {
   detectPageLayoutFastStream,
+  ensureFigurePlaceholdersInMarkdown,
   isSummaryBoxLabel,
+  mergeStage2OcrFiguresAndMarkdown,
   postProcessLayoutQuestions,
   recognizeMistakesFromImage,
   recognizeSingleQuestionCrop,
@@ -694,6 +696,14 @@ function reconcileStreamedDraftsWithOcrState(
           renderMode: existing.renderMode,
         };
       }
+      const mergedFigures = existing.figures.length > 0 ? existing.figures : stage1Figures;
+      const mergedMarkdown =
+        existing.figures.length === 0 && stage1Figures.length > 0
+          ? ensureFigurePlaceholdersInMarkdown(
+              existing.markdownContent,
+              mergedFigures.map((fig) => fig.id),
+            ).markdownContent
+          : existing.markdownContent;
       return {
         ...existing,
         questionBBox: item.bbox,
@@ -702,7 +712,8 @@ function reconcileStreamedDraftsWithOcrState(
         markReason: item.markReason ?? existing.markReason,
         markEvidence: item.markReason ?? existing.markEvidence,
         selected: shouldSelect,
-        figures: existing.figures.length > 0 ? existing.figures : stage1Figures,
+        markdownContent: mergedMarkdown,
+        figures: mergedFigures,
         ocrStatus: 'done',
         recognizing: false,
       };
@@ -2149,6 +2160,15 @@ async function runSingleQuestionOcr(
     const preparedCrop = await prepareVlmImageDataUrl(croppedBlob, adv.vlmImageQuality);
     if (!stillAlive()) return;
 
+    const latestPageForPrompt = state.pages.find((p) => p.id === pageId);
+    const latestQuestionForPrompt = latestPageForPrompt?.questions.find((q) => q.tempId === tempId);
+    const existingFiguresForPrompt = (latestQuestionForPrompt?.figures ?? target.figures).map(
+      (fig) => ({
+        id: fig.id,
+        bbox: [...fig.bbox] as BBox,
+      }),
+    );
+
     const result = await recognizeSingleQuestionCrop(
       preparedCrop.dataUrl,
       ocrCropBBox,
@@ -2158,6 +2178,7 @@ async function runSingleQuestionOcr(
       {
         thinkingMode: adv.vlmThinkingMode,
         imageSizeKb: preparedCrop.sizeKb,
+        existingFigures: existingFiguresForPrompt,
       },
     );
 
@@ -2185,27 +2206,29 @@ async function runSingleQuestionOcr(
       if (!sameBBox(q.questionBBox, startBBox)) {
         return q;
       }
-      // 阶段二若检测到精确插图框则采用映射结果；若未返回但阶段一已检出插图框则保留阶段一插图框
-      const nextFigures =
-        recognized.figures.length > 0
-          ? recognized.figures.map((fig) => ({
-              id: fig.id,
-              bbox: fig.bbox,
-              cleanMode: 'remove_red_blue' as const,
-            }))
-          : q.figures;
+      // 将阶段一已有合法 figures 作为坐标主真相源：严禁阶段二覆写拉歪或清空；正文漏写 {{FIG_X}} 时自动兜底补回
+      const merged = mergeStage2OcrFiguresAndMarkdown(
+        q.figures,
+        recognized.figures,
+        recognized.markdown_content,
+        (fig) => ({
+          id: fig.id,
+          bbox: fig.bbox,
+          cleanMode: 'remove_red_blue' as const,
+        }),
+      );
 
       return {
         ...q,
         renderMode: isStage2Batch
           ? q.renderMode
-          : recognized.markdown_content.trim()
+          : merged.markdownContent.trim()
             ? 'hybrid'
             : q.renderMode,
         subject: recognized.subject || q.subject || '未分类',
         tags: recognized.tags.length > 0 ? recognized.tags : q.tags,
-        markdownContent: recognized.markdown_content,
-        figures: nextFigures,
+        markdownContent: merged.markdownContent,
+        figures: merged.figures,
         ocrStatus: 'done',
         recognizing: false,
         recognizeError: null,

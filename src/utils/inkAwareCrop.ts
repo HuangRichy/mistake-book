@@ -347,7 +347,11 @@ function detectHorizontalTextLineWall(
 
     const horizSpan = maxOccX >= minOccX ? maxOccX - minOccX + 1 : 0;
     const colCoverage = occupiedCols / spanW;
+    // 单个窄杂原子（如环氧乙烷顶部孤立 'O' / 'N' / 'S'，单簇且宽度 <= 28px）绝不是水平正文行墙
+    const isSingleNarrowAtom =
+      clusters <= 1 && horizSpan <= 28 && colCoverage < 0.28;
     const isTextLineWall =
+      !isSingleNarrowAtom &&
       bandRows >= 3 &&
       (colCoverage >= 0.14 ||
         (horizSpan >= Math.max(24, Math.round(spanW * 0.28)) && clusters >= 2) ||
@@ -378,9 +382,10 @@ function detectHorizontalTextLineWall(
 /**
  * 去彩笔后底部/顶部孤立选项文本行自动内裁（Inward Text-Line Trim）：
  * 针对 VLM 橙框本身已把紧邻化学结构式下方的 `A. ...` 选项正文一并框进来的情况：
- * 在已过滤红/蓝彩笔的黑墨掩码中，检测底（或顶）部约 22%–34% 高度范围内是否存在一条水平单行印刷文字带：
+ * 在已过滤红/蓝彩笔的黑墨掩码中，严格限定图高 >= 100px 且多字符整行水平跨度 > 120px 时才触发内裁，
+ * 绝不误伤微型化学结构式（如 ~117×46 环氧乙烷）顶部的单个杂原子 O/N/S：
  * 1. 该带上方（底部场景）存在贯穿整宽的 ≥ 3px 干净水平白隙；
- * 2. 带高符合单行正文特征（6–40px）且具备较高水平跨度与多字符簇特征（绝不误裁单个原子标注或与骨架相连的键线）；
+ * 2. 带高符合单行正文特征（6–40px）且具备较大水平跨度（> 120px）与多字符簇特征（clusters >= 3）；
  * 3. 白隙另一侧存在充足的结构式主体墨迹。
  * 命中后将对应边向内收紧至白隙中线，彻底切除误框选项行。
  */
@@ -395,7 +400,8 @@ function trimInwardIsolatedTextLine(
 ): { trimmed: boolean; nextEdgeY: number } {
   const initW = relR - relL + 1;
   const initH = relB - relT + 1;
-  if (initW < 44 || initH < 34) {
+  // 严格限制在图高 >= 100px 且宽度足够承载整行多字符选项文本的插图上，绝不误裁小结构式顶部单原子 O
+  if (initW < 120 || initH < 100) {
     return { trimmed: false, nextEdgeY: edge === 'bottom' ? relB : relT };
   }
 
@@ -469,7 +475,7 @@ function trimInwardIsolatedTextLine(
       return { trimmed: false, nextEdgeY: relB };
     }
 
-    // 3. 验证底部墨迹带具备水平单行正文特征（高水平跨度 + 多字符簇），避免误裁单个原子标签
+    // 3. 验证底部墨迹带具备水平单行多字符正文特征（水平跨度 > 120px 且至少 3 个字符簇），绝不误裁单原子标签
     const colOccupied = new Uint8Array(initW);
     let bandInkTotal = 0;
     for (let by = bandTop; by <= lowestInkY; by += 1) {
@@ -482,7 +488,6 @@ function trimInwardIsolatedTextLine(
       }
     }
 
-    let occupiedCols = 0;
     let minOcc = initW;
     let maxOcc = -1;
     let clusters = 0;
@@ -490,7 +495,6 @@ function trimInwardIsolatedTextLine(
     let colGap = 0;
     for (let i = 0; i < initW; i += 1) {
       if (colOccupied[i]) {
-        occupiedCols += 1;
         if (i < minOcc) minOcc = i;
         if (i > maxOcc) maxOcc = i;
         if (!inCluster) {
@@ -505,10 +509,10 @@ function trimInwardIsolatedTextLine(
     }
 
     const horizSpan = maxOcc >= minOcc ? maxOcc - minOcc + 1 : 0;
-    const colCoverage = occupiedCols / initW;
     const looksLikeOptionTextLine =
-      horizSpan >= Math.max(36, Math.round(initW * 0.4)) &&
-      (clusters >= 3 || colCoverage >= 0.22);
+      horizSpan > 120 &&
+      horizSpan >= Math.round(initW * 0.4) &&
+      clusters >= 3;
     if (!looksLikeOptionTextLine) {
       return { trimmed: false, nextEdgeY: relB };
     }
@@ -591,7 +595,6 @@ function trimInwardIsolatedTextLine(
     }
   }
 
-  let occupiedCols = 0;
   let minOcc = initW;
   let maxOcc = -1;
   let clusters = 0;
@@ -599,7 +602,6 @@ function trimInwardIsolatedTextLine(
   let colGap = 0;
   for (let i = 0; i < initW; i += 1) {
     if (colOccupied[i]) {
-      occupiedCols += 1;
       if (i < minOcc) minOcc = i;
       if (i > maxOcc) maxOcc = i;
       if (!inCluster) {
@@ -614,10 +616,10 @@ function trimInwardIsolatedTextLine(
   }
 
   const horizSpan = maxOcc >= minOcc ? maxOcc - minOcc + 1 : 0;
-  const colCoverage = occupiedCols / initW;
   const looksLikeTextLine =
-    horizSpan >= Math.max(36, Math.round(initW * 0.4)) &&
-    (clusters >= 3 || colCoverage >= 0.22);
+    horizSpan > 120 &&
+    horizSpan >= Math.round(initW * 0.4) &&
+    clusters >= 3;
   if (!looksLikeTextLine) {
     return { trimmed: false, nextEdgeY: relT };
   }
@@ -702,7 +704,7 @@ export function computeInkAwareExpandedCropRect(
     Number.isFinite(options.breathingPx) &&
     options.breathingPx >= 0
       ? Math.round(options.breathingPx)
-      : 2;
+      : 4;
   const idleWhiteMarginPx =
     typeof options.idleWhiteMarginPx === 'number' &&
     Number.isFinite(options.idleWhiteMarginPx) &&
@@ -755,8 +757,17 @@ export function computeInkAwareExpandedCropRect(
     }
   }
 
-  const maxExtX = Math.max(8, Math.round(srcW * maxExpandRatio));
-  const maxExtY = Math.max(8, Math.round(srcH * maxExpandRatio));
+  // 微型结构式（宽 < 300px 或高 < 150px，如 ~117×46 环氧乙烷）启用绝对像素扩边下限与至少 4px 压字纯白留白
+  const rawInitW = Math.max(1, normInitRight - normInitLeft);
+  const rawInitH = Math.max(1, normInitBottom - normInitTop);
+  const isSmallFigure = rawInitW < 300 || rawInitH < 150;
+  const effectiveBreathingPx = isSmallFigure ? Math.max(4, breathingPx) : breathingPx;
+  const maxExtX = isSmallFigure
+    ? Math.max(28, Math.round(srcW * Math.max(maxExpandRatio, 0.03)))
+    : Math.max(8, Math.round(srcW * maxExpandRatio));
+  const maxExtY = isSmallFigure
+    ? Math.max(24, Math.round(srcH * Math.max(maxExpandRatio, 0.03)))
+    : Math.max(8, Math.round(srcH * maxExpandRatio));
 
   const initLeft = Math.max(boundLeft, Math.min(boundRight - 1, normInitLeft));
   const initTop = Math.max(boundTop, Math.min(boundBottom - 1, normInitTop));
@@ -990,10 +1001,18 @@ export function computeInkAwareExpandedCropRect(
     if (edge === 'top' && compMinY < expMinY) {
       expMinY = compMinY;
       updated = true;
+      if (optionsTrace?.atomicOnly) {
+        if (compMinX < expMinX) expMinX = compMinX;
+        if (compMaxX > expMaxX) expMaxX = compMaxX;
+      }
     }
     if (edge === 'bottom' && compMaxY > expMaxY) {
       expMaxY = compMaxY;
       updated = true;
+      if (optionsTrace?.atomicOnly) {
+        if (compMinX < expMinX) expMinX = compMinX;
+        if (compMaxX > expMaxX) expMaxX = compMaxX;
+      }
     }
     return updated;
   };
@@ -1041,11 +1060,13 @@ export function computeInkAwareExpandedCropRect(
     }
   }
 
-  // 第三步：左右边界小字符间隙探测（Atomic Symbol Gap Bridge）
-  // 针对化学结构式边界刚好落在字间白隙（如 `H₂` 与 `C—CH₂` 之间 2–4px 间隙）导致未压字漏切的情况：
-  // 在插图主体垂直核心带内向外探测一小段字符间距窗口（约 0.6%–1.5% / 4–14px），纳入紧邻小尺寸原子符号。
+  // 第三步：左右边界小字符间隙探测 + 上下键线-杂原子短缝桥接（Atomic / Heteroatom Gap Bridge）
+  // 1) 左右方向：针对边界刚好落在字间白隙（如 `H₂` 与 `C—CH₂` 之间 2–4px 间隙）导致未压字漏切的情况；
+  // 2) 上下方向：针对斜键顶端隔 2–6px 白隙的孤立杂原子（如环氧乙烷顶部 `O`、`N`、`S`），向外探测 3–14px 窄窗口并自动收入，同时严格拒收多字符正文行。
   let coreTopY = relB;
   let coreBottomY = relT;
+  let coreLeftX = relR;
+  let coreRightX = relL;
   let hasInteriorInk = false;
   for (let y = relT; y <= relB; y += 1) {
     const off = y * searchW;
@@ -1053,6 +1074,8 @@ export function computeInkAwareExpandedCropRect(
       if (inkMask[off + x]) {
         if (y < coreTopY) coreTopY = y;
         if (y > coreBottomY) coreBottomY = y;
+        if (x < coreLeftX) coreLeftX = x;
+        if (x > coreRightX) coreRightX = x;
         hasInteriorInk = true;
       }
     }
@@ -1062,6 +1085,7 @@ export function computeInkAwareExpandedCropRect(
     const probeTop = Math.max(wallTopY, Math.max(relT, coreTopY - 4));
     const probeBottom = Math.min(wallBottomY, Math.min(relB, coreBottomY + 4));
     const initW = relR - relL + 1;
+    const initH = relB - relT + 1;
     const innerAnchorDepth = Math.max(8, Math.min(24, Math.round(initW * 0.25)));
     const gapWindowPx = Math.max(6, Math.min(14, Math.round(srcW * 0.012)));
 
@@ -1119,14 +1143,110 @@ export function computeInkAwareExpandedCropRect(
       }
     };
 
+    const probeVerticalHeteroatomSide = (side: 'top' | 'bottom') => {
+      if (side === 'top' && topTrim.trimmed) return;
+      if (side === 'bottom' && bottomTrim.trimmed) return;
+
+      const dir = side === 'top' ? -1 : 1;
+      const anchorEdgeY = side === 'top' ? relT : relB;
+      const innerAnchorDepthY = Math.max(8, Math.min(24, Math.round(initH * 0.45)));
+      const probeLeft = Math.max(0, coreLeftX - 6);
+      const probeRight = Math.min(searchW - 1, coreRightX + 6);
+
+      // 确认框内临近上/下边界存在骨架/斜键墨迹（锚定杂原子对应列区）
+      let hasNearEdgeBond = false;
+      for (let d = 0; d < innerAnchorDepthY && !hasNearEdgeBond; d += 1) {
+        const ay = anchorEdgeY - dir * d;
+        if (ay < relT || ay > relB) break;
+        for (let x = probeLeft; x <= probeRight; x += 1) {
+          if (hasInkAt(x, ay)) {
+            hasNearEdgeBond = true;
+            break;
+          }
+        }
+      }
+      if (!hasNearEdgeBond) return;
+
+      const verticalGapWindowPx = 14;
+      const searchOriginY = side === 'top' ? expMinY : expMaxY;
+      let foundRow = -1;
+      for (let step = 1; step <= verticalGapWindowPx; step += 1) {
+        const py = searchOriginY + dir * step;
+        if (py < wallTopY || py > wallBottomY) break;
+        for (let x = probeLeft; x <= probeRight; x += 1) {
+          if (hasInkAt(x, py) && !visited[py * searchW + x]) {
+            foundRow = py;
+            break;
+          }
+        }
+        if (foundRow !== -1) break;
+      }
+      if (foundRow === -1) return;
+
+      // 拒收多字符水平正文行：仅允许窄单原子/小杂原子基团（水平跨度 <= 44px 且字符簇 <= 2）
+      const checkL = Math.max(0, relL - 6);
+      const checkR = Math.min(searchW - 1, relR + 6);
+      const checkW = Math.max(1, checkR - checkL + 1);
+      const colOcc = new Uint8Array(checkW);
+      for (let dy = 0; dy <= 10; dy += 1) {
+        const ry = foundRow + dir * dy;
+        if (ry < wallTopY || ry > wallBottomY) break;
+        const off = ry * searchW;
+        for (let x = checkL; x <= checkR; x += 1) {
+          if (inkMask[off + x]) colOcc[x - checkL] = 1;
+        }
+      }
+      let minOcc = checkW;
+      let maxOcc = -1;
+      let clusters = 0;
+      let inCluster = false;
+      let colGap = 0;
+      for (let i = 0; i < checkW; i += 1) {
+        if (colOcc[i]) {
+          if (i < minOcc) minOcc = i;
+          if (i > maxOcc) maxOcc = i;
+          if (!inCluster) {
+            clusters += 1;
+            inCluster = true;
+          }
+          colGap = 0;
+        } else if (inCluster) {
+          colGap += 1;
+          if (colGap >= 2) inCluster = false;
+        }
+      }
+      const bandHorizSpan = maxOcc >= minOcc ? maxOcc - minOcc + 1 : 0;
+      if (bandHorizSpan > 44 || clusters >= 3) {
+        return;
+      }
+
+      for (let x = probeLeft; x <= probeRight; x += 1) {
+        if (hasInkAt(x, foundRow) && !visited[foundRow * searchW + x]) {
+          traceFromSeed(x, foundRow, side, {
+            atomicOnly: true,
+            maxAtomicW: 36,
+            maxAtomicH: 30,
+            minY: wallTopY,
+            maxY: wallBottomY,
+          });
+        }
+      }
+    };
+
     probeAtomicSide('left');
     probeAtomicSide('right');
+    probeVerticalHeteroatomSide('top');
+    probeVerticalHeteroatomSide('bottom');
   }
 
   const expandedLeft = expMinX < relL;
   const expandedRight = expMaxX > relR;
   const expandedTop = expMinY < relT;
   const expandedBottom = expMaxY > relB;
+  const needsLeftBreath = expandedLeft || leftCut;
+  const needsRightBreath = expandedRight || rightCut;
+  const needsTopBreath = expandedTop || topCut;
+  const needsBottomBreath = expandedBottom || bottomCut;
 
   const isColClean = (colX: number, y0: number, y1: number): boolean => {
     if (colX < 0 || colX >= searchW) return false;
@@ -1149,14 +1269,14 @@ export function computeInkAwareExpandedCropRect(
     return true;
   };
 
-  // 第四步：压字/原子桥扩展边补 breathingPx；干净白隙边最多安全推进 idleWhiteMarginPx（逐行零墨迹校验）
+  // 第四步：压字/原子桥扩展边补 effectiveBreathingPx（微型结构式至少 4px 纯白留白）；干净白隙边最多安全推进 idleWhiteMarginPx（逐行零墨迹校验）
   let finalRelL = expandedLeft ? expMinX : relL;
   let finalRelR = expandedRight ? expMaxX : relR;
   let finalRelT = expandedTop ? expMinY : relT;
   let finalRelB = expandedBottom ? expMaxY : relB;
 
-  if (expandedLeft) {
-    for (let step = 0; step < breathingPx; step += 1) {
+  if (needsLeftBreath) {
+    for (let step = 0; step < effectiveBreathingPx; step += 1) {
       const cand = finalRelL - 1;
       if (cand < 0) break;
       if (!isColClean(cand, finalRelT, finalRelB)) break;
@@ -1173,8 +1293,8 @@ export function computeInkAwareExpandedCropRect(
     }
   }
 
-  if (expandedRight) {
-    for (let step = 0; step < breathingPx; step += 1) {
+  if (needsRightBreath) {
+    for (let step = 0; step < effectiveBreathingPx; step += 1) {
       const cand = finalRelR + 1;
       if (cand >= searchW) break;
       if (!isColClean(cand, finalRelT, finalRelB)) break;
@@ -1191,8 +1311,8 @@ export function computeInkAwareExpandedCropRect(
     }
   }
 
-  if (expandedTop) {
-    for (let step = 0; step < breathingPx; step += 1) {
+  if (needsTopBreath) {
+    for (let step = 0; step < effectiveBreathingPx; step += 1) {
       const cand = finalRelT - 1;
       if (cand < wallTopY) break;
       if (!isRowClean(cand, finalRelL, finalRelR)) break;
@@ -1209,8 +1329,8 @@ export function computeInkAwareExpandedCropRect(
     }
   }
 
-  if (expandedBottom) {
-    for (let step = 0; step < breathingPx; step += 1) {
+  if (needsBottomBreath) {
+    for (let step = 0; step < effectiveBreathingPx; step += 1) {
       const cand = finalRelB + 1;
       if (cand > wallBottomY) break;
       if (!isRowClean(cand, finalRelL, finalRelR)) break;
