@@ -87,10 +87,23 @@ jobs:
             fi
             APP_VERSION="$TAG_VERSION"
           fi
-          BUILD_NUMBER="${{ github.run_number }}"
-          if ! [[ "$BUILD_NUMBER" =~ ^[0-9]+$ ]] || [ "$BUILD_NUMBER" -le 0 ]; then
-            BUILD_NUMBER="1"
-          fi
+          BUILD_NUMBER=$(APP_VERSION="$APP_VERSION" node -e '
+            const v = String(process.env.APP_VERSION || "").trim().replace(/^v/i, "");
+            const m = v.match(/^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+.*)?$/);
+            if (!m) {
+              console.error("::error::无法解析 SemVer 版本号:", v);
+              process.exit(1);
+            }
+            const major = Number(m[1]), minor = Number(m[2]), patch = Number(m[3]);
+            const baseCode = major * 1000000 + minor * 10000 + patch * 100;
+            let code = baseCode;
+            if (m[4]) {
+              const numMatch = m[4].match(/(\d+)(?!.*\d)/);
+              const preNum = numMatch ? Math.min(99, Math.max(1, Number(numMatch[1]))) : 1;
+              code = Math.max(1, baseCode - 100 + preNum);
+            }
+            process.stdout.write(String(code));
+          ')
           echo "APP_VERSION=$APP_VERSION" >> "$GITHUB_ENV"
           echo "BUILD_NUMBER=$BUILD_NUMBER" >> "$GITHUB_ENV"
 

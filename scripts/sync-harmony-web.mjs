@@ -23,27 +23,39 @@ if (!existsSync(distDir) || !existsSync(resolve(distDir, 'index.html'))) {
 
 // 1. 同步 package.json 版本号到鸿蒙 app.json5 与 entry/oh-package.json5
 const pkg = JSON.parse(readFileSync(resolve(repoRoot, 'package.json'), 'utf8'));
-const versionName = String(pkg.version || '').trim();
-const match = versionName.match(/^(\d+)\.(\d+)\.(\d+)(?:[-+].*)?$/);
+const versionName = String(pkg.version || '').trim().replace(/^v/i, '');
+const match = versionName.match(/^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+.*)?$/);
 if (!match) {
   throw new Error(`[harmony:sync] 无效的语义化版本号: "${versionName}"`);
 }
 const major = Number(match[1]);
 const minor = Number(match[2]);
 const patch = Number(match[3]);
+const preRelease = match[4] ?? '';
 if (minor >= 100 || patch >= 100) {
   throw new Error(
     `[harmony:sync] 版本号次版本或修订号超出 versionCode 编码上限 (< 100): "${versionName}"`,
   );
 }
-const versionCode = major * 1000000 + minor * 10000 + patch * 100;
+const baseVersionCode = major * 1000000 + minor * 10000 + patch * 100;
+let versionCode = baseVersionCode;
+if (preRelease) {
+  const numMatch = preRelease.match(/(\d+)(?!.*\d)/);
+  const preNum = numMatch ? Math.min(99, Math.max(1, Number(numMatch[1]))) : 1;
+  versionCode = Math.max(1, baseVersionCode - 100 + preNum);
+}
+if (!Number.isSafeInteger(versionCode) || versionCode <= 0) {
+  throw new Error(`[harmony:sync] 生成了非法的 versionCode: ${versionCode}`);
+}
+// 鸿蒙 AppScope/app.json5 规范要求 versionName 为纯数字点分格式（前端完整版本号由 Vite __APP_VERSION__ 提供）
+const harmonyAppVersionName = `${major}.${minor}.${patch}`;
 
 const appJsonPath = resolve(repoRoot, 'harmony', 'AppScope', 'app.json5');
 if (existsSync(appJsonPath)) {
   let appJson = readFileSync(appJsonPath, 'utf8');
   appJson = appJson
     .replace(/"versionCode"\s*:\s*\d+/, `"versionCode": ${versionCode}`)
-    .replace(/"versionName"\s*:\s*"[^"]+"/, `"versionName": "${versionName}"`);
+    .replace(/"versionName"\s*:\s*"[^"]+"/, `"versionName": "${harmonyAppVersionName}"`);
   writeFileSync(appJsonPath, appJson, 'utf8');
 }
 
