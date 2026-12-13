@@ -745,10 +745,123 @@ try {
       faintRbReport.finalDarkCount >= Math.round(faintRbReport.origNeutralDarkCount * 0.6),
       `极细浅灰结构式经 remove_red_blue 后必须仍保留清晰暗色笔画，实际 orig=${faintRbReport.origNeutralDarkCount}, final=${faintRbReport.finalDarkCount}`,
     );
+
+    // 12. 局部背景归一化白底测试：灰底 RGB(195,195,190) + 1px 细黑环状结构 + 红笔划线
+    {
+      const grayRingBuf = buildFineLineRingBuffer(195, 195, 190, 42, 42, 42);
+      // 加一条贯穿的红笔划线（y=50, x=10..80，RGB 205,60,58）
+      const redPixels = [];
+      for (let x = 10; x <= 80; x += 1) {
+        const p = (50 * grayRingBuf.width + x) * 4;
+        grayRingBuf.data[p] = 205;
+        grayRingBuf.data[p + 1] = 60;
+        grayRingBuf.data[p + 2] = 58;
+        redPixels.push(p);
+      }
+
+      const grayReport = cleanImageBufferWithGuard(grayRingBuf, 'remove_red_blue');
+      // 1) 校验纸底区域全部达到接近纯白（>= 245）
+      let paperSamples = 0;
+      let paperWhiteCount = 0;
+      for (let y = 2; y <= 10; y += 1) {
+        for (let x = 2; x <= 85; x += 1) {
+          const p = (y * grayRingBuf.width + x) * 4;
+          const luma = (77 * grayRingBuf.data[p] + 150 * grayRingBuf.data[p + 1] + 29 * grayRingBuf.data[p + 2]) >> 8;
+          paperSamples += 1;
+          if (luma >= 245) paperWhiteCount += 1;
+        }
+      }
+      assert.equal(
+        paperWhiteCount,
+        paperSamples,
+        `局部背景归一化后灰纸底应全部拉平至 >= 245 纯白，实际 ${paperWhiteCount}/${paperSamples}`,
+      );
+
+      // 2) 校验红笔划线已基本清除（>= 245）
+      let clearedRed = 0;
+      for (const p of redPixels) {
+        const luma = (77 * grayRingBuf.data[p] + 150 * grayRingBuf.data[p + 1] + 29 * grayRingBuf.data[p + 2]) >> 8;
+        if (luma >= 245) clearedRed += 1;
+      }
+      assert.ok(
+        clearedRed >= Math.round(redPixels.length * 0.95),
+        `红笔划线应基本清除为纯白，实际清除 ${clearedRed}/${redPixels.length}`,
+      );
+
+      // 3) 校验 1px 细黑环笔画完整保留
+      assert.ok(
+        grayReport.finalDarkCount >= Math.round(grayReport.origNeutralDarkCount * 0.8),
+        `局部背景归一化后细黑环笔画必须完整保留，实际 orig=${grayReport.origNeutralDarkCount}, final=${grayReport.finalDarkCount}`,
+      );
+    }
+  }
+
+  // 13. 底部误框选项行自动内裁回归测试（上方结构式 + 6px 白隙含红笔穿过 + 底部单行黑字均在初始框内）
+  {
+    const trimW = 280;
+    const trimH = 180;
+    const trimRgba = new Uint8ClampedArray(trimW * trimH * 4).fill(255);
+    // 初始框：{ x: 40, y: 20, width: 200, height: 118 } -> top=20, bottom=138（把底部选项行 y=118..131 一并框进来了）
+    // 上方结构式主体（y=34..110）
+    drawRectRgba(trimRgba, trimW, trimH, 68, 40, 190, 42, 22, 22, 22);
+    drawRectRgba(trimRgba, trimW, trimH, 68, 40, 70, 108, 22, 22, 22);
+    drawRectRgba(trimRgba, trimW, trimH, 188, 40, 190, 108, 22, 22, 22);
+    drawRectRgba(trimRgba, trimW, trimH, 68, 108, 190, 110, 22, 22, 22);
+    // 6px 干净黑墨白隙（y=111..117），期间有红笔斜线穿过
+    for (let t = 0; t <= 22; t += 1) {
+      drawRectRgba(trimRgba, trimW, trimH, 92 + Math.round(t * 0.5), 104 + t, 94 + Math.round(t * 0.5), 105 + t, 215, 45, 45);
+    }
+    // 底部被 VLM 误框进来的单行黑色选项正文（y=118..131，多字符簇覆盖宽度 > 65%）
+    for (let cx = 48; cx <= 220; cx += 13) {
+      drawRectRgba(trimRgba, trimW, trimH, cx, 118, cx + 7, 131, 20, 20, 20);
+    }
+
+    const trimRes = computeInkAwareExpandedCropRect(
+      trimRgba,
+      trimW,
+      trimH,
+      { x: 40, y: 20, width: 200, height: 118 },
+      { width: 1400, height: 1800 },
+      { maxExpandRatio: 0.038, breathingPx: 2, idleWhiteMarginPx: 3 },
+    );
+    const trimmedBottom = trimRes.y + trimRes.height;
+    assert.ok(
+      trimmedBottom >= 111 && trimmedBottom <= 117,
+      `底部误框选项行必须自动内裁至 y=111..117 白隙处且不保留 y=118 选项行，实际 bottom=${trimmedBottom}`,
+    );
+  }
+
+  // 14. 左侧 3px 字间隙 H₂ 探测回归测试（框内 C—CH₂ + 框左外侧 3px 处孤立 H₂，左边界未压字但应自动纳入 H₂）
+  {
+    const gapW = 240;
+    const gapH = 120;
+    const gapRgba = new Uint8ClampedArray(gapW * gapH * 4).fill(255);
+    // 初始框：{ x: 70, y: 30, width: 110, height: 60 } -> left=70, right=180
+    // 框内主骨架 C—CH₂（起始于 x=73，距离左边界 x=70 有 3px 白隙，未压字）
+    drawRectRgba(gapRgba, gapW, gapH, 73, 52, 82, 68, 22, 22, 22); // 'C'
+    drawRectRgba(gapRgba, gapW, gapH, 84, 59, 128, 61, 22, 22, 22); // '—'
+    drawRectRgba(gapRgba, gapW, gapH, 130, 52, 162, 68, 22, 22, 22); // 'CH₂'
+    // 框左外侧 3px（x=61..66）处的下标 '2'，以及再向左 2px（x=50..58）处的字母 'H'
+    drawRectRgba(gapRgba, gapW, gapH, 61, 60, 66, 70, 22, 22, 22); // '2'
+    drawRectRgba(gapRgba, gapW, gapH, 50, 50, 58, 66, 22, 22, 22); // 'H'
+
+    const gapRes = computeInkAwareExpandedCropRect(
+      gapRgba,
+      gapW,
+      gapH,
+      { x: 70, y: 30, width: 110, height: 60 },
+      { width: 1200, height: 1600 },
+      { maxExpandRatio: 0.038, breathingPx: 2, idleWhiteMarginPx: 3 },
+    );
+    assert.equal(gapRes.expandedEdges.left, true, '左侧 3px 字间隙外存在孤立 H₂ 时必须触发原子间隙桥接左扩');
+    assert.ok(
+      gapRes.x <= 50,
+      `左边界自动外扩后必须完整包住 x=50 的 H₂，实际 x=${gapRes.x}`,
+    );
   }
 
   console.log(
-    '✅ Core algorithm verification passed (filename template/UTF-8/Windows, Markdown prototype guard, ink-aware CCA/Otsu/bridge/ruled-line/white-gap wall, small fine-line anti-whiteout guard, print layout, choice anti-split, i18n ICU plural, question bbox ink snap, XY-Cut sort & edge-stub filter, dual-page seam split & merge).',
+    '✅ Core algorithm verification passed (filename template/UTF-8/Windows, Markdown prototype guard, ink-aware CCA/Otsu/bridge/ruled-line/white-gap wall/inward option trim/atomic gap bridge, local background division white-paper cleaner, print layout, choice anti-split, i18n ICU plural, question bbox ink snap, XY-Cut sort & edge-stub filter, dual-page seam split & merge).',
   );
 } finally {
   fs.rmSync(tmpDir, { recursive: true, force: true });

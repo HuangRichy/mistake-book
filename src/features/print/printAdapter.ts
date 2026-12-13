@@ -93,68 +93,8 @@ async function waitForPrintAssetsReady(onBeforeCapture?: () => void): Promise<vo
 }
 
 /**
- * 双端打印适配器：
- * - 等待字体与图片就绪并重算长公式缩放，打印前归零滚动位置，结束后恢复原滚动位置
- * - iOS / Android 原生环境调用 @capgo/capacitor-printer 的 printWebView 唤起系统打印面板
- * - 浏览器 Web 环境临时更新 document.title 后调用 window.print()
- */
-export async function executePrint(
-  titleOrOptions: string | ExecutePrintOptions,
-): Promise<void> {
-  const options: ExecutePrintOptions =
-    typeof titleOrOptions === 'string' ? { title: titleOrOptions } : titleOrOptions;
-  const safeTitle = options.title.trim() || t('print.defaultDocTitle');
-
-  // 原生鸿蒙端通过 API 14+ ArkWeb createPdf() 导出矢量 PDF 并调起系统分享/打印面板（透传实际纸张规格）
-  if (isNativeHarmonyPlatform()) {
-    await exportMistakePdf({
-      title: safeTitle,
-      paperSize: options.paperSize ?? 'a4',
-      onBeforeCapture: options.onBeforeCapture,
-      measureContentHeightMm: options.measureContentHeightMm,
-    });
-    return;
-  }
-
-  await waitForPrintAssetsReady(options.onBeforeCapture);
-
-  const savedScrollX = window.scrollX;
-  const savedScrollY = window.scrollY;
-  window.scrollTo(0, 0);
-  await nextAnimationFrame();
-
-  try {
-    // 原生环境（iOS / Android）一律通过原生打印插件唤起系统打印服务，严禁在 Android WebView 退回 window.print()
-    if (Capacitor.isNativePlatform() || Capacitor.getPlatform() === 'android') {
-      await Printer.printWebView({ name: safeTitle });
-      return;
-    }
-
-    const previousTitle = document.title;
-    document.title = safeTitle;
-
-    const restoreTitle = () => {
-      document.title = previousTitle;
-      window.removeEventListener('afterprint', restoreTitle);
-    };
-
-    window.addEventListener('afterprint', restoreTitle);
-
-    await nextAnimationFrame();
-    try {
-      window.print();
-    } finally {
-      // 兜底恢复标题（兼容部分不触发 afterprint 的移动端浏览器）
-      window.setTimeout(restoreTitle, 1500);
-    }
-  } finally {
-    window.scrollTo(savedScrollX, savedScrollY);
-  }
-}
-
-/**
  * 测量当前打印舞台内所有 `.print-page`（或热敏卷纸容器）在文档坐标系中的精确矩形，
- * 供 iOS 原生侧通过 WKWebView.createPDF(configuration:) 逐页确定性矢量导出。
+ * 供 iOS 原生侧通过 WKWebView.createPDF(configuration:) 逐页确定性矢量导出/打印。
  */
 function measureExportPageRects(): Array<{ x: number; y: number; width: number; height: number }> {
   if (typeof document === 'undefined') return [];
@@ -185,6 +125,147 @@ function measureExportPageRects(): Array<{ x: number; y: number; width: number; 
 }
 
 /**
+ * 在 iOS 原生容器内临时展开 `.native-pdf-export` 1:1 物理尺寸纸张、抑制原生 TopBar、测量精确分页矩形，
+ * 并在导出分享面板或 AirPrint 打印面板关闭后再恢复页面布局与原生 TopBar。
+ */
+async function withNativeIosPdfLayout<T>(
+  options: {
+    title: string;
+    paperSize: NativePdfPaperSize;
+    onBeforeCapture?: () => void;
+    measureContentHeightMm?: () => number | undefined;
+  },
+  invokeNative: (payload: {
+    filename: string;
+    paperSize: NativePdfPaperSize;
+    pageRects?: Array<{ x: number; y: number; width: number; height: number }>;
+    expectedPageCount?: number;
+    contentHeightMm?: number;
+  }) => Promise<T>,
+): Promise<T> {
+  await waitForPrintAssetsReady(options.onBeforeCapture);
+
+  const savedScrollX = window.scrollX;
+  const savedScrollY = window.scrollY;
+  const rootEl = document.documentElement;
+  const overrideStyle = document.createElement('style');
+  overrideStyle.setAttribute('data-native-pdf-page-override', 'true');
+  overrideStyle.textContent = '@page { margin: 0 !important; }';
+
+  rootEl.classList.add('native-pdf-export');
+  document.head.appendChild(overrideStyle);
+  window.scrollTo(0, 0);
+  setNativePdfExportSuppressed(true);
+
+  try {
+    // 连续两帧确保 WKWebView 提交 .native-pdf-export 的 1:1 物理尺寸展开与滚动归零
+    await nextAnimationFrame();
+    await nextAnimationFrame();
+
+    // 1:1 物理展开后再执行一次公式贴合与页面矩形测量
+    options.onBeforeCapture?.();
+    await nextAnimationFrame();
+
+    const pageRects = measureExportPageRects();
+    const measuredContentHeightMm = options.measureContentHeightMm?.();
+
+    return await invokeNative({
+      filename: options.title,
+      paperSize: options.paperSize,
+      ...(pageRects.length > 0
+        ? { pageRects, expectedPageCount: pageRects.length }
+        : {}),
+      ...(typeof measuredContentHeightMm === 'number' &&
+      Number.isFinite(measuredContentHeightMm) &&
+      measuredContentHeightMm > 0
+        ? { contentHeightMm: measuredContentHeightMm }
+        : {}),
+    });
+  } finally {
+    setNativePdfExportSuppressed(false);
+    rootEl.classList.remove('native-pdf-export');
+    overrideStyle.remove();
+    window.scrollTo(savedScrollX, savedScrollY);
+  }
+}
+
+/**
+ * 双端打印适配器：
+ * - iOS 原生端：复用与 exportPdf 同一套逐页矢量 PDF 生成管线产出严格 N 页的临时 PDF，
+ *   再经 UIPrintInteractionController.shared.printingItem 拉起系统 AirPrint（彻底弃用 viewPrintFormatter，消除翻倍空白页）；
+ * - HarmonyOS 原生端：通过 API 14+ ArkWeb createPdf() 导出矢量 PDF 并调起系统分享/打印面板；
+ * - Android 原生端：通过 @capgo/capacitor-printer 的 printWebView 唤起系统打印服务；
+ * - 浏览器 Web 环境：临时更新 document.title 后调用 window.print()。
+ */
+export async function executePrint(
+  titleOrOptions: string | ExecutePrintOptions,
+): Promise<void> {
+  const options: ExecutePrintOptions =
+    typeof titleOrOptions === 'string' ? { title: titleOrOptions } : titleOrOptions;
+  const safeTitle = options.title.trim() || t('print.defaultDocTitle');
+
+  // iOS 原生端：先逐页流式生成严格 N 页矢量 PDF，再直接交由 UIPrintInteractionController.printingItem 打印，面板关闭后恢复 TopBar
+  if (isNativeIOSPlatform()) {
+    await withNativeIosPdfLayout(
+      {
+        title: safeTitle,
+        paperSize: options.paperSize ?? 'a4',
+        onBeforeCapture: options.onBeforeCapture,
+        measureContentHeightMm: options.measureContentHeightMm,
+      },
+      (payload) => NativeIOSKit.printPdf(payload),
+    );
+    return;
+  }
+
+  // 原生鸿蒙端通过 API 14+ ArkWeb createPdf() 导出矢量 PDF 并调起系统分享/打印面板（透传实际纸张规格）
+  if (isNativeHarmonyPlatform()) {
+    await exportMistakePdf({
+      title: safeTitle,
+      paperSize: options.paperSize ?? 'a4',
+      onBeforeCapture: options.onBeforeCapture,
+      measureContentHeightMm: options.measureContentHeightMm,
+    });
+    return;
+  }
+
+  await waitForPrintAssetsReady(options.onBeforeCapture);
+
+  const savedScrollX = window.scrollX;
+  const savedScrollY = window.scrollY;
+  window.scrollTo(0, 0);
+  await nextAnimationFrame();
+
+  try {
+    // Android 原生环境一律通过原生打印插件唤起系统打印服务，严禁退回 window.print()
+    if (Capacitor.isNativePlatform() || Capacitor.getPlatform() === 'android') {
+      await Printer.printWebView({ name: safeTitle });
+      return;
+    }
+
+    const previousTitle = document.title;
+    document.title = safeTitle;
+
+    const restoreTitle = () => {
+      document.title = previousTitle;
+      window.removeEventListener('afterprint', restoreTitle);
+    };
+
+    window.addEventListener('afterprint', restoreTitle);
+
+    await nextAnimationFrame();
+    try {
+      window.print();
+    } finally {
+      // 兜底恢复标题（兼容部分不触发 afterprint 的移动端浏览器）
+      window.setTimeout(restoreTitle, 1500);
+    }
+  } finally {
+    window.scrollTo(savedScrollX, savedScrollY);
+  }
+}
+
+/**
  * 一键导出无损多页矢量 PDF：
  * - iOS 原生端：临时加 .native-pdf-export 展开 1:1 物理尺寸纸张、等待字体/KaTeX/图片就绪后精确测量每张 `.print-page` 边界，
  *   交由原生 WKWebView.createPDF + 磁盘流式 CGContext 逐页矢量写盘并经后台 CGPDFDocument 校验总页数 == N，待系统分享面板关闭后再恢复原生 TopBar；
@@ -198,59 +279,24 @@ export async function exportMistakePdf(
   const safeTitle = options.title.trim() || t('print.defaultDocTitle');
 
   if (isNativeIOSPlatform()) {
-    await waitForPrintAssetsReady(options.onBeforeCapture);
-
-    const savedScrollX = window.scrollX;
-    const savedScrollY = window.scrollY;
-    const rootEl = document.documentElement;
-    const overrideStyle = document.createElement('style');
-    overrideStyle.setAttribute('data-native-pdf-page-override', 'true');
-    overrideStyle.textContent = '@page { margin: 0 !important; }';
-
-    rootEl.classList.add('native-pdf-export');
-    document.head.appendChild(overrideStyle);
-    window.scrollTo(0, 0);
-    setNativePdfExportSuppressed(true);
-
-    try {
-      // 连续两帧确保 WKWebView 提交 .native-pdf-export 的 1:1 物理尺寸展开与滚动归零
-      await nextAnimationFrame();
-      await nextAnimationFrame();
-
-      // 1:1 物理展开后再执行一次公式贴合与页面矩形测量
-      options.onBeforeCapture?.();
-      await nextAnimationFrame();
-
-      const pageRects = measureExportPageRects();
-      const measuredContentHeightMm = options.measureContentHeightMm?.();
-
-      const res = await NativeIOSKit.exportPdf({
-        filename: safeTitle,
+    const res = await withNativeIosPdfLayout(
+      {
+        title: safeTitle,
         paperSize: options.paperSize,
-        ...(pageRects.length > 0
-          ? { pageRects, expectedPageCount: pageRects.length }
-          : {}),
-        ...(typeof measuredContentHeightMm === 'number' &&
-        Number.isFinite(measuredContentHeightMm) &&
-        measuredContentHeightMm > 0
-          ? { contentHeightMm: measuredContentHeightMm }
-          : {}),
-      });
-      return {
-        mode: 'native',
+        onBeforeCapture: options.onBeforeCapture,
+        measureContentHeightMm: options.measureContentHeightMm,
+      },
+      (payload) => NativeIOSKit.exportPdf(payload),
+    );
+    return {
+      mode: 'native',
+      fileName: res.fileName,
+      pageCount: res.pageCount,
+      message: t('print.adapter.iosExported', {
+        pages: res.pageCount,
         fileName: res.fileName,
-        pageCount: res.pageCount,
-        message: t('print.adapter.iosExported', {
-          pages: res.pageCount,
-          fileName: res.fileName,
-        }),
-      };
-    } finally {
-      setNativePdfExportSuppressed(false);
-      rootEl.classList.remove('native-pdf-export');
-      overrideStyle.remove();
-      window.scrollTo(savedScrollX, savedScrollY);
-    }
+      }),
+    };
   }
 
   if (isNativeHarmonyPlatform()) {

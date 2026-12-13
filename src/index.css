@@ -91,11 +91,24 @@
 .mistake-math-inline[data-overflow-scroll='true'] {
   display: inline-block;
   max-width: 100%;
+  padding: 0.14em 0;
   overflow-x: auto;
   overflow-y: hidden;
   vertical-align: middle;
   -webkit-overflow-scrolling: touch;
   scrollbar-width: none;
+}
+
+.mistake-math-inline[data-overflow-fit='scaled'] {
+  display: inline-block;
+  max-width: 100%;
+  padding: 0.12em 0;
+  overflow: visible;
+  vertical-align: middle;
+}
+
+.mistake-math-block[data-overflow-fit='scaled'] {
+  overflow: visible;
 }
 
 .mistake-math-inline-wide::-webkit-scrollbar,

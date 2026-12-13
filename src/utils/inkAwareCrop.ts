@@ -376,12 +376,272 @@ function detectHorizontalTextLineWall(
 }
 
 /**
+ * 去彩笔后底部/顶部孤立选项文本行自动内裁（Inward Text-Line Trim）：
+ * 针对 VLM 橙框本身已把紧邻化学结构式下方的 `A. ...` 选项正文一并框进来的情况：
+ * 在已过滤红/蓝彩笔的黑墨掩码中，检测底（或顶）部约 22%–34% 高度范围内是否存在一条水平单行印刷文字带：
+ * 1. 该带上方（底部场景）存在贯穿整宽的 ≥ 3px 干净水平白隙；
+ * 2. 带高符合单行正文特征（6–40px）且具备较高水平跨度与多字符簇特征（绝不误裁单个原子标注或与骨架相连的键线）；
+ * 3. 白隙另一侧存在充足的结构式主体墨迹。
+ * 命中后将对应边向内收紧至白隙中线，彻底切除误框选项行。
+ */
+function trimInwardIsolatedTextLine(
+  inkMask: Uint8Array,
+  searchW: number,
+  relL: number,
+  relT: number,
+  relR: number,
+  relB: number,
+  edge: 'bottom' | 'top',
+): { trimmed: boolean; nextEdgeY: number } {
+  const initW = relR - relL + 1;
+  const initH = relB - relT + 1;
+  if (initW < 44 || initH < 34) {
+    return { trimmed: false, nextEdgeY: edge === 'bottom' ? relB : relT };
+  }
+
+  const cleanRowMaxNoise = initW >= 90 ? 1 : 0;
+  const countRowInk = (y: number): number => {
+    const off = y * searchW;
+    let cnt = 0;
+    for (let x = relL; x <= relR; x += 1) {
+      if (inkMask[off + x]) cnt += 1;
+    }
+    return cnt;
+  };
+
+  // 最大内裁探索高度：底部/顶部约 34% 范围（覆盖 22%–32% 常见单行选项带 + 少量底边留白）
+  const maxBandH = Math.min(40, Math.max(12, Math.round(initH * 0.34)));
+  const maxOuterPad = Math.min(18, Math.round(initH * 0.14));
+
+  if (edge === 'bottom') {
+    // 1. 跳过极底端纯空白行，找到最底部的印刷墨迹行 lowestInkY
+    let lowestInkY = relB;
+    let skipped = 0;
+    while (lowestInkY > relT + 10 && skipped <= maxOuterPad && countRowInk(lowestInkY) <= cleanRowMaxNoise) {
+      lowestInkY -= 1;
+      skipped += 1;
+    }
+    if (countRowInk(lowestInkY) <= cleanRowMaxNoise) {
+      return { trimmed: false, nextEdgeY: relB };
+    }
+
+    // 2. 向上扫描该底部墨迹带，允许字内 1px 间断，遇到连续 ≥ 3px 干净白隙时截断
+    let bandTop = lowestInkY;
+    let y = lowestInkY;
+    let consecutiveClean = 0;
+    let gapBottom = -1;
+    let gapTop = -1;
+    const minScanY = Math.max(relT + 6, lowestInkY - maxBandH - 12);
+
+    while (y >= minScanY) {
+      const rInk = countRowInk(y);
+      if (rInk <= cleanRowMaxNoise) {
+        if (consecutiveClean === 0) {
+          gapBottom = y;
+        }
+        consecutiveClean += 1;
+        gapTop = y;
+        if (consecutiveClean >= 3) {
+          // 继续向上扫完完整白隙，取白隙中线
+          let g = y - 1;
+          while (g >= relT && countRowInk(g) <= cleanRowMaxNoise) {
+            gapTop = g;
+            g -= 1;
+          }
+          break;
+        }
+      } else {
+        consecutiveClean = 0;
+        bandTop = y;
+        if (lowestInkY - bandTop + 1 > maxBandH) {
+          return { trimmed: false, nextEdgeY: relB };
+        }
+      }
+      y -= 1;
+    }
+
+    if (consecutiveClean < 3 || gapBottom < 0 || gapTop < 0) {
+      return { trimmed: false, nextEdgeY: relB };
+    }
+
+    const bandH = lowestInkY - bandTop + 1;
+    if (bandH < 6 || bandH > 40) {
+      return { trimmed: false, nextEdgeY: relB };
+    }
+
+    // 3. 验证底部墨迹带具备水平单行正文特征（高水平跨度 + 多字符簇），避免误裁单个原子标签
+    const colOccupied = new Uint8Array(initW);
+    let bandInkTotal = 0;
+    for (let by = bandTop; by <= lowestInkY; by += 1) {
+      const off = by * searchW;
+      for (let x = relL; x <= relR; x += 1) {
+        if (inkMask[off + x]) {
+          colOccupied[x - relL] = 1;
+          bandInkTotal += 1;
+        }
+      }
+    }
+
+    let occupiedCols = 0;
+    let minOcc = initW;
+    let maxOcc = -1;
+    let clusters = 0;
+    let inCluster = false;
+    let colGap = 0;
+    for (let i = 0; i < initW; i += 1) {
+      if (colOccupied[i]) {
+        occupiedCols += 1;
+        if (i < minOcc) minOcc = i;
+        if (i > maxOcc) maxOcc = i;
+        if (!inCluster) {
+          clusters += 1;
+          inCluster = true;
+        }
+        colGap = 0;
+      } else if (inCluster) {
+        colGap += 1;
+        if (colGap >= 2) inCluster = false;
+      }
+    }
+
+    const horizSpan = maxOcc >= minOcc ? maxOcc - minOcc + 1 : 0;
+    const colCoverage = occupiedCols / initW;
+    const looksLikeOptionTextLine =
+      horizSpan >= Math.max(36, Math.round(initW * 0.4)) &&
+      (clusters >= 3 || colCoverage >= 0.22);
+    if (!looksLikeOptionTextLine) {
+      return { trimmed: false, nextEdgeY: relB };
+    }
+
+    // 4. 确认白隙上方确实有结构式主体墨迹
+    let aboveInkTotal = 0;
+    for (let ay = relT; ay < gapTop; ay += 1) {
+      aboveInkTotal += countRowInk(ay);
+    }
+    if (aboveInkTotal < Math.max(20, Math.round(bandInkTotal * 0.3))) {
+      return { trimmed: false, nextEdgeY: relB };
+    }
+
+    const gapMidY = Math.max(relT + 6, Math.floor((gapTop + gapBottom) / 2));
+    return { trimmed: true, nextEdgeY: gapMidY };
+  }
+
+  // 对称处理顶部孤立单行正文
+  let highestInkY = relT;
+  let skipped = 0;
+  while (highestInkY < relB - 10 && skipped <= maxOuterPad && countRowInk(highestInkY) <= cleanRowMaxNoise) {
+    highestInkY += 1;
+    skipped += 1;
+  }
+  if (countRowInk(highestInkY) <= cleanRowMaxNoise) {
+    return { trimmed: false, nextEdgeY: relT };
+  }
+
+  let bandBottom = highestInkY;
+  let y = highestInkY;
+  let consecutiveClean = 0;
+  let gapTop = -1;
+  let gapBottom = -1;
+  const maxScanY = Math.min(relB - 6, highestInkY + maxBandH + 12);
+
+  while (y <= maxScanY) {
+    const rInk = countRowInk(y);
+    if (rInk <= cleanRowMaxNoise) {
+      if (consecutiveClean === 0) {
+        gapTop = y;
+      }
+      consecutiveClean += 1;
+      gapBottom = y;
+      if (consecutiveClean >= 3) {
+        let g = y + 1;
+        while (g <= relB && countRowInk(g) <= cleanRowMaxNoise) {
+          gapBottom = g;
+          g += 1;
+        }
+        break;
+      }
+    } else {
+      consecutiveClean = 0;
+      bandBottom = y;
+      if (bandBottom - highestInkY + 1 > maxBandH) {
+        return { trimmed: false, nextEdgeY: relT };
+      }
+    }
+    y += 1;
+  }
+
+  if (consecutiveClean < 3 || gapTop < 0 || gapBottom < 0) {
+    return { trimmed: false, nextEdgeY: relT };
+  }
+
+  const bandH = bandBottom - highestInkY + 1;
+  if (bandH < 6 || bandH > 40) {
+    return { trimmed: false, nextEdgeY: relT };
+  }
+
+  const colOccupied = new Uint8Array(initW);
+  let bandInkTotal = 0;
+  for (let by = highestInkY; by <= bandBottom; by += 1) {
+    const off = by * searchW;
+    for (let x = relL; x <= relR; x += 1) {
+      if (inkMask[off + x]) {
+        colOccupied[x - relL] = 1;
+        bandInkTotal += 1;
+      }
+    }
+  }
+
+  let occupiedCols = 0;
+  let minOcc = initW;
+  let maxOcc = -1;
+  let clusters = 0;
+  let inCluster = false;
+  let colGap = 0;
+  for (let i = 0; i < initW; i += 1) {
+    if (colOccupied[i]) {
+      occupiedCols += 1;
+      if (i < minOcc) minOcc = i;
+      if (i > maxOcc) maxOcc = i;
+      if (!inCluster) {
+        clusters += 1;
+        inCluster = true;
+      }
+      colGap = 0;
+    } else if (inCluster) {
+      colGap += 1;
+      if (colGap >= 2) inCluster = false;
+    }
+  }
+
+  const horizSpan = maxOcc >= minOcc ? maxOcc - minOcc + 1 : 0;
+  const colCoverage = occupiedCols / initW;
+  const looksLikeTextLine =
+    horizSpan >= Math.max(36, Math.round(initW * 0.4)) &&
+    (clusters >= 3 || colCoverage >= 0.22);
+  if (!looksLikeTextLine) {
+    return { trimmed: false, nextEdgeY: relT };
+  }
+
+  let belowInkTotal = 0;
+  for (let ay = gapBottom + 1; ay <= relB; ay += 1) {
+    belowInkTotal += countRowInk(ay);
+  }
+  if (belowInkTotal < Math.max(20, Math.round(bandInkTotal * 0.3))) {
+    return { trimmed: false, nextEdgeY: relT };
+  }
+
+  const gapMidY = Math.min(relB - 6, Math.ceil((gapTop + gapBottom) / 2));
+  return { trimmed: true, nextEdgeY: gapMidY };
+}
+
+/**
  * 纯 TypeScript 连通域防切边算法（Ink-Aware CCA Auto-Padding）：
  * 1. 严格校验输入尺寸、像素缓冲区长度与 boundsRect 交集，防范 NaN/反转/越界；
- * 2. 采用「压字才扩边」策略：先检测原始 FIG 框四条边各自 2px 窄带是否真的压到黑色/深灰印刷墨迹；
- *    - 压到印刷笔画的边（如左侧切到 `HO`）才触发 8 邻域 + 水平短距桥接 BFS 外扩（上限默认 3.8%）；
- *    - 已落在干净白隙中的边（如底边距离选项 A 仅数像素）绝不盲目外扩，最多仅在校验无新墨迹前提下推进 2–4px 极小留白；
- * 3. 引入「水平正文行墙」阻断与收紧的红/粉/棕红/蓝笔过滤，彻底杜绝跨白隙吞入下方选项正文。
+ * 2. 去彩笔后先执行「底部/顶部孤立选项行自动内裁（Inward Text-Line Trim）」，切除被 VLM 误框进来的 `A. ...` 选项文字；
+ * 3. 采用「压字才扩边」+「左右小字符间隙探测（Atomic Symbol Gap Bridge）」：
+ *    - 压到印刷笔画的边直接触发 8 邻域 + 水平短距桥接 BFS 外扩（上限默认 3.8%）；
+ *    - 左右边界即便落在 2–14px 字间白隙（如环氧乙烷 `H₂` 与 `C—CH₂` 间白隙），亦在主体垂直核心带内探测紧邻小尺寸原子符号并自动纳入，遇大白隙或反应箭头即停；
+ *    - 干净白隙的上下边绝不盲目外扩，最多仅逐行零墨迹校验推进 2–4px 极小留白，并受「水平正文行墙」硬阻断。
  *
  * 注意：`rgba` 的坐标系与 `bufferWidth × bufferHeight` 对应，所有矩形均位于该缓冲区局部坐标系中。
  */
@@ -538,29 +798,43 @@ export function computeInkAwareExpandedCropRect(
 
   // 初始 FIG 框在搜索掩码坐标系内的精确边界（不做盲目默认外扩）
   const relL = initLeft - searchLeft;
-  const relT = initTop - searchTop;
+  let relT = initTop - searchTop;
   const relR = initRight - 1 - searchLeft;
-  const relB = initBottom - 1 - searchTop;
+  let relB = initBottom - 1 - searchTop;
+
+  // 步骤 0：去彩笔后自动内裁被 VLM 误框进来的底部/顶部孤立选项正文行（如青蒿琥酯底部的 `A. ...`）
+  const bottomTrim = trimInwardIsolatedTextLine(inkMask, searchW, relL, relT, relR, relB, 'bottom');
+  if (bottomTrim.trimmed) {
+    relB = bottomTrim.nextEdgeY;
+  }
+  const topTrim = trimInwardIsolatedTextLine(inkMask, searchW, relL, relT, relR, relB, 'top');
+  if (topTrim.trimmed) {
+    relT = topTrim.nextEdgeY;
+  }
 
   // 检测上下「水平正文行墙」，禁止垂直扩展跨越干净白隙进入相邻正文行（如选项 A）
-  const wallTopY = detectHorizontalTextLineWall(
-    inkMask,
-    searchW,
-    searchH,
-    relL - 4,
-    relR + 4,
-    relT,
-    -1,
-  );
-  const wallBottomY = detectHorizontalTextLineWall(
-    inkMask,
-    searchW,
-    searchH,
-    relL - 4,
-    relR + 4,
-    relB,
-    1,
-  );
+  const wallTopY = topTrim.trimmed
+    ? relT
+    : detectHorizontalTextLineWall(
+        inkMask,
+        searchW,
+        searchH,
+        relL - 4,
+        relR + 4,
+        relT,
+        -1,
+      );
+  const wallBottomY = bottomTrim.trimmed
+    ? relB
+    : detectHorizontalTextLineWall(
+        inkMask,
+        searchW,
+        searchH,
+        relL - 4,
+        relR + 4,
+        relB,
+        1,
+      );
 
   const hasInkAt = (x: number, y: number): boolean => {
     if (x < 0 || x >= searchW || y < 0 || y >= searchH) return false;
@@ -574,7 +848,6 @@ export function computeInkAwareExpandedCropRect(
   let bottomCut = false;
 
   for (let y = relT; y <= relB; y += 1) {
-    // 左侧：边界像素（relL / relL+1）或紧邻外侧 1..2px 存在印刷墨迹即判定压字
     const leftInside = hasInkAt(relL, y) || hasInkAt(relL + 1, y);
     const leftOutside = hasInkAt(relL - 1, y) || hasInkAt(relL - 2, y);
     if ((leftInside && leftOutside) || (hasInkAt(relL, y) && (hasInkAt(relL, y - 1) || hasInkAt(relL, y + 1)))) {
@@ -589,7 +862,7 @@ export function computeInkAwareExpandedCropRect(
   }
 
   for (let x = relL; x <= relR; x += 1) {
-    if (relT > wallTopY) {
+    if (!topTrim.trimmed && relT > wallTopY) {
       const topInside = hasInkAt(x, relT) || hasInkAt(x, relT + 1);
       const topOutside =
         (relT - 1 >= wallTopY && hasInkAt(x, relT - 1)) ||
@@ -602,7 +875,7 @@ export function computeInkAwareExpandedCropRect(
       }
     }
 
-    if (relB < wallBottomY) {
+    if (!bottomTrim.trimmed && relB < wallBottomY) {
       const botInside = hasInkAt(x, relB) || hasInkAt(x, relB - 1);
       const botOutside =
         (relB + 1 <= wallBottomY && hasInkAt(x, relB + 1)) ||
@@ -633,10 +906,13 @@ export function computeInkAwareExpandedCropRect(
     seedX: number,
     seedY: number,
     edge: 'left' | 'right' | 'top' | 'bottom',
-  ) => {
-    if (seedX < 0 || seedX >= searchW || seedY < wallTopY || seedY > wallBottomY) return;
+    optionsTrace?: { atomicOnly?: boolean; maxAtomicW?: number; maxAtomicH?: number; minY?: number; maxY?: number },
+  ): boolean => {
+    const minY = optionsTrace?.minY ?? wallTopY;
+    const maxY = optionsTrace?.maxY ?? wallBottomY;
+    if (seedX < 0 || seedX >= searchW || seedY < minY || seedY > maxY) return false;
     const startIdx = seedY * searchW + seedX;
-    if (!inkMask[startIdx] || visited[startIdx]) return;
+    if (!inkMask[startIdx] || visited[startIdx]) return false;
 
     let head = 0;
     let tail = 0;
@@ -653,8 +929,7 @@ export function computeInkAwareExpandedCropRect(
       const idx = queue[head++];
       count += 1;
       if (count > maxComponentPixels) {
-        // 疑似大面积边框/阴影，放弃本次异常扩展
-        return;
+        return false;
       }
 
       const cx = idx % searchW;
@@ -664,10 +939,9 @@ export function computeInkAwareExpandedCropRect(
       if (cy < compMinY) compMinY = cy;
       if (cy > compMaxY) compMaxY = cy;
 
-      // 8 邻域连通追踪 + 水平 2~3px 短距桥接（覆盖断裂化学基团），且严禁突破水平正文行墙
       for (let dy = -1; dy <= 1; dy += 1) {
         const ny = cy + dy;
-        if (ny < wallTopY || ny > wallBottomY) continue;
+        if (ny < minY || ny > maxY) continue;
         const nRow = ny * searchW;
         const dxRange = dy === 0 ? BRIDGE_DX_MAX : 2;
         for (let dx = -dxRange; dx <= dxRange; dx += 1) {
@@ -684,7 +958,6 @@ export function computeInkAwareExpandedCropRect(
       }
     }
 
-    // 抑制横线作业纸长细水平线（高纵横比、极薄且几乎贯通整个搜索区宽度）导致的失控扩边
     const compW = compMaxX - compMinX + 1;
     const compH = compMaxY - compMinY + 1;
     const isRuledNotebookLine =
@@ -692,14 +965,37 @@ export function computeInkAwareExpandedCropRect(
       compW >= Math.max(40, Math.round(searchW * 0.72)) &&
       compW / Math.max(1, compH) >= 12;
     if (isRuledNotebookLine) {
-      return;
+      return false;
     }
 
-    // 严格按触发边更新对应方向边界，防止水平边缘种子顺带向下/向上拉大干净白隙边
-    if (edge === 'left' && compMinX < expMinX) expMinX = compMinX;
-    if (edge === 'right' && compMaxX > expMaxX) expMaxX = compMaxX;
-    if (edge === 'top' && compMinY < expMinY) expMinY = compMinY;
-    if (edge === 'bottom' && compMaxY > expMaxY) expMaxY = compMaxY;
+    if (optionsTrace?.atomicOnly) {
+      const maxAtomicW = optionsTrace.maxAtomicW ?? Math.max(38, Math.round(srcW * 0.032));
+      const maxAtomicH = optionsTrace.maxAtomicH ?? Math.max(36, Math.round((relB - relT + 1) * 0.85));
+      // 排除反应箭头、长横线或整行正文段落，仅纳入孤立原子/官能团小字符（如 H₂、HO、O、CH₃）
+      const isReactionArrowOrRule = compH <= 5 && compW >= 20 && compW / Math.max(1, compH) >= 4.5;
+      if (isReactionArrowOrRule || compW > maxAtomicW || compH > maxAtomicH) {
+        return false;
+      }
+    }
+
+    let updated = false;
+    if (edge === 'left' && compMinX < expMinX) {
+      expMinX = compMinX;
+      updated = true;
+    }
+    if (edge === 'right' && compMaxX > expMaxX) {
+      expMaxX = compMaxX;
+      updated = true;
+    }
+    if (edge === 'top' && compMinY < expMinY) {
+      expMinY = compMinY;
+      updated = true;
+    }
+    if (edge === 'bottom' && compMaxY > expMaxY) {
+      expMaxY = compMaxY;
+      updated = true;
+    }
+    return updated;
   };
 
   // 第二步：仅对确实压字的边发起连通域外扩追踪
@@ -725,7 +1021,6 @@ export function computeInkAwareExpandedCropRect(
       for (let d = 0; d < band; d += 1) {
         traceFromSeed(relL + d, y, 'left');
       }
-      // 左侧外侧 1..2px 存在紧贴的断裂字母（如 `HO—` 与键线间有 1~2px 白隙）时同步触发追踪
       for (let g = 1; g <= 2; g += 1) {
         if (hasInkAt(relL, y) || hasInkAt(relL + 1, y) || hasInkAt(relL - 1, y)) {
           traceFromSeed(relL - g, y, 'left');
@@ -744,6 +1039,88 @@ export function computeInkAwareExpandedCropRect(
         }
       }
     }
+  }
+
+  // 第三步：左右边界小字符间隙探测（Atomic Symbol Gap Bridge）
+  // 针对化学结构式边界刚好落在字间白隙（如 `H₂` 与 `C—CH₂` 之间 2–4px 间隙）导致未压字漏切的情况：
+  // 在插图主体垂直核心带内向外探测一小段字符间距窗口（约 0.6%–1.5% / 4–14px），纳入紧邻小尺寸原子符号。
+  let coreTopY = relB;
+  let coreBottomY = relT;
+  let hasInteriorInk = false;
+  for (let y = relT; y <= relB; y += 1) {
+    const off = y * searchW;
+    for (let x = relL; x <= relR; x += 1) {
+      if (inkMask[off + x]) {
+        if (y < coreTopY) coreTopY = y;
+        if (y > coreBottomY) coreBottomY = y;
+        hasInteriorInk = true;
+      }
+    }
+  }
+
+  if (hasInteriorInk && coreBottomY >= coreTopY) {
+    const probeTop = Math.max(wallTopY, Math.max(relT, coreTopY - 4));
+    const probeBottom = Math.min(wallBottomY, Math.min(relB, coreBottomY + 4));
+    const initW = relR - relL + 1;
+    const innerAnchorDepth = Math.max(8, Math.min(24, Math.round(initW * 0.25)));
+    const gapWindowPx = Math.max(6, Math.min(14, Math.round(srcW * 0.012)));
+
+    const probeAtomicSide = (side: 'left' | 'right') => {
+      const dir = side === 'left' ? -1 : 1;
+      const anchorEdge = side === 'left' ? relL : relR;
+      // 确认框内临近该侧边界确实存在主骨架墨迹
+      let hasNearEdgeSkeleton = false;
+      for (let y = probeTop; y <= probeBottom && !hasNearEdgeSkeleton; y += 1) {
+        for (let d = 0; d < innerAnchorDepth; d += 1) {
+          const ax = anchorEdge - dir * d;
+          if (ax < relL || ax > relR) break;
+          if (hasInkAt(ax, y)) {
+            hasNearEdgeSkeleton = true;
+            break;
+          }
+        }
+      }
+      if (!hasNearEdgeSkeleton) return;
+
+      // 最多做两跳短距字间桥接（例如 `C` <-3px-> `2` <-2px-> `H`），遇到大白隙立即停止
+      let searchOrigin = side === 'left' ? expMinX : expMaxX;
+      for (let hop = 0; hop < 2; hop += 1) {
+        const hopMaxGap = hop === 0 ? gapWindowPx : 4;
+        let foundCol = -1;
+        for (let step = 1; step <= hopMaxGap; step += 1) {
+          const px = searchOrigin + dir * step;
+          if (px < 0 || px >= searchW) break;
+          for (let y = probeTop; y <= probeBottom; y += 1) {
+            if (hasInkAt(px, y) && !visited[y * searchW + px]) {
+              foundCol = px;
+              break;
+            }
+          }
+          if (foundCol !== -1) break;
+        }
+        if (foundCol === -1) break;
+
+        let absorbed = false;
+        for (let y = probeTop; y <= probeBottom; y += 1) {
+          if (hasInkAt(foundCol, y) && !visited[y * searchW + foundCol]) {
+            if (
+              traceFromSeed(foundCol, y, side, {
+                atomicOnly: true,
+                minY: probeTop,
+                maxY: probeBottom,
+              })
+            ) {
+              absorbed = true;
+            }
+          }
+        }
+        if (!absorbed) break;
+        searchOrigin = side === 'left' ? expMinX : expMaxX;
+      }
+    };
+
+    probeAtomicSide('left');
+    probeAtomicSide('right');
   }
 
   const expandedLeft = expMinX < relL;
@@ -772,7 +1149,7 @@ export function computeInkAwareExpandedCropRect(
     return true;
   };
 
-  // 第三步：压字扩展边补 breathingPx（同样逐像素校验不撞墙/不碰新正文行）；干净白隙边最多安全推进 idleWhiteMarginPx（逐行零墨迹校验）
+  // 第四步：压字/原子桥扩展边补 breathingPx；干净白隙边最多安全推进 idleWhiteMarginPx（逐行零墨迹校验）
   let finalRelL = expandedLeft ? expMinX : relL;
   let finalRelR = expandedRight ? expMaxX : relR;
   let finalRelT = expandedTop ? expMinY : relT;
@@ -821,7 +1198,7 @@ export function computeInkAwareExpandedCropRect(
       if (!isRowClean(cand, finalRelL, finalRelR)) break;
       finalRelT = cand;
     }
-  } else {
+  } else if (!topTrim.trimmed) {
     for (let step = 0; step < idleWhiteMarginPx; step += 1) {
       const cand = finalRelT - 1;
       const lookahead = cand - 1;
@@ -839,7 +1216,7 @@ export function computeInkAwareExpandedCropRect(
       if (!isRowClean(cand, finalRelL, finalRelR)) break;
       finalRelB = cand;
     }
-  } else {
+  } else if (!bottomTrim.trimmed) {
     for (let step = 0; step < idleWhiteMarginPx; step += 1) {
       const cand = finalRelB + 1;
       const lookahead = cand + 1;

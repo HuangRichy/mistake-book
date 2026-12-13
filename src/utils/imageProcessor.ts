@@ -918,17 +918,199 @@ export interface CleanBufferGuardReport {
   finalDarkCount: number;
 }
 
-interface CropPaperStats {
-  bgR: number;
-  bgG: number;
-  bgB: number;
-  bgLuma: number;
-  p02Luma: number;
-  origNeutralDarkCount: number;
-  origNeutralDarkRatio: number;
+interface LocalBackgroundGrid {
+  gw: number;
+  gh: number;
+  bgLuma: Float32Array;
+  bgR: Float32Array;
+  bgG: Float32Array;
+  bgB: Float32Array;
 }
 
-function isVividChromaticStroke(
+function boxBlurGrid(
+  src: Float32Array,
+  gw: number,
+  gh: number,
+  radius: number,
+): Float32Array<ArrayBuffer> {
+  const tmp = new Float32Array(gw * gh);
+  const dst = new Float32Array(gw * gh);
+
+  for (let y = 0; y < gh; y += 1) {
+    const row = y * gw;
+    for (let x = 0; x < gw; x += 1) {
+      const x0 = Math.max(0, x - radius);
+      const x1 = Math.min(gw - 1, x + radius);
+      let sum = 0;
+      for (let kx = x0; kx <= x1; kx += 1) {
+        sum += src[row + kx];
+      }
+      tmp[row + x] = sum / (x1 - x0 + 1);
+    }
+  }
+
+  for (let y = 0; y < gh; y += 1) {
+    const y0 = Math.max(0, y - radius);
+    const y1 = Math.min(gh - 1, y + radius);
+    const inv = 1 / (y1 - y0 + 1);
+    for (let x = 0; x < gw; x += 1) {
+      let sum = 0;
+      for (let ky = y0; ky <= y1; ky += 1) {
+        sum += tmp[ky * gw + x];
+      }
+      dst[y * gw + x] = sum * inv;
+    }
+  }
+
+  return dst;
+}
+
+/**
+ * 局部光照背景估计（Local Background Estimation）：
+ * 1. 将裁剪图按 1/4–1/8 降采样至粗网格，在每个局部块内排除彩色笔迹后取高分位（85 分位）估算真实纸面底色 B(x,y)；
+ * 2. 两遍可分离平滑滤波消除块状边界，供后续双线性插值回原图尺寸执行背景归一化除平。
+ */
+function estimateLocalPaperBackground(imageData: RgbaBufferLike): LocalBackgroundGrid {
+  const { width, height, data } = imageData;
+  const minDim = Math.min(width, height);
+  const maxDim = Math.max(width, height);
+  // 常规插图约 1/6–1/8 降采样；超小结构式（如 90×60）使用 1/4 保持细腻背景估计
+  let ds = minDim >= 240 ? 8 : minDim >= 120 ? 6 : 4;
+  if (Math.ceil(maxDim / ds) > 160) {
+    ds = Math.ceil(maxDim / 160);
+  }
+  const gw = Math.max(4, Math.ceil(width / ds));
+  const gh = Math.max(4, Math.ceil(height / ds));
+  const cellCount = gw * gh;
+
+  let bgLuma = new Float32Array(cellCount);
+  let bgR = new Float32Array(cellCount);
+  let bgG = new Float32Array(cellCount);
+  let bgB = new Float32Array(cellCount);
+
+  const hist = new Uint32Array(256);
+  const blockHalf = Math.max(ds, Math.round(ds * 1.35));
+
+  for (let gy = 0; gy < gh; gy += 1) {
+    const cy = Math.min(height - 1, Math.round(((gy + 0.5) / gh) * height));
+    const y0 = Math.max(0, cy - blockHalf);
+    const y1 = Math.min(height - 1, cy + blockHalf);
+
+    for (let gx = 0; gx < gw; gx += 1) {
+      const cx = Math.min(width - 1, Math.round(((gx + 0.5) / gw) * width));
+      const x0 = Math.max(0, cx - blockHalf);
+      const x1 = Math.min(width - 1, cx + blockHalf);
+
+      hist.fill(0);
+      let neutralCount = 0;
+      const sampleStep = (x1 - x0 + 1) * (y1 - y0 + 1) > 400 ? 2 : 1;
+
+      for (let y = y0; y <= y1; y += sampleStep) {
+        const rowOff = y * width;
+        for (let x = x0; x <= x1; x += sampleStep) {
+          const p = (rowOff + x) * 4;
+          const r = data[p];
+          const g = data[p + 1];
+          const b = data[p + 2];
+          const maxC = r >= g ? (r >= b ? r : b) : g >= b ? g : b;
+          const minC = r <= g ? (r <= b ? r : b) : g <= b ? g : b;
+          const delta = maxC - minC;
+          const sat = maxC === 0 ? 0 : delta / maxC;
+          // 排除明显彩笔像素，避免大片红/蓝涂画拉偏纸底色估计
+          if (delta >= 38 && sat >= 0.28) continue;
+          const luma = (77 * r + 150 * g + 29 * b) >> 8;
+          hist[luma] += 1;
+          neutralCount += 1;
+        }
+      }
+
+      let p85 = 240;
+      if (neutralCount >= 4) {
+        const target = Math.max(1, Math.floor(neutralCount * 0.85));
+        let cum = 0;
+        for (let i = 0; i < 256; i += 1) {
+          cum += hist[i];
+          if (cum >= target) {
+            p85 = i;
+            break;
+          }
+        }
+      } else {
+        // 极端回退：统计所有像素 85 分位
+        hist.fill(0);
+        let allCnt = 0;
+        for (let y = y0; y <= y1; y += sampleStep) {
+          const rowOff = y * width;
+          for (let x = x0; x <= x1; x += sampleStep) {
+            const p = (rowOff + x) * 4;
+            const luma = (77 * data[p] + 150 * data[p + 1] + 29 * data[p + 2]) >> 8;
+            hist[luma] += 1;
+            allCnt += 1;
+          }
+        }
+        const target = Math.max(1, Math.floor(allCnt * 0.85));
+        let cum = 0;
+        for (let i = 0; i < 256; i += 1) {
+          cum += hist[i];
+          if (cum >= target) {
+            p85 = i;
+            break;
+          }
+        }
+      }
+
+      // 在 >= p85 - 10 的局部纸面高光像素上计算纸底 RGB 均值（用于色温白平衡补偿）
+      const floorLuma = Math.max(40, p85 - 10);
+      let sR = 0;
+      let sG = 0;
+      let sB = 0;
+      let sCnt = 0;
+      for (let y = y0; y <= y1; y += sampleStep) {
+        const rowOff = y * width;
+        for (let x = x0; x <= x1; x += sampleStep) {
+          const p = (rowOff + x) * 4;
+          const r = data[p];
+          const g = data[p + 1];
+          const b = data[p + 2];
+          const luma = (77 * r + 150 * g + 29 * b) >> 8;
+          if (luma < floorLuma) continue;
+          const maxC = r >= g ? (r >= b ? r : b) : g >= b ? g : b;
+          const minC = r <= g ? (r <= b ? r : b) : g <= b ? g : b;
+          if (maxC - minC > 38) continue;
+          sR += r;
+          sG += g;
+          sB += b;
+          sCnt += 1;
+        }
+      }
+
+      const idx = gy * gw + gx;
+      bgLuma[idx] = Math.max(40, p85);
+      if (sCnt >= 2) {
+        bgR[idx] = Math.max(40, sR / sCnt);
+        bgG[idx] = Math.max(40, sG / sCnt);
+        bgB[idx] = Math.max(40, sB / sCnt);
+      } else {
+        bgR[idx] = bgLuma[idx];
+        bgG[idx] = bgLuma[idx];
+        bgB[idx] = bgLuma[idx];
+      }
+    }
+  }
+
+  // 两遍可分离平滑滤波，保证阴影渐变区域平滑过渡无块状噪斑
+  const blurRadius = Math.max(1, Math.min(3, Math.round(Math.min(gw, gh) * 0.14)));
+  for (let pass = 0; pass < 2; pass += 1) {
+    bgLuma = boxBlurGrid(bgLuma, gw, gh, blurRadius);
+    bgR = boxBlurGrid(bgR, gw, gh, blurRadius);
+    bgG = boxBlurGrid(bgG, gw, gh, blurRadius);
+    bgB = boxBlurGrid(bgB, gw, gh, blurRadius);
+  }
+
+  return { gw, gh, bgLuma, bgR, bgG, bgB };
+}
+
+function isColoredHandwritingPixel(
   r: number,
   g: number,
   b: number,
@@ -936,307 +1118,92 @@ function isVividChromaticStroke(
   bgG: number,
   bgB: number,
 ): boolean {
-  // 按局部纸面底色做白平衡归一化，避免冷/暖色温阴影下的深灰印刷细线被误判为蓝/红笔
-  const nr = Math.min(255, Math.round((r * 245) / Math.max(96, bgR)));
-  const ng = Math.min(255, Math.round((g * 245) / Math.max(96, bgG)));
-  const nb = Math.min(255, Math.round((b * 245) / Math.max(96, bgB)));
+  // 先按局部纸底色做白平衡归一化，避免冷光阴影下的深灰细黑线误判为蓝笔、暖光灰线误判为红笔
+  const nr = Math.min(255, (r * 245) / Math.max(40, bgR));
+  const ng = Math.min(255, (g * 245) / Math.max(40, bgG));
+  const nb = Math.min(255, (b * 245) / Math.max(40, bgB));
   const [h, s, v] = rgbToHsv(nr, ng, nb);
-  const maxGB = ng >= nb ? ng : nb;
-  const maxRG = nr >= ng ? nr : ng;
 
-  const vividRed =
-    ((h <= 25 || h >= 330) && s > 0.34 && v > 0.22 && nr - maxGB >= 32) ||
-    (nr - maxGB >= 42 && s > 0.28);
-  const vividBlue =
-    (h >= 180 && h <= 260 && s > 0.32 && v > 0.2 && nb - maxRG >= 30) ||
-    (nb - maxRG >= 40 && s > 0.26);
-  const vividMagenta =
-    h > 265 && h < 330 && s > 0.34 && v > 0.22 && nr - ng >= 30 && nb - ng >= 22;
+  const rawRedExcess = r - (g >= b ? g : b);
+  const normRedExcess = nr - (ng >= nb ? ng : nb);
+  const normBlueExcess = nb - (nr >= ng ? nr : ng);
 
-  return vividRed || vividBlue || vividMagenta;
-}
+  // 红/粉/橙红/偏棕红手写笔迹（满足 R - max(G,B) > 18 且色相/亮度命中，或强红通道优势）
+  const isRedOrangePink =
+    ((rawRedExcess > 18 || normRedExcess > 18) &&
+      (h <= 38 || h >= 318) &&
+      s >= 0.14 &&
+      v >= 0.16) ||
+    (normRedExcess >= 28 && s >= 0.16 && v >= 0.14);
 
-function analyzeCropPaperAndInk(imageData: RgbaBufferLike): CropPaperStats {
-  const { width, height, data } = imageData;
-  const total = Math.max(1, width * height);
-  const hist = new Uint32Array(256);
+  // 蓝/青色手写笔迹（严格基于色温补偿后的蓝通道优势，防止冷光黑线误伤）
+  const isBlueCyan =
+    (normBlueExcess > 18 && h >= 172 && h <= 268 && s >= 0.16 && v >= 0.16) ||
+    (normBlueExcess >= 28 && s >= 0.16 && v >= 0.14);
 
-  for (let i = 0; i < total; i += 1) {
-    const p = i * 4;
-    const luma = (77 * data[p] + 150 * data[p + 1] + 29 * data[p + 2]) >> 8;
-    hist[luma] += 1;
-  }
+  // 洋红/紫色手写笔迹
+  const isMagentaPurple =
+    h > 268 && h < 318 && s >= 0.18 && v >= 0.18 && nr - ng >= 18 && nb - ng >= 14;
 
-  const p02Target = Math.max(1, Math.floor(total * 0.02));
-  const p85Target = Math.max(1, Math.floor(total * 0.85));
-  let cum = 0;
-  let p02Luma = 0;
-  let bgLuma = 245;
-  let foundP02 = false;
-  for (let i = 0; i < 256; i += 1) {
-    cum += hist[i];
-    if (!foundP02 && cum >= p02Target) {
-      p02Luma = i;
-      foundP02 = true;
-    }
-    if (cum >= p85Target) {
-      bgLuma = i;
-      break;
-    }
-  }
-
-  // 估算纸面高光主色（>= bgLuma - 12 且低饱和度像素的均值），用于色温补偿
-  let sumR = 0;
-  let sumG = 0;
-  let sumB = 0;
-  let bgSamples = 0;
-  const bgFloor = Math.max(120, bgLuma - 12);
-  for (let i = 0; i < total; i += 1) {
-    const p = i * 4;
-    const r = data[p];
-    const g = data[p + 1];
-    const b = data[p + 2];
-    const luma = (77 * r + 150 * g + 29 * b) >> 8;
-    if (luma < bgFloor) continue;
-    const maxC = r >= g ? (r >= b ? r : b) : g >= b ? g : b;
-    const minC = r <= g ? (r <= b ? r : b) : g <= b ? g : b;
-    if (maxC - minC > 36) continue;
-    sumR += r;
-    sumG += g;
-    sumB += b;
-    bgSamples += 1;
-  }
-
-  const bgR = bgSamples >= 8 ? Math.round(sumR / bgSamples) : Math.max(180, bgLuma);
-  const bgG = bgSamples >= 8 ? Math.round(sumG / bgSamples) : Math.max(180, bgLuma);
-  const bgB = bgSamples >= 8 ? Math.round(sumB / bgSamples) : Math.max(180, bgLuma);
-
-  // 统计原图中清晰暗色非彩笔印刷像素数（兼容细线条小结构式墨迹占比 < 3% 的场景）
-  const darkThresh = Math.min(212, Math.max(118, Math.round(bgLuma - Math.max(18, (bgLuma - p02Luma) * 0.25))));
-  let origNeutralDarkCount = 0;
-  for (let i = 0; i < total; i += 1) {
-    const p = i * 4;
-    const r = data[p];
-    const g = data[p + 1];
-    const b = data[p + 2];
-    const luma = (77 * r + 150 * g + 29 * b) >> 8;
-    if (luma > darkThresh) continue;
-    if (isVividChromaticStroke(r, g, b, bgR, bgG, bgB)) continue;
-    origNeutralDarkCount += 1;
-  }
-
-  return {
-    bgR,
-    bgG,
-    bgB,
-    bgLuma,
-    p02Luma,
-    origNeutralDarkCount,
-    origNeutralDarkRatio: origNeutralDarkCount / total,
-  };
-}
-
-function countDarkStrokePixels(imageData: RgbaBufferLike, lumaLimit = 205): number {
-  const { width, height, data } = imageData;
-  const total = width * height;
-  let count = 0;
-  for (let i = 0; i < total; i += 1) {
-    const p = i * 4;
-    const luma = (77 * data[p] + 150 * data[p + 1] + 29 * data[p + 2]) >> 8;
-    if (luma <= lumaLimit) count += 1;
-  }
-  return count;
+  return isRedOrangePink || isBlueCyan || isMagentaPurple;
 }
 
 /**
- * 滤除红/蓝/紫批改笔迹，保留黑色印刷体并适度提亮纸面背景；
- * 引入局部纸面白平衡补偿与基于纸面主峰的保守提亮阈值，避免冷/暖色温阴影或抗锯齿细黑线被误洗成纯白。
+ * 将背景归一化展平后的灰度缓冲（0..255，纸底已对齐 ~255）映射为柔和无噪斑的纯白底高对比图像：
+ * - >= whitePoint 平滑压至纯白 255；
+ * - <= blackFloor 压至深黑印刷墨迹；
+ * - < knee（默认 205）适度加深对比度保留 1–2px 细黑化学键线与抗锯齿边缘；
+ * - [knee, whitePoint] 平滑过渡，彻底消除硬二值化产生的噪斑与灰底。
  */
-function applyRemoveRedBlue(imageData: RgbaBufferLike, stats: CropPaperStats): void {
-  const { data } = imageData;
-  const { bgR, bgG, bgB, bgLuma } = stats;
-  const paperWhitenFloor = Math.max(212, bgLuma - 14);
-
-  for (let i = 0; i < data.length; i += 4) {
-    const r = data[i];
-    const g = data[i + 1];
-    const b = data[i + 2];
-
-    // 纸面色温补偿后的相对 RGB，防止冷光阴影灰线触发 isBlue、暖光灰线触发 isRed
-    const nr = Math.min(255, Math.round((r * 245) / Math.max(96, bgR)));
-    const ng = Math.min(255, Math.round((g * 245) / Math.max(96, bgG)));
-    const nb = Math.min(255, Math.round((b * 245) / Math.max(96, bgB)));
-    const [h, s, v] = rgbToHsv(nr, ng, nb);
-    const maxGB = ng >= nb ? ng : nb;
-    const maxRG = nr >= ng ? nr : ng;
-
-    const isRed =
-      ((h <= 26 || h >= 328) && s > 0.25 && v > 0.2 && nr - maxGB >= 24) ||
-      (nr - maxGB > 34 && s > 0.22);
-    const isBlue =
-      (h >= 175 && h <= 262 && s > 0.25 && v > 0.2 && nb - maxRG >= 24) ||
-      (nb - maxRG > 32 && s > 0.2);
-    const isMagenta =
-      h > 265 && h < 328 && s > 0.26 && v > 0.22 && nr - ng >= 24 && nb - ng >= 18;
-
-    if (isRed || isBlue || isMagenta) {
-      data[i] = 255;
-      data[i + 1] = 255;
-      data[i + 2] = 255;
-      data[i + 3] = 255;
-      continue;
-    }
-
-    // 仅对接近纸面亮度的浅底色提亮，保护抗锯齿 1–2px 细黑化学键线不被误漂白
-    const luma = (77 * r + 150 * g + 29 * b) >> 8;
-    if (luma >= paperWhitenFloor && s < 0.14) {
-      data[i] = 255;
-      data[i + 1] = 255;
-      data[i + 2] = 255;
-    }
-  }
-}
-
-/**
- * 利用 Uint32Array 积分图进行局部背景估计，去除拍照阴影并增强黑白文字对比度；
- * 针对小型细线条结构式（低墨迹占比）自动收紧窗口并放宽白截止阈值，避免 1–2px 细键线被洗白。
- */
-function applyBwEnhance(imageData: RgbaBufferLike, isSmallFineLine = false): void {
-  const { width, height, data } = imageData;
-  const total = width * height;
-  const gray = new Uint8Array(total);
-
-  for (let idx = 0; idx < total; idx++) {
-    const p = idx * 4;
-    // 整数近似灰度（0..255），匹配 Uint32Array 积分图且大幅降低内存占用
-    gray[idx] = (77 * data[p] + 150 * data[p + 1] + 29 * data[p + 2]) >> 8;
-  }
-
-  // 构建积分图（尺寸为 (width + 1) x (height + 1)，MAX_CANVAS_PIXELS * 255 < 2^32 无溢出）
-  const stride = width + 1;
-  const integral = new Uint32Array(stride * (height + 1));
-  for (let y = 1; y <= height; y++) {
-    let rowSum = 0;
-    const srcOffset = (y - 1) * width;
-    const dstOffset = y * stride;
-    const prevOffset = (y - 1) * stride;
-    for (let x = 1; x <= width; x++) {
-      rowSum += gray[srcOffset + x - 1];
-      integral[dstOffset + x] = integral[prevOffset + x] + rowSum;
-    }
-  }
-
-  // 局部窗口半径随裁剪区域尺寸自适应（细线条小结构式适当收窄窗口减少背景稀释）
-  const radius = isSmallFineLine
-    ? Math.max(7, Math.min(16, Math.round(Math.min(width, height) * 0.12)))
-    : Math.max(12, Math.round(Math.min(width, height) * 0.06));
-  const whiteCutoff = isSmallFineLine ? 218 : 204;
-  const blackFloor = isSmallFineLine ? 84 : 72;
-
-  for (let y = 0; y < height; y++) {
-    const y0 = Math.max(0, y - radius);
-    const y1 = Math.min(height - 1, y + radius);
-    for (let x = 0; x < width; x++) {
-      const x0 = Math.max(0, x - radius);
-      const x1 = Math.min(width - 1, x + radius);
-
-      const area = (x1 - x0 + 1) * (y1 - y0 + 1);
-      const sum =
-        integral[(y1 + 1) * stride + (x1 + 1)] -
-        integral[y0 * stride + (x1 + 1)] -
-        integral[(y1 + 1) * stride + x0] +
-        integral[y0 * stride + x0];
-
-      const localMean = sum / area;
-      const gVal = gray[y * width + x];
-
-      // 比值归一化消除阴影，并做软阈值对比度拉伸保留清晰笔画边缘
-      const normalized = (gVal / Math.max(localMean, 24)) * 238;
-      // 细线条保护：若像素明显比局部背景暗 >= 16 级，禁止直接漂白为 255
-      const effectiveNormalized =
-        isSmallFineLine && localMean - gVal >= 16
-          ? Math.min(normalized, whiteCutoff - 12)
-          : normalized;
-
-      let out: number;
-      if (effectiveNormalized >= whiteCutoff) {
-        out = 255;
-      } else if (effectiveNormalized <= blackFloor) {
-        out = Math.max(0, Math.round((effectiveNormalized / blackFloor) * 28));
-      } else {
-        const t = (effectiveNormalized - blackFloor) / (whiteCutoff - blackFloor);
-        // S 曲线对比度增强
-        const curved = t * t * (3 - 2 * t);
-        out = Math.round(28 + curved * (255 - 28));
-      }
-
-      const p = (y * width + x) * 4;
-      data[p] = out;
-      data[p + 1] = out;
-      data[p + 2] = out;
-      data[p + 3] = 255;
-    }
-  }
-}
-
-/**
- * 温和保墨对比度回退增强（当主净化路径导致细线条小结构式墨迹丢失率异常高时触发）：
- * - 基于纸面主峰做白平衡去底色；
- * - 仅在 remove_red_blue 下温和剔除高饱和鲜艳红/蓝笔；
- * - 按 [p02, bgLuma - 10] 做温和伽马对比度拉伸，完整保留 1–2px 细黑键线与原子符号。
- */
-function applyGentleInkPreserveEnhance(
-  imageData: RgbaBufferLike,
-  cleanMode: Exclude<CleanMode, 'original'>,
-  stats: CropPaperStats,
-): void {
-  const { width, height, data } = imageData;
-  const total = width * height;
-  const { bgR, bgG, bgB, bgLuma, p02Luma } = stats;
-
-  const whiteAnchor = Math.max(130, bgLuma - 10);
-  const darkAnchor = Math.min(p02Luma, Math.max(0, whiteAnchor - 24));
-  const span = Math.max(18, whiteAnchor - darkAnchor);
+function applySmoothToneCurve(
+  flattened: Uint8Array,
+  outRgba: Uint8ClampedArray,
+  whitePoint: number,
+  knee: number,
+  blackFloor: number,
+  darkGamma: number,
+): number {
+  const total = flattened.length;
+  const inkSpan = Math.max(16, knee - blackFloor);
+  const rolloffSpan = Math.max(8, whitePoint - knee);
+  const kneeOut = 166;
+  let darkCount = 0;
 
   for (let i = 0; i < total; i += 1) {
+    const v = flattened[i];
+    let out: number;
+    if (v >= whitePoint) {
+      out = 255;
+    } else if (v <= blackFloor) {
+      out = Math.max(0, Math.round((v / Math.max(1, blackFloor)) * 20));
+    } else if (v <= knee) {
+      const t = (v - blackFloor) / inkSpan;
+      out = Math.round(20 + Math.pow(t, darkGamma) * (kneeOut - 20));
+    } else {
+      const u = (v - knee) / rolloffSpan;
+      const smooth = u * u * (3 - 2 * u);
+      out = Math.round(kneeOut + smooth * (255 - kneeOut));
+    }
+
+    if (out <= 205) {
+      darkCount += 1;
+    }
     const p = i * 4;
-    const r = data[p];
-    const g = data[p + 1];
-    const b = data[p + 2];
-
-    if (cleanMode === 'remove_red_blue' && isVividChromaticStroke(r, g, b, bgR, bgG, bgB)) {
-      data[p] = 255;
-      data[p + 1] = 255;
-      data[p + 2] = 255;
-      data[p + 3] = 255;
-      continue;
-    }
-
-    const luma = (77 * r + 150 * g + 29 * b) >> 8;
-    if (luma >= whiteAnchor) {
-      data[p] = 255;
-      data[p + 1] = 255;
-      data[p + 2] = 255;
-      data[p + 3] = 255;
-      continue;
-    }
-
-    const t = Math.max(0, Math.min(1, (luma - darkAnchor) / span));
-    // 温和加深细黑笔画（gamma > 1 拉暗中间灰抗锯齿像素，同时高光区自然过渡到白纸）
-    const out = Math.round(Math.pow(t, 1.35) * 245);
-    data[p] = out;
-    data[p + 1] = out;
-    data[p + 2] = out;
-    data[p + 3] = 255;
+    outRgba[p] = out;
+    outRgba[p + 1] = out;
+    outRgba[p + 2] = out;
+    outRgba[p + 3] = 255;
   }
+
+  return darkCount;
 }
 
 /**
- * 带「防洗白墨迹保底守卫」的统一插图/裁剪图净化入口（纯像素函数，支持 Node 单元测试）：
- * - 净化前统计原图有效非彩笔印刷像素数；
- * - 执行主净化（去红蓝或黑白增强）后核查剩余暗色笔画像素占比；
- * - 若原图包含清晰暗色笔画而主净化导致 > 62% 笔画丢失或近乎纯白，自动回退至温和保墨增强，
- *   根治环氧乙烷等细线条小结构式静默洗白问题。
+ * 局部光照背景归一化白底净化管线（Local Background Division，纯像素函数，支持 Node 单元测试）：
+ * 1. 降采样估算每个像素处的真实纸张底色 B(x,y) 并双线性放大回原尺寸；
+ * 2. 优先将红/粉/橙/蓝/紫等彩色手写像素直接置纯白 (255,255,255)；
+ * 3. 对非彩笔像素执行背景归一化除平 v' = clamp(v / max(B, 40) * 255)，将灰暗不均纸底拉平至 ~255 纯白同时完整保留细黑键线相对暗度；
+ * 4. 施加温和连续软阈值/S 曲线；仅在极端异常（原图有清晰暗笔画但输出几乎无暗像素）时放宽白点压制参数在已展平图上重试，绝不回退到未去底的深灰原图。
  */
 export function cleanImageBufferWithGuard(
   imageData: RgbaBufferLike,
@@ -1253,43 +1220,105 @@ export function cleanImageBufferWithGuard(
     };
   }
 
-  const stats = analyzeCropPaperAndInk(imageData);
-  const isSmallFineLine = total <= 80_000 || stats.origNeutralDarkRatio < 0.06;
-  const snapshot = new Uint8ClampedArray(data);
+  const bg = estimateLocalPaperBackground(imageData);
+  const { gw, gh, bgLuma, bgR, bgG, bgB } = bg;
+  const flattened = new Uint8Array(total);
+  let origNeutralDarkCount = 0;
 
-  if (cleanMode === 'remove_red_blue') {
-    applyRemoveRedBlue(imageData, stats);
-  } else {
-    applyBwEnhance(imageData, isSmallFineLine);
+  // 逐像素双线性插值局部纸底 B(x,y)，先擦彩笔再执行背景归一化除平
+  const scaleX = width > 1 ? (gw - 1) / (width - 1) : 0;
+  const scaleY = height > 1 ? (gh - 1) / (height - 1) : 0;
+
+  for (let y = 0; y < height; y += 1) {
+    const gyF = y * scaleY;
+    const gy0 = Math.floor(gyF);
+    const gy1 = Math.min(gh - 1, gy0 + 1);
+    const ty = gyF - gy0;
+    const itY = 1 - ty;
+    const row0 = gy0 * gw;
+    const row1 = gy1 * gw;
+    const imgRow = y * width;
+
+    for (let x = 0; x < width; x += 1) {
+      const gxF = x * scaleX;
+      const gx0 = Math.floor(gxF);
+      const gx1 = Math.min(gw - 1, gx0 + 1);
+      const tx = gxF - gx0;
+      const itX = 1 - tx;
+
+      const w00 = itX * itY;
+      const w10 = tx * itY;
+      const w01 = itX * ty;
+      const w11 = tx * ty;
+
+      const idx00 = row0 + gx0;
+      const idx10 = row0 + gx1;
+      const idx01 = row1 + gx0;
+      const idx11 = row1 + gx1;
+
+      const localB =
+        bgLuma[idx00] * w00 + bgLuma[idx10] * w10 + bgLuma[idx01] * w01 + bgLuma[idx11] * w11;
+      const localR = bgR[idx00] * w00 + bgR[idx10] * w10 + bgR[idx01] * w01 + bgR[idx11] * w11;
+      const localG = bgG[idx00] * w00 + bgG[idx10] * w10 + bgG[idx01] * w01 + bgG[idx11] * w11;
+      const localBl = bgB[idx00] * w00 + bgB[idx10] * w10 + bgB[idx01] * w01 + bgB[idx11] * w11;
+
+      const idx = imgRow + x;
+      const p = idx * 4;
+      const r = data[p];
+      const g = data[p + 1];
+      const b = data[p + 2];
+
+      if (isColoredHandwritingPixel(r, g, b, localR, localG, localBl)) {
+        flattened[idx] = 255;
+        continue;
+      }
+
+      const v = (77 * r + 150 * g + 29 * b) >> 8;
+      const safeB = localB > 40 ? localB : 40;
+      const normV = Math.min(255, Math.max(0, Math.round((v / safeB) * 255)));
+      flattened[idx] = normV;
+
+      // 相对局部纸底有明确暗度落差（比局部背景暗 >= 14%）视为有效原图印刷笔画
+      if (normV <= 220) {
+        origNeutralDarkCount += 1;
+      }
+    }
   }
 
-  const afterPrimaryDarkCount = countDarkStrokePixels(imageData, 205);
-  const afterPrimaryVisibleCount = countDarkStrokePixels(imageData, 220);
+  // 主曲线：whitePoint = 232 / 230 平滑压纯白，knee = 205 柔和加深细黑笔画
+  const primaryWhitePoint = cleanMode === 'bw_enhance' ? 230 : 232;
+  const primaryBlackFloor = cleanMode === 'bw_enhance' ? 72 : 64;
+  const primaryGamma = cleanMode === 'bw_enhance' ? 1.25 : 1.15;
+
+  const afterPrimaryDarkCount = applySmoothToneCurve(
+    flattened,
+    data,
+    primaryWhitePoint,
+    205,
+    primaryBlackFloor,
+    primaryGamma,
+  );
 
   const hasMeaningfulOrigInk =
-    stats.origNeutralDarkCount >= Math.max(6, Math.round(total * 0.0012));
+    origNeutralDarkCount >= Math.max(6, Math.round(total * 0.001));
   const severeInkLoss =
     hasMeaningfulOrigInk &&
-    (afterPrimaryDarkCount < Math.max(4, Math.round(stats.origNeutralDarkCount * 0.38)) ||
-      afterPrimaryVisibleCount < Math.max(6, Math.round(stats.origNeutralDarkCount * 0.5)));
+    afterPrimaryDarkCount < Math.max(4, Math.round(origNeutralDarkCount * 0.35));
 
   if (!severeInkLoss) {
     return {
       fallbackTriggered: false,
-      origNeutralDarkCount: stats.origNeutralDarkCount,
+      origNeutralDarkCount,
       afterPrimaryDarkCount,
       finalDarkCount: afterPrimaryDarkCount,
     };
   }
 
-  // 触发防洗白保底守卫：恢复原始像素并执行温和保墨对比度增强
-  data.set(snapshot);
-  applyGentleInkPreserveEnhance(imageData, cleanMode, stats);
-  const finalDarkCount = countDarkStrokePixels(imageData, 205);
-
+  // 极端低对比度重试：仅放宽已展平白底图的白点压制参数，绝不退回未去底的灰暗原图
+  const finalDarkCount = applySmoothToneCurve(flattened, data, 244, 224, 52, 1.35);
   return {
     fallbackTriggered: true,
-    origNeutralDarkCount: stats.origNeutralDarkCount,
+    origNeutralDarkCount,
     afterPrimaryDarkCount,
     finalDarkCount,
   };

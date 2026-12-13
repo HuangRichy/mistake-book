@@ -25,7 +25,7 @@ import { useBodyScrollLock } from '../../utils/bodyScrollLock';
 import { haptics } from '../../utils/haptics';
 import { createVersionedBlobKey } from '../../utils/id';
 import { cropAndCleanBBox } from '../../utils/imageProcessor';
-import { fitCardOverflowingKatex, renderMistakeHtml } from '../../utils/markdown';
+import { observeCardOverflowingKatex, renderMistakeHtml } from '../../utils/markdown';
 import { useI18n } from '../../i18n';
 import { useHideNativeTabBar } from '../../utils/nativeTabBar';
 import { useIsAndroidM3 } from '../../utils/platform';
@@ -271,26 +271,12 @@ export function QuestionEditSheet({
 
   useEffect(() => {
     if (!previewMarkdown || !renderedMarkdownHtml) return;
-    const el = markdownPreviewRef.current;
-    if (!el) return;
-    const runFit = () => fitCardOverflowingKatex(el);
-    runFit();
-    if (typeof ResizeObserver === 'undefined') return;
-    const observer = new ResizeObserver(runFit);
-    observer.observe(el);
-    return () => observer.disconnect();
+    return observeCardOverflowingKatex(markdownPreviewRef.current);
   }, [previewMarkdown, renderedMarkdownHtml]);
 
   useEffect(() => {
     if (!previewAnalysis || !renderedAnalysisHtml) return;
-    const el = analysisPreviewRef.current;
-    if (!el) return;
-    const runFit = () => fitCardOverflowingKatex(el);
-    runFit();
-    if (typeof ResizeObserver === 'undefined') return;
-    const observer = new ResizeObserver(runFit);
-    observer.observe(el);
-    return () => observer.disconnect();
+    return observeCardOverflowingKatex(analysisPreviewRef.current);
   }, [previewAnalysis, renderedAnalysisHtml]);
 
   // 对比当前草稿与打开抽屉时的初始快照，判断是否有未保存的改动（不受后台云同步刷新 prop 干扰）

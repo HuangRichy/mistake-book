@@ -21,7 +21,7 @@ import { useBodyScrollLock } from '../../utils/bodyScrollLock';
 import { haptics } from '../../utils/haptics';
 import { cropAndCleanBBox } from '../../utils/imageProcessor';
 import { isCompactFigureBBox } from '../../utils/inkAwareCrop';
-import { fitCardOverflowingKatex, renderMistakeHtml } from '../../utils/markdown';
+import { observeCardOverflowingKatex, renderMistakeHtml } from '../../utils/markdown';
 import { useHideNativeTabBar } from '../../utils/nativeTabBar';
 import { useIsAndroidM3 } from '../../utils/platform';
 import { MaskEraserModal } from './MaskEraserModal';
@@ -346,14 +346,7 @@ export function QuestionReviewCard({
   const readingRef = useRef<HTMLDivElement | null>(null);
   useEffect(() => {
     if (question.renderMode !== 'hybrid' || !renderedHtml) return;
-    const el = readingRef.current;
-    if (!el) return;
-    const runFit = () => fitCardOverflowingKatex(el);
-    runFit();
-    if (typeof ResizeObserver === 'undefined') return;
-    const observer = new ResizeObserver(runFit);
-    observer.observe(el);
-    return () => observer.disconnect();
+    return observeCardOverflowingKatex(readingRef.current);
   }, [question.renderMode, renderedHtml]);
 
   const handleSetFigureCleanMode = (figureId: string, cleanMode: CleanMode) => {

@@ -4,7 +4,7 @@ import { useI18n } from '../../i18n';
 import type { FolderItem, MistakeQuestion } from '../../types/schema';
 import { useBlobUrls } from '../../utils/blobUrlPool';
 import { isCompactFigureBBox } from '../../utils/inkAwareCrop';
-import { fitCardOverflowingKatex, renderMistakeHtml } from '../../utils/markdown';
+import { observeCardOverflowingKatex, renderMistakeHtml } from '../../utils/markdown';
 import { useIsAndroidM3 } from '../../utils/platform';
 import { useIsTabActive } from '../../utils/tabActive';
 
@@ -96,22 +96,26 @@ export const QuestionCard = memo(function QuestionCard({
     const el = contentContainerRef.current;
     if (!el) return;
 
-    const checkOverflow = () => {
+    const checkVerticalOverflow = () => {
       if (el.clientWidth === 0 && el.clientHeight === 0) return;
-      fitCardOverflowingKatex(readingRef.current);
       setIsContentOverflowing(el.scrollHeight > el.clientHeight + 2);
     };
-    checkOverflow();
+
+    const cleanupKatex = observeCardOverflowingKatex(readingRef.current, checkVerticalOverflow);
+    checkVerticalOverflow();
 
     if (typeof ResizeObserver === 'undefined') {
-      return;
+      return cleanupKatex;
     }
-    const observer = new ResizeObserver(checkOverflow);
+    const observer = new ResizeObserver(checkVerticalOverflow);
     observer.observe(el);
     if (el.firstElementChild) {
       observer.observe(el.firstElementChild);
     }
-    return () => observer.disconnect();
+    return () => {
+      cleanupKatex();
+      observer.disconnect();
+    };
   }, [question.renderMode, renderedHtml, isTabActive]);
 
   const userNote = question.userNote?.trim();
