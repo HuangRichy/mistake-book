@@ -25,8 +25,10 @@ export interface InkAwareCropOptions {
   exclusionBoxes?: PixelRect[];
   /** 端侧 ONNX 版面模型提供的 figure 块矩形（同像素坐标系，供宽幅路线图优先对齐） */
   onnxFigureBoxes?: PixelRect[];
-  /** 所属题框宽度（同像素坐标系，用于判定宽度占题框 >= 55% 的宽幅路线图） */
+  /** 所属题框宽度（同像素坐标系，用于判定宽度占题框 >= 45% 的宽幅路线图） */
   questionWidthPx?: number;
+  /** 可选底部硬停 Y 坐标（同像素坐标系，例如宽幅路线图下方首行 `(1)` 小问顶缘留白） */
+  bottomHardStopY?: number;
 }
 
 export interface InkAwareCropResult extends PixelRect {
@@ -1086,6 +1088,12 @@ export function computeInkAwareExpandedCropRect(
     searchH,
   );
 
+  const origInitLeft = initLeft;
+  const origInitTop = initTop;
+  const origInitRight = initRight;
+  const origInitBottom = initBottom;
+  const origInitW = Math.max(1, initRight - initLeft);
+
   let relL = initLeft - searchLeft;
   let relT = initTop - searchTop;
   let relR = initRight - 1 - searchLeft;
@@ -1098,13 +1106,21 @@ export function computeInkAwareExpandedCropRect(
     typeof options.questionWidthPx === 'number' &&
     Number.isFinite(options.questionWidthPx) &&
     options.questionWidthPx > 0 &&
-    initBoxW >= options.questionWidthPx * 0.55 &&
+    initBoxW >= options.questionWidthPx * 0.45 &&
     initBoxH >= 80;
   const isWideDiagram = isWideByPixels || isWideByQuestionRatio;
   const isWideFlatInlineFormula =
     !isWideDiagram &&
     initBoxH < 180 &&
     initBoxW / Math.max(1, initBoxH) >= 2.2;
+
+  const hardBottomRelY =
+    typeof options.bottomHardStopY === 'number' && Number.isFinite(options.bottomHardStopY)
+      ? Math.min(searchH - 1, Math.max(relT + 8, Math.floor(options.bottomHardStopY) - searchTop))
+      : null;
+  if (hardBottomRelY !== null) {
+    relB = Math.min(relB, hardBottomRelY);
+  }
 
   // 步骤 2：高跨度多字符选项行自动内裁（仅对图高 >= 100px、跨度 > 120px 的插图生效，绝不误伤小结构式顶部单原子 O）
   const bottomTrim = trimInwardIsolatedTextLine(inkMask, searchW, relL, relT, relR, relB, 'bottom');
@@ -1123,12 +1139,17 @@ export function computeInkAwareExpandedCropRect(
   let wallBottomY = bottomTrim.trimmed
     ? relB
     : detectHorizontalTextLineWall(inkMask, searchW, searchH, relL - 4, relR + 4, relB, 1);
+  if (hardBottomRelY !== null) {
+    wallBottomY = Math.min(wallBottomY, hardBottomRelY);
+    relB = Math.min(relB, hardBottomRelY);
+  }
 
-  // 宽幅多行合成路线图保护分支：若存在高重合端侧 ONNX 大 figure 块，优先对齐并严守上下正文行墙
+  // 宽幅多行合成路线图保护分支：若存在高重合且宽度 >= 75% 的端侧 ONNX 大 figure 块，优先对齐并严守单侧 <= 10% 收缩上限与上下正文行墙
   if (isWideDiagram && Array.isArray(options.onnxFigureBoxes) && options.onnxFigureBoxes.length > 0) {
     const curW = Math.max(1, relR - relL + 1);
     const curH = Math.max(1, relB - relT + 1);
     const curArea = curW * curH;
+    const maxAnchorShrink = Math.floor(origInitW * 0.1);
     let bestAligned: { x0: number; y0: number; x1: number; y1: number; score: number } | null = null;
     for (const fb of options.onnxFigureBoxes) {
       if (
@@ -1148,7 +1169,11 @@ export function computeInkAwareExpandedCropRect(
       const fy1 = Math.min(wallBottomY, Math.ceil(fb.y + fb.height) - 1 - searchTop);
       if (fx1 <= fx0 || fy1 <= fy0) continue;
 
-      const fArea = (fx1 - fx0 + 1) * (fy1 - fy0 + 1);
+      const fW = fx1 - fx0 + 1;
+      // 严禁局部窄 ONNX figure 框（宽度 < 75% VLM fig 宽）缩小覆盖宽幅路线图
+      if (fW < curW * 0.75) continue;
+
+      const fArea = fW * (fy1 - fy0 + 1);
       const areaRatio = fArea / curArea;
       if (areaRatio < 0.5 || areaRatio > 1.85) continue;
 
@@ -1169,8 +1194,8 @@ export function computeInkAwareExpandedCropRect(
     }
 
     if (bestAligned) {
-      relL = bestAligned.x0;
-      relR = bestAligned.x1;
+      relL = Math.min(bestAligned.x0, relL + maxAnchorShrink);
+      relR = Math.max(bestAligned.x1, relR - maxAnchorShrink);
       if (!topTrim.trimmed) relT = bestAligned.y0;
       if (!bottomTrim.trimmed) relB = bestAligned.y1;
       wallTopY = topTrim.trimmed
@@ -1179,6 +1204,10 @@ export function computeInkAwareExpandedCropRect(
       wallBottomY = bottomTrim.trimmed
         ? relB
         : detectHorizontalTextLineWall(inkMask, searchW, searchH, relL - 4, relR + 4, relB, 1);
+      if (hardBottomRelY !== null) {
+        wallBottomY = Math.min(wallBottomY, hardBottomRelY);
+        relB = Math.min(relB, hardBottomRelY);
+      }
     }
   }
 
@@ -1570,18 +1599,27 @@ export function computeInkAwareExpandedCropRect(
     clY0 = Math.max(wallTopY, clY0);
     clY1 = Math.min(wallBottomY, clY1);
   }
+  if (hardBottomRelY !== null) {
+    clY1 = Math.min(clY1, hardBottomRelY);
+  }
 
-  // 原生 OCR 中文/右括号边缘硬禁区精确裁边：如 `精喹禾灵` 行内结构式右侧粘连 `)属` 或 `中，` 时，直接沿禁区外缘切齐
-  if (roiExclusions.length > 0) {
-    const midL = relL + initBoxW * 0.45;
-    const midR = relR - initBoxW * 0.45;
+  // 原生 OCR 中文/右括号边缘硬禁区精确裁边：仅对行内紧凑小图（非宽幅路线图）生效，
+  // 严禁在宽幅多行合成路线图内部按中文反应条件 token 向内裁窄。
+  if (!isWideDiagram && roiExclusions.length > 0) {
+    const clusterH = Math.max(1, clY1 - clY0 + 1);
     for (let k = 0; k < roiExclusions.length; k += 1) {
       const ex = roiExclusions[k];
-      if (ex.y1 < clY0 || ex.y0 > clY1) continue;
-      if (ex.x0 > midL && ex.x0 <= clX1 + 2 && ex.x0 - 1 > clX0 + 8) {
+      const vOverlap = Math.min(ex.y1, clY1) - Math.max(ex.y0, clY0) + 1;
+      const exH = Math.max(1, ex.y1 - ex.y0 + 1);
+      if (vOverlap < Math.min(exH, clusterH) * 0.25) continue;
+
+      const isRightEdge = ex.x0 >= relR - initBoxW * 0.28 && ex.x1 >= relR - 2;
+      const isLeftEdge = ex.x1 <= relL + initBoxW * 0.28 && ex.x0 <= relL + 2;
+
+      if (isRightEdge && ex.x0 <= clX1 + 2 && ex.x0 - 1 > clX0 + 8) {
         clX1 = Math.min(clX1, ex.x0 - 1);
         rightHardStopX = Math.min(rightHardStopX, ex.x0 - 1);
-      } else if (ex.x1 < midR && ex.x1 >= clX0 - 2 && ex.x1 + 1 < clX1 - 8) {
+      } else if (isLeftEdge && ex.x1 >= clX0 - 2 && ex.x1 + 1 < clX1 - 8) {
         clX0 = Math.max(clX0, ex.x1 + 1);
         leftHardStopX = Math.max(leftHardStopX, ex.x1 + 1);
       }
@@ -1712,15 +1750,107 @@ export function computeInkAwareExpandedCropRect(
     }
   }
 
+  if (hardBottomRelY !== null) {
+    finalRelB = Math.min(finalRelB, hardBottomRelY);
+  }
+
   const curLeft = searchLeft + finalRelL;
   const curTop = searchTop + finalRelT;
   const curRight = searchLeft + finalRelR + 1;
   const curBottom = searchTop + finalRelB + 1;
 
-  const finalLeft = Math.max(boundLeft, Math.min(boundRight - 1, curLeft));
-  const finalTop = Math.max(boundTop, Math.min(boundBottom - 1, curTop));
-  const finalRight = Math.max(finalLeft + 1, Math.min(boundRight, curRight));
-  const finalBottom = Math.max(finalTop + 1, Math.min(boundBottom, curBottom));
+  let finalLeft = Math.max(boundLeft, Math.min(boundRight - 1, curLeft));
+  let finalTop = Math.max(boundTop, Math.min(boundBottom - 1, curTop));
+  let finalRight = Math.max(finalLeft + 1, Math.min(boundRight, curRight));
+  let finalBottom = Math.max(finalTop + 1, Math.min(boundBottom, curBottom));
+
+  // 全局硬性防腰斩安全锁（Global Anti-Truncation Guard）：
+  // 宽幅插图单侧向内收缩不得超过原 fig.bbox 宽度的 10%（除非被裁掉区域纯白无印刷墨迹）；
+  // 若最终宽度仍 < 78% 原框宽，直接回退到基于原始橙框的保守白隙微调。
+  if (isWideDiagram) {
+    const hasPrintedInkInColSpan = (
+      x0Rel: number,
+      x1Rel: number,
+      y0Rel: number,
+      y1Rel: number,
+    ): boolean => {
+      const cx0 = Math.max(0, Math.min(searchW - 1, x0Rel));
+      const cx1 = Math.max(0, Math.min(searchW - 1, x1Rel));
+      const cy0 = Math.max(0, Math.min(searchH - 1, y0Rel));
+      const cy1 = Math.max(0, Math.min(searchH - 1, y1Rel));
+      if (cx1 < cx0 || cy1 < cy0) return false;
+      let count = 0;
+      for (let y = cy0; y <= cy1; y += 1) {
+        const off = y * searchW;
+        for (let x = cx0; x <= cx1; x += 1) {
+          if (inkMask[off + x]) {
+            count += 1;
+            if (count >= 3) return true;
+          }
+        }
+      }
+      return false;
+    };
+
+    const maxSideShrink = Math.floor(origInitW * 0.1);
+    const origRelT = origInitTop - searchTop;
+    const origRelB = origInitBottom - 1 - searchTop;
+
+    if (
+      finalLeft - origInitLeft > maxSideShrink &&
+      hasPrintedInkInColSpan(
+        origInitLeft - searchLeft,
+        finalLeft - 1 - searchLeft,
+        origRelT,
+        hardBottomRelY !== null ? Math.min(origRelB, hardBottomRelY) : origRelB,
+      )
+    ) {
+      finalLeft = origInitLeft;
+    }
+
+    if (
+      origInitRight - finalRight > maxSideShrink &&
+      hasPrintedInkInColSpan(
+        finalRight - searchLeft,
+        origInitRight - 1 - searchLeft,
+        origRelT,
+        hardBottomRelY !== null ? Math.min(origRelB, hardBottomRelY) : origRelB,
+      )
+    ) {
+      finalRight = origInitRight;
+    }
+
+    if (finalRight - finalLeft < origInitW * 0.78) {
+      let safeL = origInitLeft - searchLeft;
+      let safeR = origInitRight - 1 - searchLeft;
+      const safeT = Math.max(wallTopY, Math.min(finalTop - searchTop, origRelT));
+      const safeB =
+        hardBottomRelY !== null
+          ? Math.min(hardBottomRelY, origRelB)
+          : Math.min(wallBottomY, origRelB);
+
+      for (let step = 0; step < idleWhiteMarginPx; step += 1) {
+        const candL = safeL - 1;
+        if (candL < 0 || !isColClean(candL, safeT, safeB)) break;
+        safeL = candL;
+      }
+      for (let step = 0; step < idleWhiteMarginPx; step += 1) {
+        const candR = safeR + 1;
+        if (candR >= searchW || !isColClean(candR, safeT, safeB)) break;
+        safeR = candR;
+      }
+
+      finalLeft = Math.max(boundLeft, Math.min(boundRight - 1, searchLeft + safeL));
+      finalRight = Math.max(finalLeft + 1, Math.min(boundRight, searchLeft + safeR + 1));
+      finalTop = Math.max(boundTop, Math.min(boundBottom - 1, searchTop + safeT));
+      finalBottom = Math.max(finalTop + 1, Math.min(boundBottom, searchTop + safeB + 1));
+    }
+  }
+
+  if (hardBottomRelY !== null) {
+    const absHardBottom = searchTop + hardBottomRelY + 1;
+    finalBottom = Math.max(finalTop + 1, Math.min(finalBottom, absHardBottom));
+  }
 
   const finalWidth = Math.max(1, finalRight - finalLeft);
   const finalHeight = Math.max(1, finalBottom - finalTop);

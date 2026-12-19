@@ -2155,8 +2155,109 @@ try {
     assert.equal(await validateAndRenderSmilesSvg('C>O>C'), null, '反应 SMILES 必须被拒绝返回 null');
   }
 
+  // 38. v0.4.0-snapshot.5 回归：宽幅多步有机合成路线图防腰斩（内部中文 token 跳过 + 窄 ONNX 拒锚 + (1) 底部硬停 + 10%/78% 安全锁）
+  {
+    const {
+      buildNativeOcrTextExclusionBoxes,
+      findSubQuestionBottomHardStopNormY,
+      isWideOrLargeFigureBBox,
+    } = await loadTsModule('src/services/layout/nativeOcrUtils.ts');
+    const { buildFigureExclusionBoxes } = await loadTsModule('src/services/layout/layoutPostprocess.ts');
+    const { computeInkAwareExpandedCropRect } = await loadTsModule('src/utils/inkAwareCrop.ts');
+
+    const qBBox = [80, 50, 700, 950]; // w = 900
+    const figBBox = [120, 100, 380, 775]; // w = 675 (占题框 75%)
+    assert.equal(isWideOrLargeFigureBBox(figBBox, qBBox), true);
+
+    const routeOcrLines = [
+      {
+        text: '催化剂 一定条件 已知：i.',
+        bbox: [190, 220, 225, 360],
+        tokens: [
+          { text: '催化剂', bbox: [190, 220, 215, 295] },
+          { text: '一定条件', bbox: [200, 300, 225, 360] },
+        ],
+      },
+      {
+        text: '去保护 一定条件',
+        bbox: [240, 610, 270, 740],
+        tokens: [
+          { text: '去保护', bbox: [240, 610, 265, 680] },
+          { text: '一定条件', bbox: [245, 685, 270, 740] },
+        ],
+      },
+      { text: '(1) A 中含氧官能团的名称是______。', bbox: [392, 80, 420, 760] },
+    ];
+
+    const routeExcl = buildNativeOcrTextExclusionBoxes(figBBox, qBBox, routeOcrLines, {
+      imageSize: { width: 1000, height: 1000 },
+    });
+    assert.equal(routeExcl.length, 0, '宽幅合成路线图内部中文条件 token 绝不得生成硬禁区');
+
+    // ONNX 内部碎片块也不得进入宽幅路线图禁区
+    const onnxRouteExcl = buildFigureExclusionBoxes(figBBox, qBBox, [
+      { classId: 1, category: 'text', score: 0.9, bbox: [185, 160, 230, 310] },
+      { classId: 1, category: 'text', score: 0.9, bbox: [220, 580, 265, 760] },
+      { classId: 1, category: 'text', score: 0.9, bbox: [395, 80, 425, 760] }, // 外部下方小问
+    ]);
+    assert.equal(onnxRouteExcl.length, 1, '宽幅路线图应忽略内部碎片块，仅保留外部下方 (1) 小问块');
+    assert.deepEqual(onnxRouteExcl[0], [395, 80, 425, 760]);
+
+    const bottomStopNormY = findSubQuestionBottomHardStopNormY(figBBox, qBBox, routeOcrLines);
+    assert.equal(bottomStopNormY, 389, '应在下方 `(1)` 小问顶缘 392 处留 3‰ 白边返回 389');
+
+    // 合成 1000×520 宽幅多步有机合成路线图画布
+    const cw = 1000;
+    const ch = 520;
+    const rgba = new Uint8ClampedArray(cw * ch * 4).fill(255);
+    const fill = (x0, y0, x1, y1, val = 18) => {
+      for (let y = Math.max(0, y0); y <= Math.min(ch - 1, y1); y += 1) {
+        for (let x = Math.max(0, x0); x <= Math.min(cw - 1, x1); x += 1) {
+          const p = (y * cw + x) * 4;
+          rgba[p] = val; rgba[p + 1] = val; rgba[p + 2] = val; rgba[p + 3] = 255;
+        }
+      }
+    };
+    // 完整左右跨度路线图 x=110..765, y=130..360
+    fill(115, 160, 200, 240); // 左侧起始苯环
+    fill(200, 198, 430, 202); // 中间反应箭杆
+    fill(430, 155, 535, 245); // 中间产物
+    fill(535, 198, 660, 202); // 右侧反应箭杆
+    fill(660, 160, 760, 240); // 右侧最终产物
+    fill(150, 285, 720, 345); // 图内下方已知 i./ii.
+    // 下方 (1) 小问行与手写笔迹 y=392..420
+    fill(100, 392, 740, 418);
+
+    const cropRes = computeInkAwareExpandedCropRect(
+      rgba,
+      cw,
+      ch,
+      { x: 100, y: 120, width: 675, height: 260 },
+      { width: cw, height: ch },
+      {
+        questionWidthPx: 900,
+        // 故意传入局部窄 ONNX figure 框（宽度仅 55%）与内部恶意禁区，验证绝不腰斩
+        onnxFigureBoxes: [{ x: 250, y: 125, width: 370, height: 250 }],
+        exclusionBoxes: [
+          { x: 220, y: 160, width: 90, height: 70 },
+          { x: 580, y: 160, width: 90, height: 70 },
+        ],
+        bottomHardStopY: 389,
+      },
+    );
+    const widthRetention = cropRes.width / 675;
+    assert.ok(
+      widthRetention >= 0.92,
+      `宽幅合成路线图严禁腰斩，宽度保留率应 >= 92%，实际 ${(widthRetention * 100).toFixed(1)}% (x=${cropRes.x}, w=${cropRes.width})`,
+    );
+    assert.ok(
+      cropRes.y + cropRes.height <= 390,
+      `宽幅路线图底边不得渗入下方 (1) 小问行（bottom=${cropRes.y + cropRes.height} 应 <= 390）`,
+    );
+  }
+
   console.log(
-    '✅ Core algorithm verification passed (filename template/UTF-8/Windows, Markdown prototype guard, Seeded CC Grouping ROI-whitened crop/Otsu/bridge/ruled-line/white-gap wall/inward option trim/heteroatom & reaction-arrow hard-stop/2-hop cap, local background division white-paper cleaner & bw_enhance color diagram guard, print layout anti-collapse & oversized page vertical slicing, Stage-1/2 non-overlapping figures merge protection, choice anti-split, i18n ICU plural, question bbox ink snap & dangling digit 1 rescue, XY-Cut sort & edge-stub filter, dual-page seam split & merge, SemVer 2.0 prerelease & channel selection, ONNX PP-DocLayout decode/NMS/fusion, hard exclusion zone & anti-self-whitening guardrail, stream reconcile ONNX preserve, SHA-256 Fail-Closed & redirect guard, official GitHub URL/port guard, staged prerelease versionCode slots, same-col overlap capstone fusion, guarded dropFigureIds, cross-page question merge & undo, continuation heuristic, wide synthesis-route diagram protection, Vision coord convert, native OCR snap/CJK edge trim, pure diagram+subquestion fusion, Stage-2 thin edge-stub fake FIG rejection, removeFigureFromQuestion renumber/undo, smiles-drawer SVG validation).',
+    '✅ Core algorithm verification passed (filename template/UTF-8/Windows, Markdown prototype guard, Seeded CC Grouping ROI-whitened crop/Otsu/bridge/ruled-line/white-gap wall/inward option trim/heteroatom & reaction-arrow hard-stop/2-hop cap, local background division white-paper cleaner & bw_enhance color diagram guard, print layout anti-collapse & oversized page vertical slicing, Stage-1/2 non-overlapping figures merge protection, choice anti-split, i18n ICU plural, question bbox ink snap & dangling digit 1 rescue, XY-Cut sort & edge-stub filter, dual-page seam split & merge, SemVer 2.0 prerelease & channel selection, ONNX PP-DocLayout decode/NMS/fusion, hard exclusion zone & anti-self-whitening guardrail, stream reconcile ONNX preserve, SHA-256 Fail-Closed & redirect guard, official GitHub URL/port guard, staged prerelease versionCode slots, same-col overlap capstone fusion, guarded dropFigureIds, cross-page question merge & undo, continuation heuristic, wide synthesis-route diagram protection, Vision coord convert, native OCR snap/CJK edge trim, pure diagram+subquestion fusion, Stage-2 thin edge-stub fake FIG rejection, removeFigureFromQuestion renumber/undo, smiles-drawer SVG validation, wide diagram anti-truncation & (1) bottom hard-stop).',
   );
 } finally {
   fs.rmSync(tmpDir, { recursive: true, force: true });

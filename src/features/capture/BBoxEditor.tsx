@@ -1157,7 +1157,7 @@ export function BBoxEditor({
           )}
         </div>
 
-        <div className="flex flex-wrap items-center gap-1.5">
+        <div className="flex w-full items-center gap-1.5 overflow-x-auto pb-0.5 [-ms-overflow-style:none] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden sm:w-auto sm:justify-end">
           {onMergeSelectedQuestions && (
             <button
               type="button"
@@ -1170,13 +1170,13 @@ export function BBoxEditor({
                 void haptics.selection();
                 onMergeSelectedQuestions();
               }}
-              className={`inline-flex h-8 items-center gap-1 rounded-full px-3 text-[12px] font-semibold transition-all active:scale-95 disabled:opacity-40 ${
+              className={`inline-flex h-[30px] shrink-0 items-center gap-1 whitespace-nowrap rounded-full px-2.5 text-[11.5px] font-semibold transition-all active:scale-95 disabled:opacity-40 ${
                 questions.filter((q) => q.selected).length >= 2
                   ? 'bg-[var(--lg-accent-fill)] text-white'
                   : 'bg-[var(--lg-surface-secondary)] text-[var(--lg-text-secondary)]'
               }`}
             >
-              <Combine className="h-3.5 w-3.5" />
+              <Combine className="h-3 w-3 shrink-0" />
               {t('bbox.mergeSelected')}
             </button>
           )}
@@ -1189,13 +1189,13 @@ export function BBoxEditor({
                 void haptics.selection();
                 setDrawMode((prev) => (prev === 'direct_ocr' ? 'none' : 'direct_ocr'));
               }}
-              className={`inline-flex h-8 items-center gap-1 rounded-full px-3 text-[12px] font-semibold transition-all active:scale-95 disabled:opacity-40 ${
+              className={`inline-flex h-[30px] shrink-0 items-center gap-1 whitespace-nowrap rounded-full px-2.5 text-[11.5px] font-semibold transition-all active:scale-95 disabled:opacity-40 ${
                 drawMode === 'direct_ocr'
                   ? 'bg-emerald-600 text-white'
                   : 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-300'
               }`}
             >
-              <Zap className="h-3.5 w-3.5" />
+              <Zap className="h-3 w-3 shrink-0" />
               {drawMode === 'direct_ocr'
                 ? t('bbox.cancelDirectOcrDraw')
                 : t('bbox.directOcrDraw')}
@@ -1209,13 +1209,13 @@ export function BBoxEditor({
               void haptics.selection();
               setDrawMode((prev) => (prev === 'question' ? 'none' : 'question'));
             }}
-            className={`inline-flex h-8 items-center gap-1 rounded-full px-3 text-[12px] font-semibold transition-all active:scale-95 disabled:opacity-40 ${
+            className={`inline-flex h-[30px] shrink-0 items-center gap-1 whitespace-nowrap rounded-full px-2.5 text-[11.5px] font-semibold transition-all active:scale-95 disabled:opacity-40 ${
               drawMode === 'question'
                 ? 'bg-[var(--lg-accent-fill)] text-white'
                 : 'bg-[var(--lg-accent-soft)] text-[var(--lg-accent)]'
             }`}
           >
-            <PlusSquare className="h-3.5 w-3.5" />
+            <PlusSquare className="h-3 w-3 shrink-0" />
             {drawMode === 'question' ? t('bbox.cancelDrawQuestion') : t('bbox.addQuestionBox')}
           </button>
 
@@ -1226,13 +1226,13 @@ export function BBoxEditor({
               void haptics.selection();
               setDrawMode((prev) => (prev === 'figure' ? 'none' : 'figure'));
             }}
-            className={`inline-flex h-8 items-center gap-1 rounded-full px-3 text-[12px] font-semibold transition-all active:scale-95 disabled:opacity-40 ${
+            className={`inline-flex h-[30px] shrink-0 items-center gap-1 whitespace-nowrap rounded-full px-2.5 text-[11.5px] font-semibold transition-all active:scale-95 disabled:opacity-40 ${
               drawMode === 'figure'
                 ? 'bg-[var(--lg-icon-orange)] text-white'
                 : 'bg-[var(--lg-orange-soft)] text-[var(--lg-orange)]'
             }`}
           >
-            <ImagePlus className="h-3.5 w-3.5" />
+            <ImagePlus className="h-3 w-3 shrink-0" />
             {drawMode === 'figure' ? t('bbox.cancelDrawFigure') : t('bbox.addFigureBox')}
           </button>
         </div>
@@ -1528,6 +1528,26 @@ export function BBoxEditor({
               const showFigControls = isFocusedFig && !disabled && drawMode === 'none';
               const zIndexClass = isFocusedFig ? 'z-40' : 'z-[25]';
               const figNearTop = displayBBox[0] < 65;
+              const figNearBottom = displayBBox[2] > 945;
+              const nearQuestionTopLeft =
+                displayBBox[0] - q.questionBBox[0] < 45 &&
+                displayBBox[0] - q.questionBBox[0] > -45 &&
+                displayBBox[1] - q.questionBBox[1] < 180 &&
+                displayBBox[1] - q.questionBBox[1] > -60;
+              const figRightCrowded =
+                displayBBox[3] > 900 ||
+                Math.abs(displayBBox[3] - q.questionBBox[3]) < 75;
+              const figBadgePosClass = !nearQuestionTopLeft
+                ? figNearTop
+                  ? 'left-1 top-1 rounded-md'
+                  : '-top-5 left-0 rounded-t-md'
+                : !figRightCrowded
+                  ? figNearTop
+                    ? 'right-1 top-1 rounded-md'
+                    : '-top-5 right-0 rounded-t-md'
+                  : figNearBottom
+                    ? 'bottom-1 left-1 rounded-md'
+                    : '-bottom-5 left-0 rounded-b-md';
               const fKey = figureBoxKey(q.tempId, fig.id);
               const figLabelPrefix = t('bbox.figureLabel', { index: qIdx + 1, figId: fig.id });
 
@@ -1560,9 +1580,7 @@ export function BBoxEditor({
                   } ${zIndexClass} ${drawMode !== 'none' ? 'pointer-events-none' : ''}`}
                 >
                   <div
-                    className={`bbox-no-callout absolute z-30 flex items-center gap-1 whitespace-nowrap bg-[var(--lg-icon-orange)] px-1.5 py-0.5 text-[11px] font-semibold leading-none text-white shadow-sm ${
-                      figNearTop ? 'left-1 top-1 rounded-md' : '-top-5 left-0 rounded-t-md'
-                    }`}
+                    className={`bbox-no-callout absolute z-30 flex items-center gap-1 whitespace-nowrap bg-[var(--lg-icon-orange)] px-1.5 py-0.5 text-[11px] font-semibold leading-none text-white shadow-sm ${figBadgePosClass}`}
                   >
                     <span className="pointer-events-none">{fig.id}</span>
                     {showFigControls && (

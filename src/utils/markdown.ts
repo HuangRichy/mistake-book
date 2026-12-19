@@ -281,6 +281,7 @@ function createFigureElement(
   }
 
   figure.className = 'mistake-fig';
+  figure.setAttribute('data-fig-id', figId);
   if (meta?.compact) {
     figure.setAttribute('data-fig-size', 'compact');
   }

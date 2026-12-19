@@ -526,6 +526,7 @@
   display: block;
   margin: 0 auto;
   max-width: 100%;
+  max-height: none;
   height: auto;
   background: transparent !important;
   padding: 0 !important;

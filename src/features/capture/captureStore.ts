@@ -48,6 +48,7 @@ import {
   buildFigureExclusionBoxes,
   buildNativeOcrTextExclusionBoxes,
   detectDocumentLayoutOnDeviceDetailed,
+  findSubQuestionBottomHardStopNormY,
   fuseQuestionsWithOnnxLayout,
   mergePureDiagramWithSubQuestions,
   recognizeTextLayoutOnDevice,
@@ -2991,9 +2992,21 @@ async function persistSinglePage(
         const onnxExclusions = figOnnxBlocks?.length
           ? buildFigureExclusionBoxes(fig.bbox, figClampBBox, figOnnxBlocks)
           : [];
+        const figImageSize =
+          !fig.sourceImageBlob && page.normalizedImage
+            ? { width: page.normalizedImage.width, height: page.normalizedImage.height }
+            : undefined;
         const ocrExclusions = figOcrLines?.length
-          ? buildNativeOcrTextExclusionBoxes(fig.bbox, figClampBBox, figOcrLines)
+          ? buildNativeOcrTextExclusionBoxes(
+              fig.bbox,
+              figClampBBox,
+              figOcrLines,
+              figImageSize ? { imageSize: figImageSize } : undefined,
+            )
           : [];
+        const bottomHardStopNormY = figOcrLines?.length
+          ? findSubQuestionBottomHardStopNormY(fig.bbox, figClampBBox, figOcrLines)
+          : undefined;
         const exclusionBBoxes =
           onnxExclusions.length > 0 || ocrExclusions.length > 0
             ? [...onnxExclusions, ...ocrExclusions]
@@ -3008,6 +3021,7 @@ async function persistSinglePage(
             clampBoundsBBox: figClampBBox,
             ...(exclusionBBoxes && exclusionBBoxes.length > 0 ? { exclusionBBoxes } : {}),
             ...(onnxFigureBBoxes && onnxFigureBBoxes.length > 0 ? { onnxFigureBBoxes } : {}),
+            ...(bottomHardStopNormY !== undefined ? { bottomHardStopNormY } : {}),
           }));
         const figBlobKey = `fig_${questionId}_${fig.id}`;
         await saveBlob(figBlobKey, figBlob);

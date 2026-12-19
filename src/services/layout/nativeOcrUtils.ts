@@ -245,26 +245,96 @@ export function snapQuestionNumbersWithNativeOcr<T extends { bbox: BBox; label?:
   });
 }
 
+const SUB_QUESTION_START_RE = /^(?:[（(]\s*\d+\s*[)）]|[①②③④⑤⑥⑦⑧⑨⑩]|回答下列问题)/;
+
 /**
- * 基于原生高分 OCR 提取紧贴插图边缘的中文 / `)属` 正文硬禁区框（[0, 1000] 页面归一化坐标）：
+ * 判断 `figBBox` 是否属于宽幅/大型多行插图（如有机合成路线图、多步反应流程图）：
+ * - 宽度占题框 >= 45%；或
+ * - 已知原图像素尺寸时，物理像素宽 >= 260px 且高 >= 150px；或
+ * - 无原图像素尺寸时，归一化宽 >= 320‰ 且高 >= 120‰。
+ */
+export function isWideOrLargeFigureBBox(
+  figBBox: BBox,
+  questionBBox: BBox,
+  imageSize?: { width: number; height: number },
+): boolean {
+  const f = sanitizeBBox1000(figBBox);
+  const q = sanitizeBBox1000(questionBBox);
+  const figW = Math.max(1, f[3] - f[1]);
+  const figH = Math.max(1, f[2] - f[0]);
+  const qW = Math.max(1, q[3] - q[1]);
+
+  if (figW >= qW * 0.45) return true;
+  if (imageSize && imageSize.width > 0 && imageSize.height > 0) {
+    const pxW = (figW / 1000) * imageSize.width;
+    const pxH = (figH / 1000) * imageSize.height;
+    if (pxW >= 260 && pxH >= 150) return true;
+    return false;
+  }
+  return figW >= 320 && figH >= 120;
+}
+
+/**
+ * 基于原生高分 OCR 查找紧贴宽幅插图底边下方的首行小问（如 `(1)` / `（1）` / `回答下列问题`），
+ * 返回留出 3‰ 白边后的底部硬停归一化 Y 坐标，防止向下扩边或渗入小问行手写答案。
+ */
+export function findSubQuestionBottomHardStopNormY(
+  figBBox: BBox,
+  questionBBox: BBox,
+  ocrLines: readonly NativeOcrLine[] | null | undefined,
+): number | undefined {
+  if (!ocrLines || ocrLines.length === 0) return undefined;
+  const f = sanitizeBBox1000(figBBox);
+  const q = sanitizeBBox1000(questionBBox);
+  const figH = Math.max(1, f[2] - f[0]);
+  const minCandidateY = f[0] + figH * 0.55;
+  const maxCandidateY = f[2] + 55;
+  const horizMin = Math.min(f[1], q[1]) - 20;
+  const horizMax = Math.max(f[3], q[3]) + 20;
+
+  let bestStopY: number | undefined;
+  for (const line of ocrLines) {
+    const trimmed = line.text.trim();
+    if (!trimmed || !SUB_QUESTION_START_RE.test(trimmed)) continue;
+    const b = sanitizeBBox1000(line.bbox);
+    if (b[3] < horizMin || b[1] > horizMax) continue;
+    if (b[0] < minCandidateY || b[0] > maxCandidateY) continue;
+    const stopY = Math.max(minCandidateY, b[0] - 3);
+    if (bestStopY === undefined || stopY < bestStopY) {
+      bestStopY = stopY;
+    }
+  }
+  return bestStopY;
+}
+
+/**
+ * 基于原生高分 OCR 提取紧贴**行内紧凑小图**边缘的中文 / `)属` 正文硬禁区框（[0, 1000] 页面归一化坐标）：
+ * - 对大型/宽幅多行插图（如合成路线图）直接返回 `[]`，严禁将图内 `催化剂`、`一定条件`、`去保护`、`已知：i.` 等标注切掉或抹白；
  * - 绝不误排纯化学字母/下标（Cl、N、HO、CH3、H2C 等）；
- * - 仅针对边缘或外侧中文/右括号+中文 token 生成硬禁区，供 `inkAwareCrop` 沿文字边缘精确切齐。
+ * - 仅针对行内紧凑小图最左/最右 15% 边缘并向框外延伸的中文/右括号+中文 token 生成硬禁区。
  */
 export function buildNativeOcrTextExclusionBoxes(
   figBBox: BBox,
   questionBBox: BBox,
   ocrLines: readonly NativeOcrLine[] | null | undefined,
+  options?: { imageSize?: { width: number; height: number } },
 ): BBox[] {
   if (!ocrLines || ocrLines.length === 0) return [];
   const f = sanitizeBBox1000(figBBox);
   const q = sanitizeBBox1000(questionBBox);
+
+  // 按尺寸严格分流：宽幅/大型多行插图内部自带中文反应条件，严禁生成中文 token 硬禁区
+  if (isWideOrLargeFigureBBox(f, q, options?.imageSize)) {
+    return [];
+  }
+
   const figW = Math.max(1, f[3] - f[1]);
   const figH = Math.max(1, f[2] - f[0]);
 
-  const innerX0 = f[1] + figW * 0.18;
-  const innerX1 = f[3] - figW * 0.18;
-  const innerY0 = f[0] + figH * 0.2;
-  const innerY1 = f[2] - figH * 0.2;
+  if (options?.imageSize && options.imageSize.width > 0 && options.imageSize.height > 0) {
+    const pxH = (figH / 1000) * options.imageSize.height;
+    if (pxH >= 180) return [];
+  }
 
   const exclusions: BBox[] = [];
 
@@ -284,15 +354,13 @@ export function buildNativeOcrTextExclusionBoxes(
     if (b[2] < f[0] - 14 || b[0] > f[2] + 14) return;
     if (b[3] < f[1] - 35 || b[1] > f[3] + 35) return;
 
-    const cx = (b[1] + b[3]) * 0.5;
-    const cy = (b[0] + b[2]) * 0.5;
-    const insideDeadCenter =
-      cx > innerX0 && cx < innerX1 && cy > innerY0 && cy < innerY1;
-    const touchesSideBorder =
-      (b[1] <= f[3] + 4 && b[3] >= f[3] - figW * 0.22) ||
-      (b[3] >= f[1] - 4 && b[1] <= f[1] + figW * 0.22);
+    // 仅允许极左/极右 15% 边缘并向框外延伸的中文/右括号正文 token
+    const isRightEdgeIntruder =
+      b[1] >= f[3] - figW * 0.15 && b[1] <= f[3] + 6 && b[3] >= f[3] - 2;
+    const isLeftEdgeIntruder =
+      b[3] <= f[1] + figW * 0.15 && b[3] >= f[1] - 6 && b[1] <= f[1] + 2;
 
-    if (insideDeadCenter && !touchesSideBorder) return;
+    if (!isRightEdgeIntruder && !isLeftEdgeIntruder) return;
 
     exclusions.push(
       sanitizeBBox1000([

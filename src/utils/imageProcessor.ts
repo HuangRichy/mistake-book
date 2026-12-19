@@ -1345,6 +1345,8 @@ export interface CropAndCleanOptions {
   exclusionBBoxes?: readonly BBox[];
   /** 可选端侧 ONNX figure 框（0–1000 归一化 BBox 数组，供宽幅路线图优先对齐） */
   onnxFigureBBoxes?: readonly BBox[];
+  /** 可选底部硬停归一化 Y 坐标（0–1000，例如宽幅路线图下方首行 `(1)` 小问顶缘留白） */
+  bottomHardStopNormY?: number;
 }
 
 const MAX_INK_AWARE_CROP_CONCURRENCY = 2;
@@ -1439,6 +1441,12 @@ export async function cropAndCleanBBox(
         }
       }
     }
+
+    const bottomHardStopPx =
+      typeof options?.bottomHardStopNormY === 'number' &&
+      Number.isFinite(options.bottomHardStopNormY)
+        ? Math.round((clampCoord(options.bottomHardStopNormY) / 1000) * decoded.height)
+        : undefined;
 
     if (options?.inkAwarePadding) {
       // Seeded CC Grouping 宽松局部 ROI 探测窗口：四面至少外扩 max(36px, 原图对应边 * 0.04)
@@ -1584,6 +1592,9 @@ export async function cropAndCleanBBox(
               ? { onnxFigureBoxes: haloOnnxFigureBoxes }
               : {}),
             ...(questionWidthPx && questionWidthPx > 0 ? { questionWidthPx } : {}),
+            ...(bottomHardStopPx !== undefined
+              ? { bottomHardStopY: (bottomHardStopPx - haloTop) * scaleY }
+              : {}),
           },
         );
         const mappedLeft = Math.max(boundL, Math.floor(haloLeft + refined.x / scaleX));
@@ -1592,10 +1603,13 @@ export async function cropAndCleanBBox(
           boundR,
           Math.max(mappedLeft + 1, Math.ceil(haloLeft + (refined.x + refined.width) / scaleX)),
         );
-        const mappedBottom = Math.min(
+        let mappedBottom = Math.min(
           boundB,
           Math.max(mappedTop + 1, Math.ceil(haloTop + (refined.y + refined.height) / scaleY)),
         );
+        if (bottomHardStopPx !== undefined && bottomHardStopPx > origSy + 8) {
+          mappedBottom = Math.max(mappedTop + 1, Math.min(mappedBottom, bottomHardStopPx));
+        }
         sx = mappedLeft;
         sy = mappedTop;
         ex = mappedRight;
@@ -1627,11 +1641,24 @@ export async function cropAndCleanBBox(
     const imageData = ctx.getImageData(0, 0, dstW, dstH);
     cleanImageBufferWithGuard(imageData, cleanMode);
 
-    // 裁剪洗白后，仅抹白落入外部硬禁区且不与主体骨架相连的残留墨迹
-    if (sourceExclusionRects.length > 0) {
+    // 裁剪洗白后，仅抹白落入外部硬禁区（含底部 `(1)` 小问硬停带）且不与主体骨架相连的残留墨迹
+    const postExclusions: PixelRect[] = [...sourceExclusionRects];
+    if (bottomHardStopPx !== undefined) {
+      const stripLeft = Math.min(sx, origSx);
+      const stripRight = Math.max(ex, origEx);
+      if (stripRight > stripLeft + 1) {
+        postExclusions.push({
+          x: stripLeft,
+          y: bottomHardStopPx,
+          width: stripRight - stripLeft,
+          height: Math.max(6, Math.round(decoded.height * 0.04)),
+        });
+      }
+    }
+    if (postExclusions.length > 0) {
       const outScaleX = dstW / sw;
       const outScaleY = dstH / sh;
-      const cropExclusions: PixelRect[] = sourceExclusionRects.map((r) => ({
+      const cropExclusions: PixelRect[] = postExclusions.map((r) => ({
         x: (r.x - sx) * outScaleX,
         y: (r.y - sy) * outScaleY,
         width: r.width * outScaleX,

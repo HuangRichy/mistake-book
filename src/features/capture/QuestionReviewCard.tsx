@@ -25,6 +25,7 @@ import { isCompactFigureBBox } from '../../utils/inkAwareCrop';
 import {
   buildFigureExclusionBoxes,
   buildNativeOcrTextExclusionBoxes,
+  findSubQuestionBottomHardStopNormY,
   type NativeOcrLine,
   type OnnxLayoutBlock,
 } from '../../services/layout';
@@ -262,6 +263,11 @@ export function QuestionReviewCard({
                   figClampBBox,
                   figOcrLines,
                 );
+                const bottomHardStopNormY = findSubQuestionBottomHardStopNormY(
+                  fig.bbox,
+                  figClampBBox,
+                  figOcrLines,
+                );
                 const exclusionBBoxes = [...onnxExclusions, ...ocrExclusions];
                 const onnxFigureBBoxes = figOnnxBlocks
                   ?.filter((b) => b.category === 'figure')
@@ -273,6 +279,7 @@ export function QuestionReviewCard({
                   ...(onnxFigureBBoxes && onnxFigureBBoxes.length > 0
                     ? { onnxFigureBBoxes }
                     : {}),
+                  ...(bottomHardStopNormY !== undefined ? { bottomHardStopNormY } : {}),
                 });
                 baseFigureBlobsRef.current[fig.id] = { sig, blob };
               }
@@ -509,6 +516,11 @@ export function QuestionReviewCard({
           figClampBBox,
           figOcrLines,
         );
+        const bottomHardStopNormY = findSubQuestionBottomHardStopNormY(
+          fig.bbox,
+          figClampBBox,
+          figOcrLines,
+        );
         const exclusionBBoxes = [...onnxExclusions, ...ocrExclusions];
         const onnxFigureBBoxes = figOnnxBlocks
           ?.filter((b) => b.category === 'figure')
@@ -518,6 +530,7 @@ export function QuestionReviewCard({
           clampBoundsBBox: figClampBBox,
           exclusionBBoxes,
           ...(onnxFigureBBoxes && onnxFigureBBoxes.length > 0 ? { onnxFigureBBoxes } : {}),
+          ...(bottomHardStopNormY !== undefined ? { bottomHardStopNormY } : {}),
         });
         baseFigureBlobsRef.current[figureId] = { sig, blob: baseBlob };
       }
@@ -828,7 +841,17 @@ export function QuestionReviewCard({
                   <div
                     ref={readingRef}
                     data-size="compact"
-                    className="lg-reading min-w-0 w-full overflow-x-hidden"
+                    className="lg-reading min-w-0 w-full overflow-x-hidden [&_figure[data-fig-id]]:cursor-pointer"
+                    onClick={(e) => {
+                      const target = e.target as HTMLElement | null;
+                      const figEl = target?.closest?.('.mistake-fig[data-fig-id]');
+                      const figId = figEl?.getAttribute('data-fig-id');
+                      if (figId && question.figures.some((f) => f.id === figId)) {
+                        e.stopPropagation();
+                        void haptics.selection();
+                        setActiveFigureId(figId);
+                      }
+                    }}
                     dangerouslySetInnerHTML={{ __html: renderedHtml }}
                   />
                 ) : question.recognizing ? (

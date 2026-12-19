@@ -429,6 +429,9 @@ export function buildFigureExclusionBoxes(
     fig[3] + pad,
   ]);
   const qBox = questionBBox ? sanitizeNormalizedBBox(questionBBox) : null;
+  const isWideFig = qBox
+    ? figW >= Math.max(1, qBox[3] - qBox[1]) * 0.45
+    : figW >= 320 && figH >= 120;
 
   const exclusions: BBox[] = [];
 
@@ -454,6 +457,14 @@ export function buildFigureExclusionBoxes(
         qBox[3] + 40,
       ]);
       if (computeIntersectionArea(expandedQ, b) <= 0) continue;
+    }
+
+    // 宽幅多行合成路线图保护：跳过任何与插图横向相交且纵向重合 >= 30% 块高的内部碎片块
+    if (isWideFig) {
+      const hInter = Math.min(fig[3], b[3]) - Math.max(fig[1], b[1]);
+      const vInter = Math.min(fig[2], b[2]) - Math.max(fig[0], b[0]);
+      const blkH = Math.max(1, b[2] - b[0]);
+      if (hInter > 0 && vInter >= blkH * 0.3) continue;
     }
 
     // 守卫 1：若候选块覆盖了 FIG_i 的中心点或核心中心区域，严禁列入禁区（防自我抹白）
