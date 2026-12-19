@@ -906,13 +906,18 @@ public class NativeIOSKitPlugin: CAPPlugin, CAPBridgedPlugin {
             }
         }
 
+        let (effectivePageRects, didExpandOversized) = Self.expandOversizedPageRectsIfNeeded(
+            pageRects: parsedPageRects,
+            paperSize: paperSize
+        )
+
         let renderedPageCount: Int
 
-        if !parsedPageRects.isEmpty {
+        if !effectivePageRects.isEmpty {
             do {
                 renderedPageCount = try await Self.renderDeterministicVectorPdfToDisk(
                     webView: webView,
-                    pageRects: parsedPageRects,
+                    pageRects: effectivePageRects,
                     paperSize: paperSize,
                     contentHeightMm: requestedContentHeightMm,
                     outputURL: fileURL
@@ -984,7 +989,7 @@ public class NativeIOSKitPlugin: CAPPlugin, CAPBridgedPlugin {
             )
         }
 
-        if !parsedPageRects.isEmpty && verifiedPageCount != renderedPageCount {
+        if !effectivePageRects.isEmpty && verifiedPageCount != renderedPageCount {
             throw NSError(
                 domain: "NativeIOSKit.ExportPdf",
                 code: -15,
@@ -992,7 +997,7 @@ public class NativeIOSKitPlugin: CAPPlugin, CAPBridgedPlugin {
             )
         }
 
-        if let expected = expectedPageCount, expected > 0, verifiedPageCount != expected {
+        if !didExpandOversized, let expected = expectedPageCount, expected > 0, verifiedPageCount != expected {
             throw NSError(
                 domain: "NativeIOSKit.ExportPdf",
                 code: -16,
@@ -1065,11 +1070,16 @@ public class NativeIOSKitPlugin: CAPPlugin, CAPBridgedPlugin {
                     call.reject("当前正在分享文件，请先关闭分享面板后再试")
                     return
                 }
+                if presented.isBeingDismissed {
+                    break
+                }
                 presenter = presented
             }
 
             guard let presentingVC = presenter,
-                  !presentingVC.isBeingDismissed else {
+                  !presentingVC.isBeingDismissed,
+                  presentingVC.view.window != nil,
+                  presentingVC.presentedViewController == nil else {
                 call.reject("未找到可用的顶层视图控制器以弹出分享面板")
                 return
             }
@@ -1116,6 +1126,16 @@ public class NativeIOSKitPlugin: CAPPlugin, CAPBridgedPlugin {
             cleanupTempDirOnExit = false
             releaseLockOnExit = false
             presentingVC.present(activityVC, animated: true, completion: nil)
+
+            // 若 UIKit 因窗口层级异常静默拒绝展示，立即回收锁与临时目录防止永久死锁
+            if presentingVC.presentedViewController !== activityVC &&
+                activityVC.presentingViewController == nil &&
+                !gate.hasResolved {
+                gate.hasResolved = true
+                try? FileManager.default.removeItem(at: artifact.exportDirURL)
+                self.isExportingPdf = false
+                call.reject("无法弹出系统分享面板，请稍后重试")
+            }
         }
     }
 
@@ -1224,25 +1244,36 @@ public class NativeIOSKitPlugin: CAPPlugin, CAPBridgedPlugin {
             cleanupTempDirOnExit = false
             releaseLockOnExit = false
 
+            let presented: Bool
             if UIDevice.current.userInterfaceIdiom == .pad,
-               let sourceView = self.bridge?.viewController?.view {
+               let sourceView = self.bridge?.viewController?.view,
+               sourceView.window != nil {
                 let anchorRect = CGRect(
                     x: sourceView.bounds.midX,
                     y: sourceView.bounds.midY,
                     width: 1,
                     height: 1
                 )
-                printController.present(
+                presented = printController.present(
                     from: anchorRect,
                     in: sourceView,
                     animated: true,
                     completionHandler: completionHandler
                 )
             } else {
-                printController.present(
+                presented = printController.present(
                     animated: true,
                     completionHandler: completionHandler
                 )
+            }
+
+            if !presented {
+                let presentError = NSError(
+                    domain: "NativeIOSKit.PrintPdf",
+                    code: -20,
+                    userInfo: [NSLocalizedDescriptionKey: "无法弹出系统打印面板，请稍后重试"]
+                )
+                completePrint(false, presentError)
             }
         }
     }
@@ -1264,6 +1295,51 @@ public class NativeIOSKitPlugin: CAPPlugin, CAPBridgedPlugin {
             rects.append(CGRect(x: x, y: y, width: width, height: height))
         }
         return rects
+    }
+
+    private static func expandOversizedPageRectsIfNeeded(
+        pageRects: [CGRect],
+        paperSize: String
+    ) -> (rects: [CGRect], didExpand: Bool) {
+        let normalizedPaper = paperSize.lowercased()
+        guard normalizedPaper != "thermal80" && normalizedPaper != "thermal58" else {
+            return (pageRects, false)
+        }
+        var result: [CGRect] = []
+        result.reserveCapacity(pageRects.count)
+        var didExpand = false
+
+        for rect in pageRects {
+            let targetBox = Self.resolveTargetPageRect(
+                paperSize: normalizedPaper,
+                pageRect: rect,
+                contentHeightMm: nil
+            )
+            let singlePageHeight = rect.width * (targetBox.height / max(targetBox.width, 1.0))
+            guard singlePageHeight > 1.0, rect.height > singlePageHeight + 2.0 else {
+                result.append(rect)
+                continue
+            }
+            didExpand = true
+            var offsetY: CGFloat = 0
+            var sliceCount = 0
+            while offsetY < rect.height {
+                let remaining = rect.height - offsetY
+                if sliceCount > 0 && remaining <= 2.0 {
+                    break
+                }
+                let sliceH = min(singlePageHeight, remaining)
+                result.append(CGRect(
+                    x: rect.origin.x,
+                    y: rect.origin.y + offsetY,
+                    width: rect.width,
+                    height: sliceH
+                ))
+                offsetY += sliceH
+                sliceCount += 1
+            }
+        }
+        return (result, didExpand)
     }
 
     private static func resolveTargetPageRect(

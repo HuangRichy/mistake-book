@@ -3416,12 +3416,35 @@ export interface Stage2MergeResult<T extends { id: string; bbox: BBox }> {
   restoredPlaceholders: string[];
 }
 
+function areFiguresOverlapping(a: BBox, b: BBox): boolean {
+  const ay1 = Math.min(a[0], a[2]);
+  const ax1 = Math.min(a[1], a[3]);
+  const ay2 = Math.max(a[0], a[2]);
+  const ax2 = Math.max(a[1], a[3]);
+  const by1 = Math.min(b[0], b[2]);
+  const bx1 = Math.min(b[1], b[3]);
+  const by2 = Math.max(b[0], b[2]);
+  const bx2 = Math.max(b[1], b[3]);
+
+  const interW = Math.max(0, Math.min(ax2, bx2) - Math.max(ax1, bx1));
+  const interH = Math.max(0, Math.min(ay2, by2) - Math.max(ay1, by1));
+  const interArea = interW * interH;
+  if (interArea <= 0) return false;
+
+  const areaA = Math.max(1, (ay2 - ay1) * (ax2 - ax1));
+  const areaB = Math.max(1, (by2 - by1) * (bx2 - bx1));
+  const iou = interArea / (areaA + areaB - interArea);
+  const minOverlapRatio = interArea / Math.min(areaA, areaB);
+  return iou >= 0.2 || minOverlapRatio >= 0.45;
+}
+
 /**
  * 阶段一与阶段二 `figures` 与 Markdown 占位符安全合并规则：
  * 1. 将阶段一已有合法 `figures` 作为坐标主真相源：
  *    - 阶段二返回空数组或遗漏 `{{FIG_X}}` 时绝不删除阶段一插图，并自动补回缺失占位符；
- *    - 阶段二返回异常拉宽/漂移的新框时默认直接复用阶段一紧致坐标，绝不允许阶段二框把紧致框拉歪或放大（严禁宽/高/面积暴涨）；
- * 2. 仅当阶段一完全未检出 `figures` 时，采纳阶段二新发现的合法插图坐标。
+ *    - 阶段二返回与阶段一重叠的拉宽/漂移新框时继续复用阶段一紧致坐标，绝不允许把紧致框拉歪或放大；
+ *    - 若阶段二额外新检出与阶段一不重叠的插图（如阶段一漏检的 `FIG_1`），追加纳入最终插图列表防止正文 `{{FIG_1}}` 悬空；
+ * 2. 仅当阶段一完全未检出 `figures`（或手动重识别传空数组）时，采纳阶段二全部合法插图坐标。
  */
 export function mergeStage2OcrFiguresAndMarkdown<T extends { id: string; bbox: BBox }>(
   stage1Figures: readonly T[],
@@ -3439,11 +3462,38 @@ export function mergeStage2OcrFiguresAndMarkdown<T extends { id: string; bbox: B
 
   let finalFigures: T[];
   if (validStage1.length > 0) {
-    // 阶段一已有合法插图：默认直接复用阶段一坐标，彻底杜绝阶段二覆写拉歪或误删
-    finalFigures = validStage1.map((fig) => ({
-      ...fig,
-      bbox: normalizeBBox(fig.bbox),
-    }));
+    // 阶段一已有合法插图：保留阶段一紧致坐标，同时追加阶段二新发现的非重叠插图
+    const usedIds = new Set<string>();
+    finalFigures = validStage1.map((fig, idx) => {
+      let id = fig.id.trim() || `FIG_${idx}`;
+      if (usedIds.has(id)) {
+        let suffix = idx;
+        while (usedIds.has(`FIG_${suffix}`)) suffix += 1;
+        id = `FIG_${suffix}`;
+      }
+      usedIds.add(id);
+      return {
+        ...fig,
+        id,
+        bbox: normalizeBBox(fig.bbox),
+      };
+    });
+
+    for (const s2 of validStage2) {
+      const overlapsExisting = finalFigures.some((kept) =>
+        areFiguresOverlapping(kept.bbox, s2.bbox),
+      );
+      if (overlapsExisting) continue;
+
+      let id = s2.id.trim();
+      if (!id || usedIds.has(id)) {
+        let suffix = finalFigures.length;
+        while (usedIds.has(`FIG_${suffix}`)) suffix += 1;
+        id = `FIG_${suffix}`;
+      }
+      usedIds.add(id);
+      finalFigures.push(createStage2Figure({ id, bbox: s2.bbox }));
+    }
   } else if (validStage2.length > 0) {
     // 阶段一未检出插图：采纳阶段二新发现的合法插图（并保证 ID 唯一）
     const usedIds = new Set<string>();

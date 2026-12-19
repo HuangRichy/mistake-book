@@ -657,6 +657,7 @@ const zhCN = {
   'print.adapter.webSavePdfHint': '请在打印面板中选择“另存为 PDF”',
   'print.adapter.iosExported': '已生成 {pages} 页矢量 PDF（{fileName}）',
   'print.adapter.harmonyExported': '已生成矢量 PDF（{fileName}），可在系统分享面板保存或打印',
+  'print.adapter.imagesNotReady': '导出中止：有 {count} 张题目配图尚未加载或解码失败，请等待图片显示完整后重试',
   'print.pagesUnit': '{count} 页',
   'print.questionsUnit': '{count} 题',
   'print.layoutBtnShort': '排版',

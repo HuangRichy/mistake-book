@@ -659,6 +659,7 @@ const enUS: Record<TranslationKey, string> = {
   'print.adapter.webSavePdfHint': 'Choose "Save as PDF" in the print dialog',
   'print.adapter.iosExported': 'Generated {pages}-page vector PDF ({fileName})',
   'print.adapter.harmonyExported': 'Vector PDF ({fileName}) ready. Save or print from the share sheet.',
+  'print.adapter.imagesNotReady': 'Export aborted: {count} {count, plural, one {figure image} other {figure images}} failed to load or decode. Please wait for images to finish rendering and try again.',
   'print.pagesUnit': '{count} {count, plural, one {page} other {pages}}',
   'print.questionsUnit': '{count} {count, plural, one {item} other {items}}',
   'print.layoutBtnShort': 'Layout',
