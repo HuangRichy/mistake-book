@@ -32,7 +32,8 @@ import { useBackHandler } from '../../utils/androidBack';
 import { useBodyScrollLock } from '../../utils/bodyScrollLock';
 import { haptics } from '../../utils/haptics';
 import { isCompactFigureBBox } from '../../utils/inkAwareCrop';
-import { renderMistakeHtml } from '../../utils/markdown';
+import { renderMistakeHtml, type FigureRenderMeta } from '../../utils/markdown';
+import { validateAndRenderSmilesSvg } from '../../utils/smilesRenderer';
 import { hasNativeShellChrome, useNativeTopBar } from '../../utils/nativeIOSKit';
 import { useHideNativeTabBar } from '../../utils/nativeTabBar';
 import { useIsAndroidM3 } from '../../utils/platform';
@@ -432,19 +433,69 @@ export function PrintPage({ questionIds, initialFolderId = null, onBack }: Print
   const blobUrlMapRef = useRef(blobUrlMap);
   blobUrlMapRef.current = blobUrlMap;
 
+  // 预渲染启用「矢量」模式的单分子 SMILES SVG，保证 PDF 导出与纸质打印均为真矢量线条
+  const vectorFigureTargets = useMemo(() => {
+    const targets: Array<{ key: string; smiles: string }> = [];
+    for (const q of printQuestions) {
+      if (q.renderMode !== 'hybrid') continue;
+      for (const fig of q.figures ?? []) {
+        if (fig.renderMode === 'vector' && fig.smiles?.trim()) {
+          targets.push({ key: `${q.id}:${fig.id}`, smiles: fig.smiles.trim() });
+        }
+      }
+    }
+    return targets;
+  }, [printQuestions]);
+
+  const vectorSig = useMemo(
+    () => vectorFigureTargets.map((item) => `${item.key}:${item.smiles}`).join('|'),
+    [vectorFigureTargets],
+  );
+  const [vectorSvgMap, setVectorSvgMap] = useState<Record<string, string>>({});
+
+  useEffect(() => {
+    if (vectorFigureTargets.length === 0) {
+      setVectorSvgMap((prev) => (Object.keys(prev).length === 0 ? prev : {}));
+      return;
+    }
+    let cancelled = false;
+    void (async () => {
+      const next: Record<string, string> = {};
+      for (const item of vectorFigureTargets) {
+        const svg = await validateAndRenderSmilesSvg(item.smiles);
+        if (cancelled) return;
+        if (svg) next[item.key] = svg;
+      }
+      if (!cancelled) {
+        setVectorSvgMap(next);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [vectorSig]);
+
   // 预渲染题干与解析 HTML，避免操作面板交互时重复运行 KaTeX
   const renderedContentMap = useMemo(() => {
     const map = new Map<string, { bodyHtml: string; analysisHtml: string }>();
     for (const q of printQuestions) {
       const figUrlMap: Record<string, string> = {};
-      const figMetaMap: Record<string, { compact?: boolean }> = {};
+      const figMetaMap: Record<string, FigureRenderMeta> = {};
       for (const fig of q.figures ?? []) {
         const url = blobUrlMap[fig.blobKey];
         if (url) {
           figUrlMap[fig.id] = url;
         }
-        if (isCompactFigureBBox(fig.bbox)) {
-          figMetaMap[fig.id] = { compact: true };
+        const compact = isCompactFigureBBox(fig.bbox);
+        const vectorSvg =
+          fig.smiles && fig.renderMode === 'vector'
+            ? vectorSvgMap[`${q.id}:${fig.id}`]
+            : undefined;
+        if (compact || vectorSvg) {
+          figMetaMap[fig.id] = {
+            ...(compact ? { compact: true } : {}),
+            ...(vectorSvg ? { vectorSvg } : {}),
+          };
         }
       }
       const bodyHtml =
@@ -457,7 +508,7 @@ export function PrintPage({ questionIds, initialFolderId = null, onBack }: Print
       map.set(q.id, { bodyHtml, analysisHtml });
     }
     return map;
-  }, [printQuestions, blobUrlMap, locale]);
+  }, [printQuestions, blobUrlMap, vectorSvgMap, locale]);
 
   // 纸张规格与有效分栏（热敏纸强制单栏）
   const paperSpec = PAPER_SPECS[paperType];

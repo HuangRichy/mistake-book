@@ -10,6 +10,10 @@ export interface FigureItem {
   bbox: BBox;
   cleanMode: CleanMode;
   blobKey: string;
+  /** 可选：经 smiles-drawer 校验通过的单分子规范 SMILES */
+  smiles?: string;
+  /** 可选：插图显示模式（默认 'image' 原图裁剪，可选 'vector' AI 矢量重绘） */
+  renderMode?: 'image' | 'vector';
 }
 
 // 来源文件夹数据结构（支持云同步 LWW 与软删除墓碑）

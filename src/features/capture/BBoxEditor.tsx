@@ -8,6 +8,7 @@ import {
   PlusSquare,
   Star,
   X,
+  Zap,
 } from 'lucide-react';
 import { useI18n, type TranslationKey } from '../../i18n';
 import type { OnnxLayoutBlock, OnnxLayoutCategory } from '../../services/layout';
@@ -79,6 +80,7 @@ export interface BBoxEditorProps {
   onUpdateQuestionBBox: (tempId: string, bbox: BBox) => void;
   onDeleteQuestion: (tempId: string) => void;
   onAddManualQuestion: (bbox: BBox) => void;
+  onAddDirectOcrQuestion?: (bbox: BBox) => void;
   onAddFigure: (questionTempId: string, bbox: BBox) => void;
   onUpdateFigureBBox: (questionTempId: string, figureId: string, bbox: BBox) => void;
   onDeleteFigure: (questionTempId: string, figureId: string) => void;
@@ -88,7 +90,7 @@ export interface BBoxEditorProps {
 type CornerKey = 'nw' | 'ne' | 'sw' | 'se';
 type EdgeKey = 'n' | 's' | 'w' | 'e';
 type HandleKey = CornerKey | EdgeKey;
-type DrawMode = 'none' | 'question' | 'figure';
+type DrawMode = 'none' | 'question' | 'direct_ocr' | 'figure';
 
 interface ActiveTarget {
   kind: 'question' | 'figure';
@@ -111,6 +113,7 @@ interface DragSession {
   currentBBox: BBox | null;
   hasMoved: boolean;
   wasFocusedBeforeDown?: boolean;
+  isDirectOcr?: boolean;
 }
 
 interface LensFrameData {
@@ -248,6 +251,7 @@ export function BBoxEditor({
   onUpdateQuestionBBox,
   onDeleteQuestion,
   onAddManualQuestion,
+  onAddDirectOcrQuestion,
   onAddFigure,
   onUpdateFigureBBox,
   onDeleteFigure,
@@ -774,6 +778,7 @@ export function BBoxEditor({
     void haptics.impactLight();
     const { nx, ny } = clientToNorm(e.clientX, e.clientY);
     const kind = drawMode === 'figure' ? 'figure' : 'question';
+    const isDirectOcr = drawMode === 'direct_ocr';
     const initialBBox: BBox = [ny, nx, ny, nx];
     const labelPrefix =
       kind === 'question' ? t('bbox.drawQuestionPrefix') : t('bbox.drawFigurePrefix');
@@ -790,6 +795,7 @@ export function BBoxEditor({
       originBBox: initialBBox,
       currentBBox: initialBBox,
       hasMoved: false,
+      isDirectOcr,
     };
     attachWindowDragListeners();
 
@@ -977,7 +983,11 @@ export function BBoxEditor({
         if (y2 - y1 >= MIN_BBOX_SIZE && x2 - x1 >= MIN_BBOX_SIZE) {
           const finalBBox = normalizeBBox([y1, x1, y2, x2], MIN_BBOX_SIZE);
           if (session.kind === 'question') {
-            onAddManualQuestion(finalBBox);
+            if (session.isDirectOcr && onAddDirectOcrQuestion) {
+              onAddDirectOcrQuestion(finalBBox);
+            } else {
+              onAddManualQuestion(finalBBox);
+            }
           } else if (session.questionTempId) {
             onAddFigure(session.questionTempId, finalBBox);
           }
@@ -1049,7 +1059,11 @@ export function BBoxEditor({
         if (y2 - y1 >= MIN_BBOX_SIZE && x2 - x1 >= MIN_BBOX_SIZE) {
           const finalBBox = normalizeBBox([y1, x1, y2, x2], MIN_BBOX_SIZE);
           if (session.kind === 'question') {
-            onAddManualQuestion(finalBBox);
+            if (session.isDirectOcr && onAddDirectOcrQuestion) {
+              onAddDirectOcrQuestion(finalBBox);
+            } else {
+              onAddManualQuestion(finalBBox);
+            }
           } else if (session.questionTempId) {
             onAddFigure(session.questionTempId, finalBBox);
           }
@@ -1167,6 +1181,27 @@ export function BBoxEditor({
             </button>
           )}
 
+          {onAddDirectOcrQuestion && (
+            <button
+              type="button"
+              disabled={disabled || streamingLayout}
+              onClick={() => {
+                void haptics.selection();
+                setDrawMode((prev) => (prev === 'direct_ocr' ? 'none' : 'direct_ocr'));
+              }}
+              className={`inline-flex h-8 items-center gap-1 rounded-full px-3 text-[12px] font-semibold transition-all active:scale-95 disabled:opacity-40 ${
+                drawMode === 'direct_ocr'
+                  ? 'bg-emerald-600 text-white'
+                  : 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-300'
+              }`}
+            >
+              <Zap className="h-3.5 w-3.5" />
+              {drawMode === 'direct_ocr'
+                ? t('bbox.cancelDirectOcrDraw')
+                : t('bbox.directOcrDraw')}
+            </button>
+          )}
+
           <button
             type="button"
             disabled={disabled || streamingLayout}
@@ -1207,13 +1242,21 @@ export function BBoxEditor({
       {drawMode !== 'none' && (
         <div
           className="lg-banner items-center"
-          data-tone={drawMode === 'question' ? 'info' : 'warning'}
+          data-tone={
+            drawMode === 'direct_ocr'
+              ? 'success'
+              : drawMode === 'question'
+                ? 'info'
+                : 'warning'
+          }
           role="status"
         >
           <span className="min-w-0 flex-1 font-medium">
-            {drawMode === 'question'
-              ? t('bbox.drawingQuestionHint')
-              : t('bbox.drawingFigureHint', { index: selectedQuestionIndex + 1 })}
+            {drawMode === 'direct_ocr'
+              ? t('bbox.drawingDirectOcrHint')
+              : drawMode === 'question'
+                ? t('bbox.drawingQuestionHint')
+                : t('bbox.drawingFigureHint', { index: selectedQuestionIndex + 1 })}
           </span>
           <button
             type="button"

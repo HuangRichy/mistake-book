@@ -27,6 +27,8 @@ import type {
   PresentAlertOptions,
   PresentAlertResult,
   PrintPdfResult,
+  RecognizeTextLayoutOptions,
+  RecognizeTextLayoutResult,
   RenewCachedThirdPartyAppOptions,
   ScheduleExpiryReminderOptions,
   ScheduleExpiryReminderResult,
@@ -236,6 +238,12 @@ class NativeIOSKitWeb extends WebPlugin implements NativeIOSKitPlugin {
     _options?: EndCaptureLiveActivityOptions,
   ): Promise<EndCaptureLiveActivityResult> {
     return { ended: true, mode: 'none', alertTriggered: false };
+  }
+
+  async recognizeTextLayout(
+    _options: RecognizeTextLayoutOptions,
+  ): Promise<RecognizeTextLayoutResult> {
+    return { supported: false, engine: 'none', elapsedMs: 0, lines: [] };
   }
 }
 

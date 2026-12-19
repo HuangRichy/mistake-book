@@ -234,6 +234,8 @@ function extractAndRenderMath(
 
 export interface FigureRenderMeta {
   compact?: boolean;
+  /** 已校验的单分子矢量 SVG（经 DOMPurify SVG profile 严格净化，不放宽 isAllowedFigureUrl） */
+  vectorSvg?: string;
 }
 
 // 通过真实 DOM API 构建插图 <figure> 节点（零字符串拼接，彻底免疫属性注入与原型链查表崩溃）
@@ -243,6 +245,30 @@ function createFigureElement(
   figureMetaMap?: Record<string, FigureRenderMeta>,
 ): HTMLElement {
   const figure = document.createElement('figure');
+  const meta =
+    figureMetaMap && Object.prototype.hasOwnProperty.call(figureMetaMap, figId)
+      ? figureMetaMap[figId]
+      : undefined;
+
+  if (meta?.vectorSvg && typeof meta.vectorSvg === 'string') {
+    const safeSvg = DOMPurify.sanitize(meta.vectorSvg, {
+      USE_PROFILES: { svg: true, svgFilters: false },
+      FORBID_TAGS: ['script', 'foreignObject', 'iframe', 'object', 'embed', 'style'],
+    });
+    if (safeSvg && safeSvg.includes('<svg')) {
+      figure.className = 'mistake-fig mistake-fig-vector';
+      figure.setAttribute('data-fig-id', figId);
+      if (meta.compact) {
+        figure.setAttribute('data-fig-size', 'compact');
+      }
+      const card = document.createElement('div');
+      card.className = 'mistake-fig-vector-card';
+      card.innerHTML = safeSvg;
+      figure.appendChild(card);
+      return figure;
+    }
+  }
+
   const rawUrl = resolveSafeFigureUrl(figId, figureUrlMap);
 
   if (!isAllowedFigureUrl(rawUrl)) {
@@ -255,10 +281,6 @@ function createFigureElement(
   }
 
   figure.className = 'mistake-fig';
-  const meta =
-    figureMetaMap && Object.prototype.hasOwnProperty.call(figureMetaMap, figId)
-      ? figureMetaMap[figId]
-      : undefined;
   if (meta?.compact) {
     figure.setAttribute('data-fig-size', 'compact');
   }

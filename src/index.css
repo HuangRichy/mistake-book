@@ -42,6 +42,28 @@
   width: auto;
 }
 
+.mistake-fig-vector-card {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  max-width: 100%;
+  padding: 0.5rem 0.75rem;
+  border-radius: 0.625rem;
+  background: #ffffff;
+}
+
+.mistake-fig-vector svg {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  max-height: 180px;
+}
+
+.mistake-fig-vector[data-fig-size='compact'] svg {
+  max-height: 112px;
+  max-width: min(100%, 260px);
+}
+
 .mistake-fig-placeholder {
   display: inline-flex;
   align-items: center;
@@ -150,4 +172,13 @@
   .no-print {
     display: none !important;
   }
+}
+
+/* SMILES 矢量重绘 SVG 字体（DOMPurify 安全过滤会移除内联 <style> 标签） */
+.mistake-smiles-svg .element {
+  font: 11pt Arial, Helvetica, sans-serif;
+}
+
+.mistake-smiles-svg .sub {
+  font: 5pt Arial, Helvetica, sans-serif;
 }

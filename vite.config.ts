@@ -80,6 +80,9 @@ export default defineConfig({
           if (id.includes('/@supabase/') || id.includes('\\@supabase\\')) {
             return 'vendor-supabase';
           }
+          if (id.includes('/smiles-drawer/') || id.includes('\\smiles-drawer\\')) {
+            return 'vendor-smiles';
+          }
           return undefined;
         },
       },

@@ -193,13 +193,15 @@ export interface MergeAdjacentOptions {
   nextSourceImageBlob?: Blob;
   /** 跨页合并时传入后一题所属源页的端侧 ONNX 版面块 */
   nextOnnxLayoutBlocks?: OnnxLayoutBlock[];
+  /** 跨页合并时传入后一题所属源页的原生高分 OCR 文本行 */
+  nextNativeOcrLines?: import('../../services/layout/nativeOcrUtils').NativeOcrLine[];
 }
 
 /**
  * 将相邻两题（同页相邻或跨页 P1 尾 + P2 首）安全无冲突地合并为 1 道完整题目：
  * - 使用两阶段临时占位符重映射 `next` 的 `{{FIG_0}}`、`{{FIG_1}}`... 为 `{{FIG_k}}`、`{{FIG_(k+1)}}`...，
  *   彻底杜绝 `FIG_0 -> FIG_1 -> FIG_2` 链式覆盖；
- * - 跨页合并时，为来自 `next` 的每张插图附加 `sourceImageBlob` / `sourceClampBBox` / `sourceOnnxLayoutBlocks`，
+ * - 跨页合并时，为来自 `next` 的每张插图附加 `sourceImageBlob` / `sourceClampBBox` / `sourceOnnxLayoutBlocks` / `sourceNativeOcrLines`，
  *   保证预览、点图擦笔迹、Dexie 入库、离线备份与 PDF 导出均可各自从正确源页裁剪。
  */
 export function mergeAdjacentQuestions(
@@ -250,6 +252,8 @@ export function mergeAdjacentQuestions(
             sourceClampBBox: fig.sourceClampBBox ?? next.questionBBox,
             sourceOnnxLayoutBlocks:
               fig.sourceOnnxLayoutBlocks ?? options?.nextOnnxLayoutBlocks,
+            sourceNativeOcrLines:
+              fig.sourceNativeOcrLines ?? options?.nextNativeOcrLines,
           }
         : {}),
     };
@@ -309,6 +313,81 @@ export function mergeAdjacentQuestions(
 }
 
 /**
+ * 一键移除题目内指定索引的插图，干净剥离正文占位符并使用两阶段哨兵安全顺延重编号剩余 `FIG_j`：
+ * - 删除 `FIG_0` 时，原 `FIG_1 -> FIG_0`、`FIG_2 -> FIG_1` 不会发生链式覆盖或悬空。
+ */
+export function removeFigureFromQuestion(
+  question: DraftQuestion,
+  figIndex: number,
+): { nextQuestion: DraftQuestion; removedFigure: DraftFigure } | null {
+  if (
+    !question ||
+    !Array.isArray(question.figures) ||
+    !Number.isInteger(figIndex) ||
+    figIndex < 0 ||
+    figIndex >= question.figures.length
+  ) {
+    return null;
+  }
+
+  const removedFigure = question.figures[figIndex];
+  const remainingRaw = question.figures.filter((_, idx) => idx !== figIndex);
+  const stamp = Date.now().toString(36);
+  const remapEntries: Array<{ oldId: string; sentinel: string; newId: string }> = [];
+
+  const reindexedFigures: DraftFigure[] = remainingRaw.map((fig, idx) => {
+    const oldId = fig.id.trim();
+    const newId = `FIG_${idx}`;
+    if (oldId && oldId !== newId) {
+      remapEntries.push({
+        oldId,
+        sentinel: `__MB_FIG_DEL_${idx}_${stamp}__`,
+        newId,
+      });
+    }
+    return {
+      ...fig,
+      id: newId,
+    };
+  });
+
+  let nextMd = question.markdownContent ?? '';
+  if (removedFigure.id.trim()) {
+    const escapedRemoved = removedFigure.id
+      .trim()
+      .replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    nextMd = nextMd.replace(new RegExp(`\\{\\{\\s*${escapedRemoved}\\s*\\}\\}`, 'g'), '');
+  }
+
+  if (nextMd && remapEntries.length > 0) {
+    for (const entry of remapEntries) {
+      const escaped = entry.oldId.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      nextMd = nextMd.replace(
+        new RegExp(`\\{\\{\\s*${escaped}\\s*\\}\\}`, 'g'),
+        entry.sentinel,
+      );
+    }
+    for (const entry of remapEntries) {
+      nextMd = nextMd.split(entry.sentinel).join(`{{${entry.newId}}}`);
+    }
+  }
+
+  const cleanedMd = nextMd
+    .replace(/[ \t]+\n/g, '\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+
+  return {
+    removedFigure,
+    nextQuestion: {
+      ...question,
+      markdownContent: cleanedMd,
+      figures: reindexedFigures,
+    },
+  };
+}
+
+/**
  * 智能检测跨页大题续接启发式规则：
  * - 上一页尾题包含插图/合成路线，或以「如下：/如下图所示/回答下列问题：」收尾；
  * - 下一页首题无父级大题号，且以 `已知`/`(1)`/`(2)`/`①`/`回答下列问题` 开头。
@@ -347,7 +426,7 @@ export function detectCrossPageContinuation(
 }
 
 export interface CaptureMergeUndoSnapshot {
-  kind: 'selected_boxes' | 'adjacent_same_page' | 'adjacent_cross_page';
+  kind: 'selected_boxes' | 'adjacent_same_page' | 'adjacent_cross_page' | 'remove_figure';
   summaryCount?: number;
   mergedTargetPageId: string;
   mergedTargetTempId: string;
@@ -361,7 +440,7 @@ export interface CaptureMergeUndoSnapshot {
 }
 
 /**
- * 无损恢复最近一次合并前的页面草稿快照（仅还原受影响的 1 或 2 页的题目数组与选中态，保留其他并发页不变）
+ * 无损恢复最近一次合并/移除插图前的页面草稿快照（仅还原受影响的 1 或 2 页的题目数组与选中态，保留其他并发页不变）
  */
 export function restoreMergeUndoSnapshot(
   pages: readonly PageTask[],

@@ -30,10 +30,14 @@ import {
   type NativeLocaleConfigOptions,
   type NativeTopBarItem,
   type NativeTopBarMenuOption,
+  type NativeOcrLineResult,
+  type NativeOcrTokenResult,
   type PickLocalIpaResult,
   type PreparedPackageInfo,
   type PrepareRenewalOrUpdateOptions,
   type PresentAlertOptions,
+  type RecognizeTextLayoutOptions,
+  type RecognizeTextLayoutResult,
   type RenewCachedThirdPartyAppOptions,
   type ScheduleExpiryReminderOptions,
   type ScheduleExpiryReminderResult,
@@ -67,6 +71,8 @@ import {
 } from './harmonyBridge';
 import { useIsNativeTabBarSuppressed } from './nativeTabBar';
 import { useIsTabActive } from './tabActive';
+
+export { isNativeIOSPlatform };
 
 /**
  * 判断当前是否运行在具备原生导航壳（顶栏 / 底栏 / 悬浮操作栏 / 原生弹窗）的宿主中（iOS 或 HarmonyOS NEXT）
@@ -104,10 +110,14 @@ export type {
   NativeLocaleConfigOptions,
   NativeTopBarItem,
   NativeTopBarMenuOption,
+  NativeOcrLineResult,
+  NativeOcrTokenResult,
   PickLocalIpaResult,
   PreparedPackageInfo,
   PrepareRenewalOrUpdateOptions,
   PresentAlertOptions,
+  RecognizeTextLayoutOptions,
+  RecognizeTextLayoutResult,
   RenewCachedThirdPartyAppOptions,
   ScheduleExpiryReminderOptions,
   ScheduleExpiryReminderResult,
@@ -1027,6 +1037,21 @@ export function subscribeCaptureDeepLink(
     disposed = true;
     void removeHandle?.();
   };
+}
+
+// MARK: - iOS Apple Vision 高分 OCR 坐标骨架
+
+export async function recognizeNativeIOSTextLayout(
+  options: RecognizeTextLayoutOptions,
+): Promise<RecognizeTextLayoutResult> {
+  if (!isNativeIOSPlatform()) {
+    return { supported: false, engine: 'none', elapsedMs: 0, lines: [] };
+  }
+  try {
+    return await NativeIOSKit.recognizeTextLayout(options);
+  } catch {
+    return { supported: false, engine: 'none', elapsedMs: 0, lines: [] };
+  }
 }
 
 

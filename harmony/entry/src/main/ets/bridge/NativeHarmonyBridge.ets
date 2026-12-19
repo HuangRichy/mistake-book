@@ -1736,4 +1736,18 @@ export class NativeHarmonyBridge {
     };
     await shareController.show(ctx, shareOptions);
   }
+
+  /**
+   * 鸿蒙端高分 OCR 坐标骨架入口：
+   * 当前 CI 使用的 HarmonyOS API 14 SDK 未稳定暴露带逐行/逐词 boundingBox 的 @kit.CoreVisionKit 类型声明，
+   * 故返回标准降级对象以避免引入 ArkTS 编译错误。
+   */
+  public recognizeTextLayout(_payloadJson?: string): string {
+    return JSON.stringify({
+      supported: false,
+      engine: 'none',
+      elapsedMs: 0,
+      lines: [],
+    });
+  }
 }

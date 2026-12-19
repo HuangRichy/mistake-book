@@ -1,10 +1,17 @@
 import { memo, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { Check } from 'lucide-react';
 import { useI18n } from '../../i18n';
+import { db } from '../../db';
 import type { FolderItem, MistakeQuestion } from '../../types/schema';
 import { useBlobUrls } from '../../utils/blobUrlPool';
+import { haptics } from '../../utils/haptics';
 import { isCompactFigureBBox } from '../../utils/inkAwareCrop';
-import { observeCardOverflowingKatex, renderMistakeHtml } from '../../utils/markdown';
+import {
+  observeCardOverflowingKatex,
+  renderMistakeHtml,
+  type FigureRenderMeta,
+} from '../../utils/markdown';
+import { useSmilesSvgMap } from '../../utils/smilesRenderer';
 import { useIsAndroidM3 } from '../../utils/platform';
 import { useIsTabActive } from '../../utils/tabActive';
 
@@ -47,6 +54,28 @@ export const QuestionCard = memo(function QuestionCard({
   ]);
 
   const blobUrlMap = useBlobUrls(neededBlobKeys);
+  const smilesSvgMap = useSmilesSvgMap(question.figures ?? []);
+  const hasSmilesFigures = useMemo(
+    () => (question.figures ?? []).some((f) => Boolean(f.smiles?.trim())),
+    [question.figures],
+  );
+  const anyVectorMode = useMemo(
+    () =>
+      (question.figures ?? []).some(
+        (f) => Boolean(f.smiles?.trim()) && f.renderMode === 'vector',
+      ),
+    [question.figures],
+  );
+
+  const handleToggleAllVectorMode = (nextMode: 'image' | 'vector') => {
+    void haptics.selection();
+    const updatedFigs = (question.figures ?? []).map((fig) =>
+      fig.smiles?.trim() ? { ...fig, renderMode: nextMode } : fig,
+    );
+    void db.questions
+      .update(question.id, { figures: updatedFigs, updatedAt: Date.now() })
+      .catch(() => undefined);
+  };
 
   const figureUrlMap = useMemo(() => {
     if (question.renderMode !== 'hybrid') return {};
@@ -62,14 +91,20 @@ export const QuestionCard = memo(function QuestionCard({
 
   const figureMetaMap = useMemo(() => {
     if (question.renderMode !== 'hybrid') return {};
-    const map: Record<string, { compact?: boolean }> = {};
+    const map: Record<string, FigureRenderMeta> = {};
     for (const fig of question.figures ?? []) {
-      if (isCompactFigureBBox(fig.bbox)) {
-        map[fig.id] = { compact: true };
+      const compact = isCompactFigureBBox(fig.bbox);
+      const vectorSvg =
+        fig.smiles && fig.renderMode === 'vector' ? smilesSvgMap[fig.id] : undefined;
+      if (compact || vectorSvg) {
+        map[fig.id] = {
+          ...(compact ? { compact: true } : {}),
+          ...(vectorSvg ? { vectorSvg } : {}),
+        };
       }
     }
     return map;
-  }, [question.renderMode, question.figures]);
+  }, [question.renderMode, question.figures, smilesSvgMap]);
 
   const renderedHtml = useMemo(() => {
     if (question.renderMode !== 'hybrid') return '';
@@ -222,6 +257,44 @@ export const QuestionCard = memo(function QuestionCard({
                 background: 'linear-gradient(to top, var(--lg-surface) 14%, transparent 100%)',
               }}
             />
+          )}
+        </div>
+      )}
+
+      {/* SMILES 单分子原图 / 矢量双视图切换胶囊 */}
+      {question.renderMode === 'hybrid' && hasSmilesFigures && (
+        <div
+          className="mt-2.5 flex flex-wrap items-center justify-between gap-2"
+          onClick={(e) => e.stopPropagation()}
+        >
+          <div className="inline-flex items-center rounded-full bg-[var(--lg-surface-secondary)] p-0.5 text-[11px] font-medium">
+            <button
+              type="button"
+              onClick={() => handleToggleAllVectorMode('image')}
+              className={`rounded-full px-2.5 py-0.5 transition ${
+                !anyVectorMode
+                  ? 'bg-[var(--lg-surface)] text-[var(--lg-text)] shadow-sm'
+                  : 'text-[var(--lg-text-secondary)]'
+              }`}
+            >
+              {t('reviewCard.figViewOriginal')}
+            </button>
+            <button
+              type="button"
+              onClick={() => handleToggleAllVectorMode('vector')}
+              className={`rounded-full px-2.5 py-0.5 transition ${
+                anyVectorMode
+                  ? 'bg-[var(--lg-surface)] text-[var(--lg-accent)] shadow-sm'
+                  : 'text-[var(--lg-text-secondary)]'
+              }`}
+            >
+              {t('reviewCard.figViewVector')}
+            </button>
+          </div>
+          {anyVectorMode && (
+            <span className="text-[11px] text-[var(--lg-text-tertiary)]">
+              {t('reviewCard.smilesVectorDisclaimer')}
+            </span>
           )}
         </div>
       )}

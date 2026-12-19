@@ -10,6 +10,10 @@ import {
   type VlmUsageSummary,
 } from '../../services/ai/thinkingDialect';
 import { appLogger } from '../../utils/appLogger';
+import {
+  isSuspiciousStage2NewFigure,
+  type NativeOcrLine,
+} from '../../services/layout/nativeOcrUtils';
 import { clampCoord1000, generateLocalId, normalizeBBox } from './types';
 
 /**
@@ -34,6 +38,8 @@ export interface VlmRecognizedQuestion {
   figures: VlmRecognizedFigure[];
   /** 可选：阶段二识别确认实质上是学生手写在填空横线上的假图 ID（仅受控校验通过时允许剔除） */
   drop_figure_ids?: string[];
+  /** 可选：仅限单个独立有机分子结构式的规范 SMILES 映射（键为 FIG_i） */
+  figure_smiles?: Record<string, string>;
 }
 
 /**
@@ -104,7 +110,7 @@ const PAGE_LAYOUT_SYSTEM_PROMPT = `你是试卷版面定位专家。按阅读顺
 3. 【严禁误框教辅总结框】彻底排除教辅知识点总结框、方法框与提示栏（如【感悟进阶】【判断途径】【方法点拨】【解题模板】【规律方法】【思维方法】【知识梳理】【考点】【名师点睛】【易错警示】【注意】等），严禁将其输出为题目或 f 插图框。
 4. 逐题细查标记（高召回）：仔细检查每题题号/标签（如 例1/例2/变式/训练/1./(1)）周围及题干，识别任意颜色（黑/蓝/铅/红/荧光笔）的小圆圈、椭圆、打勾、打叉×、星号★、三角△、括号、下划线或手写演算——有则填2–4字极简短语（如"黑圈"/"蓝圈"/"红叉"/"星号"/"演算"），宁可略保守也勿漏黑笔圈题号；完全干净无标记填""。
 5. 坐标必须为0–1000整数[xmin,ymin,xmax,ymax]（左、上、右、下），严禁像素坐标。
-6. f为真实印刷插图框数组（几何图/坐标系/函数图/化学有机结构式/反应机理图/电路力学实验图/图表）；位于题干与选项 A. 之间的化学结构式 f，底边必须严格停在结构式最下方化学键/原子与选项 A. 之间的空白处，绝不能框进 A. 选项文字；左右两端必须完整包全末端的 H₂、HO、CH₃、-COOH、H2C—CH2 等原子符号、下标与电荷，宁留少量白边绝不紧贴骨架裁切；**严禁将学生手写在填空横线（______）上的化学结构简式或反应式标注为印刷插图 f**；无插图可省略或填[]。
+6. f为真实印刷插图框数组（几何图/坐标系/函数图/化学有机结构式/反应机理图/电路力学实验图/图表）；位于题干与选项 A. 之间的化学结构式 f，底边必须严格停在结构式最下方化学键/原子与选项 A. 之间的空白处，绝不能框进 A. 选项文字；左右两端必须完整包全末端的 H₂、HO、CH₃、-COOH、H2C—CH2 等原子符号、下标与电荷，宁留少量白边绝不紧贴骨架裁切；**严禁将学生手写在填空横线（______）上的化学结构简式/反应式标注为 f；若题目为纯文字无配图，严禁将学生在空白处用黑/蓝/红笔手绘的歪斜几何草图（如手画平行四边形、辅助三角形及手写字母）标注为印刷插图 f**；无插图可省略或填[]。
 
 仅输出单行紧凑JSON：
 {"q":[{"l":"例2","b":[xmin,ymin,xmax,ymax],"f":[[xmin,ymin,xmax,ymax]],"m":"黑圈"}]}`;
@@ -144,7 +150,7 @@ const PAGE_RECOGNITION_SYSTEM_PROMPT = `你是一位极其严谨的中小学理�
    - \`ymin\` 与 \`ymax\` 为垂直方向（纵向）坐标，满足 \`0 <= ymin < ymax <= 1000\`；
    - **禁止**输出绝对像素坐标，**禁止**颠倒 X/Y 顺序。
 2. \`question_bbox\` 应紧贴并完整包住该题的印刷体题号、题干、全部选项/小问及配套印刷图，尽量不要包进下方大段手写草稿，也不要切掉题号与边缘文字。
-3. **印刷配图与化学结构式包全规则**：\`figures\` 仅框选真正的印刷几何图形、函数图像/坐标系、化学有机结构式/键线式/反应机理图、电路/力学/实验装置图或数据图表，并在 \`markdown_content\` 对应位置插入 \`{{FIG_0}}\`（多图依次 \`{{FIG_1}}\`）；**位于题干与选项 \`A.\` 之间的化学结构式 \`figures[].bbox\`，底边必须严格停在结构式最下方化学键/原子与选项 \`A.\` 之间的空白处，绝不能框进 \`A.\` 选项文字；左右两端必须完整包含末端的 \`H₂\`、\`HO\`、\`CH₃\`、\`H2C—CH2\`、\`-COOH\` 等原子符号及下标，宁留少量白边也不紧贴骨架裁切**；**严禁将纯文字总结框、纯手写草图，或学生手写在填空横线 \`______\` 上的化学结构简式/反应式标注为 \`figures\`**；无真实配图时返回 \`[]\`。
+3. **印刷配图与化学结构式包全规则**：\`figures\` 仅框选真正的印刷几何图形、函数图像/坐标系、化学有机结构式/键线式/反应机理图、电路/力学/实验装置图或数据图表，并在 \`markdown_content\` 对应位置插入 \`{{FIG_0}}\`（多图依次 \`{{FIG_1}}\`）；**位于题干与选项 \`A.\` 之间的化学结构式 \`figures[].bbox\`，底边必须严格停在结构式最下方化学键/原子与选项 \`A.\` 之间的空白处，绝不能框进 \`A.\` 选项文字；左右两端必须完整包含末端的 \`H₂\`、\`HO\`、\`CH₃\`、\`H2C—CH2\`、\`-COOH\` 等原子符号及下标，宁留少量白边也不紧贴骨架裁切**；**严禁将纯文字总结框、学生手写在填空横线 \`______\` 上的化学结构简式/反应式标注为 \`figures\`；若题目本身为纯文字无配图，严禁将学生在空白处用黑/蓝/红笔手绘的歪斜几何草图（手画平行四边形、辅助三角形、手写字母）标注为印刷 \`figures\`**；无真实配图时返回 \`[]\`。
 
 【输出 JSON 协议（仅输出纯 JSON，禁止输出 JSON 以外的解释文字）】
 {
@@ -187,7 +193,8 @@ const SINGLE_QUESTION_SYSTEM_PROMPT = `你是一位严谨的错题 OCR 专家。
           "bbox": [xmin, ymin, xmax, ymax]
         }
       ],
-      "drop_figure_ids": []
+      "drop_figure_ids": [],
+      "figure_smiles": {}
     }
   ]
 }
@@ -195,9 +202,10 @@ const SINGLE_QUESTION_SYSTEM_PROMPT = `你是一位严谨的错题 OCR 专家。
 要求：
 1. 仅转写印刷体原题，彻底去除学生手写答案、圈画与解题步骤，还原为空白未做过的题目，不要编造解析；选择题务必完整输出题干与全部选项（A/B/C/D）。
 2. 【化学方程式与有机结构式硬规则】化学方程式每个反应箭头上下条件（如 催化剂、Δ、通电、试剂）以及**箭头右侧的全部最终产物**（哪怕只有 1–2 个字母如 Ag、H2、O2、CO2）必须完整输出，严禁省略；复杂环状/支链有机结构式在对应位置准确插入 {{FIG_0}} / {{FIG_1}} 占位符，绝不覆盖相邻文字。
-3. figures[].bbox 为相对于当前单题裁剪图的 0–1000 整数归一化坐标，严格按 [xmin, ymin, xmax, ymax]（左、上、右、下）顺序，禁止使用绝对像素坐标；位于题干与选项 A. 之间的化学结构式，底边必须严格停在结构式最下方化学键/原子与选项 A. 之间的空白处，绝不能框进 A. 选项文字；结构式左右两端必须完整包含末端的 H₂、HO、CH₃、H2C—CH2、-COOH 等原子符号及下标，宁留少量白边绝不紧贴骨架裁切；严禁将知识点总结框、纯手写草图，或学生手写在填空横线 ______ 上的答案标注为 figures，无印刷配图时 figures 为 []。
-4. 【drop_figure_ids 严格受限】仅当一阶段预定位的某个 FIG_i 实质上是**学生手写在空白填空横线 ______ 上的答案**（而非印刷题图或印刷结构式）时，才将其 ID 填入 drop_figure_ids（例如 ["FIG_2"]）；凡印刷有机结构式（如环氧乙烷、青蒿琥酯、苯环键线式、合成路线图）或印刷几何/物理图**绝不可**放入 drop_figure_ids，无误标则保持 []。
-5. JSON 字符串中的 LaTeX 反斜杠请双写转义（如 \\\\frac、\\\\sqrt、\\\\times、\\\\ce）。`;
+3. figures[].bbox 为相对于当前单题裁剪图的 0–1000 整数归一化坐标，严格按 [xmin, ymin, xmax, ymax]（左、上、右、下）顺序，禁止使用绝对像素坐标；位于题干与选项 A. 之间的化学结构式，底边必须严格停在结构式最下方化学键/原子与选项 A. 之间的空白处，绝不能框进 A. 选项文字；结构式左右两端必须完整包含末端的 H₂、HO、CH₃、H2C—CH2、-COOH 等原子符号及下标，宁留少量白边绝不紧贴骨架裁切；**严禁将知识点总结框、学生手写在填空横线 ______ 上的答案，以及纯文字题空白处手绘的歪斜几何草图（手画平行四边形、辅助三角形及手写字母）标注为 figures**，无印刷配图时 figures 为 []。
+4. 【drop_figure_ids 严格受限】仅当一阶段预定位的某个 FIG_i 实质上是**学生手写在空白填空横线 ______ 上的答案或手绘几何草图**（而非印刷题图或印刷结构式）时，才将其 ID 填入 drop_figure_ids（例如 ["FIG_2"]）；凡印刷有机结构式（如环氧乙烷、青蒿琥酯、苯环键线式、合成路线图）或印刷几何/物理图**绝不可**放入 drop_figure_ids，无误标则保持 []。
+5. 【figure_smiles 严格受限】**仅当**某个 FIG_i 是**单个独立的有机分子结构式**（如环氧乙烷、青蒿琥酯、题干括号内单分子）时，才在 figure_smiles 中输出对应标准规范 SMILES（例如 {"FIG_0": "C1CO1"}）；对于多步合成路线图、反应方程式、几何图形、物理电路图或图表，**严禁**输出 SMILES，保持 {}。
+6. JSON 字符串中的 LaTeX 反斜杠请双写转义（如 \\\\frac、\\\\sqrt、\\\\times、\\\\ce）。`;
 
 /**
  * 常见以 \n 开头的 LaTeX 命令后缀（防止将 \neq、\nabla、\notin 等误判为 JSON 换行符 \n）
@@ -929,6 +937,21 @@ function normalizeRecognizedQuestion(
     }
   }
 
+  const rawFigureSmiles = obj.figure_smiles ?? obj.figureSmiles;
+  let figureSmiles: Record<string, string> | undefined;
+  if (rawFigureSmiles && typeof rawFigureSmiles === 'object' && !Array.isArray(rawFigureSmiles)) {
+    const parsedMap: Record<string, string> = {};
+    for (const [k, v] of Object.entries(rawFigureSmiles as Record<string, unknown>)) {
+      const cleanKey = k.trim().replace(/[^A-Za-z0-9_-]/g, '');
+      if (cleanKey && typeof v === 'string' && v.trim()) {
+        parsedMap[cleanKey] = v.trim();
+      }
+    }
+    if (Object.keys(parsedMap).length > 0) {
+      figureSmiles = parsedMap;
+    }
+  }
+
   // 过滤明显无效的空题干（除非包含明确插图，且在整页模式下题干本身也必须非空）
   const meaningfulText = hasMeaningfulMarkdownContent(markdownContent);
   if (!meaningfulText && figures.length === 0) {
@@ -947,6 +970,7 @@ function normalizeRecognizedQuestion(
     markdown_content: markdownContent,
     figures,
     ...(dropFigureIds.length > 0 ? { drop_figure_ids: dropFigureIds } : {}),
+    ...(figureSmiles ? { figure_smiles: figureSmiles } : {}),
   };
 }
 
@@ -3472,10 +3496,14 @@ export function ensureFigurePlaceholdersInMarkdown(
 export interface Stage2MergeGuardOptions {
   /** 阶段二显式标记为学生填空横线手写假图的 FIG ID 列表 */
   dropFigureIds?: readonly string[];
-  /** 所属题框（0–1000 归一化坐标），用于计算假图面积占比 */
+  /** 所属题框（0–1000 归一化坐标），用于计算假图面积占比与边沿薄残片判定 */
   questionBBox?: BBox | null;
   /** 端侧 ONNX 版面 figure 块列表（高置信 figure 块受硬保护禁止剔除） */
   onnxFigureBlocks?: readonly { bbox: BBox; score: number; category?: string }[] | null;
+  /** 原生高分 OCR 文本行（用于拦截与常规中文小问行重合 >= 0.40 的二阶段新造假图） */
+  nativeOcrLines?: readonly NativeOcrLine[] | null;
+  /** 是否对二阶段新造的插图启用边沿薄残片与正文重合拦截（提供 questionBBox 时默认 true） */
+  filterSuspiciousStage2NewFigures?: boolean;
   /** 允许剔除的最大面积占比（相对 questionBBox，默认 0.12） */
   maxDropAreaRatio?: number;
   /** 触发 ONNX 保护的最低置信度（默认 0.55） */
@@ -3538,8 +3566,8 @@ function stripDroppedFigurePlaceholders(markdown: string, droppedIds: readonly s
  *    - 阶段二返回空数组或遗漏 `{{FIG_X}}` 时绝不删除阶段一插图，并自动补回缺失占位符；
  *    - 仅当某张 `FIG_i` 被阶段二显式列入 `dropFigureIds`，且满足双重守卫（面积占比 < 12% 且无高置信 ONNX figure 块覆盖）时才允许受控剔除；
  *    - 阶段二返回与阶段一重叠的拉宽/漂移新框时继续复用阶段一紧致坐标，绝不允许把紧致框拉歪或放大；
- *    - 若阶段二额外新检出与阶段一不重叠的插图（如阶段一漏检的 `FIG_1`），追加纳入最终插图列表防止正文 `{{FIG_1}}` 悬空；
- * 2. 仅当阶段一完全未检出 `figures`（或手动重识别传空数组）时，采纳阶段二全部合法插图坐标。
+ *    - 若阶段二额外新检出与阶段一不重叠的插图（如阶段一漏检的 `FIG_1`），先过滤顶/底边薄残片与正文小问重合假图，再纳入最终插图列表防止正文 `{{FIG_1}}` 悬空；
+ * 2. 仅当阶段一完全未检出 `figures`（或手动重识别传空数组）时，采纳阶段二全部通过假图过滤的合法插图坐标。
  */
 export function mergeStage2OcrFiguresAndMarkdown<T extends { id: string; bbox: BBox }>(
   stage1Figures: readonly T[],
@@ -3567,6 +3595,8 @@ export function mergeStage2OcrFiguresAndMarkdown<T extends { id: string; bbox: B
     guardOptions?.questionBBox && isValidNonDegenerateBBox(guardOptions.questionBBox)
       ? normalizeBBox(guardOptions.questionBBox)
       : null;
+  const filterNewFakes =
+    qBox !== null && guardOptions?.filterSuspiciousStage2NewFigures !== false;
   const refArea = qBox ? Math.max(1, (qBox[2] - qBox[0]) * (qBox[3] - qBox[1])) : 1_000_000;
   const protectedOnnxFigures = (guardOptions?.onnxFigureBlocks ?? []).filter(
     (blk) =>
@@ -3590,8 +3620,20 @@ export function mergeStage2OcrFiguresAndMarkdown<T extends { id: string; bbox: B
     return !backedByOnnxFigure;
   };
 
+  const isRejectedNewStage2Fake = (figBBox: BBox): boolean => {
+    if (!filterNewFakes || !qBox) return false;
+    // 若该框与高置信 ONNX figure 块高度吻合，则信任为真实印刷配图
+    const backedByOnnxFigure = protectedOnnxFigures.some((blk) => {
+      const { iou, minOverlapRatio } = computeFigureOverlapStats(figBBox, blk.bbox);
+      return iou >= 0.35 || minOverlapRatio >= 0.6;
+    });
+    if (backedByOnnxFigure) return false;
+    return isSuspiciousStage2NewFigure(figBBox, qBox, guardOptions?.nativeOcrLines);
+  };
+
   const droppedFigureIds: string[] = [];
   const droppedRawBBoxes: BBox[] = [];
+  const rejectedNewIds: string[] = [];
   let finalFigures: T[];
 
   if (validStage1.length > 0) {
@@ -3630,6 +3672,11 @@ export function mergeStage2OcrFiguresAndMarkdown<T extends { id: string; bbox: B
         areFiguresOverlapping(dropped, s2.bbox),
       );
       if (overlapsDropped) continue;
+      // 拦截二阶段新造的顶/底边薄残片假图或常规中文小问行重合假图
+      if (isRejectedNewStage2Fake(s2.bbox)) {
+        rejectedNewIds.push(s2.id.trim());
+        continue;
+      }
 
       let id = s2.id.trim();
       if (!id || usedIds.has(id)) {
@@ -3641,9 +3688,14 @@ export function mergeStage2OcrFiguresAndMarkdown<T extends { id: string; bbox: B
       finalFigures.push(createStage2Figure({ id, bbox: s2.bbox }));
     }
   } else if (validStage2.length > 0) {
-    // 阶段一未检出插图：采纳阶段二新发现的合法插图（并保证 ID 唯一）
+    // 阶段一未检出插图：采纳阶段二新发现的合法插图（过滤边沿薄残片与正文重合假图，并保证 ID 唯一）
     const usedIds = new Set<string>();
-    finalFigures = validStage2.map((fig, idx) => {
+    finalFigures = [];
+    validStage2.forEach((fig, idx) => {
+      if (isRejectedNewStage2Fake(fig.bbox)) {
+        rejectedNewIds.push(fig.id.trim());
+        return;
+      }
       let id = fig.id.trim() || `FIG_${idx}`;
       if (usedIds.has(id)) {
         let suffix = idx;
@@ -3651,15 +3703,16 @@ export function mergeStage2OcrFiguresAndMarkdown<T extends { id: string; bbox: B
         id = `FIG_${suffix}`;
       }
       usedIds.add(id);
-      return createStage2Figure({ id, bbox: fig.bbox });
+      finalFigures.push(createStage2Figure({ id, bbox: fig.bbox }));
     });
   } else {
     finalFigures = [];
   }
 
+  const allStrippedIds = [...droppedFigureIds, ...rejectedNewIds.filter(Boolean)];
   const sanitizedMarkdown =
-    droppedFigureIds.length > 0
-      ? stripDroppedFigurePlaceholders(stage2Markdown, droppedFigureIds)
+    allStrippedIds.length > 0
+      ? stripDroppedFigurePlaceholders(stage2Markdown, allStrippedIds)
       : stage2Markdown;
 
   const { markdownContent, restoredPlaceholders } = ensureFigurePlaceholdersInMarkdown(
@@ -3671,7 +3724,7 @@ export function mergeStage2OcrFiguresAndMarkdown<T extends { id: string; bbox: B
     figures: finalFigures,
     markdownContent,
     restoredPlaceholders,
-    droppedFigureIds,
+    droppedFigureIds: allStrippedIds,
   };
 }
 

@@ -5,6 +5,8 @@ import QuartzCore
 import SwiftUI
 import WebKit
 import PDFKit
+import Vision
+import ImageIO
 import Capacitor
 
 // 注意：本文件首个 @objc(...) 类声明将被 Capacitor 8 CLI 自动扫描写入 packageClassList，
@@ -47,6 +49,7 @@ public class NativeIOSKitPlugin: CAPPlugin, CAPBridgedPlugin {
         CAPPluginMethod(name: "startCaptureLiveActivity", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "updateCaptureLiveActivity", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "endCaptureLiveActivity", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "recognizeTextLayout", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "setLocaleConfig", returnType: CAPPluginReturnPromise)
     ]
 
@@ -1600,6 +1603,172 @@ public class NativeIOSKitPlugin: CAPPlugin, CAPBridgedPlugin {
         }
 
         return "\(baseName).pdf"
+    }
+
+    // MARK: - Apple Vision 高分 OCR 坐标骨架（EXIF 方向校正 + 禁用语言纠错 + 子串精确框）
+
+    private static func cgImageOrientation(from orientation: UIImage.Orientation) -> CGImagePropertyOrientation {
+        switch orientation {
+        case .up: return .up
+        case .down: return .down
+        case .left: return .left
+        case .right: return .right
+        case .upMirrored: return .upMirrored
+        case .downMirrored: return .downMirrored
+        case .leftMirrored: return .leftMirrored
+        case .rightMirrored: return .rightMirrored
+        @unknown default: return .up
+        }
+    }
+
+    private static func visionRectToTopLeft1000(_ rect: CGRect) -> [Int] {
+        var ymin = Int(round((1.0 - (rect.origin.y + rect.size.height)) * 1000.0))
+        var xmin = Int(round(rect.origin.x * 1000.0))
+        var ymax = Int(round((1.0 - rect.origin.y) * 1000.0))
+        var xmax = Int(round((rect.origin.x + rect.size.width) * 1000.0))
+        ymin = max(0, min(1000, ymin))
+        xmin = max(0, min(1000, xmin))
+        ymax = max(0, min(1000, ymax))
+        xmax = max(0, min(1000, xmax))
+        if ymin > ymax { swap(&ymin, &ymax) }
+        if xmin > xmax { swap(&xmin, &xmax) }
+        if ymax <= ymin {
+            if ymin >= 1000 { ymin = 999; ymax = 1000 } else { ymax = ymin + 1 }
+        }
+        if xmax <= xmin {
+            if xmin >= 1000 { xmin = 999; xmax = 1000 } else { xmax = xmin + 1 }
+        }
+        return [ymin, xmin, ymax, xmax]
+    }
+
+    private static func loadImageDataForOcr(dataUrl: String?, base64: String?, filePath: String?) -> Data? {
+        if let rawUrl = dataUrl?.trimmingCharacters(in: .whitespacesAndNewlines), !rawUrl.isEmpty {
+            let payload: String
+            if let commaIdx = rawUrl.firstIndex(of: ",") {
+                payload = String(rawUrl[rawUrl.index(after: commaIdx)...])
+            } else {
+                payload = rawUrl
+            }
+            return Data(base64Encoded: payload, options: .ignoreUnknownCharacters)
+        }
+        if let rawB64 = base64?.trimmingCharacters(in: .whitespacesAndNewlines), !rawB64.isEmpty {
+            return Data(base64Encoded: rawB64, options: .ignoreUnknownCharacters)
+        }
+        if let rawPath = filePath?.trimmingCharacters(in: .whitespacesAndNewlines), !rawPath.isEmpty {
+            let url = rawPath.hasPrefix("file://") ? URL(string: rawPath) : URL(fileURLWithPath: rawPath)
+            guard let fileUrl = url else { return nil }
+            return try? Data(contentsOf: fileUrl)
+        }
+        return nil
+    }
+
+    private static func extractOcrTokens(from candidate: VNRecognizedText) -> [[String: Any]] {
+        let text = candidate.string
+        let fullRange = NSRange(location: 0, length: (text as NSString).length)
+        var seenRanges = Set<String>()
+        var tokens: [[String: Any]] = []
+
+        let patterns = [
+            // 行首题号或大题头
+            "^\\s*(?:\\d{1,3}[\\.．、\\s]|[（(]\\s*\\d{1,2}\\s*[)）]|【[^】]{1,12}】|例\\s*\\d+)",
+            // 右括号紧接中文或连续中文正文片段（ICU 正则使用 \uXXXX 语法）
+            "[)）]?\\s*[\\u4e00-\\u9fa5][\\u4e00-\\u9fa5，。、；：！？（）()]*",
+            // 空白切分兜底词段
+            "\\S+"
+        ]
+
+        for (pIdx, pattern) in patterns.enumerated() {
+            if pIdx == 2 && !tokens.isEmpty && !text.contains(" ") {
+                continue
+            }
+            guard let regex = try? NSRegularExpression(pattern: pattern, options: []) else {
+                continue
+            }
+            let matches = regex.matches(in: text, options: [], range: fullRange)
+            for match in matches {
+                let nsRange = match.range
+                guard nsRange.length > 0 else { continue }
+                let key = "\(nsRange.location):\(nsRange.length)"
+                if seenRanges.contains(key) { continue }
+                guard let swiftRange = Range(nsRange, in: text) else { continue }
+                let subText = String(text[swiftRange]).trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !subText.isEmpty else { continue }
+                guard let boxObs = try? candidate.boundingBox(for: swiftRange) else { continue }
+                seenRanges.insert(key)
+                tokens.append([
+                    "text": subText,
+                    "bbox": visionRectToTopLeft1000(boxObs.boundingBox)
+                ])
+            }
+        }
+        return tokens
+    }
+
+    @objc func recognizeTextLayout(_ call: CAPPluginCall) {
+        let dataUrl = call.getString("dataUrl")
+        let base64 = call.getString("base64")
+        let filePath = call.getString("filePath")
+        let startTime = CFAbsoluteTimeGetCurrent()
+
+        DispatchQueue.global(qos: .userInitiated).async {
+            let makeFallback: () -> [String: Any] = {
+                let elapsed = max(0, Int(round((CFAbsoluteTimeGetCurrent() - startTime) * 1000.0)))
+                return [
+                    "supported": false,
+                    "engine": "none",
+                    "elapsedMs": elapsed,
+                    "lines": []
+                ]
+            }
+
+            guard let data = Self.loadImageDataForOcr(dataUrl: dataUrl, base64: base64, filePath: filePath),
+                  let image = UIImage(data: data),
+                  let cgImage = image.cgImage else {
+                call.resolve(makeFallback())
+                return
+            }
+
+            let orientation = Self.cgImageOrientation(from: image.imageOrientation)
+            let request = VNRecognizeTextRequest()
+            request.recognitionLevel = .accurate
+            request.recognitionLanguages = ["zh-Hans", "en-US"]
+            request.usesLanguageCorrection = false
+
+            let handler = VNImageRequestHandler(cgImage: cgImage, orientation: orientation, options: [:])
+            do {
+                try handler.perform([request])
+            } catch {
+                call.resolve(makeFallback())
+                return
+            }
+
+            var lines: [[String: Any]] = []
+            if let observations = request.results {
+                for obs in observations {
+                    guard let candidate = obs.topCandidates(1).first else { continue }
+                    let trimmed = candidate.string.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if trimmed.isEmpty { continue }
+                    var lineDict: [String: Any] = [
+                        "text": trimmed,
+                        "bbox": Self.visionRectToTopLeft1000(obs.boundingBox),
+                        "confidence": Double(candidate.confidence)
+                    ]
+                    let tokens = Self.extractOcrTokens(from: candidate)
+                    if !tokens.isEmpty {
+                        lineDict["tokens"] = tokens
+                    }
+                    lines.append(lineDict)
+                }
+            }
+
+            let elapsed = max(0, Int(round((CFAbsoluteTimeGetCurrent() - startTime) * 1000.0)))
+            call.resolve([
+                "supported": true,
+                "engine": "apple-vision",
+                "elapsedMs": elapsed,
+                "lines": lines
+            ])
+        }
     }
 }
 

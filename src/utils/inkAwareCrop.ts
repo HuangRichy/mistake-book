@@ -1101,6 +1101,10 @@ export function computeInkAwareExpandedCropRect(
     initBoxW >= options.questionWidthPx * 0.55 &&
     initBoxH >= 80;
   const isWideDiagram = isWideByPixels || isWideByQuestionRatio;
+  const isWideFlatInlineFormula =
+    !isWideDiagram &&
+    initBoxH < 180 &&
+    initBoxW / Math.max(1, initBoxH) >= 2.2;
 
   // 步骤 2：高跨度多字符选项行自动内裁（仅对图高 >= 100px、跨度 > 120px 的插图生效，绝不误伤小结构式顶部单原子 O）
   const bottomTrim = trimInwardIsolatedTextLine(inkMask, searchW, relL, relT, relR, relB, 'bottom');
@@ -1265,12 +1269,19 @@ export function computeInkAwareExpandedCropRect(
       if (sc.y1 > unionY1) unionY1 = sc.y1;
     }
 
-    // 收紧同行横向跨缝吸收阈值：近边保留 6–7px 以保护被劈半的 H 左竖与紧邻 H₂，远端收紧至 3–4px 双保险挡住左侧 `Ca(OH)₂ →` 反应条件
-    const maxHorizGap = Math.max(6, Math.min(7, Math.round(0.36 * charH)));
+    // 收紧同行横向跨缝吸收阈值：近边保留 6–7px 以保护被劈半的 H 左竖与紧邻 H₂，远端收紧至 3–4px 双保险挡住左侧 `Ca(OH)₂ →` 反应条件；
+    // 对宽扁型行内长分子式（w/h >= 2.2 且高 < 180px），适度放宽单跳左/右/上补全阈值以救回末端 Cl 与顶部 N
+    const maxHorizGap = isWideFlatInlineFormula
+      ? Math.max(12, Math.min(18, Math.round(0.68 * charH)))
+      : Math.max(6, Math.min(7, Math.round(0.36 * charH)));
     const maxFarOutwardHorizGap = Math.max(3, Math.min(4, Math.round(0.22 * charH)));
-    const nearEdgeBandPx = Math.max(12, Math.round(charH * 1.15));
+    const nearEdgeBandPx = isWideFlatInlineFormula
+      ? Math.max(24, Math.round(charH * 1.5))
+      : Math.max(12, Math.round(charH * 1.15));
     // 上下杂原子短缝聚合阈值：吸收斜键顶端/底端窄宽度杂原子 O/N/S
-    const maxVertGap = Math.max(7, Math.min(13, Math.round(0.45 * charH)));
+    const maxVertGap = isWideFlatInlineFormula
+      ? Math.max(14, Math.min(24, Math.round(1.0 * charH)))
+      : Math.max(7, Math.min(13, Math.round(0.45 * charH)));
     const maxGlyphDim = Math.max(36, Math.round(charH * 2.4));
     const maxHeteroatomDim = Math.max(28, Math.round(charH * 1.9));
 
@@ -1353,11 +1364,15 @@ export function computeInkAwareExpandedCropRect(
     };
 
     // 规则 1：紧凑行内小图（原框高 < 140px）额外给原框左侧外扩设置硬上限；
+    // 宽扁型行内长分子式允许稍宽的单跳左扩以包全 Cl 等末端取代基；
     // 宽幅多行合成路线图保护分支：严格限制左右外扩不超过 14px，防止被边缘大片黑笔草稿吸偏
+    const leftExpandCap = isWideFlatInlineFormula
+      ? Math.max(28, Math.round(1.9 * charH))
+      : Math.max(18, Math.round(1.25 * charH));
     const effectiveLimitMinX = isWideDiagram
       ? Math.max(limitMinX, leftHardStopX, relL - 14)
-      : initBoxH < 140
-        ? Math.max(limitMinX, leftHardStopX, relL - Math.max(18, Math.round(1.25 * charH)))
+      : initBoxH < 140 || isWideFlatInlineFormula
+        ? Math.max(limitMinX, leftHardStopX, relL - leftExpandCap)
         : Math.max(limitMinX, leftHardStopX);
     const effectiveLimitMaxX = isWideDiagram
       ? Math.min(limitMaxX, rightHardStopX, relR + 14)
@@ -1554,6 +1569,23 @@ export function computeInkAwareExpandedCropRect(
     clX1 = Math.min(relR + 14, clX1);
     clY0 = Math.max(wallTopY, clY0);
     clY1 = Math.min(wallBottomY, clY1);
+  }
+
+  // 原生 OCR 中文/右括号边缘硬禁区精确裁边：如 `精喹禾灵` 行内结构式右侧粘连 `)属` 或 `中，` 时，直接沿禁区外缘切齐
+  if (roiExclusions.length > 0) {
+    const midL = relL + initBoxW * 0.45;
+    const midR = relR - initBoxW * 0.45;
+    for (let k = 0; k < roiExclusions.length; k += 1) {
+      const ex = roiExclusions[k];
+      if (ex.y1 < clY0 || ex.y0 > clY1) continue;
+      if (ex.x0 > midL && ex.x0 <= clX1 + 2 && ex.x0 - 1 > clX0 + 8) {
+        clX1 = Math.min(clX1, ex.x0 - 1);
+        rightHardStopX = Math.min(rightHardStopX, ex.x0 - 1);
+      } else if (ex.x1 < midR && ex.x1 >= clX0 - 2 && ex.x1 + 1 < clX1 - 8) {
+        clX0 = Math.max(clX0, ex.x1 + 1);
+        leftHardStopX = Math.max(leftHardStopX, ex.x1 + 1);
+      }
+    }
   }
 
   const expandedLeft = clX0 < relL;

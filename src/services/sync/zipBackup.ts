@@ -75,6 +75,14 @@ function isValidFigureItem(raw: unknown): raw is FigureItem {
     return false;
   }
   if (!isValidBlobKey(fig.blobKey)) return false;
+  if (fig.smiles !== undefined && typeof fig.smiles !== 'string') return false;
+  if (
+    fig.renderMode !== undefined &&
+    fig.renderMode !== 'image' &&
+    fig.renderMode !== 'vector'
+  ) {
+    return false;
+  }
   return true;
 }
 

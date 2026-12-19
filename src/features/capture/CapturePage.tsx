@@ -46,6 +46,7 @@ import { BBoxEditor } from './BBoxEditor';
 import { CaptureEmptyState } from './CaptureEmptyState';
 import { CaptureSaveBar } from './CaptureSaveBar';
 import {
+  addDirectOcrQuestionToPage,
   addFigureToQuestion,
   addManualQuestionToPage,
   cancelCapturePageRecognition,
@@ -1165,7 +1166,9 @@ export function CapturePage({
                       })
                     : lastMergeUndo.kind === 'adjacent_cross_page'
                       ? t('capture.merge.crossPageDone')
-                      : t('capture.merge.samePageDone')}
+                      : lastMergeUndo.kind === 'remove_figure'
+                        ? t('capture.merge.figureRemovedDone')
+                        : t('capture.merge.samePageDone')}
                 </span>
                 <button
                   type="button"
@@ -1347,26 +1350,29 @@ export function CapturePage({
                           })}
                     </h3>
 
-                    {advancedConfig.enableOnnxLayout &&
-                      activePage.status === 'ready' &&
+                    {activePage.status === 'ready' &&
                       !activePageStreaming &&
-                      activePage.onnxLayoutStatus &&
-                      activePage.onnxLayoutStatus !== 'disabled' && (
-                        <span
-                          className={`inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium tabular-nums ${
-                            activePage.onnxLayoutStatus === 'fused'
-                              ? 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-300'
-                              : 'bg-amber-500/12 text-amber-700 dark:text-amber-300'
-                          }`}
-                        >
-                          <span
-                            className={`h-1.5 w-1.5 rounded-full ${
-                              activePage.onnxLayoutStatus === 'fused'
-                                ? 'bg-emerald-500'
-                                : 'bg-amber-500'
-                            }`}
-                          />
-                          {activePage.onnxLayoutStatus === 'fused'
+                      ((activePage.nativeOcrEngine && activePage.nativeOcrEngine !== 'none') ||
+                        (advancedConfig.enableOnnxLayout &&
+                          activePage.onnxLayoutStatus &&
+                          activePage.onnxLayoutStatus !== 'disabled')) && (() => {
+                        const ocrPart =
+                          activePage.nativeOcrEngine && activePage.nativeOcrEngine !== 'none'
+                            ? t(
+                                activePage.nativeOcrEngine === 'apple-vision'
+                                  ? 'capture.ocr.vision'
+                                  : activePage.nativeOcrEngine === 'android-mlkit'
+                                    ? 'capture.ocr.mlkit'
+                                    : 'capture.ocr.corevision',
+                                { ms: activePage.nativeOcrDurationMs ?? 0 },
+                              )
+                            : '';
+                        const hasOnnxBadge =
+                          advancedConfig.enableOnnxLayout &&
+                          activePage.onnxLayoutStatus &&
+                          activePage.onnxLayoutStatus !== 'disabled';
+                        const onnxPart = hasOnnxBadge
+                          ? activePage.onnxLayoutStatus === 'fused'
                             ? t('capture.onnx.fused', {
                                 ms: activePage.onnxLayoutDurationMs ?? 0,
                               })
@@ -1382,9 +1388,28 @@ export function CapturePage({
                                           ? 'capture.onnx.reasonEmpty'
                                           : 'capture.onnx.reasonError',
                                 ),
-                              })}
-                        </span>
-                      )}
+                              })
+                          : '';
+                        const isHealthy =
+                          !hasOnnxBadge || activePage.onnxLayoutStatus === 'fused';
+                        const label = [ocrPart, onnxPart].filter(Boolean).join(' · ');
+                        return (
+                          <span
+                            className={`inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium tabular-nums ${
+                              isHealthy
+                                ? 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-300'
+                                : 'bg-amber-500/12 text-amber-700 dark:text-amber-300'
+                            }`}
+                          >
+                            <span
+                              className={`h-1.5 w-1.5 rounded-full ${
+                                isHealthy ? 'bg-emerald-500' : 'bg-amber-500'
+                              }`}
+                            />
+                            {label}
+                          </span>
+                        );
+                      })()}
                   </div>
 
                   <button
@@ -1504,6 +1529,9 @@ export function CapturePage({
                 }
                 onDeleteQuestion={(tempId) => deleteQuestionFromPage(activePage.id, tempId)}
                 onAddManualQuestion={(bbox) => addManualQuestionToPage(activePage.id, bbox)}
+                onAddDirectOcrQuestion={(bbox) =>
+                  addDirectOcrQuestionToPage(activePage.id, bbox)
+                }
                 onAddFigure={(qId, bbox) => addFigureToQuestion(activePage.id, qId, bbox)}
                 onUpdateFigureBBox={(qId, figId, bbox) =>
                   updateFigureBBoxInPage(activePage.id, qId, figId, bbox)
@@ -1585,6 +1613,7 @@ export function CapturePage({
                             question={q}
                             sourceBlob={activePage.normalizedImage!.blob}
                             onnxLayoutBlocks={activePage.onnxLayoutBlocks}
+                            nativeOcrLines={activePage.nativeOcrLines}
                             isSelected={q.tempId === activePage.selectedQuestionId}
                             disabled={saving || activePage.saved || activePageStreaming}
                             canMergeIntoPrev={canMergeIntoPrev}

@@ -541,6 +541,30 @@
   width: auto;
 }
 
+.print-question-body .mistake-fig-vector-card {
+  background: transparent !important;
+  padding: 0 !important;
+  border-radius: 0 !important;
+  display: inline-flex;
+  justify-content: center;
+  max-width: 100%;
+}
+
+.print-question-body .mistake-fig-vector svg {
+  display: block;
+  margin: 0 auto;
+  max-width: 100%;
+  max-height: 36mm;
+  height: auto;
+  break-inside: avoid;
+  page-break-inside: avoid;
+}
+
+.print-question-body .mistake-fig-vector[data-fig-size='compact'] svg {
+  max-height: 22mm;
+  max-width: min(100%, 58mm);
+}
+
 .print-question-body .katex-display,
 .print-inline-analysis .katex-display,
 .print-answer-item .katex-display {
@@ -1054,4 +1078,13 @@
     break-inside: avoid !important;
     page-break-inside: avoid !important;
   }
+}
+
+/* SMILES 矢量重绘 SVG 字体（打印与 PDF 矢量导出同样生效） */
+.mistake-smiles-svg .element {
+  font: 11pt Arial, Helvetica, sans-serif;
+}
+
+.mistake-smiles-svg .sub {
+  font: 5pt Arial, Helvetica, sans-serif;
 }

@@ -1888,8 +1888,275 @@ try {
     );
   }
 
+  // 32. v0.4.0-snapshot.4 回归：Apple Vision 左下角 → 左上角 [0, 1000] 归一化坐标换算
+  {
+    const { convertVisionRectToTopLeft1000 } = await loadTsModule(
+      'src/services/layout/nativeOcrUtils.ts',
+    );
+    assert.deepEqual(
+      convertVisionRectToTopLeft1000({ x: 0.1, y: 0.7, width: 0.3, height: 0.2 }),
+      [100, 100, 300, 400],
+      'Vision 左下角 (0.1,0.7,0.3,0.2) 应准确换算为左上角 [100,100,300,400]',
+    );
+    assert.deepEqual(
+      convertVisionRectToTopLeft1000({ x: 0, y: 0, width: 1, height: 1 }),
+      [0, 0, 1000, 1000],
+    );
+    assert.deepEqual(
+      convertVisionRectToTopLeft1000({ x: 0.5, y: 0.9, width: 0.25, height: 0.1 }),
+      [0, 500, 100, 750],
+    );
+  }
+
+  // 33. v0.4.0-snapshot.4 回归：悬挂两位题号左扩吸附（10./11./12./13. 不丢首位 1 且不跨双栏中缝）+ Web 端孤立细窄 1 兜底
+  {
+    const { snapQuestionNumbersWithNativeOcr } = await loadTsModule(
+      'src/services/layout/nativeOcrUtils.ts',
+    );
+    const { snapQuestionBBoxesToInk } = await loadTsModule(
+      'src/utils/questionBoxRefiner.ts',
+    );
+
+    const ocrLines = [
+      {
+        text: '10. 已知函数 f(x) 的定义域为 R',
+        bbox: [100, 52, 130, 450],
+        tokens: [{ text: '10.', bbox: [100, 52, 130, 82] }],
+      },
+      {
+        text: '11. 若向量 a, b 满足...',
+        bbox: [300, 52, 330, 450],
+        tokens: [{ text: '11.', bbox: [300, 52, 330, 82] }],
+      },
+      {
+        text: '12. 计算右栏题号',
+        bbox: [100, 535, 130, 920],
+        tokens: [{ text: '12.', bbox: [100, 535, 130, 565] }],
+      },
+      // 故意在左栏末尾靠近中缝放置伪题号，右栏绝不可跨越左栏 x=480 中缝
+      {
+        text: '13.',
+        bbox: [300, 470, 330, 498],
+        tokens: [{ text: '13.', bbox: [300, 470, 330, 498] }],
+      },
+    ];
+    const snapped = snapQuestionNumbersWithNativeOcr(
+      [
+        { bbox: [100, 68, 220, 480] }, // 丢了 10. 的首位 '1'
+        { bbox: [300, 68, 420, 480] }, // 丢了 11. 的首位 '1'
+        { bbox: [100, 550, 220, 940] }, // 右栏丢了 12. 的首位 '1'
+        { bbox: [300, 515, 420, 940] }, // 右栏不得侵入左栏 x=480
+      ],
+      ocrLines,
+    );
+    assert.ok(snapped[0].bbox[1] <= 52, `10. 左边界应吸附回 <= 52，实际 ${snapped[0].bbox[1]}`);
+    assert.ok(snapped[1].bbox[1] <= 52, `11. 左边界应吸附回 <= 52，实际 ${snapped[1].bbox[1]}`);
+    assert.ok(snapped[2].bbox[1] <= 535, `右栏 12. 左边界应吸附回 <= 535，实际 ${snapped[2].bbox[1]}`);
+    assert.ok(snapped[3].bbox[1] >= 484, `右栏不得跨中缝侵入左栏（xmin=${snapped[3].bbox[1]} 应 >= 484）`);
+
+    // Web 端无原生 OCR 兜底：窄缝外孤立细窄数字 '1'
+    const mw = 400;
+    const mh = 200;
+    const ink = new Uint8Array(mw * mh);
+    for (let y = 40; y <= 58; y += 1) {
+      ink[y * mw + 44] = 1; // 孤立 '1'（宽 2px，高 19px）
+      ink[y * mw + 45] = 1;
+    }
+    for (let y = 42; y <= 56; y += 1) {
+      ink[y * mw + 51] = 1; // 题框左缘内的 '0'
+      ink[y * mw + 56] = 1;
+    }
+    const webSnapped = snapQuestionBBoxesToInk(
+      [{ bbox: [200, 125, 500, 600] }],
+      { width: mw, height: mh, ink, sourceWidth: mw, sourceHeight: mh },
+    );
+    assert.ok(
+      webSnapped[0].bbox[1] <= 112,
+      `Web 兜底应救回窄缝外悬挂数字 1（xmin=${webSnapped[0].bbox[1]} 应 <= 112）`,
+    );
+  }
+
+  // 34. v0.4.0-snapshot.4 回归：原生 OCR 中文 `)属` 硬禁区精确裁边 + 宽扁行内分子式保留左侧 Cl 与顶部 N
+  {
+    const { buildNativeOcrTextExclusionBoxes } = await loadTsModule(
+      'src/services/layout/nativeOcrUtils.ts',
+    );
+    const { computeInkAwareExpandedCropRect } = await loadTsModule('src/utils/inkAwareCrop.ts');
+
+    const excl = buildNativeOcrTextExclusionBoxes(
+      [200, 100, 290, 420],
+      [150, 50, 400, 900],
+      [
+        {
+          text: 'Cl 精喹禾灵 )属于',
+          bbox: [215, 70, 270, 510],
+          tokens: [
+            { text: 'Cl', bbox: [220, 72, 260, 98] },
+            { text: ')', bbox: [220, 412, 262, 420] },
+            { text: '属于', bbox: [218, 422, 266, 480] },
+          ],
+        },
+      ],
+    );
+    assert.equal(excl.length, 1, '仅应生成 `)属于` 中文禁区，绝不得排除纯 ASCII 化学符号 `Cl`');
+    assert.equal(excl[0][1], 412, '紧邻中文 token 的独立右括号 `)` 应合并进禁区左边界');
+
+    // 合成宽扁行内长分子式：w=260, h=64 (w/h=4.06 >= 2.2)
+    const cw = 400;
+    const ch = 160;
+    const rgba = new Uint8ClampedArray(cw * ch * 4).fill(255);
+    const fill = (x0, y0, x1, y1, val = 18) => {
+      for (let y = Math.max(0, y0); y <= Math.min(ch - 1, y1); y += 1) {
+        for (let x = Math.max(0, x0); x <= Math.min(cw - 1, x1); x += 1) {
+          const p = (y * cw + x) * 4;
+          rgba[p] = val; rgba[p + 1] = val; rgba[p + 2] = val; rgba[p + 3] = 255;
+        }
+      }
+    };
+    // 分子主体 x=78..310, y=58..112
+    fill(80, 75, 130, 95);
+    fill(130, 84, 210, 86);
+    fill(210, 75, 310, 95);
+    // 左侧 9px 外被切掉的 Cl
+    fill(56, 76, 68, 94);
+    // 顶部 10px 外被切掉的 N
+    fill(180, 42, 192, 54);
+    // 右侧紧粘的 `)属`（位于禁区 x=316..360）
+    fill(318, 70, 355, 100);
+
+    const cropRes = computeInkAwareExpandedCropRect(
+      rgba,
+      cw,
+      ch,
+      { x: 76, y: 60, width: 248, height: 60 },
+      { width: 1000, height: 1000 },
+      {
+        exclusionBoxes: [{ x: 316, y: 65, width: 45, height: 40 }],
+      },
+    );
+    assert.ok(cropRes.x <= 56, `宽扁行内分子式应向左救回 Cl（x=${cropRes.x} 应 <= 56）`);
+    assert.ok(cropRes.y <= 42, `宽扁行内分子式应向上救回顶部 N（y=${cropRes.y} 应 <= 42）`);
+    assert.ok(
+      cropRes.x + cropRes.width <= 316,
+      `右侧 ')属' 必须被精确切齐在硬禁区左缘之外（right=${cropRes.x + cropRes.width} 应 <= 316）`,
+    );
+  }
+
+  // 35. v0.4.0-snapshot.4 回归：纯路线图+无题头(1)-(6)小问自动粘合 + 二阶段边沿薄残片/正文重合假 FIG 拦截
+  {
+    const { mergePureDiagramWithSubQuestions, isSuspiciousStage2NewFigure } = await loadTsModule(
+      'src/services/layout/nativeOcrUtils.ts',
+    );
+    const { mergeStage2OcrFiguresAndMarkdown } = await loadTsModule(
+      'src/features/capture/vlmService.ts',
+    );
+
+    const fused = mergePureDiagramWithSubQuestions(
+      [
+        { bbox: [100, 80, 320, 900], figureBBoxes: [[120, 100, 300, 880]], isMarked: true, label: '' },
+        { bbox: [340, 80, 620, 900], figureBBoxes: [], isMarked: false, label: '(1)' },
+        { bbox: [680, 80, 820, 900], figureBBoxes: [], isMarked: false, label: '15.' },
+      ],
+      [
+        { text: '(1) A 中含氧官能团的名称是______。', bbox: [350, 90, 385, 760] },
+        { text: '15. 下列叙述正确的是', bbox: [690, 90, 725, 620] },
+      ],
+    );
+    assert.equal(fused.length, 2, '纯路线图框 + 无父题头 (1) 小问框应自动合并，独立题 15. 绝不误并');
+    assert.deepEqual(fused[0].bbox, [100, 80, 620, 900]);
+    assert.equal(fused[1].label, '15.');
+
+    // 顶/底边薄残片假图（例如半截 "重排"）
+    assert.equal(
+      isSuspiciousStage2NewFigure([102, 200, 130, 320], [100, 100, 500, 900], []),
+      true,
+      '紧贴顶边且高度 < 16% 的薄残片假图应被拦截',
+    );
+    // 与原生 OCR 常规中文小问行高度重合
+    assert.equal(
+      isSuspiciousStage2NewFigure([400, 120, 445, 700], [100, 100, 800, 900], [
+        { text: '(1) A 中含氧官能团的名称是什么', bbox: [402, 115, 444, 710] },
+      ]),
+      true,
+      '与原生 OCR 中文小问行重合度 >= 0.40 的新造 FIG 应被拦截',
+    );
+
+    const mergeGuard = mergeStage2OcrFiguresAndMarkdown(
+      [],
+      [
+        { id: 'FIG_0', bbox: [102, 200, 130, 320] }, // 顶边薄残片假图
+        { id: 'FIG_1', bbox: [240, 180, 420, 620] }, // 正常印刷结构图
+      ],
+      '{{FIG_0}}\n(1) 如图所示 {{FIG_1}}',
+      (f) => ({ id: f.id, bbox: f.bbox }),
+      { questionBBox: [100, 100, 700, 900], nativeOcrLines: [] },
+    );
+    assert.equal(mergeGuard.figures.length, 1, '仅应保留正常 FIG_1，顶边薄残片假 FIG_0 必须被拦截');
+    assert.equal(mergeGuard.figures[0].id, 'FIG_1');
+    assert.ok(!mergeGuard.markdownContent.includes('{{FIG_0}}'), '被拦截假图占位符应被剥离');
+    assert.ok(mergeGuard.markdownContent.includes('{{FIG_1}}'));
+  }
+
+  // 36. v0.4.0-snapshot.4 回归：一键删图 `removeFigureFromQuestion` 与占位符无冲突重排 + 撤销
+  {
+    const { removeFigureFromQuestion, restoreMergeUndoSnapshot } = await loadTsModule(
+      'src/features/capture/questionMerge.ts',
+    );
+    const orig = {
+      tempId: 'q_del',
+      questionBBox: [0, 0, 500, 500],
+      renderMode: 'hybrid',
+      cropCleanMode: 'remove_red_blue',
+      subject: '化学',
+      tags: [],
+      markdownContent: '草图 {{FIG_0}}\n\n真实图1 {{FIG_1}}\n\n真实图2 {{FIG_2}}',
+      figures: [
+        { id: 'FIG_0', bbox: [10, 10, 50, 50], cleanMode: 'remove_red_blue' },
+        { id: 'FIG_1', bbox: [100, 100, 200, 200], cleanMode: 'remove_red_blue' },
+        { id: 'FIG_2', bbox: [250, 100, 350, 200], cleanMode: 'remove_red_blue' },
+      ],
+      answerSpaceMm: 40,
+      isMarked: true,
+      selected: true,
+    };
+    const res = removeFigureFromQuestion(orig, 0);
+    assert.ok(res);
+    assert.equal(res.nextQuestion.figures.length, 2);
+    assert.deepEqual(res.nextQuestion.figures.map((f) => f.id), ['FIG_0', 'FIG_1']);
+    assert.ok(
+      res.nextQuestion.markdownContent.includes('真实图1 {{FIG_0}}') &&
+        res.nextQuestion.markdownContent.includes('真实图2 {{FIG_1}}') &&
+        !res.nextQuestion.markdownContent.includes('{{FIG_2}}'),
+      `删除 FIG_0 后应无链式覆盖顺延重编号，实际: ${res.nextQuestion.markdownContent}`,
+    );
+    const restored = restoreMergeUndoSnapshot(
+      [{ id: 'p1', questions: [res.nextQuestion], selectedQuestionId: 'q_del', recognizedEmptyHint: false }],
+      {
+        kind: 'remove_figure',
+        mergedTargetPageId: 'p1',
+        mergedTargetTempId: 'q_del',
+        previousActivePageId: 'p1',
+        affectedPages: [{ pageId: 'p1', questions: [orig], selectedQuestionId: 'q_del', recognizedEmptyHint: false }],
+      },
+    );
+    assert.equal(restored[0].questions[0].figures.length, 3, '撤销删图应无损还原全部 3 张图');
+  }
+
+  // 37. v0.4.0-snapshot.4 回归：smiles-drawer 单分子 C1CO1 生成有效 <svg>，畸形/反应 SMILES 回退 null
+  {
+    const { validateAndRenderSmilesSvg } = await loadTsModule('src/utils/smilesRenderer.ts');
+    const validSvg = await validateAndRenderSmilesSvg('C1CO1');
+    assert.ok(
+      typeof validSvg === 'string' && validSvg.includes('<svg') && /<(?:path|line|polygon)\b/i.test(validSvg),
+      `C1CO1 环氧乙烷应渲染出有效矢量 SVG，实际: ${String(validSvg).slice(0, 120)}`,
+    );
+    assert.equal(await validateAndRenderSmilesSvg(''), null, '空 SMILES 必须返回 null');
+    assert.equal(await validateAndRenderSmilesSvg('C1((('), null, '畸形 SMILES 必须安全回退 null');
+    assert.equal(await validateAndRenderSmilesSvg('C>O>C'), null, '反应 SMILES 必须被拒绝返回 null');
+  }
+
   console.log(
-    '✅ Core algorithm verification passed (filename template/UTF-8/Windows, Markdown prototype guard, Seeded CC Grouping ROI-whitened crop/Otsu/bridge/ruled-line/white-gap wall/inward option trim/heteroatom & reaction-arrow hard-stop/2-hop cap, local background division white-paper cleaner & bw_enhance color diagram guard, print layout anti-collapse & oversized page vertical slicing, Stage-1/2 non-overlapping figures merge protection, choice anti-split, i18n ICU plural, question bbox ink snap, XY-Cut sort & edge-stub filter, dual-page seam split & merge, SemVer 2.0 prerelease & channel selection, ONNX PP-DocLayout decode/NMS/fusion, hard exclusion zone & anti-self-whitening guardrail, stream reconcile ONNX preserve, SHA-256 Fail-Closed & redirect guard, official GitHub URL/port guard, staged prerelease versionCode slots, same-col overlap capstone fusion, guarded dropFigureIds, cross-page question merge & undo, continuation heuristic, wide synthesis-route diagram protection).',
+    '✅ Core algorithm verification passed (filename template/UTF-8/Windows, Markdown prototype guard, Seeded CC Grouping ROI-whitened crop/Otsu/bridge/ruled-line/white-gap wall/inward option trim/heteroatom & reaction-arrow hard-stop/2-hop cap, local background division white-paper cleaner & bw_enhance color diagram guard, print layout anti-collapse & oversized page vertical slicing, Stage-1/2 non-overlapping figures merge protection, choice anti-split, i18n ICU plural, question bbox ink snap & dangling digit 1 rescue, XY-Cut sort & edge-stub filter, dual-page seam split & merge, SemVer 2.0 prerelease & channel selection, ONNX PP-DocLayout decode/NMS/fusion, hard exclusion zone & anti-self-whitening guardrail, stream reconcile ONNX preserve, SHA-256 Fail-Closed & redirect guard, official GitHub URL/port guard, staged prerelease versionCode slots, same-col overlap capstone fusion, guarded dropFigureIds, cross-page question merge & undo, continuation heuristic, wide synthesis-route diagram protection, Vision coord convert, native OCR snap/CJK edge trim, pure diagram+subquestion fusion, Stage-2 thin edge-stub fake FIG rejection, removeFigureFromQuestion renumber/undo, smiles-drawer SVG validation).',
   );
 } finally {
   fs.rmSync(tmpDir, { recursive: true, force: true });

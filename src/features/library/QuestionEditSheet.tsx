@@ -25,7 +25,12 @@ import { useBodyScrollLock } from '../../utils/bodyScrollLock';
 import { haptics } from '../../utils/haptics';
 import { createVersionedBlobKey } from '../../utils/id';
 import { cropAndCleanBBox } from '../../utils/imageProcessor';
-import { observeCardOverflowingKatex, renderMistakeHtml } from '../../utils/markdown';
+import {
+  observeCardOverflowingKatex,
+  renderMistakeHtml,
+  type FigureRenderMeta,
+} from '../../utils/markdown';
+import { useSmilesSvgMap } from '../../utils/smilesRenderer';
 import { useI18n } from '../../i18n';
 import { useHideNativeTabBar } from '../../utils/nativeTabBar';
 import { useIsAndroidM3 } from '../../utils/platform';
@@ -256,14 +261,34 @@ export function QuestionEditSheet({
     return map;
   }, [figures, resolvedBlobUrlMap]);
 
+  const smilesSvgMap = useSmilesSvgMap(figures);
+
+  const figureMetaMap = useMemo(() => {
+    const map: Record<string, FigureRenderMeta> = {};
+    for (const fig of figures) {
+      const vectorSvg =
+        fig.smiles && fig.renderMode === 'vector' ? smilesSvgMap[fig.id] : undefined;
+      if (vectorSvg) {
+        map[fig.id] = { vectorSvg };
+      }
+    }
+    return map;
+  }, [figures, smilesSvgMap]);
+
   const renderedMarkdownHtml = useMemo(
-    () => (previewMarkdown ? renderMistakeHtml(markdownContent, figureUrlMap) : ''),
-    [previewMarkdown, markdownContent, figureUrlMap, locale],
+    () =>
+      previewMarkdown
+        ? renderMistakeHtml(markdownContent, figureUrlMap, figureMetaMap)
+        : '',
+    [previewMarkdown, markdownContent, figureUrlMap, figureMetaMap, locale],
   );
 
   const renderedAnalysisHtml = useMemo(
-    () => (previewAnalysis ? renderMistakeHtml(aiAnalysis, figureUrlMap) : ''),
-    [previewAnalysis, aiAnalysis, figureUrlMap, locale],
+    () =>
+      previewAnalysis
+        ? renderMistakeHtml(aiAnalysis, figureUrlMap, figureMetaMap)
+        : '',
+    [previewAnalysis, aiAnalysis, figureUrlMap, figureMetaMap, locale],
   );
 
   const markdownPreviewRef = useRef<HTMLDivElement | null>(null);
@@ -1366,6 +1391,55 @@ export function QuestionEditSheet({
                                 />
                               </div>
                             </div>
+                            {fig.smiles && (
+                              <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+                                <div className="inline-flex items-center rounded-full bg-[var(--lg-surface-secondary)] p-0.5 text-[11px] font-medium">
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setFigures((prev) =>
+                                        prev.map((item) =>
+                                          item.id === fig.id
+                                            ? { ...item, renderMode: 'image' }
+                                            : item,
+                                        ),
+                                      )
+                                    }
+                                    className={`rounded-full px-2.5 py-0.5 transition ${
+                                      fig.renderMode !== 'vector'
+                                        ? 'bg-[var(--lg-surface)] text-[var(--lg-text)] shadow-sm'
+                                        : 'text-[var(--lg-text-secondary)]'
+                                    }`}
+                                  >
+                                    {t('reviewCard.figViewOriginal')}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setFigures((prev) =>
+                                        prev.map((item) =>
+                                          item.id === fig.id
+                                            ? { ...item, renderMode: 'vector' }
+                                            : item,
+                                        ),
+                                      )
+                                    }
+                                    className={`rounded-full px-2.5 py-0.5 transition ${
+                                      fig.renderMode === 'vector'
+                                        ? 'bg-[var(--lg-surface)] text-[var(--lg-accent)] shadow-sm'
+                                        : 'text-[var(--lg-text-secondary)]'
+                                    }`}
+                                  >
+                                    {t('reviewCard.figViewVector')}
+                                  </button>
+                                </div>
+                                {fig.renderMode === 'vector' && (
+                                  <span className="text-[11px] text-[var(--lg-text-tertiary)]">
+                                    {t('reviewCard.smilesVectorDisclaimer')}
+                                  </span>
+                                )}
+                              </div>
+                            )}
                           </div>
                         );
                       })}
