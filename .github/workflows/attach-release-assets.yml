@@ -225,4 +225,4 @@ jobs:
           else
             echo "未勾选 set_latest，保持现有仓库 Latest Release 指针不变"
           fi
-          gh release view "$TARGET_TAG" --json tagName,name,isLatest,isPrerelease,url,assets --jq '{tagName, name, isLatest, isPrerelease, url, assets: [.assets[] | {name, size}]}'
+          gh release view "$TARGET_TAG" --json tagName,name,isPrerelease,url,assets --jq '{tagName, name, isPrerelease, url, assets: [.assets[] | {name, size}]}'
