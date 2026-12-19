@@ -1,7 +1,14 @@
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import { t } from '../../i18n';
-import type { SyncConfig, SyncManifest } from '../../types/schema';
+import type {
+  SyncConfig,
+  SyncManifest,
+  SyncManifestWithMeta,
+  SyncPushManifestOptions,
+  SyncPushManifestResult,
+} from '../../types/schema';
 import { isValidBlobKey } from '../../utils/id';
+import { computeManifestHash, SyncConflictError } from './syncErrors';
 import type { ExtendedSyncProvider } from './webdavAdapter';
 
 export type SupabaseSyncConfig = NonNullable<SyncConfig['supabase']>;
@@ -163,7 +170,7 @@ export class SupabaseSyncProvider implements ExtendedSyncProvider {
     }
   }
 
-  async pullManifest(): Promise<SyncManifest | null> {
+  async pullManifestWithMeta(): Promise<SyncManifestWithMeta | null> {
     const client = this.getClient();
     const { data, error } = await client.storage
       .from(this.bucket)
@@ -194,17 +201,75 @@ export class SupabaseSyncProvider implements ExtendedSyncProvider {
       throw new Error(t('syncAdapter.common.invalidManifestFormat'));
     }
 
+    const revision =
+      typeof parsed.revision === 'number' && Number.isFinite(parsed.revision)
+        ? Math.max(0, Math.floor(parsed.revision))
+        : 0;
+    const etag = computeManifestHash(text);
+
     return {
-      version: 1,
-      updatedAt: typeof parsed.updatedAt === 'number' ? parsed.updatedAt : Date.now(),
-      questions: parsed.questions,
-      ...(Array.isArray(parsed.folders) ? { folders: parsed.folders } : {}),
+      manifest: {
+        version: 1,
+        updatedAt: typeof parsed.updatedAt === 'number' ? parsed.updatedAt : Date.now(),
+        revision,
+        questions: parsed.questions,
+        ...(Array.isArray(parsed.folders) ? { folders: parsed.folders } : {}),
+      },
+      etag,
+      revision,
     };
   }
 
-  async pushManifest(manifest: SyncManifest): Promise<void> {
+  async pullManifest(): Promise<SyncManifest | null> {
+    const meta = await this.pullManifestWithMeta();
+    return meta ? meta.manifest : null;
+  }
+
+  async pushManifest(
+    manifest: SyncManifest,
+    options?: SyncPushManifestOptions,
+  ): Promise<SyncPushManifestResult> {
+    // 写入前核对远端 revision / 内容哈希，防止并发静默覆盖
+    if (
+      options?.createOnly ||
+      options?.expectedEtag != null ||
+      options?.expectedRevision != null ||
+      options?.expectedManifestHash != null
+    ) {
+      const latestRemote = await this.pullManifestWithMeta();
+      if (options.createOnly && latestRemote) {
+        throw new SyncConflictError('Supabase 远端清单已被其他设备创建（并发冲突）');
+      }
+      if (latestRemote) {
+        if (
+          options.expectedRevision != null &&
+          latestRemote.revision != null &&
+          latestRemote.revision !== options.expectedRevision
+        ) {
+          throw new SyncConflictError(
+            `Supabase 清单修订号冲突（期望 ${options.expectedRevision}，远端 ${latestRemote.revision}）`,
+          );
+        }
+        if (
+          options.expectedEtag &&
+          latestRemote.etag &&
+          latestRemote.etag !== options.expectedEtag
+        ) {
+          throw new SyncConflictError('Supabase 清单内容哈希已变化（并发冲突）');
+        }
+        if (
+          options.expectedManifestHash &&
+          latestRemote.etag &&
+          latestRemote.etag !== options.expectedManifestHash
+        ) {
+          throw new SyncConflictError('Supabase 清单内容哈希已变化（并发冲突）');
+        }
+      }
+    }
+
     const client = this.getClient();
-    const payload = new Blob([JSON.stringify(manifest)], {
+    const rawJson = JSON.stringify(manifest);
+    const payload = new Blob([rawJson], {
       type: 'application/json; charset=utf-8',
     });
 
@@ -223,6 +288,8 @@ export class SupabaseSyncProvider implements ExtendedSyncProvider {
         }),
       );
     }
+
+    return { etag: computeManifestHash(rawJson) };
   }
 
   async uploadBlob(key: string, blob: Blob): Promise<void> {

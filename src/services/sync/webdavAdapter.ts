@@ -1,11 +1,19 @@
 import { Capacitor, CapacitorHttp, type HttpOptions } from '@capacitor/core';
-import type { SyncConfig, SyncManifest, SyncProvider } from '../../types/schema';
+import type {
+  SyncConfig,
+  SyncManifest,
+  SyncManifestWithMeta,
+  SyncProvider,
+  SyncPushManifestOptions,
+  SyncPushManifestResult,
+} from '../../types/schema';
 import {
   harmonyHttpRequest,
   isNativeHarmonyPlatform,
 } from '../../utils/harmonyBridge';
 import { t } from '../../i18n';
 import { isValidBlobKey } from '../../utils/id';
+import { computeManifestHash, SyncConflictError } from './syncErrors';
 
 export type WebDavConfig = NonNullable<SyncConfig['webdav']>;
 
@@ -547,7 +555,20 @@ export class WebDavSyncProvider implements ExtendedSyncProvider {
     }
   }
 
-  async pullManifest(): Promise<SyncManifest | null> {
+  private getHeaderCaseInsensitive(
+    headers: Record<string, string>,
+    targetName: string,
+  ): string | null {
+    const lowerTarget = targetName.toLowerCase();
+    for (const [k, v] of Object.entries(headers)) {
+      if (k.toLowerCase() === lowerTarget && typeof v === 'string' && v.trim()) {
+        return v.trim();
+      }
+    }
+    return null;
+  }
+
+  async pullManifestWithMeta(): Promise<SyncManifestWithMeta | null> {
     const manifestUrl = this.buildUrl(['manifest.json']);
     const res = await this.sendRequest({
       url: manifestUrl,
@@ -578,33 +599,76 @@ export class WebDavSyncProvider implements ExtendedSyncProvider {
       throw new Error(t('syncAdapter.common.invalidManifestFormat'));
     }
 
+    const revision =
+      typeof parsed.revision === 'number' && Number.isFinite(parsed.revision)
+        ? Math.max(0, Math.floor(parsed.revision))
+        : 0;
+    const etag =
+      this.getHeaderCaseInsensitive(res.headers, 'etag') ?? computeManifestHash(rawText);
+    const lastModified = this.getHeaderCaseInsensitive(res.headers, 'last-modified');
+
     return {
-      version: 1,
-      updatedAt: typeof parsed.updatedAt === 'number' ? parsed.updatedAt : Date.now(),
-      questions: parsed.questions,
-      ...(Array.isArray(parsed.folders) ? { folders: parsed.folders } : {}),
+      manifest: {
+        version: 1,
+        updatedAt: typeof parsed.updatedAt === 'number' ? parsed.updatedAt : Date.now(),
+        revision,
+        questions: parsed.questions,
+        ...(Array.isArray(parsed.folders) ? { folders: parsed.folders } : {}),
+      },
+      etag,
+      lastModified,
+      revision,
     };
   }
 
-  async pushManifest(manifest: SyncManifest): Promise<void> {
+  async pullManifest(): Promise<SyncManifest | null> {
+    const meta = await this.pullManifestWithMeta();
+    return meta ? meta.manifest : null;
+  }
+
+  async pushManifest(
+    manifest: SyncManifest,
+    options?: SyncPushManifestOptions,
+  ): Promise<SyncPushManifestResult> {
     await this.ensureRemoteDirectories();
     const manifestUrl = this.buildUrl(['manifest.json']);
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json; charset=utf-8',
+    };
+    const isStrongOrWeakEtag =
+      typeof options?.expectedEtag === 'string' &&
+      options.expectedEtag.trim().length > 0 &&
+      !options.expectedEtag.startsWith('fnv1a-');
+    if (isStrongOrWeakEtag) {
+      headers['If-Match'] = options!.expectedEtag!.trim();
+    } else if (options?.createOnly) {
+      headers['If-None-Match'] = '*';
+    }
+
+    const bodyText = JSON.stringify(manifest);
     const res = await this.sendRequest({
       url: manifestUrl,
       method: 'PUT',
-      headers: {
-        'Content-Type': 'application/json; charset=utf-8',
-      },
-      bodyText: JSON.stringify(manifest),
+      headers,
+      bodyText,
       responseType: 'text',
     });
 
+    if (res.status === 412) {
+      throw new SyncConflictError(
+        `WebDAV 清单写入冲突（HTTP 412 Precondition Failed）`,
+      );
+    }
     if (res.status === 404 || res.status === 409) {
       throw new Error(t('syncAdapter.webdav.pushManifestDirMissing', { status: res.status }));
     }
     if (res.status < 200 || res.status >= 300) {
       throw new Error(t('syncAdapter.webdav.pushManifestFailed', { status: res.status }));
     }
+
+    const nextEtag =
+      this.getHeaderCaseInsensitive(res.headers, 'etag') ?? computeManifestHash(bodyText);
+    return { etag: nextEtag };
   }
 
   async uploadBlob(key: string, blob: Blob): Promise<void> {

@@ -1,5 +1,6 @@
 package __ANDROID_APP_PACKAGE__;
 
+import android.content.Context;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Rect;
@@ -19,12 +20,30 @@ import com.google.mlkit.vision.text.chinese.ChineseTextRecognizerOptions;
 import java.io.ByteArrayInputStream;
 import java.io.File;
 import java.io.FileInputStream;
+import java.io.IOException;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 @CapacitorPlugin(name = "NativeAndroidOcr")
 public class NativeAndroidOcrPlugin extends Plugin {
+    private static final int MAX_BASE64_PAYLOAD_CHARS = 28_000_000;
+    private static final long MAX_FILE_BYTES = 20L * 1024L * 1024L;
+    private static final int MAX_BITMAP_LONG_EDGE = 3072;
+
     private final ExecutorService executor = Executors.newSingleThreadExecutor();
+    private final ConcurrentHashMap<PluginCall, PendingCallState> pendingCalls = new ConcurrentHashMap<>();
+
+    private static final class PendingCallState {
+        final long startMs;
+        final AtomicBoolean resolved = new AtomicBoolean(false);
+
+        PendingCallState(long startMs) {
+            this.startMs = startMs;
+        }
+    }
 
     @PluginMethod
     public void recognizeTextLayout(PluginCall call) {
@@ -32,125 +51,172 @@ public class NativeAndroidOcrPlugin extends Plugin {
         final String base64 = call.getString("base64");
         final String filePath = call.getString("filePath");
         final long startMs = System.currentTimeMillis();
+        final PendingCallState callState = new PendingCallState(startMs);
+        pendingCalls.put(call, callState);
 
-        executor.execute(() -> {
-            Bitmap bitmap = null;
-            TextRecognizer recognizer = null;
-            try {
-                byte[] bytes = loadImageBytes(dataUrl, base64, filePath);
-                if (bytes == null || bytes.length == 0) {
-                    resolveUnsupported(call, startMs);
-                    return;
-                }
-
-                int rotationDegrees = readExifRotationDegrees(bytes);
-                bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.length);
-                if (bitmap == null || bitmap.getWidth() <= 0 || bitmap.getHeight() <= 0) {
-                    if (bitmap != null && !bitmap.isRecycled()) {
-                        bitmap.recycle();
+        try {
+            executor.execute(() -> {
+                Bitmap bitmap = null;
+                TextRecognizer recognizer = null;
+                boolean handedOffToTask = false;
+                try {
+                    if (callState.resolved.get()) {
+                        return;
                     }
-                    resolveUnsupported(call, startMs);
-                    return;
-                }
+                    byte[] bytes = loadImageBytes(dataUrl, base64, filePath);
+                    if (bytes == null || bytes.length == 0) {
+                        resolveUnsupported(call, callState);
+                        return;
+                    }
 
-                final int effectiveW = (rotationDegrees == 90 || rotationDegrees == 270)
-                    ? bitmap.getHeight()
-                    : bitmap.getWidth();
-                final int effectiveH = (rotationDegrees == 90 || rotationDegrees == 270)
-                    ? bitmap.getWidth()
-                    : bitmap.getHeight();
-                final Bitmap finalBitmap = bitmap;
-                final TextRecognizer finalRecognizer = TextRecognition.getClient(
-                    new ChineseTextRecognizerOptions.Builder().build()
-                );
-                bitmap = null;
-                recognizer = null;
+                    int rotationDegrees = readExifRotationDegrees(bytes);
+                    bitmap = decodeDownsampledBitmap(bytes, MAX_BITMAP_LONG_EDGE);
+                    if (bitmap == null || bitmap.getWidth() <= 0 || bitmap.getHeight() <= 0) {
+                        resolveUnsupported(call, callState);
+                        return;
+                    }
 
-                InputImage inputImage = InputImage.fromBitmap(finalBitmap, rotationDegrees);
-                finalRecognizer.process(inputImage)
-                    .addOnSuccessListener(visionText -> {
-                        JSArray lines = new JSArray();
-                        for (Text.TextBlock block : visionText.getTextBlocks()) {
-                            for (Text.Line line : block.getLines()) {
-                                String lineText = line.getText();
-                                Rect lineRect = line.getBoundingBox();
-                                if (lineText == null || lineText.trim().isEmpty() || lineRect == null) {
-                                    continue;
-                                }
-                                JSObject lineObj = new JSObject();
-                                lineObj.put("text", lineText.trim());
-                                lineObj.put("bbox", toNorm1000(lineRect, effectiveW, effectiveH));
-                                Float conf = line.getConfidence();
-                                if (conf != null && !Float.isNaN(conf) && !Float.isInfinite(conf)) {
-                                    lineObj.put("confidence", conf.doubleValue());
-                                }
+                    final int effectiveW = (rotationDegrees == 90 || rotationDegrees == 270)
+                        ? bitmap.getHeight()
+                        : bitmap.getWidth();
+                    final int effectiveH = (rotationDegrees == 90 || rotationDegrees == 270)
+                        ? bitmap.getWidth()
+                        : bitmap.getHeight();
+                    recognizer = TextRecognition.getClient(
+                        new ChineseTextRecognizerOptions.Builder().build()
+                    );
 
-                                JSArray tokens = new JSArray();
-                                for (Text.Element elem : line.getElements()) {
-                                    String elemText = elem.getText();
-                                    Rect elemRect = elem.getBoundingBox();
-                                    if (elemText == null || elemText.trim().isEmpty() || elemRect == null) {
+                    final Bitmap finalBitmap = bitmap;
+                    final TextRecognizer finalRecognizer = recognizer;
+                    InputImage inputImage = InputImage.fromBitmap(finalBitmap, rotationDegrees);
+                    finalRecognizer.process(inputImage)
+                        .addOnSuccessListener(visionText -> {
+                            JSArray lines = new JSArray();
+                            for (Text.TextBlock block : visionText.getTextBlocks()) {
+                                for (Text.Line line : block.getLines()) {
+                                    String lineText = line.getText();
+                                    Rect lineRect = line.getBoundingBox();
+                                    if (lineText == null || lineText.trim().isEmpty() || lineRect == null) {
                                         continue;
                                     }
-                                    JSObject tokObj = new JSObject();
-                                    tokObj.put("text", elemText.trim());
-                                    tokObj.put("bbox", toNorm1000(elemRect, effectiveW, effectiveH));
-                                    tokens.put(tokObj);
-                                }
-                                if (tokens.length() > 0) {
-                                    lineObj.put("tokens", tokens);
-                                }
-                                lines.put(lineObj);
-                            }
-                        }
+                                    JSObject lineObj = new JSObject();
+                                    lineObj.put("text", lineText.trim());
+                                    lineObj.put("bbox", toNorm1000(lineRect, effectiveW, effectiveH));
+                                    Float conf = line.getConfidence();
+                                    if (conf != null && !Float.isNaN(conf) && !Float.isInfinite(conf)) {
+                                        lineObj.put("confidence", conf.doubleValue());
+                                    }
 
-                        JSObject result = new JSObject();
-                        result.put("supported", true);
-                        result.put("engine", "android-mlkit");
-                        result.put("elapsedMs", Math.max(0L, System.currentTimeMillis() - startMs));
-                        result.put("lines", lines);
-                        call.resolve(result);
-                    })
-                    .addOnFailureListener(e -> resolveUnsupported(call, startMs))
-                    .addOnCompleteListener(task -> {
-                        try {
-                            finalRecognizer.close();
-                        } catch (Exception ignored) {
-                            // Ignore cleanup error
-                        }
-                        if (!finalBitmap.isRecycled()) {
-                            finalBitmap.recycle();
-                        }
-                    });
-            } catch (Exception e) {
-                if (recognizer != null) {
-                    try {
-                        recognizer.close();
-                    } catch (Exception ignored) {
-                        // Ignore cleanup error
+                                    JSArray tokens = new JSArray();
+                                    for (Text.Element elem : line.getElements()) {
+                                        String elemText = elem.getText();
+                                        Rect elemRect = elem.getBoundingBox();
+                                        if (elemText == null || elemText.trim().isEmpty() || elemRect == null) {
+                                            continue;
+                                        }
+                                        JSObject tokObj = new JSObject();
+                                        tokObj.put("text", elemText.trim());
+                                        tokObj.put("bbox", toNorm1000(elemRect, effectiveW, effectiveH));
+                                        tokens.put(tokObj);
+                                    }
+                                    if (tokens.length() > 0) {
+                                        lineObj.put("tokens", tokens);
+                                    }
+                                    lines.put(lineObj);
+                                }
+                            }
+
+                            JSObject result = new JSObject();
+                            result.put("supported", true);
+                            result.put("engine", "android-mlkit");
+                            result.put("elapsedMs", Math.max(0L, System.currentTimeMillis() - callState.startMs));
+                            result.put("lines", lines);
+                            resolveOnce(call, callState, result);
+                        })
+                        .addOnFailureListener(e -> resolveUnsupported(call, callState))
+                        .addOnCompleteListener(task -> cleanupResources(finalBitmap, finalRecognizer));
+                    handedOffToTask = true;
+                } catch (OutOfMemoryError | Exception ignored) {
+                    resolveUnsupported(call, callState);
+                } finally {
+                    if (!handedOffToTask) {
+                        cleanupResources(bitmap, recognizer);
                     }
                 }
-                if (bitmap != null && !bitmap.isRecycled()) {
-                    bitmap.recycle();
-                }
-                resolveUnsupported(call, startMs);
-            }
-        });
+            });
+        } catch (Exception ignored) {
+            resolveUnsupported(call, callState);
+        }
     }
 
     @Override
     protected void handleOnDestroy() {
         executor.shutdownNow();
+        for (Map.Entry<PluginCall, PendingCallState> entry : pendingCalls.entrySet()) {
+            resolveUnsupported(entry.getKey(), entry.getValue());
+        }
+        pendingCalls.clear();
         super.handleOnDestroy();
     }
 
-    private static void resolveUnsupported(PluginCall call, long startMs) {
+    private void resolveOnce(PluginCall call, PendingCallState state, JSObject payload) {
+        if (state.resolved.compareAndSet(false, true)) {
+            pendingCalls.remove(call);
+            try {
+                call.resolve(payload);
+            } catch (Exception ignored) {
+                // Ignore if bridge already torn down
+            }
+        }
+    }
+
+    private void resolveUnsupported(PluginCall call, PendingCallState state) {
         JSObject fallback = new JSObject();
         fallback.put("supported", false);
         fallback.put("engine", "none");
-        fallback.put("elapsedMs", Math.max(0L, System.currentTimeMillis() - startMs));
+        fallback.put("elapsedMs", Math.max(0L, System.currentTimeMillis() - state.startMs));
         fallback.put("lines", new JSArray());
-        call.resolve(fallback);
+        resolveOnce(call, state, fallback);
+    }
+
+    private static void cleanupResources(Bitmap bitmap, TextRecognizer recognizer) {
+        if (recognizer != null) {
+            try {
+                recognizer.close();
+            } catch (Exception ignored) {
+                // Ignore cleanup error
+            }
+        }
+        if (bitmap != null && !bitmap.isRecycled()) {
+            try {
+                bitmap.recycle();
+            } catch (Exception ignored) {
+                // Ignore cleanup error
+            }
+        }
+    }
+
+    private static int computeInSampleSize(int width, int height, int maxLongEdge) {
+        int inSampleSize = 1;
+        int longEdge = Math.max(width, height);
+        while (longEdge / inSampleSize > maxLongEdge) {
+            inSampleSize *= 2;
+        }
+        return Math.max(1, inSampleSize);
+    }
+
+    private static Bitmap decodeDownsampledBitmap(byte[] bytes, int maxLongEdge) {
+        BitmapFactory.Options bounds = new BitmapFactory.Options();
+        bounds.inJustDecodeBounds = true;
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.length, bounds);
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
+            return null;
+        }
+
+        BitmapFactory.Options opts = new BitmapFactory.Options();
+        opts.inSampleSize = computeInSampleSize(bounds.outWidth, bounds.outHeight, maxLongEdge);
+        opts.inPreferredConfig = Bitmap.Config.ARGB_8888;
+        return BitmapFactory.decodeByteArray(bytes, 0, bytes.length, opts);
     }
 
     private static JSArray toNorm1000(Rect rect, int imgW, int imgH) {
@@ -210,34 +276,79 @@ public class NativeAndroidOcrPlugin extends Plugin {
         }
     }
 
-    private static byte[] loadImageBytes(String dataUrl, String base64, String filePath) {
+    private static boolean isWithinDirectory(File candidate, File allowedRoot) {
+        if (candidate == null || allowedRoot == null) {
+            return false;
+        }
+        try {
+            String candidatePath = candidate.getCanonicalPath();
+            String rootPath = allowedRoot.getCanonicalPath();
+            String prefix = rootPath.endsWith(File.separator) ? rootPath : rootPath + File.separator;
+            return candidatePath.startsWith(prefix);
+        } catch (IOException ignored) {
+            return false;
+        }
+    }
+
+    private boolean isAllowedSandboxFile(File canonicalFile) {
+        Context context = getContext();
+        if (context == null) {
+            return false;
+        }
+        if (isWithinDirectory(canonicalFile, context.getCacheDir())) {
+            return true;
+        }
+        if (isWithinDirectory(canonicalFile, context.getFilesDir())) {
+            return true;
+        }
+        File externalCacheDir = context.getExternalCacheDir();
+        return externalCacheDir != null && isWithinDirectory(canonicalFile, externalCacheDir);
+    }
+
+    private byte[] loadImageBytes(String dataUrl, String base64, String filePath) {
         if (dataUrl != null && !dataUrl.trim().isEmpty()) {
             String trimmed = dataUrl.trim();
             int commaIdx = trimmed.indexOf(',');
             String payload = commaIdx >= 0 ? trimmed.substring(commaIdx + 1) : trimmed;
+            if (payload.length() > MAX_BASE64_PAYLOAD_CHARS) {
+                return null;
+            }
             return Base64.decode(payload, Base64.DEFAULT);
         }
         if (base64 != null && !base64.trim().isEmpty()) {
-            return Base64.decode(base64.trim(), Base64.DEFAULT);
+            String trimmed = base64.trim();
+            if (trimmed.length() > MAX_BASE64_PAYLOAD_CHARS) {
+                return null;
+            }
+            return Base64.decode(trimmed, Base64.DEFAULT);
         }
         if (filePath != null && !filePath.trim().isEmpty()) {
             String normalizedPath = filePath.trim();
             if (normalizedPath.startsWith("file://")) {
                 normalizedPath = normalizedPath.substring("file://".length());
             }
-            File file = new File(normalizedPath);
-            if (!file.exists() || !file.isFile() || file.length() <= 0 || file.length() > 30L * 1024L * 1024L) {
+            File canonicalFile;
+            try {
+                canonicalFile = new File(normalizedPath).getCanonicalFile();
+            } catch (IOException ignored) {
                 return null;
             }
-            byte[] buf = new byte[(int) file.length()];
-            try (FileInputStream fis = new FileInputStream(file)) {
+            if (!isAllowedSandboxFile(canonicalFile)) {
+                return null;
+            }
+            long fileLen = canonicalFile.length();
+            if (!canonicalFile.exists() || !canonicalFile.isFile() || fileLen <= 0 || fileLen > MAX_FILE_BYTES) {
+                return null;
+            }
+            byte[] buf = new byte[(int) fileLen];
+            try (FileInputStream fis = new FileInputStream(canonicalFile)) {
                 int offset = 0;
                 while (offset < buf.length) {
                     int read = fis.read(buf, offset, buf.length - offset);
                     if (read < 0) break;
                     offset += read;
                 }
-                return buf;
+                return offset == buf.length ? buf : null;
             } catch (Exception ignored) {
                 return null;
             }

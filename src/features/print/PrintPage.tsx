@@ -452,10 +452,20 @@ export function PrintPage({ questionIds, initialFolderId = null, onBack }: Print
     [vectorFigureTargets],
   );
   const [vectorSvgMap, setVectorSvgMap] = useState<Record<string, string>>({});
+  const vectorSvgResolvedSigRef = useRef<string>('');
+  const vectorSvgWaitersRef = useRef<Array<() => void>>([]);
+
+  const notifyVectorSvgWaiters = useCallback(() => {
+    const waiters = vectorSvgWaitersRef.current;
+    vectorSvgWaitersRef.current = [];
+    waiters.forEach((resolve) => resolve());
+  }, []);
 
   useEffect(() => {
     if (vectorFigureTargets.length === 0) {
+      vectorSvgResolvedSigRef.current = vectorSig;
       setVectorSvgMap((prev) => (Object.keys(prev).length === 0 ? prev : {}));
+      notifyVectorSvgWaiters();
       return;
     }
     let cancelled = false;
@@ -467,13 +477,35 @@ export function PrintPage({ questionIds, initialFolderId = null, onBack }: Print
         if (svg) next[item.key] = svg;
       }
       if (!cancelled) {
+        vectorSvgResolvedSigRef.current = vectorSig;
         setVectorSvgMap(next);
+        notifyVectorSvgWaiters();
       }
     })();
     return () => {
       cancelled = true;
     };
-  }, [vectorSig]);
+  }, [vectorSig, vectorFigureTargets, notifyVectorSvgWaiters]);
+
+  const vectorSigRef = useRef<string>(vectorSig);
+  vectorSigRef.current = vectorSig;
+
+  const waitForVectorSvgsReady = useCallback(async () => {
+    if (vectorSvgResolvedSigRef.current !== vectorSigRef.current) {
+      await new Promise<void>((resolve) => {
+        const timer = window.setTimeout(resolve, 8000);
+        vectorSvgWaitersRef.current.push(() => {
+          window.clearTimeout(timer);
+          resolve();
+        });
+      });
+    }
+    await new Promise<void>((resolve) => {
+      window.requestAnimationFrame(() => {
+        window.requestAnimationFrame(() => resolve());
+      });
+    });
+  }, []);
 
   // 预渲染题干与解析 HTML，避免操作面板交互时重复运行 KaTeX
   const renderedContentMap = useMemo(() => {
@@ -1155,6 +1187,7 @@ export function PrintPage({ questionIds, initialFolderId = null, onBack }: Print
     setPdfNotice(null);
     setIsPrinting(true);
     try {
+      await waitForVectorSvgsReady();
       await waitForBlobsMounted();
       // 等待图片挂载并提交最后一次有效测量后再冻结分页快照，防止 .native-pdf-export 隐藏沙箱触发 0px 塌缩
       exportFrozenRef.current = true;
@@ -1185,6 +1218,7 @@ export function PrintPage({ questionIds, initialFolderId = null, onBack }: Print
     setPdfNotice(isNativeAndroidPlatform() ? t('print.adapter.androidHint') : null);
     setIsExportingPdf(true);
     try {
+      await waitForVectorSvgsReady();
       await waitForBlobsMounted();
       // 等待图片挂载并提交最后一次有效测量后再冻结分页快照，防止 .native-pdf-export 隐藏沙箱触发 0px 塌缩
       exportFrozenRef.current = true;

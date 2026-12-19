@@ -2256,8 +2256,37 @@ try {
     );
   }
 
+  // 39. P1-07 回归：Stage-2 新增非重叠插图与 Stage-1 ID 冲突重命名时同步改写正文占位符
+  {
+    const { mergeStage2OcrFiguresAndMarkdown } = await loadTsModule(
+      'src/features/capture/vlmService.ts',
+    );
+    const stage1 = [{ id: 'FIG_0', bbox: [100, 100, 260, 400] }];
+    const stage2 = [
+      { id: 'FIG_0', bbox: [420, 100, 620, 450] }, // 非重叠新图但与 Stage-1 同名 FIG_0
+      { id: 'FIG_0', bbox: [660, 100, 820, 450] }, // 第二个冲突新图 -> FIG_2
+    ];
+    const res = mergeStage2OcrFiguresAndMarkdown(
+      stage1,
+      stage2,
+      '题图一 {{FIG_0}}，题图二 {{FIG_0}}，题图三 {{FIG_0}}。',
+      (f) => f,
+      { questionBBox: [50, 50, 900, 900] },
+    );
+    assert.deepEqual(
+      res.figures.map((f) => f.id),
+      ['FIG_0', 'FIG_1', 'FIG_2'],
+      'Stage-1 FIG_0 应保留，两个冲突 Stage-2 新图应重命名为 FIG_1 / FIG_2',
+    );
+    assert.equal(
+      res.markdownContent,
+      '题图一 {{FIG_0}}，题图二 {{FIG_1}}，题图三 {{FIG_2}}。',
+      '两阶段哨兵替换应将冲突占位符逐一同步改写且不覆盖 Stage-1 占位符',
+    );
+  }
+
   console.log(
-    '✅ Core algorithm verification passed (filename template/UTF-8/Windows, Markdown prototype guard, Seeded CC Grouping ROI-whitened crop/Otsu/bridge/ruled-line/white-gap wall/inward option trim/heteroatom & reaction-arrow hard-stop/2-hop cap, local background division white-paper cleaner & bw_enhance color diagram guard, print layout anti-collapse & oversized page vertical slicing, Stage-1/2 non-overlapping figures merge protection, choice anti-split, i18n ICU plural, question bbox ink snap & dangling digit 1 rescue, XY-Cut sort & edge-stub filter, dual-page seam split & merge, SemVer 2.0 prerelease & channel selection, ONNX PP-DocLayout decode/NMS/fusion, hard exclusion zone & anti-self-whitening guardrail, stream reconcile ONNX preserve, SHA-256 Fail-Closed & redirect guard, official GitHub URL/port guard, staged prerelease versionCode slots, same-col overlap capstone fusion, guarded dropFigureIds, cross-page question merge & undo, continuation heuristic, wide synthesis-route diagram protection, Vision coord convert, native OCR snap/CJK edge trim, pure diagram+subquestion fusion, Stage-2 thin edge-stub fake FIG rejection, removeFigureFromQuestion renumber/undo, smiles-drawer SVG validation, wide diagram anti-truncation & (1) bottom hard-stop).',
+    '✅ Core algorithm verification passed (filename template/UTF-8/Windows, Markdown prototype guard, Seeded CC Grouping ROI-whitened crop/Otsu/bridge/ruled-line/white-gap wall/inward option trim/heteroatom & reaction-arrow hard-stop/2-hop cap, local background division white-paper cleaner & bw_enhance color diagram guard, print layout anti-collapse & oversized page vertical slicing, Stage-1/2 non-overlapping figures merge protection, choice anti-split, i18n ICU plural, question bbox ink snap & dangling digit 1 rescue, XY-Cut sort & edge-stub filter, dual-page seam split & merge, SemVer 2.0 prerelease & channel selection, ONNX PP-DocLayout decode/NMS/fusion, hard exclusion zone & anti-self-whitening guardrail, stream reconcile ONNX preserve, SHA-256 Fail-Closed & redirect guard, official GitHub URL/port guard, staged prerelease versionCode slots, same-col overlap capstone fusion, guarded dropFigureIds, cross-page question merge & undo, continuation heuristic, wide synthesis-route diagram protection, Vision coord convert, native OCR snap/CJK edge trim, pure diagram+subquestion fusion, Stage-2 thin edge-stub fake FIG rejection, removeFigureFromQuestion renumber/undo, smiles-drawer SVG validation, wide diagram anti-truncation & (1) bottom hard-stop, Stage-2 ID collision sentinel rename).',
   );
 } finally {
   fs.rmSync(tmpDir, { recursive: true, force: true });

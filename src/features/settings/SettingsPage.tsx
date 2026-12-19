@@ -813,20 +813,35 @@ export function SettingsPage() {
         }));
       });
 
-      void haptics.notifySuccess();
-      updateSyncRuntime((prev) => ({
-        ...prev,
-        lastSyncAt: result.syncedAt,
-        notice: {
-          type: 'success',
-          text: i18nT('settings.syncDone', {
-            pulled: result.addedFromRemote + result.updatedFromRemote,
-            pushed: result.pushedToRemote,
-            downloaded: result.downloadedBlobs,
-            uploaded: result.uploadedBlobs,
-          }),
-        },
-      }));
+      if (result.status === 'partial') {
+        void haptics.notifyWarning();
+        const missingCount =
+          result.failedUploadBlobs.length +
+          result.failedDownloadBlobs.length +
+          result.missingRemoteBlobs.length;
+        updateSyncRuntime((prev) => ({
+          ...prev,
+          notice: {
+            type: 'info',
+            text: `部分同步完成（${missingCount} 张图片未完成：上传失败 ${result.failedUploadBlobs.length}，下载失败 ${result.failedDownloadBlobs.length}，远端缺失 ${result.missingRemoteBlobs.length}），请稍后重新同步补传。`,
+          },
+        }));
+      } else {
+        void haptics.notifySuccess();
+        updateSyncRuntime((prev) => ({
+          ...prev,
+          lastSyncAt: result.syncedAt,
+          notice: {
+            type: 'success',
+            text: i18nT('settings.syncDone', {
+              pulled: result.addedFromRemote + result.updatedFromRemote,
+              pushed: result.pushedToRemote,
+              downloaded: result.downloadedBlobs,
+              uploaded: result.uploadedBlobs,
+            }),
+          },
+        }));
+      }
     } catch (err) {
       void haptics.notifyWarning();
       const message = err instanceof Error ? err.message : i18nT('settings.syncFailed');
@@ -861,8 +876,13 @@ export function SettingsPage() {
       const res = await gcOrphanBlobs();
       await refreshStorageStats();
       if (!mountedRef.current) return;
-      void haptics.notifySuccess();
-      if (res.deletedCount > 0) {
+      if (res.skippedBecauseBusy) {
+        setBackupNotice({
+          type: 'info',
+          text: '当前正在执行同步或备份恢复，已安全跳过孤儿图片清理。',
+        });
+      } else if (res.deletedCount > 0) {
+        void haptics.notifySuccess();
         setBackupNotice({
           type: 'success',
           text: i18nT('settings.cleanBlobsDone', {
@@ -871,6 +891,7 @@ export function SettingsPage() {
           }),
         });
       } else {
+        void haptics.notifySuccess();
         setBackupNotice({
           type: 'info',
           text: i18nT('settings.cleanBlobsNone'),

@@ -89,9 +89,10 @@ function terminateWorkerNow(expectedWorker?: Worker): void {
   }
 }
 
-function scheduleWorkerIdleTerminate(): void {
+function scheduleWorkerIdleTerminate(expectedWorker?: Worker): void {
   clearWorkerIdleTimer();
-  const targetWorker = worker;
+  const targetWorker = expectedWorker ?? worker;
+  if (!targetWorker || worker !== targetWorker) return;
   workerIdleTimer = setTimeout(() => {
     if (worker === targetWorker && targetWorker) {
       void releaseOnnxLayoutEngine();
@@ -399,6 +400,7 @@ export async function detectDocumentLayoutOnDeviceDetailed(
       }
 
       // 3. Transferable 送入独立 Worker 执行推理与解码
+      const activeWorker = ensureWorker();
       const resp = await postWorkerRequest<
         Extract<LayoutWorkerResponse, { type: 'detect_ok' }>
       >(
@@ -425,7 +427,7 @@ export async function detectDocumentLayoutOnDeviceDetailed(
         lastError: null,
         lastRunAt: Date.now(),
       });
-      scheduleWorkerIdleTerminate();
+      scheduleWorkerIdleTerminate(activeWorker);
 
       appLogger.info('vlm', `端侧 ONNX 版面检测完成 (${spec.name}, ${resp.blocks.length} 块, ${totalMs}ms)`, {
         modelId,

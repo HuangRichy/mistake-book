@@ -3635,6 +3635,8 @@ export function mergeStage2OcrFiguresAndMarkdown<T extends { id: string; bbox: B
   const droppedFigureIds: string[] = [];
   const droppedRawBBoxes: BBox[] = [];
   const rejectedNewIds: string[] = [];
+  const renamedStage2Ids: Array<{ oldId: string; newId: string }> = [];
+  const keptStage1Ids = new Set<string>();
   let finalFigures: T[];
 
   if (validStage1.length > 0) {
@@ -3656,6 +3658,7 @@ export function mergeStage2OcrFiguresAndMarkdown<T extends { id: string; bbox: B
         id = `FIG_${suffix}`;
       }
       usedIds.add(id);
+      keptStage1Ids.add(id);
       finalFigures.push({
         ...fig,
         id,
@@ -3679,11 +3682,15 @@ export function mergeStage2OcrFiguresAndMarkdown<T extends { id: string; bbox: B
         continue;
       }
 
-      let id = s2.id.trim();
+      const rawId = s2.id.trim();
+      let id = rawId;
       if (!id || usedIds.has(id)) {
         let suffix = finalFigures.length;
         while (usedIds.has(`FIG_${suffix}`)) suffix += 1;
         id = `FIG_${suffix}`;
+        if (rawId && rawId !== id) {
+          renamedStage2Ids.push({ oldId: rawId, newId: id });
+        }
       }
       usedIds.add(id);
       finalFigures.push(createStage2Figure({ id, bbox: s2.bbox }));
@@ -3697,11 +3704,15 @@ export function mergeStage2OcrFiguresAndMarkdown<T extends { id: string; bbox: B
         rejectedNewIds.push(fig.id.trim());
         return;
       }
-      let id = fig.id.trim() || `FIG_${idx}`;
+      const rawId = fig.id.trim();
+      let id = rawId || `FIG_${idx}`;
       if (usedIds.has(id)) {
         let suffix = idx;
         while (usedIds.has(`FIG_${suffix}`)) suffix += 1;
         id = `FIG_${suffix}`;
+        if (rawId && rawId !== id) {
+          renamedStage2Ids.push({ oldId: rawId, newId: id });
+        }
       }
       usedIds.add(id);
       finalFigures.push(createStage2Figure({ id, bbox: fig.bbox }));
@@ -3711,10 +3722,56 @@ export function mergeStage2OcrFiguresAndMarkdown<T extends { id: string; bbox: B
   }
 
   const allStrippedIds = [...droppedFigureIds, ...rejectedNewIds.filter(Boolean)];
-  const sanitizedMarkdown =
+  let sanitizedMarkdown =
     allStrippedIds.length > 0
       ? stripDroppedFigurePlaceholders(stage2Markdown, allStrippedIds)
       : stage2Markdown;
+
+  // 若 Stage-2 新增非重叠插图与 Stage-1 发生 ID 冲突而重命名，用两阶段哨兵同步改写正文占位符
+  if (renamedStage2Ids.length > 0 && sanitizedMarkdown) {
+    const sentinelEntries: Array<{ sentinel: string; newId: string }> = [];
+    // Phase 1: 将需要改写的 {{oldId}} 替换为唯一哨兵
+    renamedStage2Ids.forEach((entry, idx) => {
+      const sentinel = `__MB_STAGE2_FIG_RENAME_${idx}__`;
+      const escaped = entry.oldId.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const placeholderRe = new RegExp(`\\{\\{\\s*${escaped}\\s*\\}\\}`, 'g');
+      if (keptStage1Ids.has(entry.oldId)) {
+        let matchIndex = 0;
+        let replaced = false;
+        sanitizedMarkdown = sanitizedMarkdown.replace(placeholderRe, (match) => {
+          matchIndex += 1;
+          // 保留首次出现的占位符归属 Stage-1，后续冲突占位符改写为重命名后的 Stage-2 ID
+          if (matchIndex === 1) {
+            return match;
+          }
+          if (!replaced) {
+            replaced = true;
+            return sentinel;
+          }
+          return match;
+        });
+        if (replaced) {
+          sentinelEntries.push({ sentinel, newId: entry.newId });
+        }
+      } else {
+        let replaced = false;
+        sanitizedMarkdown = sanitizedMarkdown.replace(placeholderRe, (match) => {
+          if (!replaced) {
+            replaced = true;
+            return sentinel;
+          }
+          return match;
+        });
+        if (replaced) {
+          sentinelEntries.push({ sentinel, newId: entry.newId });
+        }
+      }
+    });
+    // Phase 2: 将唯一哨兵替换为最终无冲突 {{newId}}
+    for (const item of sentinelEntries) {
+      sanitizedMarkdown = sanitizedMarkdown.split(item.sentinel).join(`{{${item.newId}}}`);
+    }
+  }
 
   const { markdownContent, restoredPlaceholders } = ensureFigurePlaceholdersInMarkdown(
     sanitizedMarkdown,

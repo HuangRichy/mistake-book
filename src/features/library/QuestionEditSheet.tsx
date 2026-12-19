@@ -330,7 +330,13 @@ export function QuestionEditSheet({
     for (let i = 0; i < figures.length; i += 1) {
       const a = figures[i];
       const b = origFigs[i];
-      if (a.id !== b.id || a.cleanMode !== b.cleanMode || a.blobKey !== b.blobKey) {
+      if (
+        a.id !== b.id ||
+        a.cleanMode !== b.cleanMode ||
+        a.blobKey !== b.blobKey ||
+        (a.renderMode ?? 'image') !== (b.renderMode ?? 'image') ||
+        (a.smiles ?? '') !== (b.smiles ?? '')
+      ) {
         return true;
       }
     }

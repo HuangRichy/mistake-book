@@ -2234,6 +2234,7 @@ export function mergeQuestionIntoPrevious(pageId: string, tempId: string): boole
       ? {
           nextSourceImageBlob: sourcePage.normalizedImage?.blob,
           nextOnnxLayoutBlocks: sourcePage.onnxLayoutBlocks,
+          nextNativeOcrLines: sourcePage.nativeOcrLines,
         }
       : undefined,
   );

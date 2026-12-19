@@ -161,8 +161,27 @@ export interface SyncConfig {
 export interface SyncManifest {
   version: 1;
   updatedAt: number;
+  revision?: number;
   questions: MistakeQuestion[];
   folders?: FolderItem[];
+}
+
+export interface SyncManifestWithMeta {
+  manifest: SyncManifest;
+  etag?: string | null;
+  lastModified?: string | null;
+  revision?: number | null;
+}
+
+export interface SyncPushManifestOptions {
+  expectedEtag?: string | null;
+  expectedRevision?: number | null;
+  expectedManifestHash?: string | null;
+  createOnly?: boolean;
+}
+
+export interface SyncPushManifestResult {
+  etag?: string | null;
 }
 
 // 云端同步提供方统一接口
@@ -170,7 +189,11 @@ export interface SyncProvider {
   id: string;
   testConnection(): Promise<{ ok: boolean; message: string }>;
   pullManifest(): Promise<SyncManifest | null>;
-  pushManifest(manifest: SyncManifest): Promise<void>;
+  pullManifestWithMeta?(): Promise<SyncManifestWithMeta | null>;
+  pushManifest(
+    manifest: SyncManifest,
+    options?: SyncPushManifestOptions,
+  ): Promise<SyncPushManifestResult | void>;
   uploadBlob(key: string, blob: Blob): Promise<void>;
   downloadBlob(key: string): Promise<Blob | null>;
 }

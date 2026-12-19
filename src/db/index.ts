@@ -378,47 +378,150 @@ export async function getStorageStats(): Promise<StorageStats> {
 export interface OrphanBlobGcResult {
   deletedCount: number;
   freedBytes: number;
+  skippedBecauseBusy?: boolean;
+}
+
+export interface OrphanBlobGcOptions {
+  /** 软删除记录的本地保留保护期（默认 24 小时，避免误删待同步/待恢复题图） */
+  gracePeriodMs?: number;
+  /** 最近一次成功同步时间戳（未同步的软删除题图强制保护） */
+  lastSyncAt?: number;
+}
+
+const DEFAULT_GC_GRACE_PERIOD_MS = 24 * 60 * 60 * 1000;
+let activeGcSuspendCount = 0;
+let activeGcPromise: Promise<OrphanBlobGcResult> | null = null;
+
+/**
+ * 获取孤儿图片 GC 互斥守卫：在云同步、ZIP 备份导入/导出期间暂停 GC，杜绝并发误删
+ */
+export function acquireBlobGcGuard(): () => void {
+  activeGcSuspendCount += 1;
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    activeGcSuspendCount = Math.max(0, activeGcSuspendCount - 1);
+  };
+}
+
+export function isBlobGcSuspended(): boolean {
+  return activeGcSuspendCount > 0;
+}
+
+export async function withBlobGcSuspended<T>(fn: () => Promise<T>): Promise<T> {
+  const release = acquireBlobGcGuard();
+  try {
+    return await fn();
+  } finally {
+    release();
+  }
 }
 
 /**
- * 在单个 Dexie 读写事务中清理不再被任何有效（未软删除）题目引用的孤儿图片，防止与拍题并发落库误删新图
+ * 收集需要受 GC 保护的图片键：全部有效题目 + 尚未同步或处于保护期内的软删除题目
  */
-export async function gcOrphanBlobs(): Promise<OrphanBlobGcResult> {
-  let deletedCount = 0;
-  let freedBytes = 0;
+export function collectProtectedBlobKeysForGc(
+  questions: Array<{
+    deleted?: boolean;
+    updatedAt?: number;
+    sourceBlobKey?: string;
+    croppedQuestionBlobKey?: string;
+    figures?: Array<{ blobKey?: string }>;
+  }>,
+  options?: { now?: number; gracePeriodMs?: number; lastSyncAt?: number },
+): Set<string> {
+  const now = options?.now ?? Date.now();
+  const gracePeriodMs = options?.gracePeriodMs ?? DEFAULT_GC_GRACE_PERIOD_MS;
+  const lastSyncAt = options?.lastSyncAt ?? 0;
+  const protectedKeys = new Set<string>();
 
-  await db.transaction('rw', [db.questions, db.blobs], async () => {
-    const referenced = new Set<string>();
-    await db.questions.each((q) => {
-      if (q.deleted) return;
-      if (q.sourceBlobKey?.trim()) referenced.add(q.sourceBlobKey.trim());
-      if (q.croppedQuestionBlobKey?.trim()) referenced.add(q.croppedQuestionBlobKey.trim());
-      if (Array.isArray(q.figures)) {
-        for (const fig of q.figures) {
-          if (fig?.blobKey?.trim()) referenced.add(fig.blobKey.trim());
-        }
+  for (const q of questions) {
+    if (q.deleted) {
+      const updatedAt = typeof q.updatedAt === 'number' ? q.updatedAt : 0;
+      const isUnsyncedDeletion = lastSyncAt > 0 ? updatedAt > lastSyncAt : true;
+      const isInGracePeriod = now - updatedAt < gracePeriodMs;
+      if (!isUnsyncedDeletion && !isInGracePeriod) {
+        continue;
       }
-    });
-
-    const orphanKeys: string[] = [];
-    await db.blobs.each((record) => {
-      if (!referenced.has(record.key)) {
-        orphanKeys.push(record.key);
-        freedBytes +=
-          typeof record.size === 'number' ? record.size : (record.blob?.size ?? 0);
-      }
-    });
-
-    if (orphanKeys.length > 0) {
-      await db.blobs.bulkDelete(orphanKeys);
-      deletedCount = orphanKeys.length;
     }
-  });
+    if (q.sourceBlobKey?.trim()) protectedKeys.add(q.sourceBlobKey.trim());
+    if (q.croppedQuestionBlobKey?.trim()) protectedKeys.add(q.croppedQuestionBlobKey.trim());
+    if (Array.isArray(q.figures)) {
+      for (const fig of q.figures) {
+        if (fig?.blobKey?.trim()) protectedKeys.add(fig.blobKey.trim());
+      }
+    }
+  }
+  return protectedKeys;
+}
 
-  return {
-    deletedCount,
-    freedBytes,
+/**
+ * 在单个 Dexie 读写事务中清理不再受保护的孤儿图片（与云同步/备份互斥，防止并发误删）
+ */
+export async function gcOrphanBlobs(
+  options?: OrphanBlobGcOptions,
+): Promise<OrphanBlobGcResult> {
+  if (isBlobGcSuspended()) {
+    return { deletedCount: 0, freedBytes: 0, skippedBecauseBusy: true };
+  }
+  if (activeGcPromise) {
+    return activeGcPromise;
+  }
+
+  const runGc = async (): Promise<OrphanBlobGcResult> => {
+    let deletedCount = 0;
+    let freedBytes = 0;
+    let skippedBecauseBusy = false;
+
+    const effectiveLastSyncAt =
+      typeof options?.lastSyncAt === 'number'
+        ? options.lastSyncAt
+        : (await getSyncConfig().catch(() => DEFAULT_SYNC_CONFIG)).lastSyncAt ?? 0;
+
+    await db.transaction('rw', [db.questions, db.blobs], async () => {
+      if (isBlobGcSuspended()) {
+        skippedBecauseBusy = true;
+        return;
+      }
+      const questions = await db.questions.toArray();
+      const referenced = collectProtectedBlobKeysForGc(questions, {
+        now: Date.now(),
+        gracePeriodMs: options?.gracePeriodMs ?? DEFAULT_GC_GRACE_PERIOD_MS,
+        lastSyncAt: effectiveLastSyncAt,
+      });
+
+      const orphanKeys: string[] = [];
+      await db.blobs.each((record) => {
+        if (!referenced.has(record.key)) {
+          orphanKeys.push(record.key);
+          freedBytes +=
+            typeof record.size === 'number' ? record.size : (record.blob?.size ?? 0);
+        }
+      });
+
+      if (orphanKeys.length > 0 && !isBlobGcSuspended()) {
+        await db.blobs.bulkDelete(orphanKeys);
+        deletedCount = orphanKeys.length;
+      } else if (isBlobGcSuspended()) {
+        freedBytes = 0;
+        skippedBecauseBusy = true;
+      }
+    });
+
+    return {
+      deletedCount,
+      freedBytes,
+      ...(skippedBecauseBusy ? { skippedBecauseBusy: true } : {}),
+    };
   };
+
+  activeGcPromise = runGc();
+  try {
+    return await activeGcPromise;
+  } finally {
+    activeGcPromise = null;
+  }
 }
 
 /**

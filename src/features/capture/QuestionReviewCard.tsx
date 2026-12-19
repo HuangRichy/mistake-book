@@ -197,7 +197,7 @@ export function QuestionReviewCard({
       question.figures
         .map(
           (f) =>
-            `${f.id}:${f.bbox.join(',')}:${f.cleanMode}:${getBlobIdentity(f.customBlob)}:${getBlobIdentity(f.sourceImageBlob)}:${f.sourceClampBBox?.join(',') ?? ''}:${f.sourceNativeOcrLines?.length ?? 0}`,
+            `${f.id}:${f.bbox.join(',')}:${f.cleanMode}:${getBlobIdentity(f.customBlob)}:${getBlobIdentity(f.sourceImageBlob)}:${f.sourceClampBBox?.join(',') ?? ''}:${f.sourceOnnxLayoutBlocks?.length ?? 0}:${f.sourceNativeOcrLines?.length ?? 0}`,
         )
         .join('|'),
     [question.figures],
@@ -241,8 +241,12 @@ export function QuestionReviewCard({
           for (const fig of figuresRef.current) {
             const figSourceBlob = fig.sourceImageBlob ?? sourceBlob;
             const figClampBBox = fig.sourceClampBBox ?? questionBBoxRef.current;
-            const figOnnxBlocks = fig.sourceOnnxLayoutBlocks ?? onnxLayoutBlocksRef.current;
-            const figOcrLines = fig.sourceNativeOcrLines ?? nativeOcrLinesRef.current;
+            const figOnnxBlocks = fig.sourceImageBlob
+              ? fig.sourceOnnxLayoutBlocks
+              : onnxLayoutBlocksRef.current;
+            const figOcrLines = fig.sourceImageBlob
+              ? fig.sourceNativeOcrLines
+              : nativeOcrLinesRef.current;
             const figLayoutKey = `${figOnnxBlocks?.length ? `onnx:${figOnnxBlocks.length}` : 'none'}:${figOcrLines?.length ? `ocr:${figOcrLines.length}` : 'noocr'}`;
             const sig = `${fig.bbox.join(',')}:${fig.cleanMode}:${getBlobIdentity(figSourceBlob)}:${figClampBBox.join(',')}:${figLayoutKey}`;
             let blob: Blob;
@@ -497,8 +501,12 @@ export function QuestionReviewCard({
     try {
       const figSourceBlob = fig.sourceImageBlob ?? sourceBlob;
       const figClampBBox = fig.sourceClampBBox ?? question.questionBBox;
-      const figOnnxBlocks = fig.sourceOnnxLayoutBlocks ?? onnxLayoutBlocksRef.current;
-      const figOcrLines = fig.sourceNativeOcrLines ?? nativeOcrLinesRef.current;
+      const figOnnxBlocks = fig.sourceImageBlob
+        ? fig.sourceOnnxLayoutBlocks
+        : onnxLayoutBlocksRef.current;
+      const figOcrLines = fig.sourceImageBlob
+        ? fig.sourceNativeOcrLines
+        : nativeOcrLinesRef.current;
       const figLayoutKey = `${figOnnxBlocks?.length ? `onnx:${figOnnxBlocks.length}` : 'none'}:${figOcrLines?.length ? `ocr:${figOcrLines.length}` : 'noocr'}`;
       const sig = `${fig.bbox.join(',')}:${fig.cleanMode}:${getBlobIdentity(figSourceBlob)}:${figClampBBox.join(',')}:${figLayoutKey}`;
       let baseBlob =

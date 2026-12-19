@@ -40,6 +40,7 @@ export interface HarmonyHttpResponse {
   headers: Record<string, string>;
   data: string;
   isBase64: boolean;
+  finalUrl?: string;
   error?: string;
 }
 

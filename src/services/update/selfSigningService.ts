@@ -343,6 +343,7 @@ async function httpGetText(
       ok: res.status >= 200 && res.status < 300,
       status: res.status,
       text: res.data ?? '',
+      finalUrl: typeof res.finalUrl === 'string' && res.finalUrl ? res.finalUrl : url,
     };
   }
 
