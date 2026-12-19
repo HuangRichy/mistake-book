@@ -1,5 +1,8 @@
 import type { BBox, CapturePipelineMode, CleanMode } from '../../types/schema';
-import type { OnnxLayoutBlock } from '../../services/layout/layoutTypes';
+import type {
+  OnnxLayoutBlock,
+  OnnxLayoutDegradeReason,
+} from '../../services/layout/layoutTypes';
 
 /**
  * 归一化后的拍摄原图结构（与 normalizeImageFile 返回一致，不常驻 2-3MB dataUrl）
@@ -19,6 +22,12 @@ export interface DraftFigure {
   cleanMode: CleanMode;
   /** 用户使用「擦笔迹」白笔涂抹后的自定义图像（当 bbox 或 cleanMode 变化时自动清除重置） */
   customBlob?: Blob;
+  /** 跨页合并时记录的源页图像 Blob（缺省时使用当前所属页的 normalizedImage.blob） */
+  sourceImageBlob?: Blob;
+  /** 跨页合并时记录的源题框坐标（供防切边裁剪与排除禁区计算使用） */
+  sourceClampBBox?: BBox;
+  /** 跨页合并时记录的源页端侧 ONNX 版面块 */
+  sourceOnnxLayoutBlocks?: OnnxLayoutBlock[];
 }
 
 /**
@@ -105,6 +114,10 @@ export interface PageTask {
   onnxLayoutBlocks?: OnnxLayoutBlock[];
   /** 端侧 ONNX 推理耗时（毫秒） */
   onnxLayoutDurationMs?: number;
+  /** 端侧 ONNX 运行状态（供拍题页透明展示融合耗时或降级原因） */
+  onnxLayoutStatus?: 'fused' | 'degraded' | 'disabled';
+  /** 端侧 ONNX 降级原因 */
+  onnxLayoutDegradeReason?: OnnxLayoutDegradeReason;
   /** 本页是否已入库保存（避免重复入库） */
   saved: boolean;
   /** 本页已入库保存的题目 ID 列表 */

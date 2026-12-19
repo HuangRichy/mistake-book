@@ -3,6 +3,7 @@ import { appLogger } from '../../utils/appLogger';
 import { getStoredModelBuffer, getStoredModelMeta } from './layoutModelManager';
 import {
   ONNX_LAYOUT_MODEL_SPECS,
+  type OnnxLayoutDetailedOutcome,
   type OnnxLayoutDetectionResult,
 } from './layoutTypes';
 import type {
@@ -315,12 +316,12 @@ export async function releaseOnnxLayoutEngine(): Promise<void> {
 }
 
 /**
- * 执行一次串行端侧 ONNX 文档版面检测：
- * - 未下载对应模型、浏览器不支持 Worker/WASM、超时（10s）或任意异常时，静默返回 null 无感降级回纯 VLM + CV 管线；
+ * 执行一次串行端侧 ONNX 文档版面检测并返回结构化状态（fused / degraded+reason）。
+ * - 供拍题页透明展示端侧模型实际运行状态与降级原因；
  * - 串行队列保证同一时刻仅跑一帧，严防移动端 WebView 峰值内存飙升；
- * - 闲置 60 秒后自动在 Worker 侧 session.release() 并回收 Worker。
+ * - 闲置 65 秒后自动释放 Worker。
  */
-export async function detectDocumentLayoutOnDevice(
+export async function detectDocumentLayoutOnDeviceDetailed(
   imageBlob: Blob,
   modelId: OnnxLayoutModelId,
   options?: {
@@ -328,22 +329,29 @@ export async function detectDocumentLayoutOnDevice(
     scoreThreshold?: number;
     timeoutMs?: number;
   },
-): Promise<OnnxLayoutDetectionResult | null> {
+): Promise<OnnxLayoutDetailedOutcome> {
   if (typeof Worker === 'undefined' || typeof WebAssembly === 'undefined') {
-    return null;
+    return { status: 'degraded', reason: 'unsupported' };
   }
   if (options?.signal?.aborted) {
-    return null;
+    return { status: 'degraded', reason: 'timeout' };
   }
 
   // 快速检查模型是否已下载（避免未下载时启动 Worker）
-  const meta = await getStoredModelMeta(modelId);
+  let meta: Awaited<ReturnType<typeof getStoredModelMeta>>;
+  try {
+    meta = await getStoredModelMeta(modelId);
+  } catch {
+    return { status: 'degraded', reason: 'error' };
+  }
   if (!meta) {
-    return null;
+    return { status: 'degraded', reason: 'model_not_downloaded' };
   }
 
-  const runTask = async (): Promise<OnnxLayoutDetectionResult | null> => {
-    if (options?.signal?.aborted) return null;
+  const runTask = async (): Promise<OnnxLayoutDetailedOutcome> => {
+    if (options?.signal?.aborted) {
+      return { status: 'degraded', reason: 'timeout' };
+    }
     clearWorkerIdleTimer();
 
     const spec = ONNX_LAYOUT_MODEL_SPECS[modelId];
@@ -354,7 +362,12 @@ export async function detectDocumentLayoutOnDevice(
       // 1. 如尚未加载或模型已切换，先从 IndexedDB 加载权重初始化单线程 WASM Session
       if (!worker || loadedModelId !== modelId) {
         const storedBuf = await getStoredModelBuffer(modelId);
-        if (!storedBuf || options?.signal?.aborted) return null;
+        if (!storedBuf) {
+          return { status: 'degraded', reason: 'model_not_downloaded' };
+        }
+        if (options?.signal?.aborted) {
+          return { status: 'degraded', reason: 'timeout' };
+        }
         // 直接 Transferable 移交独立的 IndexedDB 返回缓冲，消除冗余 .slice(0) 峰值拷贝
         await postWorkerRequest(
           {
@@ -372,14 +385,18 @@ export async function detectDocumentLayoutOnDevice(
         updateStats({ loadedModelId: modelId });
       }
 
-      if (options?.signal?.aborted) return null;
+      if (options?.signal?.aborted) {
+        return { status: 'degraded', reason: 'timeout' };
+      }
 
       // 2. 在主线程离屏 Canvas 缩放至 480×480 / 640×640 并立即释放 Canvas
       const { rgbaBuffer, origWidth, origHeight } = await extractResizedRgbaForLayout(
         imageBlob,
         spec.inputSize,
       );
-      if (options?.signal?.aborted) return null;
+      if (options?.signal?.aborted) {
+        return { status: 'degraded', reason: 'timeout' };
+      }
 
       // 3. Transferable 送入独立 Worker 执行推理与解码
       const resp = await postWorkerRequest<
@@ -417,15 +434,26 @@ export async function detectDocumentLayoutOnDevice(
         totalMs,
       });
 
+      if (resp.blocks.length === 0) {
+        return { status: 'degraded', reason: 'empty' };
+      }
+
       return {
-        blocks: resp.blocks,
-        modelId,
-        durationMs: totalMs,
-        imageWidth: origWidth,
-        imageHeight: origHeight,
+        status: 'fused',
+        result: {
+          blocks: resp.blocks,
+          modelId,
+          durationMs: totalMs,
+          imageWidth: origWidth,
+          imageHeight: origHeight,
+        },
       };
     } catch (err) {
       const errMsg = err instanceof Error ? err.message : String(err);
+      const isTimeoutOrAbort =
+        Boolean(options?.signal?.aborted) ||
+        (err instanceof DOMException && err.name === 'AbortError') ||
+        /超时|timeout|aborted/i.test(errMsg);
       // 异常后重置会话状态并回收 Worker，避免后续推理复用失效 Session 永久失败
       terminateWorkerNow();
       updateStats({
@@ -436,16 +464,32 @@ export async function detectDocumentLayoutOnDevice(
         modelId,
         error: errMsg,
       });
-      return null;
+      return { status: 'degraded', reason: isTimeoutOrAbort ? 'timeout' : 'error' };
     }
   };
 
   // 严格串行调度，防止并发推理导致移动端内存峰值翻倍
-  let result: OnnxLayoutDetectionResult | null = null;
+  let outcome: OnnxLayoutDetailedOutcome = { status: 'degraded', reason: 'error' };
   const chained = serialQueue.then(async () => {
-    result = await runTask();
+    outcome = await runTask();
   });
   serialQueue = chained.catch(() => undefined);
   await chained;
-  return result;
+  return outcome;
+}
+
+/**
+ * 执行一次串行端侧 ONNX 文档版面检测（兼容旧签名，仅返回结果或 null）。
+ */
+export async function detectDocumentLayoutOnDevice(
+  imageBlob: Blob,
+  modelId: OnnxLayoutModelId,
+  options?: {
+    signal?: AbortSignal;
+    scoreThreshold?: number;
+    timeoutMs?: number;
+  },
+): Promise<OnnxLayoutDetectionResult | null> {
+  const outcome = await detectDocumentLayoutOnDeviceDetailed(imageBlob, modelId, options);
+  return outcome.status === 'fused' ? outcome.result : null;
 }

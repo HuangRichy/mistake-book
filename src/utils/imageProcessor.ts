@@ -1343,6 +1343,8 @@ export interface CropAndCleanOptions {
   clampBoundsBBox?: BBox;
   /** 可选外部硬禁区框（0–1000 归一化 BBox 数组，来自端侧 ONNX 版面检测），防止聚类跨行吸收并在洗白后抹白外部残留墨迹 */
   exclusionBBoxes?: readonly BBox[];
+  /** 可选端侧 ONNX figure 框（0–1000 归一化 BBox 数组，供宽幅路线图优先对齐） */
+  onnxFigureBBoxes?: readonly BBox[];
 }
 
 const MAX_INK_AWARE_CROP_CONCURRENCY = 2;
@@ -1527,6 +1529,38 @@ export async function cropAndCleanBBox(
                 height: r.height * scaleY,
               }))
             : undefined;
+        const haloOnnxFigureBoxes: PixelRect[] | undefined =
+          Array.isArray(options.onnxFigureBBoxes) && options.onnxFigureBBoxes.length > 0
+            ? options.onnxFigureBBoxes
+                .filter((fb) => Array.isArray(fb) && fb.length >= 4)
+                .map((fb) => {
+                  const fy0 = Math.min(clampCoord(fb[0]), clampCoord(fb[2]));
+                  const fy1 = Math.max(clampCoord(fb[0]), clampCoord(fb[2]));
+                  const fx0 = Math.min(clampCoord(fb[1]), clampCoord(fb[3]));
+                  const fx1 = Math.max(clampCoord(fb[1]), clampCoord(fb[3]));
+                  const px0 = Math.round((fx0 / 1000) * decoded.width);
+                  const py0 = Math.round((fy0 / 1000) * decoded.height);
+                  const px1 = Math.round((fx1 / 1000) * decoded.width);
+                  const py1 = Math.round((fy1 / 1000) * decoded.height);
+                  return {
+                    x: (px0 - haloLeft) * scaleX,
+                    y: (py0 - haloTop) * scaleY,
+                    width: Math.max(0, (px1 - px0) * scaleX),
+                    height: Math.max(0, (py1 - py0) * scaleY),
+                  };
+                })
+                .filter((r) => r.width > 1 && r.height > 1)
+            : undefined;
+        const questionWidthPx = options.clampBoundsBBox
+          ? Math.max(
+              0,
+              Math.abs(
+                clampCoord(options.clampBoundsBBox[3]) - clampCoord(options.clampBoundsBBox[1]),
+              ) / 1000,
+            ) *
+            decoded.width *
+            scaleX
+          : undefined;
         const refined = computeInkAwareExpandedCropRect(
           haloRgba,
           maskW,
@@ -1546,6 +1580,10 @@ export async function cropAndCleanBBox(
             breathingPx: 5,
             idleWhiteMarginPx: 3,
             ...(haloExclusionBoxes ? { exclusionBoxes: haloExclusionBoxes } : {}),
+            ...(haloOnnxFigureBoxes && haloOnnxFigureBoxes.length > 0
+              ? { onnxFigureBoxes: haloOnnxFigureBoxes }
+              : {}),
+            ...(questionWidthPx && questionWidthPx > 0 ? { questionWidthPx } : {}),
           },
         );
         const mappedLeft = Math.max(boundL, Math.floor(haloLeft + refined.x / scaleX));

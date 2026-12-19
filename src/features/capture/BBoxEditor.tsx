@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type { PointerEvent as ReactPointerEvent } from 'react';
 import {
   Check,
+  Combine,
   ImagePlus,
   Loader2,
   PlusSquare,
@@ -81,6 +82,7 @@ export interface BBoxEditorProps {
   onAddFigure: (questionTempId: string, bbox: BBox) => void;
   onUpdateFigureBBox: (questionTempId: string, figureId: string, bbox: BBox) => void;
   onDeleteFigure: (questionTempId: string, figureId: string) => void;
+  onMergeSelectedQuestions?: () => void;
 }
 
 type CornerKey = 'nw' | 'ne' | 'sw' | 'se';
@@ -249,6 +251,7 @@ export function BBoxEditor({
   onAddFigure,
   onUpdateFigureBBox,
   onDeleteFigure,
+  onMergeSelectedQuestions,
 }: BBoxEditorProps) {
   const { t } = useI18n();
   const overlayRef = useRef<HTMLDivElement | null>(null);
@@ -1140,7 +1143,30 @@ export function BBoxEditor({
           )}
         </div>
 
-        <div className="flex items-center gap-1.5">
+        <div className="flex flex-wrap items-center gap-1.5">
+          {onMergeSelectedQuestions && (
+            <button
+              type="button"
+              disabled={
+                disabled ||
+                streamingLayout ||
+                questions.filter((q) => q.selected).length < 2
+              }
+              onClick={() => {
+                void haptics.selection();
+                onMergeSelectedQuestions();
+              }}
+              className={`inline-flex h-8 items-center gap-1 rounded-full px-3 text-[12px] font-semibold transition-all active:scale-95 disabled:opacity-40 ${
+                questions.filter((q) => q.selected).length >= 2
+                  ? 'bg-[var(--lg-accent-fill)] text-white'
+                  : 'bg-[var(--lg-surface-secondary)] text-[var(--lg-text-secondary)]'
+              }`}
+            >
+              <Combine className="h-3.5 w-3.5" />
+              {t('bbox.mergeSelected')}
+            </button>
+          )}
+
           <button
             type="button"
             disabled={disabled || streamingLayout}

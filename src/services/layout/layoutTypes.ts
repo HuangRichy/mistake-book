@@ -30,6 +30,18 @@ export interface OnnxLayoutDetectionResult {
   imageHeight: number;
 }
 
+export type OnnxLayoutDegradeReason =
+  | 'model_not_downloaded'
+  | 'timeout'
+  | 'unsupported'
+  | 'empty'
+  | 'error';
+
+export type OnnxLayoutDetailedOutcome =
+  | { status: 'fused'; result: OnnxLayoutDetectionResult }
+  | { status: 'degraded'; reason: OnnxLayoutDegradeReason }
+  | { status: 'disabled' };
+
 export interface OnnxLayoutModelSpec {
   id: OnnxLayoutModelId;
   name: string;

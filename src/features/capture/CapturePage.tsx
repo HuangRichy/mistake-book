@@ -11,6 +11,7 @@ import {
   Copy,
   Folder,
   FolderPlus,
+  GitMerge,
   Image as ImageIcon,
   ImagePlus,
   KeyRound,
@@ -21,6 +22,7 @@ import {
   Sparkles,
   Star,
   Trash2,
+  Undo2,
   X,
 } from 'lucide-react';
 import { createFolder, db, FOLDER_COLOR_PRESETS } from '../../db';
@@ -52,7 +54,10 @@ import {
   closeApiKeyDialog,
   deleteFigureFromQuestion,
   deleteQuestionFromPage,
+  dismissLastMergeUndo,
   enqueueCaptureFiles,
+  mergeQuestionIntoPrevious,
+  mergeSelectedQuestionsInPage,
   patchQuestionInPage,
   reRecognizeQuestionInPage,
   refreshCaptureVlmConfig,
@@ -66,10 +71,12 @@ import {
   setAllQuestionsSelectedInPage,
   setCaptureTargetFolderId,
   toggleQuestionSelectedInPage,
+  undoLastQuestionMerge,
   updateFigureBBoxInPage,
   updateQuestionBBoxInPage,
   useCaptureStore,
 } from './captureStore';
+import { detectCrossPageContinuation } from './questionMerge';
 import { QuestionReviewCard } from './QuestionReviewCard';
 
 const EMPTY_FOLDERS: FolderItem[] = [];
@@ -100,6 +107,7 @@ export function CapturePage({
     saveProgress,
     saveError,
     saveNotice,
+    lastMergeUndo,
   } = useCaptureStore();
 
   const [folderPickerOpen, setFolderPickerOpen] = useState(false);
@@ -1145,6 +1153,41 @@ export function CapturePage({
             </div>
           )}
 
+          {/* 合并操作可逆撤销提示条 */}
+          {lastMergeUndo && (
+            <div className="px-4 pb-2.5">
+              <div className="lg-banner items-center" data-tone="info" role="status">
+                <GitMerge className="lg-banner-icon h-4 w-4 shrink-0" />
+                <span className="min-w-0 flex-1 text-[13px] font-medium">
+                  {lastMergeUndo.kind === 'selected_boxes'
+                    ? t('capture.merge.selectedDone', {
+                        count: lastMergeUndo.summaryCount ?? 2,
+                      })
+                    : lastMergeUndo.kind === 'adjacent_cross_page'
+                      ? t('capture.merge.crossPageDone')
+                      : t('capture.merge.samePageDone')}
+                </span>
+                <button
+                  type="button"
+                  disabled={saving}
+                  onClick={() => undoLastQuestionMerge()}
+                  className="inline-flex h-7 shrink-0 items-center gap-1 rounded-full bg-[var(--lg-accent-soft)] px-2.5 text-[12px] font-semibold text-[var(--lg-accent)] active:scale-95 disabled:opacity-45"
+                >
+                  <Undo2 className="h-3 w-3" />
+                  <span>{t('capture.merge.undoBtn')}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={dismissLastMergeUndo}
+                  aria-label={t('capture.merge.dismissAria')}
+                  className="shrink-0 rounded-full p-1 text-[var(--lg-text-secondary)] active:opacity-65"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            </div>
+          )}
+
           {/* 情况 A：尚未完成图片归一化 */}
           {!activePage.normalizedImage ? (
             <div className="flex flex-1 flex-col items-center justify-center gap-4 px-4 py-12 text-center">
@@ -1289,19 +1332,60 @@ export function CapturePage({
                   </div>
                 )}
 
-              {/* 轻量选框计数 + 来源文件夹 + 快捷勾选行（置于原图上方，绝不抢戏） */}
+              {/* 轻量选框计数 + ONNX 透明状态标签 + 来源文件夹 + 快捷勾选行 */}
               <div className="space-y-2 px-4 pb-1 pt-0.5">
                 <div className="flex items-center justify-between gap-2">
-                  <h3 className="text-[14px] font-semibold tabular-nums text-[var(--lg-text)]">
-                    {activePageStreaming
-                      ? t('capture.status.streamingFoundHeader', {
-                          count: activePage.questions.length,
-                        })
-                      : t('capture.status.selectedHeader', {
-                          selected: activePageSelectedCount,
-                          total: activePage.questions.length,
-                        })}
-                  </h3>
+                  <div className="flex min-w-0 flex-wrap items-center gap-2">
+                    <h3 className="text-[14px] font-semibold tabular-nums text-[var(--lg-text)]">
+                      {activePageStreaming
+                        ? t('capture.status.streamingFoundHeader', {
+                            count: activePage.questions.length,
+                          })
+                        : t('capture.status.selectedHeader', {
+                            selected: activePageSelectedCount,
+                            total: activePage.questions.length,
+                          })}
+                    </h3>
+
+                    {advancedConfig.enableOnnxLayout &&
+                      activePage.status === 'ready' &&
+                      !activePageStreaming &&
+                      activePage.onnxLayoutStatus &&
+                      activePage.onnxLayoutStatus !== 'disabled' && (
+                        <span
+                          className={`inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium tabular-nums ${
+                            activePage.onnxLayoutStatus === 'fused'
+                              ? 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-300'
+                              : 'bg-amber-500/12 text-amber-700 dark:text-amber-300'
+                          }`}
+                        >
+                          <span
+                            className={`h-1.5 w-1.5 rounded-full ${
+                              activePage.onnxLayoutStatus === 'fused'
+                                ? 'bg-emerald-500'
+                                : 'bg-amber-500'
+                            }`}
+                          />
+                          {activePage.onnxLayoutStatus === 'fused'
+                            ? t('capture.onnx.fused', {
+                                ms: activePage.onnxLayoutDurationMs ?? 0,
+                              })
+                            : t('capture.onnx.degraded', {
+                                reason: t(
+                                  activePage.onnxLayoutDegradeReason === 'model_not_downloaded'
+                                    ? 'capture.onnx.reasonNotDownloaded'
+                                    : activePage.onnxLayoutDegradeReason === 'timeout'
+                                      ? 'capture.onnx.reasonTimeout'
+                                      : activePage.onnxLayoutDegradeReason === 'unsupported'
+                                        ? 'capture.onnx.reasonUnsupported'
+                                        : activePage.onnxLayoutDegradeReason === 'empty'
+                                          ? 'capture.onnx.reasonEmpty'
+                                          : 'capture.onnx.reasonError',
+                                ),
+                              })}
+                        </span>
+                      )}
+                  </div>
 
                   <button
                     type="button"
@@ -1427,6 +1511,9 @@ export function CapturePage({
                 onDeleteFigure={(qId, figId) =>
                   deleteFigureFromQuestion(activePage.id, qId, figId)
                 }
+                onMergeSelectedQuestions={() => {
+                  mergeSelectedQuestionsInPage(activePage.id);
+                }}
               />
 
               <section aria-label={t('capture.list.ariaLabel')} className="space-y-3 px-4 pt-4">
@@ -1449,31 +1536,82 @@ export function CapturePage({
                   </div>
                 ) : (
                   <div className="space-y-3">
-                    {activePage.questions.map((q, idx) => (
-                      <QuestionReviewCard
-                        key={q.tempId}
-                        index={idx}
-                        question={q}
-                        sourceBlob={activePage.normalizedImage!.blob}
-                        onnxLayoutBlocks={activePage.onnxLayoutBlocks}
-                        isSelected={q.tempId === activePage.selectedQuestionId}
-                        disabled={saving || activePage.saved || activePageStreaming}
-                        onSelect={() => selectQuestionInPage(activePage.id, q.tempId)}
-                        onToggleSelected={() =>
-                          toggleQuestionSelectedInPage(activePage.id, q.tempId)
+                    {(() => {
+                      const activePageIndex = pages.findIndex((p) => p.id === activePage.id);
+                      let crossPagePrev: {
+                        pageNumber: number;
+                        question: (typeof activePage.questions)[number];
+                      } | null = null;
+                      for (let i = activePageIndex - 1; i >= 0; i -= 1) {
+                        const cand = pages[i];
+                        if (
+                          cand.status === 'ready' &&
+                          !cand.saved &&
+                          !cand.streamingLayout &&
+                          cand.questions.length > 0
+                        ) {
+                          crossPagePrev = {
+                            pageNumber: i + 1,
+                            question: cand.questions[cand.questions.length - 1],
+                          };
+                          break;
                         }
-                        onChange={(updater) =>
-                          patchQuestionInPage(activePage.id, q.tempId, updater)
-                        }
-                        onDelete={() => deleteQuestionFromPage(activePage.id, q.tempId)}
-                        onDeleteFigure={(figId) =>
-                          deleteFigureFromQuestion(activePage.id, q.tempId, figId)
-                        }
-                        onReRecognize={() =>
-                          void reRecognizeQuestionInPage(activePage.id, q.tempId)
-                        }
-                      />
-                    ))}
+                      }
+
+                      return activePage.questions.map((q, idx) => {
+                        const isFirstOnPage = idx === 0;
+                        const prevQuestion = isFirstOnPage
+                          ? crossPagePrev?.question ?? null
+                          : activePage.questions[idx - 1];
+                        const isCrossPage = Boolean(isFirstOnPage && crossPagePrev);
+                        const canMergeIntoPrev = Boolean(
+                          prevQuestion &&
+                            !activePage.saved &&
+                            !q.recognizing &&
+                            !prevQuestion.recognizing,
+                        );
+                        const showCrossPageContinuationHint = Boolean(
+                          isCrossPage &&
+                            prevQuestion &&
+                            canMergeIntoPrev &&
+                            queueStats.processingCount === 0 &&
+                            detectCrossPageContinuation(prevQuestion, q),
+                        );
+
+                        return (
+                          <QuestionReviewCard
+                            key={q.tempId}
+                            index={idx}
+                            question={q}
+                            sourceBlob={activePage.normalizedImage!.blob}
+                            onnxLayoutBlocks={activePage.onnxLayoutBlocks}
+                            isSelected={q.tempId === activePage.selectedQuestionId}
+                            disabled={saving || activePage.saved || activePageStreaming}
+                            canMergeIntoPrev={canMergeIntoPrev}
+                            mergePrevIsCrossPage={isCrossPage}
+                            mergePrevPageNumber={isCrossPage ? crossPagePrev?.pageNumber : undefined}
+                            showCrossPageContinuationHint={showCrossPageContinuationHint}
+                            onSelect={() => selectQuestionInPage(activePage.id, q.tempId)}
+                            onToggleSelected={() =>
+                              toggleQuestionSelectedInPage(activePage.id, q.tempId)
+                            }
+                            onChange={(updater) =>
+                              patchQuestionInPage(activePage.id, q.tempId, updater)
+                            }
+                            onDelete={() => deleteQuestionFromPage(activePage.id, q.tempId)}
+                            onDeleteFigure={(figId) =>
+                              deleteFigureFromQuestion(activePage.id, q.tempId, figId)
+                            }
+                            onReRecognize={() =>
+                              void reRecognizeQuestionInPage(activePage.id, q.tempId)
+                            }
+                            onMergeIntoPrev={() => {
+                              mergeQuestionIntoPrevious(activePage.id, q.tempId);
+                            }}
+                          />
+                        );
+                      });
+                    })()}
                   </div>
                 )}
               </section>

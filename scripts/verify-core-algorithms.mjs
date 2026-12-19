@@ -1631,8 +1631,265 @@ try {
     }
   }
 
+  // 27. v0.4.0-snapshot.3 回归：同栏纵向重叠大题碎框自动归并 + 独立选择题防误合并
+  {
+    const { postProcessLayoutQuestions } = await loadTsModule(
+      'src/features/capture/vlmService.ts',
+    );
+    const organicFragments = [
+      {
+        label: '例3',
+        bbox: [80, 60, 320, 920],
+        figureBBoxes: [[130, 100, 260, 860]],
+        isMarked: true,
+        markReason: '黑圈',
+      },
+      {
+        label: '(1)',
+        bbox: [260, 65, 500, 915],
+        figureBBoxes: [[132, 102, 258, 858]], // 重复路线图，应 IoU 去重
+        isMarked: false,
+      },
+      {
+        label: '(2)',
+        bbox: [440, 62, 680, 918],
+        figureBBoxes: [[520, 120, 620, 320]], // 独立新结构式，应保留
+        isMarked: false,
+      },
+    ];
+    const fused = postProcessLayoutQuestions(organicFragments);
+    assert.equal(fused.length, 1, '同栏头尾重叠的有机大题碎框应收敛为唯一大题框');
+    assert.deepEqual(fused[0].bbox, [80, 60, 680, 920]);
+    assert.equal(fused[0].label, '例3', '合并后应优先保留父级大题号');
+    assert.equal(fused[0].isMarked, true, '合并后应保留 isMarked 并集');
+    assert.equal(fused[0].figureBBoxes.length, 2, '重复插图应去重且独立插图应保留');
+
+    const independentMcqs = [
+      { label: '1.', bbox: [50, 60, 180, 480], figureBBoxes: [], isMarked: false },
+      { label: '2.', bbox: [200, 60, 340, 480], figureBBoxes: [], isMarked: true },
+      { label: '3.', bbox: [360, 60, 500, 480], figureBBoxes: [], isMarked: false },
+      { label: '4.', bbox: [520, 60, 680, 480], figureBBoxes: [], isMarked: false },
+    ];
+    const keptMcqs = postProcessLayoutQuestions(independentMcqs);
+    assert.equal(keptMcqs.length, 4, '同栏纵向无重叠的 4 道常规选择题绝不可误合并');
+  }
+
+  // 28. v0.4.0-snapshot.3 回归：受控 dropFigureIds 剔除填空手写假图 + 环氧乙烷真图保护 + 面积/ONNX 拒删守卫
+  {
+    const { mergeStage2OcrFiguresAndMarkdown } = await loadTsModule(
+      'src/features/capture/vlmService.ts',
+    );
+    const questionBBox = [100, 100, 700, 900]; // 600 x 800 = 480,000
+    const stage1 = [
+      { id: 'FIG_0', bbox: [400, 200, 460, 360] }, // 60x160 = 9,600 (2% < 12%) -> 可受控剔除
+      { id: 'FIG_1', bbox: [180, 200, 260, 380] }, // 环氧乙烷真图（未列入 dropFigureIds）
+      { id: 'FIG_2', bbox: [520, 200, 600, 380] }, // 被高置信 ONNX figure 块保护 -> 拒删
+      { id: 'FIG_3', bbox: [260, 200, 500, 700] }, // 面积占比 > 25% -> 拒删
+    ];
+    const merged = mergeStage2OcrFiguresAndMarkdown(
+      stage1,
+      [],
+      '写出产物 {{FIG_0}}，反应物为环氧乙烷，图见 {{FIG_2}} 与 {{FIG_3}}。',
+      (f) => f,
+      {
+        dropFigureIds: ['FIG_0', 'FIG_2', 'FIG_3'],
+        questionBBox,
+        onnxFigureBlocks: [{ bbox: [518, 198, 602, 382], score: 0.88, category: 'figure' }],
+      },
+    );
+    assert.deepEqual(merged.droppedFigureIds, ['FIG_0'], '仅符合双重守卫的填空假图 FIG_0 允许剔除');
+    assert.deepEqual(
+      merged.figures.map((f) => f.id),
+      ['FIG_1', 'FIG_2', 'FIG_3'],
+      '未列出的 FIG_1、ONNX 高置信保护的 FIG_2 与大面积 FIG_3 均须严格保留',
+    );
+    assert.ok(!merged.markdownContent.includes('{{FIG_0}}'), '被剔除假图的占位符应从正文中清理');
+    assert.ok(merged.markdownContent.includes('{{FIG_1}}'), '阶段二漏写但未列入 dropFigureIds 的 FIG_1 占位符必须自动补回');
+  }
+
+  // 29. v0.4.0-snapshot.3 回归：跨页大题合并零冲突重编号、源页 Blob 保留、撤销合并与碎框合并
+  {
+    const {
+      mergeAdjacentQuestions,
+      mergeSelectedQuestionsOnPagePure,
+      restoreMergeUndoSnapshot,
+    } = await loadTsModule('src/features/capture/questionMerge.ts');
+    const p1Blob = new Blob(['page1'], { type: 'image/png' });
+    const p2Blob = new Blob(['page2'], { type: 'image/png' });
+    const prevQ = {
+      tempId: 'q_p1',
+      label: '例4',
+      questionBBox: [500, 60, 960, 920],
+      renderMode: 'hybrid',
+      cropCleanMode: 'remove_red_blue',
+      subject: '化学',
+      tags: ['有机合成', '酯化'],
+      markdownContent: '例4 某合成路线如下：\n{{FIG_0}}\n{{FIG_1}}',
+      figures: [
+        { id: 'FIG_0', bbox: [560, 100, 740, 880], cleanMode: 'remove_red_blue' },
+        { id: 'FIG_1', bbox: [760, 120, 880, 420], cleanMode: 'remove_red_blue' },
+      ],
+      answerSpaceMm: 40,
+      isMarked: true,
+      selected: true,
+    };
+    const nextQ = {
+      tempId: 'q_p2',
+      label: '(1)',
+      questionBBox: [40, 60, 480, 920],
+      renderMode: 'hybrid',
+      cropCleanMode: 'remove_red_blue',
+      subject: '未分类',
+      tags: ['有机合成', '消去'],
+      markdownContent: '已知：I. {{FIG_0}}\n(1) 写出 {{FIG_1}} 的名称。',
+      figures: [
+        { id: 'FIG_0', bbox: [80, 100, 200, 400], cleanMode: 'remove_red_blue' },
+        { id: 'FIG_1', bbox: [240, 120, 380, 420], cleanMode: 'remove_red_blue' },
+      ],
+      answerSpaceMm: 40,
+      isMarked: false,
+      selected: true,
+    };
+    const merged = mergeAdjacentQuestions(prevQ, nextQ, { nextSourceImageBlob: p2Blob });
+    assert.deepEqual(
+      merged.figures.map((f) => f.id),
+      ['FIG_0', 'FIG_1', 'FIG_2', 'FIG_3'],
+      '跨页合并后应生成 FIG_0..FIG_3 零冲突编号',
+    );
+    assert.ok(merged.markdownContent.includes('{{FIG_0}}\n{{FIG_1}}'), 'prev 占位符保持不变');
+    assert.ok(
+      merged.markdownContent.includes('已知：I. {{FIG_2}}\n(1) 写出 {{FIG_3}} 的名称。'),
+      'next 占位符必须无链式覆盖地重映射为 FIG_2 / FIG_3',
+    );
+    assert.equal(merged.figures[0].sourceImageBlob, undefined, 'P1 插图继续使用主页面源图');
+    assert.equal(merged.figures[2].sourceImageBlob, p2Blob, 'P2 插图必须独立保留 P2 源图 Blob');
+    assert.equal(merged.figures[3].sourceImageBlob, p2Blob);
+    assert.equal(merged.subject, '化学');
+    assert.deepEqual(merged.tags, ['有机合成', '酯化', '消去']);
+    assert.equal(merged.isMarked, true);
+
+    const pagesBefore = [
+      { id: 'p1', normalizedImage: { blob: p1Blob, width: 1000, height: 1000 }, questions: [prevQ], selectedQuestionId: 'q_p1', recognizedEmptyHint: false },
+      { id: 'p2', normalizedImage: { blob: p2Blob, width: 1000, height: 1000 }, questions: [nextQ], selectedQuestionId: 'q_p2', recognizedEmptyHint: false },
+    ];
+    const pagesAfter = [
+      { ...pagesBefore[0], questions: [merged], selectedQuestionId: merged.tempId },
+      { ...pagesBefore[1], questions: [], selectedQuestionId: null },
+    ];
+    const restored = restoreMergeUndoSnapshot(pagesAfter, {
+      kind: 'adjacent_cross_page',
+      mergedTargetPageId: 'p1',
+      mergedTargetTempId: 'q_p1',
+      previousActivePageId: 'p2',
+      affectedPages: [
+        { pageId: 'p1', questions: [prevQ], selectedQuestionId: 'q_p1', recognizedEmptyHint: false },
+        { pageId: 'p2', questions: [nextQ], selectedQuestionId: 'q_p2', recognizedEmptyHint: false },
+      ],
+    });
+    assert.equal(restored[0].questions[0].figures.length, 2, '撤销合并应无损恢复 P1 原题');
+    assert.equal(restored[1].questions[0].tempId, 'q_p2', '撤销合并应无损恢复 P2 原题');
+
+    const fragMerge = mergeSelectedQuestionsOnPagePure([
+      { ...prevQ, tempId: 'f1', questionBBox: [100, 60, 260, 900], selected: true },
+      { ...nextQ, tempId: 'f2', questionBBox: [240, 60, 440, 900], selected: true, figures: [{ id: 'FIG_0', bbox: [562, 102, 738, 878], cleanMode: 'remove_red_blue' }] },
+      { ...nextQ, tempId: 'f3', questionBBox: [420, 60, 680, 900], selected: false, figures: [] },
+    ]);
+    assert.ok(fragMerge, '勾选 >= 2 题应返回合并结果');
+    assert.equal(fragMerge.nextQuestions.length, 2, '仅合并已勾选的 2 题，未勾选第 3 题保留');
+    assert.deepEqual(fragMerge.mergedQuestion.questionBBox, [100, 60, 440, 900]);
+    assert.equal(fragMerge.mergedQuestion.figures.length, 2, '重叠插图应自动去重');
+  }
+
+  // 30. v0.4.0-snapshot.3 回归：跨页续接智能提示启发式检测
+  {
+    const { detectCrossPageContinuation } = await loadTsModule(
+      'src/features/capture/questionMerge.ts',
+    );
+    assert.equal(
+      detectCrossPageContinuation(
+        { markdownContent: '某药物合成路线', figures: [{ id: 'FIG_0' }] },
+        { markdownContent: '已知：I. R—CHO + ...', label: '' },
+      ),
+      true,
+      '上页尾含图 + 下页首为「已知：I.」应触发续接提示',
+    );
+    assert.equal(
+      detectCrossPageContinuation(
+        { markdownContent: '转化关系如下图所示：', figures: [] },
+        { markdownContent: '(1) 写出 A 的结构简式。', label: '(1)' },
+      ),
+      true,
+      '上页尾以引导语收尾 + 下页首为 (1) 应触发续接提示',
+    );
+    assert.equal(
+      detectCrossPageContinuation(
+        { markdownContent: '某药物合成路线', figures: [{ id: 'FIG_0' }] },
+        { markdownContent: '14. 下列关于烃的说法正确的是', label: '14.' },
+      ),
+      false,
+      '下页首含独立父级大题号时不得误触发',
+    );
+    assert.equal(
+      detectCrossPageContinuation(
+        { markdownContent: '3. 选出正确选项。A. 1 B. 2 C. 3 D. 4', figures: [] },
+        { markdownContent: '(1) 回答下列问题', label: '(1)' },
+      ),
+      false,
+      '上页尾为无图无引导语的完整选择题时不得误触发',
+    );
+  }
+
+  // 31. v0.4.0-snapshot.3 回归：宽幅多行合成路线图保护分支（忽略侧边草稿 + 严守底部正文墙 + 对齐 ONNX figure）
+  {
+    const { computeInkAwareExpandedCropRect } = await loadTsModule('src/utils/inkAwareCrop.ts');
+    const w = 520;
+    const h = 320;
+    const rgba = new Uint8ClampedArray(w * h * 4).fill(255);
+    const drawRect = (x0, y0, x1, y1, val = 20) => {
+      for (let y = Math.max(0, y0); y <= Math.min(h - 1, y1); y += 1) {
+        for (let x = Math.max(0, x0); x <= Math.min(w - 1, x1); x += 1) {
+          const p = (y * w + x) * 4;
+          rgba[p] = val;
+          rgba[p + 1] = val;
+          rgba[p + 2] = val;
+          rgba[p + 3] = 255;
+        }
+      }
+    };
+    // 宽幅合成路线图主体：x=90..410, y=50..210 (320x160)
+    drawRect(100, 65, 160, 105);
+    drawRect(160, 84, 240, 86);
+    drawRect(240, 65, 310, 105);
+    drawRect(100, 155, 220, 195);
+    drawRect(260, 155, 400, 195);
+    // 左侧 4px 外放置大片黑笔草稿干扰（宽幅分支必须跳过激进左吸收）
+    drawRect(60, 80, 84, 150);
+    // 下方隔 8px 放置 (1) 多字符正文行墙
+    for (let cx = 90; cx <= 360; cx += 18) {
+      drawRect(cx, 220, cx + 10, 232);
+    }
+
+    const wideRes = computeInkAwareExpandedCropRect(
+      rgba,
+      w,
+      h,
+      { x: 92, y: 55, width: 320, height: 158 },
+      { width: 1200, height: 1600 },
+      {
+        onnxFigureBoxes: [{ x: 94, y: 58, width: 314, height: 150 }],
+        questionWidthPx: 500,
+      },
+    );
+    assert.equal(wideRes.isWideDiagram, true, '320x160 路线图应命中宽幅保护分支');
+    assert.ok(wideRes.x > 84, `宽幅路线图不应吸收左侧黑笔草稿（x=${wideRes.x} 应 > 84）`);
+    assert.ok(
+      wideRes.y + wideRes.height <= 220,
+      `宽幅路线图底边不得穿透下方 (1) 正文行墙（bottom=${wideRes.y + wideRes.height} 应 <= 220）`,
+    );
+  }
+
   console.log(
-    '✅ Core algorithm verification passed (filename template/UTF-8/Windows, Markdown prototype guard, Seeded CC Grouping ROI-whitened crop/Otsu/bridge/ruled-line/white-gap wall/inward option trim/heteroatom & reaction-arrow hard-stop/2-hop cap, local background division white-paper cleaner & bw_enhance color diagram guard, print layout anti-collapse & oversized page vertical slicing, Stage-1/2 non-overlapping figures merge protection, choice anti-split, i18n ICU plural, question bbox ink snap, XY-Cut sort & edge-stub filter, dual-page seam split & merge, SemVer 2.0 prerelease & channel selection, ONNX PP-DocLayout decode/NMS/fusion, hard exclusion zone & anti-self-whitening guardrail, stream reconcile ONNX preserve, SHA-256 Fail-Closed & redirect guard, official GitHub URL/port guard, staged prerelease versionCode slots).',
+    '✅ Core algorithm verification passed (filename template/UTF-8/Windows, Markdown prototype guard, Seeded CC Grouping ROI-whitened crop/Otsu/bridge/ruled-line/white-gap wall/inward option trim/heteroatom & reaction-arrow hard-stop/2-hop cap, local background division white-paper cleaner & bw_enhance color diagram guard, print layout anti-collapse & oversized page vertical slicing, Stage-1/2 non-overlapping figures merge protection, choice anti-split, i18n ICU plural, question bbox ink snap, XY-Cut sort & edge-stub filter, dual-page seam split & merge, SemVer 2.0 prerelease & channel selection, ONNX PP-DocLayout decode/NMS/fusion, hard exclusion zone & anti-self-whitening guardrail, stream reconcile ONNX preserve, SHA-256 Fail-Closed & redirect guard, official GitHub URL/port guard, staged prerelease versionCode slots, same-col overlap capstone fusion, guarded dropFigureIds, cross-page question merge & undo, continuation heuristic, wide synthesis-route diagram protection).',
   );
 } finally {
   fs.rmSync(tmpDir, { recursive: true, force: true });

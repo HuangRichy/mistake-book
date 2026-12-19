@@ -23,6 +23,10 @@ export interface InkAwareCropOptions {
   boundsRect?: PixelRect;
   /** 端侧 ONNX 版面模型提供的外部硬禁区矩形（与当前输入缓冲区同像素坐标系，严禁聚类吸收中心落入禁区的连通域） */
   exclusionBoxes?: PixelRect[];
+  /** 端侧 ONNX 版面模型提供的 figure 块矩形（同像素坐标系，供宽幅路线图优先对齐） */
+  onnxFigureBoxes?: PixelRect[];
+  /** 所属题框宽度（同像素坐标系，用于判定宽度占题框 >= 55% 的宽幅路线图） */
+  questionWidthPx?: number;
 }
 
 export interface InkAwareCropResult extends PixelRect {
@@ -34,6 +38,8 @@ export interface InkAwareCropResult extends PixelRect {
   };
   /** 是否属于紧凑小尺寸插图（如环氧乙烷等矮小有机结构式） */
   isCompactFigure: boolean;
+  /** 是否命中宽幅多行路线图保护分支 */
+  isWideDiagram?: boolean;
 }
 
 /**
@@ -1080,10 +1086,21 @@ export function computeInkAwareExpandedCropRect(
     searchH,
   );
 
-  const relL = initLeft - searchLeft;
+  let relL = initLeft - searchLeft;
   let relT = initTop - searchTop;
-  const relR = initRight - 1 - searchLeft;
+  let relR = initRight - 1 - searchLeft;
   let relB = initBottom - 1 - searchTop;
+
+  const initBoxW = initRight - initLeft;
+  const initBoxH = initBottom - initTop;
+  const isWideByPixels = initBoxW >= 260 && initBoxH >= 140;
+  const isWideByQuestionRatio =
+    typeof options.questionWidthPx === 'number' &&
+    Number.isFinite(options.questionWidthPx) &&
+    options.questionWidthPx > 0 &&
+    initBoxW >= options.questionWidthPx * 0.55 &&
+    initBoxH >= 80;
+  const isWideDiagram = isWideByPixels || isWideByQuestionRatio;
 
   // 步骤 2：高跨度多字符选项行自动内裁（仅对图高 >= 100px、跨度 > 120px 的插图生效，绝不误伤小结构式顶部单原子 O）
   const bottomTrim = trimInwardIsolatedTextLine(inkMask, searchW, relL, relT, relR, relB, 'bottom');
@@ -1096,12 +1113,70 @@ export function computeInkAwareExpandedCropRect(
   }
 
   // 检测上下「水平正文行墙」，禁止图聚类跨干净白隙吞入相邻正文行（如青蒿琥酯下方选项 A 或环氧乙烷上方题干）
-  const wallTopY = topTrim.trimmed
+  let wallTopY = topTrim.trimmed
     ? relT
     : detectHorizontalTextLineWall(inkMask, searchW, searchH, relL - 4, relR + 4, relT, -1);
-  const wallBottomY = bottomTrim.trimmed
+  let wallBottomY = bottomTrim.trimmed
     ? relB
     : detectHorizontalTextLineWall(inkMask, searchW, searchH, relL - 4, relR + 4, relB, 1);
+
+  // 宽幅多行合成路线图保护分支：若存在高重合端侧 ONNX 大 figure 块，优先对齐并严守上下正文行墙
+  if (isWideDiagram && Array.isArray(options.onnxFigureBoxes) && options.onnxFigureBoxes.length > 0) {
+    const curW = Math.max(1, relR - relL + 1);
+    const curH = Math.max(1, relB - relT + 1);
+    const curArea = curW * curH;
+    let bestAligned: { x0: number; y0: number; x1: number; y1: number; score: number } | null = null;
+    for (const fb of options.onnxFigureBoxes) {
+      if (
+        !fb ||
+        !Number.isFinite(fb.x) ||
+        !Number.isFinite(fb.y) ||
+        !Number.isFinite(fb.width) ||
+        !Number.isFinite(fb.height) ||
+        fb.width <= 0 ||
+        fb.height <= 0
+      ) {
+        continue;
+      }
+      const fx0 = Math.max(0, Math.floor(fb.x) - searchLeft);
+      const fy0 = Math.max(wallTopY, Math.floor(fb.y) - searchTop);
+      const fx1 = Math.min(searchW - 1, Math.ceil(fb.x + fb.width) - 1 - searchLeft);
+      const fy1 = Math.min(wallBottomY, Math.ceil(fb.y + fb.height) - 1 - searchTop);
+      if (fx1 <= fx0 || fy1 <= fy0) continue;
+
+      const fArea = (fx1 - fx0 + 1) * (fy1 - fy0 + 1);
+      const areaRatio = fArea / curArea;
+      if (areaRatio < 0.5 || areaRatio > 1.85) continue;
+
+      const ix0 = Math.max(relL, fx0);
+      const iy0 = Math.max(relT, fy0);
+      const ix1 = Math.min(relR, fx1);
+      const iy1 = Math.min(relB, fy1);
+      if (ix1 < ix0 || iy1 < iy0) continue;
+      const inter = (ix1 - ix0 + 1) * (iy1 - iy0 + 1);
+      const iou = inter / Math.max(1, curArea + fArea - inter);
+      const containment = inter / Math.max(1, Math.min(curArea, fArea));
+      if (iou >= 0.45 || containment >= 0.72) {
+        const metric = iou * 0.7 + containment * 0.3;
+        if (!bestAligned || metric > bestAligned.score) {
+          bestAligned = { x0: fx0, y0: fy0, x1: fx1, y1: fy1, score: metric };
+        }
+      }
+    }
+
+    if (bestAligned) {
+      relL = bestAligned.x0;
+      relR = bestAligned.x1;
+      if (!topTrim.trimmed) relT = bestAligned.y0;
+      if (!bottomTrim.trimmed) relB = bestAligned.y1;
+      wallTopY = topTrim.trimmed
+        ? relT
+        : detectHorizontalTextLineWall(inkMask, searchW, searchH, relL - 4, relR + 4, relT, -1);
+      wallBottomY = bottomTrim.trimmed
+        ? relB
+        : detectHorizontalTextLineWall(inkMask, searchW, searchH, relL - 4, relR + 4, relB, 1);
+    }
+  }
 
   // 将外部硬禁区矩形映射至局部 ROI 相对坐标系（过滤非法或与 ROI 无交集的框）
   const roiExclusions: Array<{ x0: number; y0: number; x1: number; y1: number }> = [];
@@ -1277,13 +1352,16 @@ export function computeInkAwareExpandedCropRect(
       return false;
     };
 
-    // 规则 1：紧凑行内小图（原框高 < 140px）额外给原框左侧外扩设置硬上限
-    const initBoxH = initBottom - initTop;
-    const effectiveLimitMinX =
-      initBoxH < 140
+    // 规则 1：紧凑行内小图（原框高 < 140px）额外给原框左侧外扩设置硬上限；
+    // 宽幅多行合成路线图保护分支：严格限制左右外扩不超过 14px，防止被边缘大片黑笔草稿吸偏
+    const effectiveLimitMinX = isWideDiagram
+      ? Math.max(limitMinX, leftHardStopX, relL - 14)
+      : initBoxH < 140
         ? Math.max(limitMinX, leftHardStopX, relL - Math.max(18, Math.round(1.25 * charH)))
         : Math.max(limitMinX, leftHardStopX);
-    const effectiveLimitMaxX = Math.min(limitMaxX, rightHardStopX);
+    const effectiveLimitMaxX = isWideDiagram
+      ? Math.min(limitMaxX, rightHardStopX, relR + 14)
+      : Math.min(limitMaxX, rightHardStopX);
 
     // 辅助：检测候选部件所在水平行带是否为多字符正文行（若是则拒绝垂直吸收）
     const isPartOfWideTextRow = (cand: ConnectedComponent): boolean => {
@@ -1333,7 +1411,7 @@ export function computeInkAwareExpandedCropRect(
     }));
     let changed = true;
     let passes = 0;
-    const MAX_BFS_PASSES = 6;
+    const MAX_BFS_PASSES = isWideDiagram ? 1 : 6;
 
     while (changed && passes < MAX_BFS_PASSES) {
       changed = false;
@@ -1374,8 +1452,8 @@ export function computeInkAwareExpandedCropRect(
           }
         }
 
-        // 规则 B：左右近距字簇聚合（严格限制框外部件禁止二跳链式蔓延，仅保留极窄「下标 -> 宿主字母」单步补全）
-        if (!absorb && c.w <= maxGlyphDim && c.h <= maxGlyphDim) {
+        // 规则 B：左右近距字簇聚合（宽幅路线图保护分支跳过此规则，防止边缘黑笔草稿吸偏）
+        if (!isWideDiagram && !absorb && c.w <= maxGlyphDim && c.h <= maxGlyphDim) {
           const isFarOutward =
             c.x1 < relL - nearEdgeBandPx || c.x0 > relR + nearEdgeBandPx;
           const allowedHGap = isFarOutward ? maxFarOutwardHorizGap : maxHorizGap;
@@ -1422,8 +1500,9 @@ export function computeInkAwareExpandedCropRect(
           }
         }
 
-        // 规则 C：上下窄宽度杂原子短缝聚合（仅允许由 hopDepth=0 原始核心种子锚定触发，禁止框外部件二跳向上吞入 Ca(OH)₂）
+        // 规则 C：上下窄宽度杂原子短缝聚合（宽幅路线图保护分支跳过此规则，严守上下正文行墙）
         if (
+          !isWideDiagram &&
           !absorb &&
           c.w <= maxHeteroatomDim &&
           c.h <= maxHeteroatomDim &&
@@ -1467,6 +1546,14 @@ export function computeInkAwareExpandedCropRect(
     clY0 = Math.min(relT, unionY0);
     clX1 = Math.max(relR, unionX1);
     clY1 = Math.max(relB, unionY1);
+  }
+
+  // 宽幅路线图硬约束：最终聚类边界不得突破 [relL-14..relR+14] 与上下正文行墙
+  if (isWideDiagram) {
+    clX0 = Math.max(relL - 14, clX0);
+    clX1 = Math.min(relR + 14, clX1);
+    clY0 = Math.max(wallTopY, clY0);
+    clY1 = Math.min(wallBottomY, clY1);
   }
 
   const expandedLeft = clX0 < relL;
@@ -1618,6 +1705,7 @@ export function computeInkAwareExpandedCropRect(
       bottom: expandedBottom,
     },
     isCompactFigure: isCompactFigureDimensions(finalWidth, finalHeight),
+    isWideDiagram,
   };
 }
 

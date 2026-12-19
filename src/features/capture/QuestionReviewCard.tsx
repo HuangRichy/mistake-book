@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ArrowUpToLine,
   Check,
   ChevronDown,
   ChevronUp,
@@ -56,12 +57,17 @@ export interface QuestionReviewCardProps {
   onnxLayoutBlocks?: OnnxLayoutBlock[];
   isSelected: boolean;
   disabled?: boolean;
+  canMergeIntoPrev?: boolean;
+  mergePrevIsCrossPage?: boolean;
+  mergePrevPageNumber?: number;
+  showCrossPageContinuationHint?: boolean;
   onSelect: () => void;
   onToggleSelected: () => void;
   onChange: (updater: (prev: DraftQuestion) => DraftQuestion) => void;
   onDelete: () => void;
   onDeleteFigure: (figureId: string) => void;
   onReRecognize: () => void;
+  onMergeIntoPrev?: () => void;
 }
 
 // 为手擦 Blob 分配稳定标识，避免相同字节大小的不同 Blob 被误判未变更
@@ -93,12 +99,17 @@ export function QuestionReviewCard({
   onnxLayoutBlocks,
   isSelected,
   disabled = false,
+  canMergeIntoPrev = false,
+  mergePrevIsCrossPage = false,
+  mergePrevPageNumber,
+  showCrossPageContinuationHint = false,
   onSelect,
   onToggleSelected,
   onChange,
   onDelete,
   onDeleteFigure,
   onReRecognize,
+  onMergeIntoPrev,
 }: QuestionReviewCardProps) {
   const { t, locale } = useI18n();
   const isAndroidM3 = useIsAndroidM3();
@@ -171,7 +182,7 @@ export function QuestionReviewCard({
       question.figures
         .map(
           (f) =>
-            `${f.id}:${f.bbox.join(',')}:${f.cleanMode}:${getBlobIdentity(f.customBlob)}`,
+            `${f.id}:${f.bbox.join(',')}:${f.cleanMode}:${getBlobIdentity(f.customBlob)}:${getBlobIdentity(f.sourceImageBlob)}:${f.sourceClampBBox?.join(',') ?? ''}`,
         )
         .join('|'),
     [question.figures],
@@ -190,7 +201,7 @@ export function QuestionReviewCard({
     [question.questionBBox],
   );
 
-  // 实时防抖裁剪与净化本题所有插图（若已有手擦 customBlob 则优先使用）
+  // 实时防抖裁剪与净化本题所有插图（若已有手擦 customBlob 则优先使用；跨页合并插图自动从原源页裁剪）
   useEffect(() => {
     const currentFigures = figuresRef.current;
     if (currentFigures.length === 0) {
@@ -213,7 +224,11 @@ export function QuestionReviewCard({
 
         try {
           for (const fig of figuresRef.current) {
-            const sig = `${fig.bbox.join(',')}:${fig.cleanMode}:${questionBBoxKey}:${layoutKey}`;
+            const figSourceBlob = fig.sourceImageBlob ?? sourceBlob;
+            const figClampBBox = fig.sourceClampBBox ?? questionBBoxRef.current;
+            const figOnnxBlocks = fig.sourceOnnxLayoutBlocks ?? onnxLayoutBlocksRef.current;
+            const figLayoutKey = figOnnxBlocks?.length ? `onnx:${figOnnxBlocks.length}` : 'none';
+            const sig = `${fig.bbox.join(',')}:${fig.cleanMode}:${getBlobIdentity(figSourceBlob)}:${figClampBBox.join(',')}:${figLayoutKey}`;
             let blob: Blob;
             if (fig.customBlob) {
               blob = fig.customBlob;
@@ -224,13 +239,19 @@ export function QuestionReviewCard({
               } else {
                 const exclusionBBoxes = buildFigureExclusionBoxes(
                   fig.bbox,
-                  questionBBoxRef.current,
-                  onnxLayoutBlocksRef.current,
+                  figClampBBox,
+                  figOnnxBlocks,
                 );
-                blob = await cropAndCleanBBox(sourceBlob, fig.bbox, fig.cleanMode, {
+                const onnxFigureBBoxes = figOnnxBlocks
+                  ?.filter((b) => b.category === 'figure')
+                  .map((b) => b.bbox);
+                blob = await cropAndCleanBBox(figSourceBlob, fig.bbox, fig.cleanMode, {
                   inkAwarePadding: true,
-                  clampBoundsBBox: questionBBoxRef.current,
+                  clampBoundsBBox: figClampBBox,
                   exclusionBBoxes,
+                  ...(onnxFigureBBoxes && onnxFigureBBoxes.length > 0
+                    ? { onnxFigureBBoxes }
+                    : {}),
                 });
                 baseFigureBlobsRef.current[fig.id] = { sig, blob };
               }
@@ -421,7 +442,11 @@ export function QuestionReviewCard({
     setPreparingEraserKey(`fig_${figureId}`);
     setCropError(null);
     try {
-      const sig = `${fig.bbox.join(',')}:${fig.cleanMode}:${questionBBoxKey}:${layoutKey}`;
+      const figSourceBlob = fig.sourceImageBlob ?? sourceBlob;
+      const figClampBBox = fig.sourceClampBBox ?? question.questionBBox;
+      const figOnnxBlocks = fig.sourceOnnxLayoutBlocks ?? onnxLayoutBlocksRef.current;
+      const figLayoutKey = figOnnxBlocks?.length ? `onnx:${figOnnxBlocks.length}` : 'none';
+      const sig = `${fig.bbox.join(',')}:${fig.cleanMode}:${getBlobIdentity(figSourceBlob)}:${figClampBBox.join(',')}:${figLayoutKey}`;
       let baseBlob =
         baseFigureBlobsRef.current[figureId]?.sig === sig
           ? baseFigureBlobsRef.current[figureId].blob
@@ -429,13 +454,17 @@ export function QuestionReviewCard({
       if (!baseBlob) {
         const exclusionBBoxes = buildFigureExclusionBoxes(
           fig.bbox,
-          question.questionBBox,
-          onnxLayoutBlocksRef.current,
+          figClampBBox,
+          figOnnxBlocks,
         );
-        baseBlob = await cropAndCleanBBox(sourceBlob, fig.bbox, fig.cleanMode, {
+        const onnxFigureBBoxes = figOnnxBlocks
+          ?.filter((b) => b.category === 'figure')
+          .map((b) => b.bbox);
+        baseBlob = await cropAndCleanBBox(figSourceBlob, fig.bbox, fig.cleanMode, {
           inkAwarePadding: true,
-          clampBoundsBBox: question.questionBBox,
+          clampBoundsBBox: figClampBBox,
           exclusionBBoxes,
+          ...(onnxFigureBBoxes && onnxFigureBBoxes.length > 0 ? { onnxFigureBBoxes } : {}),
         });
         baseFigureBlobsRef.current[figureId] = { sig, blob: baseBlob };
       }
@@ -619,6 +648,27 @@ export function QuestionReviewCard({
 
         {/* 单层卡片主体：阅读级排版与清透分隔，零卡片套卡片 */}
         <div className="min-w-0 px-4 py-3.5">
+          {showCrossPageContinuationHint && canMergeIntoPrev && onMergeIntoPrev && (
+            <button
+              type="button"
+              disabled={disabled || question.recognizing}
+              onClick={(e) => {
+                e.stopPropagation();
+                onMergeIntoPrev();
+              }}
+              className="mb-3 flex w-full items-center justify-between gap-2 rounded-[10px] border border-[var(--lg-accent)]/25 bg-[var(--lg-accent-soft)] px-3 py-2 text-left text-[12px] font-medium text-[var(--lg-accent)] transition active:scale-[0.99] disabled:opacity-45"
+            >
+              <span className="flex min-w-0 items-center gap-1.5">
+                <ArrowUpToLine className="h-3.5 w-3.5 shrink-0" />
+                <span className="truncate">
+                  {t('reviewCard.crossPageContinuationHint')}
+                </span>
+              </span>
+              <span className="shrink-0 font-semibold">
+                {t('reviewCard.crossPageMergeAction')}
+              </span>
+            </button>
+          )}
           {question.renderMode === 'crop_only' ? (
             <div className="space-y-3">
               <div className="relative min-h-[4.5rem] overflow-hidden rounded-[12px] bg-white p-2">
@@ -856,26 +906,51 @@ export function QuestionReviewCard({
             </div>
           )}
 
-          {/* 微调/编辑折叠区（细分隔线分隔，零嵌套卡片盒） */}
+          {/* 微调/编辑折叠区与「并入上一题」操作行（细分隔线分隔，零嵌套卡片盒） */}
           <div className="mt-3.5 border-t border-[var(--lg-separator)] pt-2.5">
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                void haptics.selection();
-                setEditorExpanded((prev) => !prev);
-              }}
-              className={`flex w-full items-center justify-between text-[13px] font-medium text-[var(--lg-text-secondary)] active:text-[var(--lg-text)] ${
-                isAndroidM3 ? 'min-h-[48px]' : 'min-h-[32px]'
-              }`}
-            >
-              <span>{t('reviewCard.expandEditor')}</span>
-              {editorExpanded ? (
-                <ChevronUp className="h-4 w-4 text-[var(--lg-text-tertiary)]" />
-              ) : (
-                <ChevronDown className="h-4 w-4 text-[var(--lg-text-tertiary)]" />
+            <div className="flex items-center justify-between gap-2">
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  void haptics.selection();
+                  setEditorExpanded((prev) => !prev);
+                }}
+                className={`flex min-w-0 flex-1 items-center gap-1.5 text-[13px] font-medium text-[var(--lg-text-secondary)] active:text-[var(--lg-text)] ${
+                  isAndroidM3 ? 'min-h-[48px]' : 'min-h-[32px]'
+                }`}
+              >
+                <span>{t('reviewCard.expandEditor')}</span>
+                {editorExpanded ? (
+                  <ChevronUp className="h-4 w-4 text-[var(--lg-text-tertiary)]" />
+                ) : (
+                  <ChevronDown className="h-4 w-4 text-[var(--lg-text-tertiary)]" />
+                )}
+              </button>
+
+              {canMergeIntoPrev && onMergeIntoPrev && (
+                <button
+                  type="button"
+                  disabled={disabled || question.recognizing}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onMergeIntoPrev();
+                  }}
+                  className={
+                    isAndroidM3
+                      ? 'm3-assist-chip shrink-0'
+                      : 'inline-flex h-8 shrink-0 items-center gap-1 rounded-full bg-[var(--lg-surface-secondary)] px-3 text-[12px] font-medium text-[var(--lg-accent)] transition active:scale-95 disabled:opacity-40'
+                  }
+                >
+                  <ArrowUpToLine className="h-3.5 w-3.5" />
+                  <span>
+                    {mergePrevIsCrossPage && mergePrevPageNumber
+                      ? t('reviewCard.mergeIntoPrevPage', { page: mergePrevPageNumber })
+                      : t('reviewCard.mergeIntoPrev')}
+                  </span>
+                </button>
               )}
-            </button>
+            </div>
 
             {editorExpanded && (
               <div
