@@ -66,6 +66,7 @@ let cachedLibraryFolders: FolderItem[] | undefined;
 export interface LibraryPageProps {
   selectedIds: string[];
   isScrolled?: boolean;
+  viewport?: import('../../hooks/useViewportMode').ViewportState;
   onToggleSelect: (id: string) => void;
   onSetSelectedIds: Dispatch<SetStateAction<string[]>>;
   onGoPrint: (ids: string[], folderId?: string | null) => void;
@@ -74,10 +75,12 @@ export interface LibraryPageProps {
 export function LibraryPage({
   selectedIds,
   isScrolled = false,
+  viewport,
   onToggleSelect,
   onSetSelectedIds,
   onGoPrint,
 }: LibraryPageProps) {
+  const isDualLibrary = viewport?.mode === 'expanded-dual';
   const { t, getSubjectLabel } = useI18n();
   const isAndroidM3 = useIsAndroidM3();
   const isTabActive = useIsTabActive();
@@ -1248,8 +1251,21 @@ export function LibraryPage({
         )}
       </div>
 
-      {/* 错题列表区域 */}
-      <div className="flex-1 space-y-3 px-4 pt-3">
+      {/* 错题列表区域（expanded-dual 下升级为左列表 + 右常驻详情/编辑 Master-Detail 双栏） */}
+      <div
+        className={isDualLibrary ? 'workbench-dual-grid flex-1 px-4 pt-3' : 'flex-1 px-4 pt-3'}
+        style={
+          isDualLibrary
+            ? {
+                gridTemplateColumns: viewport?.isFoldSquareExpanded
+                  ? 'minmax(0, 1fr) minmax(0, 1fr)'
+                  : 'minmax(0, 42fr) minmax(0, 58fr)',
+                gap: `${viewport?.creaseGapPx ?? 16}px`,
+              }
+            : undefined
+        }
+      >
+        <div className="workbench-dual-pane space-y-3">
         {isLoading ? (
           <div className="space-y-3">
             {[1, 2, 3].map((idx) => (
@@ -1341,6 +1357,27 @@ export function LibraryPage({
               </div>
             )}
           </>
+        )}
+        </div>
+        {isDualLibrary && (
+          <div className="workbench-dual-pane workbench-dual-pane-sticky">
+            {editingQuestion ? (
+              <QuestionEditSheet
+                key={editingQuestion.id}
+                question={editingQuestion}
+                embedded
+                onClose={() => setEditingId(null)}
+                onDeleted={handleDeletedQuestion}
+              />
+            ) : (
+              <div className="lg-card flex min-h-[260px] flex-col items-center justify-center px-6 py-12 text-center">
+                <BookOpen className="mb-3 h-9 w-9 text-[var(--lg-text-tertiary)]" strokeWidth={1.4} />
+                <p className="text-[14px] font-medium text-[var(--lg-text-secondary)]">
+                  {t('editSheet.title')}
+                </p>
+              </div>
+            )}
+          </div>
         )}
       </div>
 
@@ -1575,8 +1612,8 @@ export function LibraryPage({
         />
       )}
 
-      {/* iOS 27 悬浮圆角底部编辑抽屉（条件挂载 + key 隔离，杜绝状态残留） */}
-      {editingQuestion && (
+      {/* 窄屏底部编辑抽屉（与双栏内嵌详情共享 editingId，折叠开合零丢状态） */}
+      {!isDualLibrary && editingQuestion && (
         <QuestionEditSheet
           key={editingQuestion.id}
           question={editingQuestion}

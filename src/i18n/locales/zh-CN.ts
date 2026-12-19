@@ -1534,6 +1534,12 @@ const zhCN = {
   'layoutModels.flagship.name': '旗舰满血档',
   'layoutModels.flagship.desc': '最高版面检测精度，适合 iPad M2 及桌面端设备。',
   'layoutModels.narrowScreenHighMemoryWarning': '当前设备屏幕较窄，选用旗舰满血档可能占用较高内存并导致页面重载，建议优先使用高精度进阶档。',
+
+  'responsiveWorkbench.pencilMode.title': 'Apple Pencil 笔绘指移模式',
+  'responsiveWorkbench.pencilMode.enabledHint': '已开启：笔尖涂白拉框，手指平移缩放',
+  'responsiveWorkbench.pencilMode.disabledHint': '已关闭：手指与 Apple Pencil 均执行当前绘图工具',
+  'responsiveWorkbench.layout.switchToDual': '切换为双栏',
+  'responsiveWorkbench.layout.switchToSingle': '切换为单栏',
 } as const;
 
 export type TranslationKey = keyof typeof zhCN;

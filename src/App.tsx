@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { App as CapacitorApp } from '@capacitor/app';
 import { Capacitor } from '@capacitor/core';
-import { BookOpen, Camera, Settings } from 'lucide-react';
+import { BookOpen, Camera, PanelLeftClose, PanelLeftOpen, Settings } from 'lucide-react';
 import { isNativeIOSPlatform, NativeIOSKit } from 'native-ios-kit';
 import { CapturePage } from './features/capture/CapturePage';
 import { useHasCapturePages } from './features/capture/captureStore';
@@ -9,6 +9,7 @@ import { LibraryPage } from './features/library/LibraryPage';
 import { PrintPage } from './features/print/PrintPage';
 import { SettingsPage } from './features/settings/SettingsPage';
 import { SelfSigningGlobalOverlays } from './components/SelfSigningGlobalOverlays';
+import { useViewportMode } from './hooks/useViewportMode';
 import { buildNativeLocaleConfig, useI18n } from './i18n';
 import { maybeRunAutoPrepareOnForeground } from './services/update/selfSigningService';
 import { dispatchBackPress } from './utils/androidBack';
@@ -195,6 +196,11 @@ export function App() {
     };
   }, [isNativeIOS]);
 
+  const viewport = useViewportMode();
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const isWideShell = viewport.mode !== 'portrait-phone';
+  const showCollapsibleSidebar =
+    isWideShell && viewport.navLayout === 'collapsible-sidebar' && !sidebarCollapsed;
   const isPrintPreview = activeTab === 'print';
   // iOS / HarmonyOS 原生端拍题工作台与错题本已接入原生顶栏，不再叠加网页悬浮标题胶囊
   const showFloatingTitle =
@@ -204,7 +210,7 @@ export function App() {
   const foundNavIndex = navTabs.findIndex((item) => item.key === activeTab);
   const activeTabIndex = foundNavIndex >= 0 ? foundNavIndex : 1;
   const currentTabMeta = navTabs[activeTabIndex];
-  const shouldHideNativeTabBar = isPrintPreview || isOverlayOpen;
+  const shouldHideNativeTabBar = isPrintPreview || isOverlayOpen || isWideShell;
   const hasCapturePagesRef = useRef(hasCapturePages);
   hasCapturePagesRef.current = hasCapturePages;
 
@@ -658,11 +664,13 @@ export function App() {
       className={`app-shell lg-canvas flex min-h-[100dvh] w-full flex-col ${
         isPrintPreview
           ? 'max-w-none print-mode-shell'
-          : isAndroidM3
-            ? 'm3-app-shell'
-            : isHarmonyDesign
-              ? 'hm-app-shell'
-              : 'mx-auto max-w-md'
+          : isWideShell
+            ? 'max-w-none'
+            : isAndroidM3
+              ? 'm3-app-shell'
+              : isHarmonyDesign
+                ? 'hm-app-shell'
+                : 'mx-auto max-w-md'
       }`}
     >
       {/* 独立固定环境背景层（替代 background-attachment: fixed，消除 iOS 滚动重绘掉帧） */}
@@ -734,16 +742,24 @@ export function App() {
           </header>
         )}
 
-      {/* 主内容区域：Edge-to-Edge 自然文档流滚动（保证多页打印零截断，保留底部安全区留白避让原生/Web/M3 底栏） */}
+      {/* 主内容区域：Edge-to-Edge 自然文档流滚动；wide 模式自动避让左侧 Side Rail / Sidebar */}
       <main
         className={
           isPrintPreview
-            ? 'min-w-0 flex-1'
-            : isAndroidM3
-              ? 'm3-main-content min-w-0 flex-1'
-              : isHarmonyDesign
-                ? 'hm-main-content min-w-0 flex-1 pb-[calc(6rem+var(--safe-bottom))]'
-                : 'min-w-0 flex-1 pb-[calc(6.25rem+var(--safe-bottom))]'
+            ? isWideShell
+              ? showCollapsibleSidebar
+                ? 'min-w-0 flex-1 workbench-main-with-sidebar'
+                : 'min-w-0 flex-1 workbench-main-with-rail'
+              : 'min-w-0 flex-1'
+            : isWideShell
+              ? showCollapsibleSidebar
+                ? 'min-w-0 flex-1 workbench-main-with-sidebar'
+                : 'min-w-0 flex-1 workbench-main-with-rail'
+              : isAndroidM3
+                ? 'm3-main-content min-w-0 flex-1'
+                : isHarmonyDesign
+                  ? 'hm-main-content min-w-0 flex-1 pb-[calc(6rem+var(--safe-bottom))]'
+                  : 'min-w-0 flex-1 pb-[calc(6.25rem+var(--safe-bottom))]'
         }
       >
         {/* iOS / HarmonyOS / Web 动态收敛大标题头部（Android 已由上方 M3 Top App Bar 接管） */}
@@ -764,12 +780,13 @@ export function App() {
             </div>
           )}
 
-        {/* 3 个一级主 Tab 首帧绘制后静默预热并常驻保活，切 Tab 零挂载延迟、保留各自状态并与原生顶栏同帧同步 */}
+        {/* 3 个一级主 Tab 首帧绘制后静默预热并常驻保活，切 Tab 或折叠屏开合零卸载延迟、保留在途队列与草稿 */}
         {(warmedTabs || activeTab === 'capture') && (
           <TabActiveProvider active={activeTab === 'capture'}>
             <div className={activeTab === 'capture' ? '' : 'hidden no-print'}>
               <CapturePage
                 isScrolled={activeTab === 'capture' ? isScrolled : false}
+                viewport={viewport}
                 onSaved={handleSaved}
                 onOpenSettings={handleOpenSettings}
               />
@@ -782,6 +799,7 @@ export function App() {
               <LibraryPage
                 selectedIds={selectedPrintIds}
                 isScrolled={activeTab === 'library' ? isScrolled : false}
+                viewport={viewport}
                 onToggleSelect={handleToggleSelect}
                 onSetSelectedIds={setSelectedPrintIds}
                 onGoPrint={handleGoPrint}
@@ -793,20 +811,72 @@ export function App() {
           <PrintPage
             questionIds={selectedPrintIds}
             initialFolderId={printFolderId}
+            viewport={viewport}
             onBack={handleBackFromPrint}
           />
         )}
         {(warmedTabs || activeTab === 'settings') && (
           <TabActiveProvider active={activeTab === 'settings'}>
             <div className={activeTab === 'settings' ? '' : 'hidden no-print'}>
-              <SettingsPage />
+              <SettingsPage viewport={viewport} />
             </div>
           </TabActiveProvider>
         )}
       </main>
 
-      {/* Android Material 3 导航：手机端 80dp 不透明底部 Navigation Bar + 平板（>= 600px）左侧 Navigation Rail */}
-      {!isPrintPreview && isAndroidM3 && (
+      {/* compact-wide / expanded-dual 统一左侧竖向 Side Rail 或可折叠 Sidebar（释放底部空间并避让不对称安全区） */}
+      {isWideShell && (
+        <nav
+          aria-label={t('app.nav.ariaLabel')}
+          className={`no-print workbench-side-rail ${
+            showCollapsibleSidebar ? 'is-expanded-sidebar' : ''
+          }`}
+        >
+          {viewport.navLayout === 'collapsible-sidebar' && (
+            <button
+              type="button"
+              onClick={() => setSidebarCollapsed((v) => !v)}
+              aria-label={showCollapsibleSidebar ? 'Collapse sidebar' : 'Expand sidebar'}
+              className={`mb-2 flex h-9 items-center justify-center rounded-xl text-[var(--lg-text-secondary)] transition hover:bg-[var(--lg-surface-secondary)] ${
+                showCollapsibleSidebar ? 'self-end px-2' : 'w-9'
+              }`}
+            >
+              {showCollapsibleSidebar ? (
+                <PanelLeftClose className="h-4 w-4" />
+              ) : (
+                <PanelLeftOpen className="h-4 w-4" />
+              )}
+            </button>
+          )}
+          {navTabs.map(({ key, label, icon: Icon }) => {
+            const isActive = activeTab === key;
+            return (
+              <button
+                key={key}
+                type="button"
+                onClick={() => switchTab(key)}
+                aria-current={isActive ? 'page' : undefined}
+                title={label}
+                className={`relative flex items-center rounded-xl transition-all active:scale-95 ${
+                  showCollapsibleSidebar
+                    ? 'h-10 w-full gap-3 px-3 text-left text-[14px] font-medium'
+                    : 'h-11 w-11 flex-col justify-center gap-0.5 text-[10px]'
+                } ${
+                  isActive
+                    ? 'bg-[var(--lg-accent-soft)] text-[var(--lg-accent)]'
+                    : 'text-[var(--lg-text-secondary)] hover:bg-[var(--lg-surface-secondary)]'
+                }`}
+              >
+                <Icon className="h-5 w-5 shrink-0" strokeWidth={isActive ? 2.2 : 1.8} />
+                {showCollapsibleSidebar && <span className="truncate">{label}</span>}
+              </button>
+            );
+          })}
+        </nav>
+      )}
+
+      {/* Android Material 3 导航：仅 portrait-phone 使用底部 Navigation Bar */}
+      {!isPrintPreview && !isWideShell && isAndroidM3 && (
         <>
           <nav
             aria-label={t('app.nav.ariaLabel')}
@@ -860,8 +930,8 @@ export function App() {
         </>
       )}
 
-      {/* HarmonyOS 浏览器预览底栏（真机由原生 ArkUI 底部栏接管，?platform=harmony 预览时展示对等 HarmonyOS Design 底栏） */}
-      {!isPrintPreview && !hasNativeChrome && isHarmonyDesign && (
+      {/* HarmonyOS 浏览器预览底栏 */}
+      {!isPrintPreview && !isWideShell && !hasNativeChrome && isHarmonyDesign && (
         <nav
           aria-label={t('app.nav.ariaLabel')}
           className="no-print hm-nav-bar"
@@ -889,8 +959,8 @@ export function App() {
         </nav>
       )}
 
-      {/* 悬浮液态玻璃胶囊底栏：iOS / HarmonyOS 原生端由原生 Tab Bar 接管，Web 保留 HTML 胶囊 */}
-      {!isPrintPreview && !hasNativeChrome && !isAndroidM3 && !isHarmonyDesign && (
+      {/* 悬浮液态玻璃胶囊底栏：仅 portrait-phone 使用 */}
+      {!isPrintPreview && !isWideShell && !hasNativeChrome && !isAndroidM3 && !isHarmonyDesign && (
         <nav
           aria-label={t('app.nav.ariaLabel')}
           className="no-print fixed left-1/2 z-30 w-[calc(100%-24px)] max-w-[424px] -translate-x-1/2"

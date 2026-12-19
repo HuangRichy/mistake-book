@@ -4,6 +4,7 @@ import {
   Check,
   Eraser,
   Loader2,
+  PenTool,
   Redo2,
   RotateCcw,
   SquareDashed,
@@ -13,6 +14,7 @@ import {
   ZoomOut,
 } from 'lucide-react';
 import { LiquidSegmented } from '../../components/LiquidSegmented';
+import { useViewportMode } from '../../hooks/useViewportMode';
 import { t as translate, useI18n, type TranslationKey } from '../../i18n';
 import { useBackHandler } from '../../utils/androidBack';
 import { haptics } from '../../utils/haptics';
@@ -192,6 +194,19 @@ export function MaskEraserModal({
   >(null);
 
   const titleId = useId();
+  const viewport = useViewportMode();
+  const isDualDock = viewport.mode === 'expanded-dual';
+  const [pencilModeEnabled, setPencilModeEnabled] = useState(false);
+  const pencilModeRef = useRef(false);
+  pencilModeRef.current = pencilModeEnabled;
+  const touchPanRef = useRef<{
+    pointerId: number;
+    startX: number;
+    startY: number;
+    initialPanX: number;
+    initialPanY: number;
+  } | null>(null);
+
   const [toolMode, setToolMode] = useState<ToolMode>('brush');
   const [brushPreset, setBrushPreset] = useState<BrushPreset>('medium');
   const [brushWidthPx, setBrushWidthPx] = useState<number>(22);
@@ -555,14 +570,34 @@ export function MaskEraserModal({
       // ignore
     }
 
+    // 检测到 Apple Pencil 自动启用「笔绘指移」模式防手掌误触
+    if (e.pointerType === 'pen' && !pencilModeRef.current) {
+      pencilModeRef.current = true;
+      setPencilModeEnabled(true);
+    }
+
     // 第二根手指按下：立即中止当前涂抹/框选并进入双指缩放平移模式
     if (activePointersRef.current.size >= 2) {
+      touchPanRef.current = null;
       e.preventDefault();
       beginPinchIfTwoPointers();
       return;
     }
 
-    // 单指仅当落点位于 Canvas 本体时启动涂抹或框选
+    // 笔绘指移模式下：单指触控仅平移画布，不落笔涂白
+    if (pencilModeRef.current && e.pointerType === 'touch') {
+      e.preventDefault();
+      touchPanRef.current = {
+        pointerId: e.pointerId,
+        startX: e.clientX,
+        startY: e.clientY,
+        initialPanX: panRef.current.x,
+        initialPanY: panRef.current.y,
+      };
+      return;
+    }
+
+    // 单指/笔仅当落点位于 Canvas 本体时启动涂抹或框选
     if (e.target !== canvasRef.current) return;
     e.preventDefault();
 
@@ -611,6 +646,20 @@ export function MaskEraserModal({
   const handleWorkspacePointerMove = (e: ReactPointerEvent<HTMLDivElement>) => {
     if (activePointersRef.current.has(e.pointerId)) {
       activePointersRef.current.set(e.pointerId, { clientX: e.clientX, clientY: e.clientY });
+    }
+
+    if (touchPanRef.current && touchPanRef.current.pointerId === e.pointerId) {
+      e.preventDefault();
+      const dx = e.clientX - touchPanRef.current.startX;
+      const dy = e.clientY - touchPanRef.current.startY;
+      setPan(
+        clampPan(
+          touchPanRef.current.initialPanX + dx,
+          touchPanRef.current.initialPanY + dy,
+          zoomRef.current,
+        ),
+      );
+      return;
     }
 
     const session = gestureRef.current;
@@ -715,6 +764,11 @@ export function MaskEraserModal({
       }
     } catch {
       // ignore
+    }
+
+    if (touchPanRef.current && touchPanRef.current.pointerId === e.pointerId) {
+      touchPanRef.current = null;
+      return;
     }
 
     const session = gestureRef.current;
@@ -1038,12 +1092,41 @@ export function MaskEraserModal({
             </div>
           )}
 
-          {/* 底部悬浮专业工具栏：模式切换 + 笔刷粗细滑块 + 多步 Undo/Redo/恢复原图 + 完成 */}
-          <footer className="pointer-events-none absolute inset-x-3 bottom-3 z-20 flex justify-center">
-            <div className="lg-capsule pointer-events-auto flex w-full max-w-xl flex-col gap-2 px-3 py-2.5">
+          {/* 悬浮专业工具栏：窄屏底部横栏，展开双栏自动停靠右侧竖栏避开中央折痕；含 Apple Pencil 笔绘指移开关 */}
+          <footer
+            className={
+              isDualDock
+                ? 'pointer-events-none absolute bottom-3 right-3 top-3 z-20 flex items-center'
+                : 'pointer-events-none absolute inset-x-3 bottom-3 z-20 flex justify-center'
+            }
+          >
+            <div
+              className={`lg-capsule pointer-events-auto flex flex-col gap-2 px-3 py-2.5 ${
+                isDualDock ? 'w-[228px] max-h-full overflow-y-auto' : 'w-full max-w-xl'
+              }`}
+            >
+              {/* Apple Pencil 笔绘指移模式开关 */}
+              <button
+                type="button"
+                onClick={() => setPencilModeEnabled((v) => !v)}
+                aria-pressed={pencilModeEnabled}
+                title={
+                  pencilModeEnabled
+                    ? t('responsiveWorkbench.pencilMode.enabledHint')
+                    : t('responsiveWorkbench.pencilMode.disabledHint')
+                }
+                className={`flex items-center justify-center gap-1.5 rounded-full px-2.5 py-1 text-[11.5px] font-medium transition ${
+                  pencilModeEnabled
+                    ? 'bg-[var(--lg-accent-soft)] text-[var(--lg-accent)]'
+                    : 'bg-[var(--lg-surface-secondary)] text-[var(--lg-text-secondary)]'
+                }`}
+              >
+                <PenTool className="h-3 w-3 shrink-0" />
+                <span className="truncate">{t('responsiveWorkbench.pencilMode.title')}</span>
+              </button>
               {/* 上行：模式切换（笔刷 / 框选涂白）+ 粗细预设与滑块 */}
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="w-[168px] shrink-0">
+              <div className={`flex flex-wrap items-center justify-between gap-2 ${isDualDock ? 'flex-col items-stretch' : ''}`}>
+                <div className={isDualDock ? 'w-full' : 'w-[168px] shrink-0'}>
                   <LiquidSegmented<ToolMode>
                     ariaLabel={t('eraser.toolModeAria')}
                     size="xs"

@@ -97,6 +97,7 @@ import {
   DEFAULT_WEBDAV_FORM,
   formatBytes,
   NoticeBanner,
+  SettingsDualPaneContext,
   type SettingsSubpageId,
   type StatusNotice,
 } from './subpages/shared';
@@ -244,11 +245,16 @@ function SettingsIndexRow({
   );
 }
 
-export function SettingsPage() {
+export interface SettingsPageProps {
+  viewport?: import('../../hooks/useViewportMode').ViewportState;
+}
+
+export function SettingsPage({ viewport }: SettingsPageProps = {}) {
   const { t } = useI18n();
   const isAndroidM3 = useIsAndroidM3();
   const isHarmonyDesign = useIsHarmonyDesign();
   const isTabActive = useIsTabActive();
+  const isDualSettings = viewport?.mode === 'expanded-dual';
   const mountedRef = useRef(true);
   useEffect(() => {
     mountedRef.current = true;
@@ -272,7 +278,7 @@ export function SettingsPage() {
     handleCloseSubpage();
     return true;
   });
-  useBodyScrollLock(activeSubpage !== null);
+  useBodyScrollLock(activeSubpage !== null && !isDualSettings);
 
   // ---------------- 0. 外观模式与液态玻璃质感 & PDF 导出文件名模板 ----------------
   const { mode: themeMode, setMode: setThemeMode } = useThemeMode();
@@ -1275,8 +1281,31 @@ export function SettingsPage() {
     }
   }, [hideIosSigning, activeSubpage]);
 
+  useEffect(() => {
+    if (isDualSettings && activeSubpage === null) {
+      setActiveSubpage('appearance');
+    }
+  }, [isDualSettings, activeSubpage]);
+
   return (
-    <div className="space-y-6 px-4 pb-8 pt-1.5">
+    <div
+      className={
+        isDualSettings
+          ? 'workbench-dual-grid px-4 pb-8 pt-1.5'
+          : 'space-y-6 px-4 pb-8 pt-1.5'
+      }
+      style={
+        isDualSettings
+          ? {
+              gridTemplateColumns: viewport?.isFoldSquareExpanded
+                ? 'minmax(0, 1fr) minmax(0, 1fr)'
+                : 'minmax(0, 38fr) minmax(0, 62fr)',
+              gap: `${viewport?.creaseGapPx ?? 16}px`,
+            }
+          : undefined
+      }
+    >
+      <div className={isDualSettings ? 'workbench-dual-pane space-y-6' : 'space-y-6'}>
       {configLoadError && (
         <div className="space-y-2.5">
           <NoticeBanner notice={{ type: 'error', text: configLoadError }} />
@@ -1488,7 +1517,10 @@ export function SettingsPage() {
           )}
         </section>
       )}
+      </div>
 
+      <SettingsDualPaneContext.Provider value={isDualSettings}>
+      <div className={isDualSettings ? 'workbench-dual-pane workbench-dual-pane-sticky' : ''}>
       {/* ==================== 原生风格二级子页 ==================== */}
       {activeSubpage === 'appearance' && (
         <AppearanceSubpage
@@ -1582,6 +1614,8 @@ export function SettingsPage() {
       {!hideIosSigning && activeSubpage === 'signing_update' && (
         <SigningUpdateSubpage onBack={handleCloseSubpage} />
       )}
+      </div>
+      </SettingsDualPaneContext.Provider>
     </div>
   );
 }

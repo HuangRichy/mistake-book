@@ -2343,8 +2343,46 @@ try {
     assert.equal(isNarrowPhoneViewport(1024), false);
   }
 
+  // 41. Phase 3 回归：useViewportMode 三态自适应与折叠屏折痕保护判定
+  {
+    const { computeViewportState } = await loadTsModule('src/hooks/useViewportMode.ts');
+    const phone = computeViewportState(390, 844);
+    assert.equal(phone.mode, 'portrait-phone');
+    assert.equal(phone.navLayout, 'bottom-tab');
+    assert.equal(phone.dualPaneRatio, null);
+    assert.equal(phone.creaseGapPx, 0);
+
+    const duoOuter = computeViewportState(560, 720);
+    assert.equal(duoOuter.mode, 'compact-wide');
+    assert.equal(duoOuter.navLayout, 'side-rail');
+    assert.equal(duoOuter.dualPaneRatio, null);
+
+    const duoExpanded = computeViewportState(880, 860);
+    assert.equal(duoExpanded.mode, 'expanded-dual');
+    assert.equal(duoExpanded.isFoldSquareExpanded, true);
+    assert.deepEqual(duoExpanded.dualPaneRatio, [50, 50]);
+    assert.equal(duoExpanded.creaseGapPx, 28);
+
+    const ipadSplit = computeViewportState(820, 1180);
+    assert.equal(ipadSplit.mode, 'expanded-dual');
+    assert.equal(ipadSplit.isFoldSquareExpanded, false);
+    assert.equal(ipadSplit.navLayout, 'side-rail');
+    assert.deepEqual(ipadSplit.dualPaneRatio, [42, 58]);
+    assert.equal(ipadSplit.creaseGapPx, 16);
+
+    const ipadFull = computeViewportState(1194, 834);
+    assert.equal(ipadFull.mode, 'expanded-dual');
+    assert.equal(ipadFull.navLayout, 'collapsible-sidebar');
+    assert.deepEqual(ipadFull.dualPaneRatio, [42, 58]);
+    assert.equal(ipadFull.creaseGapPx, 16);
+
+    const fallback = computeViewportState(0, NaN);
+    assert.equal(fallback.mode, 'portrait-phone');
+    assert.equal(fallback.navLayout, 'bottom-tab');
+  }
+
   console.log(
-    '✅ Core algorithm verification passed (filename template/UTF-8/Windows, Markdown prototype guard, Seeded CC Grouping ROI-whitened crop/Otsu/bridge/ruled-line/white-gap wall/inward option trim/heteroatom & reaction-arrow hard-stop/2-hop cap, local background division white-paper cleaner & bw_enhance color diagram guard, print layout anti-collapse & oversized page vertical slicing, Stage-1/2 non-overlapping figures merge protection, choice anti-split, i18n ICU plural, question bbox ink snap & dangling digit 1 rescue, XY-Cut sort & edge-stub filter, dual-page seam split & merge, SemVer 2.0 prerelease & channel selection, ONNX PP-DocLayout decode/NMS/fusion, hard exclusion zone & anti-self-whitening guardrail, stream reconcile ONNX preserve, SHA-256 Fail-Closed & redirect guard, official GitHub URL/port guard, staged prerelease versionCode slots, same-col overlap capstone fusion, guarded dropFigureIds, cross-page question merge & undo, continuation heuristic, wide synthesis-route diagram protection, Vision coord convert, native OCR snap/CJK edge trim, pure diagram+subquestion fusion, Stage-2 thin edge-stub fake FIG rejection, removeFigureFromQuestion renumber/undo, smiles-drawer SVG validation, wide diagram anti-truncation & (1) bottom hard-stop, Stage-2 ID collision sentinel rename, 4-tier ONNX plus-L/L-INT8 decode & hardware recommend).',
+    '✅ Core algorithm verification passed (filename template/UTF-8/Windows, Markdown prototype guard, Seeded CC Grouping ROI-whitened crop/Otsu/bridge/ruled-line/white-gap wall/inward option trim/heteroatom & reaction-arrow hard-stop/2-hop cap, local background division white-paper cleaner & bw_enhance color diagram guard, print layout anti-collapse & oversized page vertical slicing, Stage-1/2 non-overlapping figures merge protection, choice anti-split, i18n ICU plural, question bbox ink snap & dangling digit 1 rescue, XY-Cut sort & edge-stub filter, dual-page seam split & merge, SemVer 2.0 prerelease & channel selection, ONNX PP-DocLayout decode/NMS/fusion, hard exclusion zone & anti-self-whitening guardrail, stream reconcile ONNX preserve, SHA-256 Fail-Closed & redirect guard, official GitHub URL/port guard, staged prerelease versionCode slots, same-col overlap capstone fusion, guarded dropFigureIds, cross-page question merge & undo, continuation heuristic, wide synthesis-route diagram protection, Vision coord convert, native OCR snap/CJK edge trim, pure diagram+subquestion fusion, Stage-2 thin edge-stub fake FIG rejection, removeFigureFromQuestion renumber/undo, smiles-drawer SVG validation, wide diagram anti-truncation & (1) bottom hard-stop, Stage-2 ID collision sentinel rename, 4-tier ONNX plus-L/L-INT8 decode & hardware recommend, tri-state viewport & fold crease protection).',
   );
 } finally {
   fs.rmSync(tmpDir, { recursive: true, force: true });

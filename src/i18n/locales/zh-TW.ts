@@ -1536,6 +1536,12 @@ const zhTW: Record<TranslationKey, string> = {
   'layoutModels.flagship.name': '旗艦滿血檔',
   'layoutModels.flagship.desc': '最高版面偵測精度，適合 iPad M2 與桌面端裝置。',
   'layoutModels.narrowScreenHighMemoryWarning': '目前裝置螢幕較窄，選用旗艦滿血檔可能佔用較高記憶體並導致頁面重新載入，建議優先使用高精度進階檔。',
+
+  'responsiveWorkbench.pencilMode.title': 'Apple Pencil 筆繪指移模式',
+  'responsiveWorkbench.pencilMode.enabledHint': '已開啟：筆尖塗白拉框，手指平移縮放',
+  'responsiveWorkbench.pencilMode.disabledHint': '已關閉：手指與 Apple Pencil 皆執行目前繪圖工具',
+  'responsiveWorkbench.layout.switchToDual': '切換為雙欄',
+  'responsiveWorkbench.layout.switchToSingle': '切換為單欄',
 };
 
 export default zhTW;

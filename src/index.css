@@ -192,3 +192,87 @@
 .mistake-smiles-svg .sub {
   font: 5pt Arial, Helvetica, sans-serif;
 }
+
+/* 三态自适应工作台（iPhone 竖屏 / iPhone Duo 外屏 compact-wide / iPad M2 & Duo 展开双栏） */
+.workbench-side-rail {
+  position: fixed;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  z-index: 32;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  width: calc(56px + env(safe-area-inset-left, 0px));
+  padding-top: calc(16px + env(safe-area-inset-top, 0px));
+  padding-bottom: calc(16px + env(safe-area-inset-bottom, 0px));
+  padding-left: env(safe-area-inset-left, 0px);
+  background: var(--lg-surface, rgba(255, 255, 255, 0.86));
+  backdrop-filter: blur(22px) saturate(160%);
+  -webkit-backdrop-filter: blur(22px) saturate(160%);
+  border-right: 0.5px solid var(--lg-separator-opaque, rgba(15, 23, 42, 0.12));
+  transition: width 200ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.workbench-side-rail.is-expanded-sidebar {
+  width: calc(196px + env(safe-area-inset-left, 0px));
+  align-items: stretch;
+  padding-right: 12px;
+  padding-left: calc(12px + env(safe-area-inset-left, 0px));
+}
+
+.workbench-main-with-rail {
+  padding-left: calc(56px + env(safe-area-inset-left, 0px));
+  padding-right: env(safe-area-inset-right, 0px);
+  padding-bottom: calc(24px + env(safe-area-inset-bottom, 0px));
+}
+
+.workbench-main-with-sidebar {
+  padding-left: calc(196px + env(safe-area-inset-left, 0px));
+  padding-right: env(safe-area-inset-right, 0px);
+  padding-bottom: calc(24px + env(safe-area-inset-bottom, 0px));
+}
+
+.workbench-dual-grid {
+  display: grid;
+  align-items: start;
+  width: 100%;
+  min-width: 0;
+}
+
+.workbench-dual-pane {
+  min-width: 0;
+}
+
+@media (min-width: 740px) {
+  .workbench-dual-pane-sticky {
+    position: sticky;
+    top: calc(var(--safe-top, env(safe-area-inset-top, 0px)) + 12px);
+    max-height: calc(100dvh - var(--safe-top, env(safe-area-inset-top, 0px)) - var(--safe-bottom, env(safe-area-inset-bottom, 0px)) - 24px);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+}
+
+/* @media print 严格隔离：彻底隐藏侧栏与双栏工作台分栏外壳 */
+@media print {
+  .workbench-side-rail {
+    display: none !important;
+  }
+  .workbench-main-with-rail,
+  .workbench-main-with-sidebar {
+    padding-left: 0 !important;
+    padding-right: 0 !important;
+    padding-bottom: 0 !important;
+  }
+  .workbench-dual-grid {
+    display: block !important;
+  }
+  .workbench-dual-pane-sticky {
+    position: static !important;
+    max-height: none !important;
+    overflow: visible !important;
+  }
+}
+

@@ -1,4 +1,4 @@
-import { useMemo, useState, type ReactNode } from 'react';
+import { createContext, useContext, useMemo, useState, type ReactNode } from 'react';
 import { AlertCircle, ArrowLeft, CheckCircle2, ChevronLeft, Info } from 'lucide-react';
 import { isNativeIOSPlatform } from 'native-ios-kit';
 import { t, useI18n } from '../../../i18n';
@@ -8,6 +8,8 @@ import {
   type NativeTopBarItem,
 } from '../../../utils/nativeIOSKit';
 import { useIsAndroidM3, useIsHarmonyDesign } from '../../../utils/platform';
+
+export const SettingsDualPaneContext = createContext(false);
 
 export type SettingsSubpageId =
   | 'appearance'
@@ -126,13 +128,14 @@ export function SubpageShell({
   const hasNativeChrome = hasNativeShellChrome();
   const isAndroidM3 = useIsAndroidM3();
   const isHarmonyDesign = useIsHarmonyDesign();
+  const isDualPane = useContext(SettingsDualPaneContext);
   const resolvedZIndexClass = zIndexClass ?? (isAndroidM3 ? 'z-[35]' : 'z-[28]');
   const [subpageScrolled, setSubpageScrolled] = useState(false);
   const { t: tr } = useI18n();
   const resolvedBackLabel = backLabel ?? tr('settings.title');
 
   const nativeTopBarConfig = useMemo(() => {
-    if (!hasNativeChrome) return null;
+    if (!hasNativeChrome || isDualPane) return null;
     return {
       priority: nativeTopBarPriority,
       allowWhileTabBarHidden: allowNativeTopBarWhileTabBarHidden,
@@ -149,6 +152,7 @@ export function SubpageShell({
     };
   }, [
     hasNativeChrome,
+    isDualPane,
     nativeTopBarPriority,
     allowNativeTopBarWhileTabBarHidden,
     title,
@@ -158,6 +162,24 @@ export function SubpageShell({
   ]);
 
   useNativeTopBar(nativeTopBarConfig);
+
+  if (isDualPane) {
+    return (
+      <div
+        className="relative w-full overflow-hidden rounded-2xl border border-[var(--lg-separator)] bg-[var(--lg-bg)] pb-6"
+        role="region"
+        aria-label={title}
+      >
+        <div className="flex items-center justify-between gap-2 border-b border-[var(--lg-separator)] px-4 py-3">
+          <h2 className="text-[17px] font-semibold tracking-[-0.015em] text-[var(--lg-text)]">
+            {title}
+          </h2>
+          {rightAction && <div className="flex shrink-0 items-center">{rightAction}</div>}
+        </div>
+        <div className="space-y-6 px-4 pt-4">{children}</div>
+      </div>
+    );
+  }
 
   if (isAndroidM3) {
     return (

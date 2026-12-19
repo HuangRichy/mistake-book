@@ -44,12 +44,14 @@ export interface QuestionEditSheetProps {
   question: MistakeQuestion;
   onClose: () => void;
   onDeleted?: (id: string) => void;
+  embedded?: boolean;
 }
 
 export function QuestionEditSheet({
   question,
   onClose,
   onDeleted,
+  embedded = false,
 }: QuestionEditSheetProps) {
   const { t, locale, getSubjectLabel } = useI18n();
   const isAndroidM3 = useIsAndroidM3();
@@ -61,8 +63,8 @@ export function QuestionEditSheet({
     ],
     [t],
   );
-  useHideNativeTabBar(true);
-  useBodyScrollLock(true);
+  useHideNativeTabBar(!embedded);
+  useBodyScrollLock(!embedded);
   const initialAnswerSpaceMm =
     typeof question.answerSpaceMm === 'number'
       ? Math.min(100, Math.max(0, question.answerSpaceMm))
@@ -856,38 +858,54 @@ export function QuestionEditSheet({
 
   return (
     <div
-      className={`no-print lg-animate-backdrop fixed inset-0 z-50 flex items-end justify-center ${
-        isAndroidM3
-          ? 'm3-sheet-backdrop'
-          : 'bg-black/45 p-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] backdrop-blur-[3px]'
-      }`}
-      role="dialog"
-      aria-modal="true"
+      className={
+        embedded
+          ? 'no-print flex h-full w-full flex-col'
+          : `no-print lg-animate-backdrop fixed inset-0 z-50 flex items-end justify-center ${
+              isAndroidM3
+                ? 'm3-sheet-backdrop'
+                : 'bg-black/45 p-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] backdrop-blur-[3px]'
+            }`
+      }
+      role={embedded ? 'region' : 'dialog'}
+      aria-modal={embedded ? undefined : 'true'}
       aria-label={t('editSheet.title')}
       onClick={(e) => {
-        if (e.target === e.currentTarget && !isBusy) {
+        if (!embedded && e.target === e.currentTarget && !isBusy) {
           requestClose();
         }
       }}
     >
       <div
-        className={`lg-sheet lg-animate-sheet flex max-h-[90dvh] w-full flex-col overflow-hidden ${
-          isAndroidM3 ? 'm3-sheet-container' : 'max-w-md'
-        }`}
-        style={{
-          transform: dragOffsetY > 0 ? `translateY(${dragOffsetY}px)` : undefined,
-          transition: isDraggingSheet ? 'none' : 'transform 0.34s var(--lg-spring)',
-        }}
+        className={
+          embedded
+            ? 'lg-card flex max-h-[calc(100dvh-100px)] w-full flex-col overflow-hidden'
+            : `lg-sheet lg-animate-sheet flex max-h-[90dvh] w-full flex-col overflow-hidden ${
+                isAndroidM3 ? 'm3-sheet-container' : 'max-w-md'
+              }`
+        }
+        style={
+          embedded
+            ? undefined
+            : {
+                transform: dragOffsetY > 0 ? `translateY(${dragOffsetY}px)` : undefined,
+                transition: isDraggingSheet ? 'none' : 'transform 0.34s var(--lg-spring)',
+              }
+        }
       >
         {/* 顶部拖拽关闭柄与标题栏 */}
         <div
-          onPointerDown={handleHandlePointerDown}
-          onPointerMove={handleHandlePointerMove}
-          onPointerUp={handleHandlePointerEnd}
-          onPointerCancel={handleHandlePointerEnd}
-          className="shrink-0 cursor-grab touch-none select-none border-b border-[var(--lg-separator)] px-4 pb-3 pt-2.5 active:cursor-grabbing"
+          onPointerDown={embedded ? undefined : handleHandlePointerDown}
+          onPointerMove={embedded ? undefined : handleHandlePointerMove}
+          onPointerUp={embedded ? undefined : handleHandlePointerEnd}
+          onPointerCancel={embedded ? undefined : handleHandlePointerEnd}
+          className={
+            embedded
+              ? 'shrink-0 border-b border-[var(--lg-separator)] px-4 py-3'
+              : 'shrink-0 cursor-grab touch-none select-none border-b border-[var(--lg-separator)] px-4 pb-3 pt-2.5 active:cursor-grabbing'
+          }
         >
-          <span className="lg-sheet-grabber mb-2.5" aria-hidden="true" />
+          {!embedded && <span className="lg-sheet-grabber mb-2.5" aria-hidden="true" />}
           <div className="flex items-center justify-between gap-2">
             <h3 className="lg-nav-title">{t('editSheet.title')}</h3>
             <button

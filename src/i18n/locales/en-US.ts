@@ -1536,6 +1536,12 @@ const enUS: Record<TranslationKey, string> = {
   'layoutModels.flagship.name': 'Flagship Full',
   'layoutModels.flagship.desc': 'Maximum layout detection accuracy; ideal for iPad M2 and desktop devices.',
   'layoutModels.narrowScreenHighMemoryWarning': 'On narrow-screen phones, Flagship Full can use high memory and cause page reloads. High-Accuracy Standard is recommended.',
+
+  'responsiveWorkbench.pencilMode.title': 'Apple Pencil Draw / Finger Pan Mode',
+  'responsiveWorkbench.pencilMode.enabledHint': 'On: draw and select with Apple Pencil, pan and zoom with fingers',
+  'responsiveWorkbench.pencilMode.disabledHint': 'Off: both fingers and Apple Pencil use the active drawing tool',
+  'responsiveWorkbench.layout.switchToDual': 'Switch to dual pane',
+  'responsiveWorkbench.layout.switchToSingle': 'Switch to single pane',
 };
 
 export default enUS;

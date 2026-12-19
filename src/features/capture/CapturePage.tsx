@@ -84,12 +84,14 @@ const EMPTY_FOLDERS: FolderItem[] = [];
 
 export interface CapturePageProps {
   isScrolled?: boolean;
+  viewport?: import('../../hooks/useViewportMode').ViewportState;
   onSaved: (ids: string[]) => void;
   onOpenSettings: () => void;
 }
 
 export function CapturePage({
   isScrolled = false,
+  viewport,
   onSaved,
   onOpenSettings,
 }: CapturePageProps) {
@@ -112,6 +114,10 @@ export function CapturePage({
   } = useCaptureStore();
 
   const [folderPickerOpen, setFolderPickerOpen] = useState(false);
+  const [preferSinglePane, setPreferSinglePane] = useState(false);
+  const reviewCardRefs = useRef<Map<string, HTMLDivElement>>(new Map());
+  const isDualCapture =
+    viewport?.mode === 'expanded-dual' && !preferSinglePane;
 
   useHideNativeTabBar(apiKeyDialog.open || folderPickerOpen);
   useBodyScrollLock(apiKeyDialog.open || folderPickerOpen);
@@ -1509,141 +1515,190 @@ export function CapturePage({
                 )}
               </div>
 
-              <BBoxEditor
-                key={activePage.id}
-                imageUrl={activePage.thumbnailUrl}
-                imageWidth={activePage.normalizedImage.width}
-                imageHeight={activePage.normalizedImage.height}
-                questions={activePage.questions}
-                selectedQuestionId={activePage.selectedQuestionId}
-                onnxLayoutBlocks={activePage.onnxLayoutBlocks}
-                showOnnxLayoutOverlay={advancedConfig.showOnnxLayoutOverlay}
-                streamingLayout={activePageStreaming}
-                disabled={saving || activePage.saved || activePageStreaming}
-                onSelectQuestion={(tempId) => selectQuestionInPage(activePage.id, tempId)}
-                onToggleQuestionSelected={(tempId) =>
-                  toggleQuestionSelectedInPage(activePage.id, tempId)
-                }
-                onUpdateQuestionBBox={(tempId, bbox) =>
-                  updateQuestionBBoxInPage(activePage.id, tempId, bbox)
-                }
-                onDeleteQuestion={(tempId) => deleteQuestionFromPage(activePage.id, tempId)}
-                onAddManualQuestion={(bbox) => addManualQuestionToPage(activePage.id, bbox)}
-                onAddDirectOcrQuestion={(bbox) =>
-                  addDirectOcrQuestionToPage(activePage.id, bbox)
-                }
-                onAddFigure={(qId, bbox) => addFigureToQuestion(activePage.id, qId, bbox)}
-                onUpdateFigureBBox={(qId, figId, bbox) =>
-                  updateFigureBBoxInPage(activePage.id, qId, figId, bbox)
-                }
-                onDeleteFigure={(qId, figId) =>
-                  deleteFigureFromQuestion(activePage.id, qId, figId)
-                }
-                onMergeSelectedQuestions={() => {
-                  mergeSelectedQuestionsInPage(activePage.id);
-                }}
-              />
+              {viewport?.mode === 'expanded-dual' && (
+                <div className="mb-2 flex justify-end px-4">
+                  <button
+                    type="button"
+                    onClick={() => setPreferSinglePane((v) => !v)}
+                    className="lg-pill-btn h-8 px-3 text-[12px] font-medium text-[var(--lg-accent)]"
+                  >
+                    {preferSinglePane
+                      ? t('responsiveWorkbench.layout.switchToDual')
+                      : t('responsiveWorkbench.layout.switchToSingle')}
+                  </button>
+                </div>
+              )}
 
-              <section aria-label={t('capture.list.ariaLabel')} className="space-y-3 px-4 pt-4">
-                {activePage.questions.length === 0 ? (
-                  <div className="lg-card px-4 py-8 text-center">
-                    <p className="text-[15px] font-medium text-[var(--lg-text)]">
-                      {activePage.status === 'recognizing' ||
-                      activePage.status === 'queued' ||
-                      activePageStreaming
-                        ? t('capture.saveBar.locating')
-                        : t('capture.list.emptyTitle')}
-                    </p>
-                    {activePage.status !== 'recognizing' &&
-                      activePage.status !== 'queued' &&
-                      !activePageStreaming && (
-                        <p className="mt-1 text-[13px] text-[var(--lg-text-secondary)]">
-                          {t('capture.list.emptyManualHint')}
-                        </p>
-                      )}
-                  </div>
-                ) : (
-                  <div className="space-y-3">
-                    {(() => {
-                      const activePageIndex = pages.findIndex((p) => p.id === activePage.id);
-                      let crossPagePrev: {
-                        pageNumber: number;
-                        question: (typeof activePage.questions)[number];
-                      } | null = null;
-                      for (let i = activePageIndex - 1; i >= 0; i -= 1) {
-                        const cand = pages[i];
-                        if (
-                          cand.status === 'ready' &&
-                          !cand.saved &&
-                          !cand.streamingLayout &&
-                          cand.questions.length > 0
-                        ) {
-                          crossPagePrev = {
-                            pageNumber: i + 1,
-                            question: cand.questions[cand.questions.length - 1],
-                          };
-                          break;
-                        }
+              <div
+                className={isDualCapture ? 'workbench-dual-grid px-4' : ''}
+                style={
+                  isDualCapture
+                    ? {
+                        gridTemplateColumns: viewport?.isFoldSquareExpanded
+                          ? 'minmax(0, 1fr) minmax(0, 1fr)'
+                          : 'minmax(0, 42fr) minmax(0, 58fr)',
+                        gap: `${viewport?.creaseGapPx ?? 16}px`,
                       }
+                    : undefined
+                }
+              >
+                <div className={isDualCapture ? 'workbench-dual-pane workbench-dual-pane-sticky' : ''}>
+                  <BBoxEditor
+                    key={activePage.id}
+                    imageUrl={activePage.thumbnailUrl}
+                    imageWidth={activePage.normalizedImage.width}
+                    imageHeight={activePage.normalizedImage.height}
+                    questions={activePage.questions}
+                    selectedQuestionId={activePage.selectedQuestionId}
+                    onnxLayoutBlocks={activePage.onnxLayoutBlocks}
+                    showOnnxLayoutOverlay={advancedConfig.showOnnxLayoutOverlay}
+                    streamingLayout={activePageStreaming}
+                    disabled={saving || activePage.saved || activePageStreaming}
+                    onSelectQuestion={(tempId) => {
+                      selectQuestionInPage(activePage.id, tempId);
+                      if (tempId) {
+                        const targetEl = reviewCardRefs.current.get(tempId);
+                        targetEl?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+                      }
+                    }}
+                    onToggleQuestionSelected={(tempId) =>
+                      toggleQuestionSelectedInPage(activePage.id, tempId)
+                    }
+                    onUpdateQuestionBBox={(tempId, bbox) =>
+                      updateQuestionBBoxInPage(activePage.id, tempId, bbox)
+                    }
+                    onDeleteQuestion={(tempId) => deleteQuestionFromPage(activePage.id, tempId)}
+                    onAddManualQuestion={(bbox) => addManualQuestionToPage(activePage.id, bbox)}
+                    onAddDirectOcrQuestion={(bbox) =>
+                      addDirectOcrQuestionToPage(activePage.id, bbox)
+                    }
+                    onAddFigure={(qId, bbox) => addFigureToQuestion(activePage.id, qId, bbox)}
+                    onUpdateFigureBBox={(qId, figId, bbox) =>
+                      updateFigureBBoxInPage(activePage.id, qId, figId, bbox)
+                    }
+                    onDeleteFigure={(qId, figId) =>
+                      deleteFigureFromQuestion(activePage.id, qId, figId)
+                    }
+                    onMergeSelectedQuestions={() => {
+                      mergeSelectedQuestionsInPage(activePage.id);
+                    }}
+                  />
+                </div>
 
-                      return activePage.questions.map((q, idx) => {
-                        const isFirstOnPage = idx === 0;
-                        const prevQuestion = isFirstOnPage
-                          ? crossPagePrev?.question ?? null
-                          : activePage.questions[idx - 1];
-                        const isCrossPage = Boolean(isFirstOnPage && crossPagePrev);
-                        const canMergeIntoPrev = Boolean(
-                          prevQuestion &&
-                            !activePage.saved &&
-                            !q.recognizing &&
-                            !prevQuestion.recognizing,
-                        );
-                        const showCrossPageContinuationHint = Boolean(
-                          isCrossPage &&
+                <section
+                  aria-label={t('capture.list.ariaLabel')}
+                  className={isDualCapture ? 'workbench-dual-pane space-y-3 pt-1' : 'space-y-3 px-4 pt-4'}
+                >
+                  {activePage.questions.length === 0 ? (
+                    <div className="lg-card px-4 py-8 text-center">
+                      <p className="text-[15px] font-medium text-[var(--lg-text)]">
+                        {activePage.status === 'recognizing' ||
+                        activePage.status === 'queued' ||
+                        activePageStreaming
+                          ? t('capture.saveBar.locating')
+                          : t('capture.list.emptyTitle')}
+                      </p>
+                      {activePage.status !== 'recognizing' &&
+                        activePage.status !== 'queued' &&
+                        !activePageStreaming && (
+                          <p className="mt-1 text-[13px] text-[var(--lg-text-secondary)]">
+                            {t('capture.list.emptyManualHint')}
+                          </p>
+                        )}
+                    </div>
+                  ) : (
+                    <div className="space-y-3">
+                      {(() => {
+                        const activePageIndex = pages.findIndex((p) => p.id === activePage.id);
+                        let crossPagePrev: {
+                          pageNumber: number;
+                          question: (typeof activePage.questions)[number];
+                        } | null = null;
+                        for (let i = activePageIndex - 1; i >= 0; i -= 1) {
+                          const cand = pages[i];
+                          if (
+                            cand.status === 'ready' &&
+                            !cand.saved &&
+                            !cand.streamingLayout &&
+                            cand.questions.length > 0
+                          ) {
+                            crossPagePrev = {
+                              pageNumber: i + 1,
+                              question: cand.questions[cand.questions.length - 1],
+                            };
+                            break;
+                          }
+                        }
+
+                        return activePage.questions.map((q, idx) => {
+                          const isFirstOnPage = idx === 0;
+                          const prevQuestion = isFirstOnPage
+                            ? crossPagePrev?.question ?? null
+                            : activePage.questions[idx - 1];
+                          const isCrossPage = Boolean(isFirstOnPage && crossPagePrev);
+                          const canMergeIntoPrev = Boolean(
                             prevQuestion &&
-                            canMergeIntoPrev &&
-                            queueStats.processingCount === 0 &&
-                            detectCrossPageContinuation(prevQuestion, q),
-                        );
+                              !activePage.saved &&
+                              !q.recognizing &&
+                              !prevQuestion.recognizing,
+                          );
+                          const showCrossPageContinuationHint = Boolean(
+                            isCrossPage &&
+                              prevQuestion &&
+                              canMergeIntoPrev &&
+                              queueStats.processingCount === 0 &&
+                              detectCrossPageContinuation(prevQuestion, q),
+                          );
 
-                        return (
-                          <QuestionReviewCard
-                            key={q.tempId}
-                            index={idx}
-                            question={q}
-                            sourceBlob={activePage.normalizedImage!.blob}
-                            onnxLayoutBlocks={activePage.onnxLayoutBlocks}
-                            nativeOcrLines={activePage.nativeOcrLines}
-                            isSelected={q.tempId === activePage.selectedQuestionId}
-                            disabled={saving || activePage.saved || activePageStreaming}
-                            canMergeIntoPrev={canMergeIntoPrev}
-                            mergePrevIsCrossPage={isCrossPage}
-                            mergePrevPageNumber={isCrossPage ? crossPagePrev?.pageNumber : undefined}
-                            showCrossPageContinuationHint={showCrossPageContinuationHint}
-                            onSelect={() => selectQuestionInPage(activePage.id, q.tempId)}
-                            onToggleSelected={() =>
-                              toggleQuestionSelectedInPage(activePage.id, q.tempId)
-                            }
-                            onChange={(updater) =>
-                              patchQuestionInPage(activePage.id, q.tempId, updater)
-                            }
-                            onDelete={() => deleteQuestionFromPage(activePage.id, q.tempId)}
-                            onDeleteFigure={(figId) =>
-                              deleteFigureFromQuestion(activePage.id, q.tempId, figId)
-                            }
-                            onReRecognize={() =>
-                              void reRecognizeQuestionInPage(activePage.id, q.tempId)
-                            }
-                            onMergeIntoPrev={() => {
-                              mergeQuestionIntoPrevious(activePage.id, q.tempId);
-                            }}
-                          />
-                        );
-                      });
-                    })()}
-                  </div>
-                )}
-              </section>
+                          return (
+                            <div
+                              key={q.tempId}
+                              ref={(el) => {
+                                if (el) {
+                                  reviewCardRefs.current.set(q.tempId, el);
+                                } else {
+                                  reviewCardRefs.current.delete(q.tempId);
+                                }
+                              }}
+                            >
+                              <QuestionReviewCard
+                                index={idx}
+                                question={q}
+                                sourceBlob={activePage.normalizedImage!.blob}
+                                onnxLayoutBlocks={activePage.onnxLayoutBlocks}
+                                nativeOcrLines={activePage.nativeOcrLines}
+                                isSelected={q.tempId === activePage.selectedQuestionId}
+                                disabled={saving || activePage.saved || activePageStreaming}
+                                canMergeIntoPrev={canMergeIntoPrev}
+                                mergePrevIsCrossPage={isCrossPage}
+                                mergePrevPageNumber={isCrossPage ? crossPagePrev?.pageNumber : undefined}
+                                showCrossPageContinuationHint={showCrossPageContinuationHint}
+                                onSelect={() => selectQuestionInPage(activePage.id, q.tempId)}
+                                onToggleSelected={() =>
+                                  toggleQuestionSelectedInPage(activePage.id, q.tempId)
+                                }
+                                onChange={(updater) =>
+                                  patchQuestionInPage(activePage.id, q.tempId, updater)
+                                }
+                                onDelete={() => deleteQuestionFromPage(activePage.id, q.tempId)}
+                                onDeleteFigure={(figId) =>
+                                  deleteFigureFromQuestion(activePage.id, q.tempId, figId)
+                                }
+                                onReRecognize={() =>
+                                  void reRecognizeQuestionInPage(activePage.id, q.tempId)
+                                }
+                                onMergeIntoPrev={() => {
+                                  mergeQuestionIntoPrevious(activePage.id, q.tempId);
+                                }}
+                              />
+                            </div>
+                          );
+                        });
+                      })()}
+                    </div>
+                  )}
+                </section>
+              </div>
             </>
           )}
 

@@ -277,6 +277,9 @@ export function BBoxEditor({
   const pendingFrameRef = useRef<PendingFrameUpdate | null>(null);
 
   const [drawMode, setDrawMode] = useState<DrawMode>('none');
+  const [pencilModeEnabled, setPencilModeEnabled] = useState(false);
+  const pencilModeRef = useRef(false);
+  pencilModeRef.current = pencilModeEnabled;
   const [activeTarget, setActiveTarget] = useState<ActiveTarget | null>(null);
   const [naturalSize, setNaturalSize] = useState<{ width: number; height: number } | null>(null);
 
@@ -663,6 +666,11 @@ export function BBoxEditor({
     figureId?: string,
   ) => {
     if (disabled || streamingLayout || drawMode !== 'none' || dragRef.current !== null) return;
+    if (e.pointerType === 'pen' && !pencilModeRef.current) {
+      pencilModeRef.current = true;
+      setPencilModeEnabled(true);
+    }
+    if (pencilModeRef.current && e.pointerType === 'touch') return;
     e.stopPropagation();
     e.preventDefault();
     safeSetPointerCapture(e.currentTarget, e.pointerId);
@@ -772,6 +780,11 @@ export function BBoxEditor({
   // 手动补画新框开始（单指锁定）
   const handleOverlayPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
     if (disabled || streamingLayout || drawMode === 'none' || dragRef.current !== null) return;
+    if (e.pointerType === 'pen' && !pencilModeRef.current) {
+      pencilModeRef.current = true;
+      setPencilModeEnabled(true);
+    }
+    if (pencilModeRef.current && e.pointerType === 'touch') return;
     e.preventDefault();
     safeSetPointerCapture(e.currentTarget, e.pointerId);
 
@@ -1239,6 +1252,25 @@ export function BBoxEditor({
       </div>
 
       {/* 手动补画提示条（中性高对比正文 + 语义底色） */}
+      <div className="flex items-center justify-end">
+        <button
+          type="button"
+          onClick={() => setPencilModeEnabled((v) => !v)}
+          aria-pressed={pencilModeEnabled}
+          title={
+            pencilModeEnabled
+              ? t('responsiveWorkbench.pencilMode.enabledHint')
+              : t('responsiveWorkbench.pencilMode.disabledHint')
+          }
+          className={`inline-flex h-7 items-center gap-1 rounded-full px-2.5 text-[11.5px] font-medium transition ${
+            pencilModeEnabled
+              ? 'bg-[var(--lg-accent-soft)] text-[var(--lg-accent)]'
+              : 'bg-[var(--lg-surface-secondary)] text-[var(--lg-text-secondary)]'
+          }`}
+        >
+          <span>{t('responsiveWorkbench.pencilMode.title')}</span>
+        </button>
+      </div>
       {drawMode !== 'none' && (
         <div
           className="lg-banner items-center"

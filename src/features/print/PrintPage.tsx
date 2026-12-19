@@ -145,10 +145,17 @@ function measureElementOuterHeightPx(el: HTMLElement | null): number {
 export interface PrintPageProps {
   questionIds: string[];
   initialFolderId?: string | null;
+  viewport?: import('../../hooks/useViewportMode').ViewportState;
   onBack: () => void;
 }
 
-export function PrintPage({ questionIds, initialFolderId = null, onBack }: PrintPageProps) {
+export function PrintPage({
+  questionIds,
+  initialFolderId = null,
+  viewport,
+  onBack,
+}: PrintPageProps) {
+  const isDualPrint = viewport?.mode === 'expanded-dual';
   const { t, locale } = useI18n();
   const isAndroidM3 = useIsAndroidM3();
   // 从 localStorage 恢复上次排版与打印参数，切回错题本补勾题目再回来不再清零
@@ -1739,19 +1746,36 @@ export function PrintPage({ questionIds, initialFolderId = null, onBack }: Print
         </header>
       )}
 
-      {/* 双 Tab 排版参数抽屉：版式 / 内容（Android 为标准 28dp M3 Modal Bottom Sheet；iOS/Web 保持悬浮圆角 Sheet） */}
-      {controlsOpen && (
+      <div
+        className={isDualPrint ? 'workbench-dual-grid flex-1 px-4 pt-[calc(var(--safe-top)+72px)]' : 'flex flex-1 flex-col'}
+        style={
+          isDualPrint
+            ? {
+                gridTemplateColumns: viewport?.isFoldSquareExpanded
+                  ? 'minmax(0, 1fr) minmax(0, 1fr)'
+                  : 'minmax(300px, 38fr) minmax(0, 62fr)',
+                gap: `${viewport?.creaseGapPx ?? 16}px`,
+              }
+            : undefined
+        }
+      >
+      {/* 双 Tab 排版参数：expanded-dual 下常驻左栏，窄屏下为底部抽屉 */}
+      {(isDualPrint || controlsOpen) && (
         <div
-          className={`no-print print-params-backdrop lg-animate-backdrop fixed inset-0 z-40 ${
-            isAndroidM3
-              ? 'm3-sheet-backdrop flex items-end justify-center'
-              : 'bg-black/35 backdrop-blur-[2px]'
-          }`}
-          role="dialog"
-          aria-modal="true"
+          className={
+            isDualPrint
+              ? 'no-print workbench-dual-pane workbench-dual-pane-sticky pb-6'
+              : `no-print print-params-backdrop lg-animate-backdrop fixed inset-0 z-40 ${
+                  isAndroidM3
+                    ? 'm3-sheet-backdrop flex items-end justify-center'
+                    : 'bg-black/35 backdrop-blur-[2px]'
+                }`
+          }
+          role={isDualPrint ? 'region' : 'dialog'}
+          aria-modal={isDualPrint ? undefined : 'true'}
           aria-label={t('print.settingsBtn')}
           onClick={(e) => {
-            if (e.target === e.currentTarget) {
+            if (!isDualPrint && e.target === e.currentTarget) {
               void haptics.impactLight();
               setControlsOpen(false);
             }
@@ -1759,31 +1783,35 @@ export function PrintPage({ questionIds, initialFolderId = null, onBack }: Print
         >
           <div
             className={
-              isAndroidM3
-                ? 'lg-sheet print-params-sheet m3-sheet-container lg-animate-sheet flex max-h-[85dvh] w-full flex-col overflow-hidden'
-                : 'lg-sheet print-params-sheet lg-animate-sheet fixed inset-x-3 bottom-[max(0.75rem,var(--safe-bottom))] mx-auto flex max-h-[82dvh] w-auto max-w-md flex-col overflow-hidden sm:bottom-auto sm:top-[calc(var(--safe-top)+66px)]'
+              isDualPrint
+                ? 'lg-card flex max-h-[calc(100dvh-100px)] w-full flex-col overflow-hidden'
+                : isAndroidM3
+                  ? 'lg-sheet print-params-sheet m3-sheet-container lg-animate-sheet flex max-h-[85dvh] w-full flex-col overflow-hidden'
+                  : 'lg-sheet print-params-sheet lg-animate-sheet fixed inset-x-3 bottom-[max(0.75rem,var(--safe-bottom))] mx-auto flex max-h-[82dvh] w-auto max-w-md flex-col overflow-hidden sm:bottom-auto sm:top-[calc(var(--safe-top)+66px)]'
             }
             onClick={(e) => e.stopPropagation()}
           >
             <div className="shrink-0 space-y-3 border-b border-[var(--lg-separator)] px-4 pb-3 pt-2.5">
-              <span className="lg-sheet-grabber" aria-hidden="true" />
+              {!isDualPrint && <span className="lg-sheet-grabber" aria-hidden="true" />}
               <div className="flex min-w-0 items-center justify-between gap-2">
                 <h3 className="lg-nav-title truncate">{t('print.settingsBtn')}</h3>
-                <button
-                  type="button"
-                  onClick={() => {
-                    void haptics.impactLight();
-                    setControlsOpen(false);
-                  }}
-                  aria-label={t('print.closeSettingsAria')}
-                  className={
-                    isAndroidM3
-                      ? 'm3-btn-text -mr-2 shrink-0 font-semibold'
-                      : 'inline-flex h-8 shrink-0 items-center rounded-full bg-[var(--lg-accent-soft)] px-3.5 text-[13px] font-semibold text-[var(--lg-accent)] active:opacity-70'
-                  }
-                >
-                  {t('common.done')}
-                </button>
+                {!isDualPrint && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void haptics.impactLight();
+                      setControlsOpen(false);
+                    }}
+                    aria-label={t('print.closeSettingsAria')}
+                    className={
+                      isAndroidM3
+                        ? 'm3-btn-text -mr-2 shrink-0 font-semibold'
+                        : 'inline-flex h-8 shrink-0 items-center rounded-full bg-[var(--lg-accent-soft)] px-3.5 text-[13px] font-semibold text-[var(--lg-accent)] active:opacity-70'
+                    }
+                  >
+                    {t('common.done')}
+                  </button>
+                )}
               </div>
 
               <LiquidSegmented<'layout' | 'content'>
@@ -2318,7 +2346,10 @@ export function PrintPage({ questionIds, initialFolderId = null, onBack }: Print
       )}
 
       {/* 全屏纸张预览工作台（将最大视野还给纸张，提示条全部克制收束） */}
-      <div ref={stageRef} className="print-preview-stage flex-1">
+      <div
+        ref={stageRef}
+        className={`print-preview-stage flex-1 ${isDualPrint ? 'workbench-dual-pane rounded-2xl !pt-4' : ''}`}
+      >
         {!isLoading && isFallbackMode && activeQuestions.length > 0 && (
           <div className="no-print lg-bar mb-3 flex w-full max-w-md items-center justify-between gap-2 rounded-full py-1.5 pl-4 pr-2 text-[12px] text-[var(--lg-text-secondary)]">
             <span className="truncate tabular-nums">
@@ -2648,6 +2679,7 @@ export function PrintPage({ questionIds, initialFolderId = null, onBack }: Print
             </div>
           </div>
         )}
+      </div>
       </div>
     </div>
   );
