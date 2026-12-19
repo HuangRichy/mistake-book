@@ -1117,10 +1117,10 @@ public class NativeIOSKitPlugin: CAPPlugin, CAPBridgedPlugin {
             if let popover = activityVC.popoverPresentationController, let sourceView = presentingVC.view {
                 popover.sourceView = sourceView
                 popover.sourceRect = CGRect(
-                    x: sourceView.bounds.midX,
-                    y: sourceView.bounds.midY,
-                    width: 0,
-                    height: 0
+                    x: max(1, sourceView.bounds.midX),
+                    y: max(1, sourceView.bounds.midY),
+                    width: 1,
+                    height: 1
                 )
                 popover.permittedArrowDirections = []
             }
@@ -1248,12 +1248,12 @@ public class NativeIOSKitPlugin: CAPPlugin, CAPBridgedPlugin {
             releaseLockOnExit = false
 
             let presented: Bool
-            if UIDevice.current.userInterfaceIdiom == .pad,
-               let sourceView = self.bridge?.viewController?.view,
-               sourceView.window != nil {
+            if let sourceView = self.bridge?.viewController?.view,
+               sourceView.window != nil,
+               (sourceView.traitCollection.horizontalSizeClass == .regular || sourceView.bounds.width >= 600) {
                 let anchorRect = CGRect(
-                    x: sourceView.bounds.midX,
-                    y: sourceView.bounds.midY,
+                    x: max(1, sourceView.bounds.midX),
+                    y: max(1, sourceView.bounds.midY),
                     width: 1,
                     height: 1
                 )

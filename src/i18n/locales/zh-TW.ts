@@ -1519,7 +1519,7 @@ const zhTW: Record<TranslationKey, string> = {
   'advanced.onnx.overlayLabel': '顯示端側 ONNX 版面參考框',
   'advanced.onnx.overlayDesc': '除錯視覺化：於拍題框圖工作區疊加顯示端側模型辨識出的圖/式/文參考框。',
   'advanced.onnx.overlayAria': '切換顯示端側 ONNX 版面參考框',
-  'advanced.onnx.footer': '僅整合 Apache-2.0 授權的 PaddlePaddle PP-DocLayout-S/M 模型，按需下載至本機 IndexedDB，不增加安裝檔體積；未下載、逾時或異常時自動無感回退現有雲端流程。',
+  'advanced.onnx.footer': '僅整合 Apache-2.0 授權的 PaddlePaddle PP-DocLayout-S / M / L-INT8 / plus-L 模型，按需下載至本機 IndexedDB，不增加安裝包體積；未下載、逾時或異常時自動無感回退現有雲端管線。',
 
   'updateChannel.label': '更新通道',
   'updateChannel.aria': '選擇軟體更新通道',
@@ -1529,6 +1529,13 @@ const zhTW: Record<TranslationKey, string> = {
   'updateChannel.snapshotBadge': '快照版',
   'updateChannel.checkUpdateBtn': '檢查更新',
   'updateChannel.snapshotWaitingStable': '目前為快照版 v{current}，尚無更高正式版，將在下一個正式版發布後自動切回正式通道。',
+
+  'layoutModels.recommendedBadge': '推薦本機',
+  'layoutModels.advanced.name': '高精度進階檔',
+  'layoutModels.advanced.desc': '兼顧偵測精度與記憶體佔用，適合 iPhone 16e 等 8GB 記憶體手機。',
+  'layoutModels.flagship.name': '旗艦滿血檔',
+  'layoutModels.flagship.desc': '最高版面偵測精度，適合 iPad M2 與桌面端裝置。',
+  'layoutModels.narrowScreenHighMemoryWarning': '目前裝置螢幕較窄，選用旗艦滿血檔可能佔用較高記憶體並導致頁面重新載入，建議優先使用高精度進階檔。',
 };
 
 export default zhTW;

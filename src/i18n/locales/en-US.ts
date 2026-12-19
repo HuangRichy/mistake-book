@@ -1519,7 +1519,7 @@ const enUS: Record<TranslationKey, string> = {
   'advanced.onnx.overlayLabel': 'Show On-Device ONNX Layout Overlay',
   'advanced.onnx.overlayDesc': 'Debug overlay: render local figure, formula, and text reference boxes on the capture canvas.',
   'advanced.onnx.overlayAria': 'Toggle on-device ONNX layout debug overlay',
-  'advanced.onnx.footer': 'Uses Apache-2.0 PaddlePaddle PP-DocLayout-S/M models downloaded on demand to IndexedDB without bloating the app binary. Automatically falls back to cloud VLM if unavailable or timed out.',
+  'advanced.onnx.footer': 'Bundles no model weights: only Apache-2.0 PaddlePaddle PP-DocLayout-S / M / L-INT8 / plus-L models are downloaded on demand to IndexedDB. Falls back seamlessly to cloud detection if missing, timed out, or unavailable.',
 
   'updateChannel.label': 'Update Channel',
   'updateChannel.aria': 'Select app update channel',
@@ -1529,6 +1529,13 @@ const enUS: Record<TranslationKey, string> = {
   'updateChannel.snapshotBadge': 'Snapshot',
   'updateChannel.checkUpdateBtn': 'Check',
   'updateChannel.snapshotWaitingStable': 'Running snapshot v{current}. You will automatically switch back to Stable once the next Stable release is published.',
+
+  'layoutModels.recommendedBadge': 'Recommended',
+  'layoutModels.advanced.name': 'High-Accuracy Standard',
+  'layoutModels.advanced.desc': 'Balances detection accuracy and memory usage; ideal for 8GB phones such as iPhone 16e.',
+  'layoutModels.flagship.name': 'Flagship Full',
+  'layoutModels.flagship.desc': 'Maximum layout detection accuracy; ideal for iPad M2 and desktop devices.',
+  'layoutModels.narrowScreenHighMemoryWarning': 'On narrow-screen phones, Flagship Full can use high memory and cause page reloads. High-Accuracy Standard is recommended.',
 };
 
 export default enUS;

@@ -115,7 +115,13 @@ async function handleWorkerMessage(msg: LayoutWorkerRequest): Promise<void> {
       const spec = ONNX_LAYOUT_MODEL_SPECS[msg.modelId];
       const targetSize = msg.targetSize || spec.inputSize;
       const rgba = new Uint8Array(msg.rgbaBuffer);
-      const chw = preprocessRgbaToChwTensor(rgba, targetSize, targetSize);
+      const chw = preprocessRgbaToChwTensor(
+        rgba,
+        targetSize,
+        targetSize,
+        spec.mean,
+        spec.std,
+      );
 
       const imageTensor = new ort.Tensor('float32', chw, [1, 3, targetSize, targetSize]);
       const scaleFactorTensor = new ort.Tensor(
@@ -166,6 +172,7 @@ async function handleWorkerMessage(msg: LayoutWorkerRequest): Promise<void> {
               msg.origHeight,
               {
                 scoreThreshold: msg.scoreThreshold ?? 0.32,
+                labels: spec.labels,
               },
             )
           : [];

@@ -1517,7 +1517,7 @@ const zhCN = {
   'advanced.onnx.overlayLabel': '显示端侧 ONNX 版面参考框',
   'advanced.onnx.overlayDesc': '调试可视化：在拍题框图工作区叠加显示端侧模型识别出的图/式/文参考框。',
   'advanced.onnx.overlayAria': '切换显示端侧 ONNX 版面参考框',
-  'advanced.onnx.footer': '仅集成 Apache-2.0 协议的 PaddlePaddle PP-DocLayout-S/M 模型，按需下载至本地 IndexedDB，不增大安装包体积；未下载、超时或异常时自动无感回退现有云端管线。',
+  'advanced.onnx.footer': '仅集成 Apache-2.0 协议的 PaddlePaddle PP-DocLayout-S / M / L-INT8 / plus-L 模型，按需下载至本地 IndexedDB，不增大安装包体积；未下载、超时或异常时自动无感回退现有云端管线。',
 
   'updateChannel.label': '更新通道',
   'updateChannel.aria': '选择软件更新通道',
@@ -1527,6 +1527,13 @@ const zhCN = {
   'updateChannel.snapshotBadge': '快照版',
   'updateChannel.checkUpdateBtn': '检查更新',
   'updateChannel.snapshotWaitingStable': '当前为快照版 v{current}，尚无更高正式版，将在下一个正式版发布后自动切回正式通道。',
+
+  'layoutModels.recommendedBadge': '推荐本机',
+  'layoutModels.advanced.name': '高精度进阶档',
+  'layoutModels.advanced.desc': '兼顾检测精度与内存占用，适合 iPhone 16e 等 8GB 内存手机。',
+  'layoutModels.flagship.name': '旗舰满血档',
+  'layoutModels.flagship.desc': '最高版面检测精度，适合 iPad M2 及桌面端设备。',
+  'layoutModels.narrowScreenHighMemoryWarning': '当前设备屏幕较窄，选用旗舰满血档可能占用较高内存并导致页面重载，建议优先使用高精度进阶档。',
 } as const;
 
 export type TranslationKey = keyof typeof zhCN;

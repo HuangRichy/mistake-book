@@ -27,6 +27,11 @@ import {
   type OnnxLayoutRuntimeStats,
   type OnnxModelStorageStats,
 } from '../../../services/layout';
+import {
+  isNarrowPhoneViewport,
+  ONNX_LAYOUT_MODEL_ORDER,
+  recommendOnnxLayoutModel,
+} from '../../../services/layout/layoutTypes';
 import type {
   AdvancedCaptureConfig,
   CapturePipelineMode,
@@ -380,27 +385,105 @@ export function AdvancedDiagSubpage({
                 {selectedModelSpec.name} · {selectedModelSpec.license}
               </span>
             </div>
-            <LiquidSegmented<OnnxLayoutModelId>
-              ariaLabel={t('advanced.onnx.tierAria')}
-              size="sm"
-              value={selectedModelId}
-              onChange={(modelId) => {
-                onUpdateAdvancedConfig({ onnxLayoutModelId: modelId });
-                setOnnxNotice(null);
-              }}
-              options={[
-                {
-                  value: 'pp_doclayout_s',
+            {(() => {
+              const viewportW =
+                typeof window !== 'undefined' ? window.innerWidth : 1024;
+              const navWithMem =
+                typeof navigator !== 'undefined'
+                  ? (navigator as Navigator & { deviceMemory?: number })
+                  : undefined;
+              const recommendedId = recommendOnnxLayoutModel({
+                viewportWidth: viewportW,
+                deviceMemoryGb: navWithMem?.deviceMemory,
+                userAgent: navWithMem?.userAgent,
+                maxTouchPoints: navWithMem?.maxTouchPoints,
+              });
+              const showNarrowFlagshipWarning =
+                selectedModelId === 'pp_doclayout_plus_l' &&
+                isNarrowPhoneViewport(viewportW);
+              const tierMeta: Record<
+                OnnxLayoutModelId,
+                { label: string; desc: string }
+              > = {
+                pp_doclayout_s: {
                   label: t('advanced.onnx.tierSmall'),
-                  disabled: !configLoaded || onnxDownloading,
+                  desc: `${formatBytesMb(ONNX_LAYOUT_MODEL_SPECS.pp_doclayout_s.expectedBytes)} · 480×480`,
                 },
-                {
-                  value: 'pp_doclayout_m',
+                pp_doclayout_m: {
                   label: t('advanced.onnx.tierMedium'),
-                  disabled: !configLoaded || onnxDownloading,
+                  desc: `${formatBytesMb(ONNX_LAYOUT_MODEL_SPECS.pp_doclayout_m.expectedBytes)} · 640×640`,
                 },
-              ]}
-            />
+                pp_doclayout_l_int8: {
+                  label: t('layoutModels.advanced.name'),
+                  desc: t('layoutModels.advanced.desc'),
+                },
+                pp_doclayout_plus_l: {
+                  label: t('layoutModels.flagship.name'),
+                  desc: t('layoutModels.flagship.desc'),
+                },
+              };
+              return (
+                <>
+                  <div
+                    role="radiogroup"
+                    aria-label={t('advanced.onnx.tierAria')}
+                    className="grid grid-cols-1 gap-2 sm:grid-cols-2"
+                  >
+                    {ONNX_LAYOUT_MODEL_ORDER.map((modelId) => {
+                      const spec = ONNX_LAYOUT_MODEL_SPECS[modelId];
+                      const active = selectedModelId === modelId;
+                      const isRecommended = recommendedId === modelId;
+                      const isCached = Boolean(onnxStorage?.models[modelId]);
+                      return (
+                        <button
+                          key={modelId}
+                          type="button"
+                          role="radio"
+                          aria-checked={active}
+                          disabled={!configLoaded || onnxDownloading}
+                          onClick={() => {
+                            onUpdateAdvancedConfig({ onnxLayoutModelId: modelId });
+                            setOnnxNotice(null);
+                          }}
+                          className={`flex flex-col items-start gap-1 rounded-xl border px-3 py-2.5 text-left transition ${
+                            active
+                              ? 'border-[var(--lg-accent)] bg-[var(--lg-accent-soft)]'
+                              : 'border-[var(--lg-divider)] bg-[var(--lg-surface-subtle)]'
+                          } disabled:opacity-60`}
+                        >
+                          <div className="flex w-full flex-wrap items-center justify-between gap-1.5">
+                            <span className="text-[13.5px] font-semibold text-[var(--lg-text)]">
+                              {tierMeta[modelId].label}
+                            </span>
+                            <div className="flex items-center gap-1">
+                              {isRecommended && (
+                                <span className="rounded-full bg-[var(--lg-accent)] px-2 py-0.5 text-[10.5px] font-semibold text-white">
+                                  {t('layoutModels.recommendedBadge')}
+                                </span>
+                              )}
+                              {isCached && (
+                                <CheckCircle2 className="h-3.5 w-3.5 text-[var(--lg-green)]" />
+                              )}
+                            </div>
+                          </div>
+                          <span className="font-mono text-[11px] text-[var(--lg-text-secondary)]">
+                            {spec.name} · {formatBytesMb(spec.expectedBytes)} · {spec.inputSize}px
+                          </span>
+                          <span className="text-[11.5px] leading-snug text-[var(--lg-text-secondary)]">
+                            {tierMeta[modelId].desc}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                  {showNarrowFlagshipWarning && (
+                    <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-[12px] leading-relaxed text-amber-800 dark:text-amber-200">
+                      {t('layoutModels.narrowScreenHighMemoryWarning')}
+                    </div>
+                  )}
+                </>
+              );
+            })()}
           </div>
 
           {/* 3. 下载源与自定义 URL */}

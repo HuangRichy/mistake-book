@@ -253,6 +253,18 @@ jobs:
           set_plist_string NSPhotoLibraryUsageDescription "需要访问相册以导入错题照片并保存备份"
           set_plist_string NSPhotoLibraryAddUsageDescription "需要将错题图片与打印预览保存到相册"
 
+          # 支持全方向旋转与 iPad / 折叠屏多窗口自适应（iOS 26 / iPadOS Stage Manager / Split View 合规）
+          /usr/libexec/PlistBuddy -c "Set :UIRequiresFullScreen false" "$PLIST" 2>/dev/null || \
+            /usr/libexec/PlistBuddy -c "Add :UIRequiresFullScreen bool false" "$PLIST"
+          for KEY in UISupportedInterfaceOrientations UISupportedInterfaceOrientations~ipad; do
+            /usr/libexec/PlistBuddy -c "Delete :$KEY" "$PLIST" 2>/dev/null || true
+            /usr/libexec/PlistBuddy -c "Add :$KEY array" "$PLIST"
+            /usr/libexec/PlistBuddy -c "Add :$KEY:0 string UIInterfaceOrientationPortrait" "$PLIST"
+            /usr/libexec/PlistBuddy -c "Add :$KEY:1 string UIInterfaceOrientationPortraitUpsideDown" "$PLIST"
+            /usr/libexec/PlistBuddy -c "Add :$KEY:2 string UIInterfaceOrientationLandscapeLeft" "$PLIST"
+            /usr/libexec/PlistBuddy -c "Add :$KEY:3 string UIInterfaceOrientationLandscapeRight" "$PLIST"
+          done
+
       - name: 注入 iOS 浅色 / 深色 / 着色 App 图标集
         run: |
           ICON_SET="ios/App/App/Assets.xcassets/AppIcon.appiconset"

@@ -19,7 +19,7 @@ export interface StoredOnnxModelMeta {
   downloadedAt: number;
 }
 
-export const MAX_MODEL_BYTES = 64 * 1024 * 1024;
+export const MAX_MODEL_BYTES = 180 * 1024 * 1024;
 
 interface StoredOnnxModelBlobRecord {
   modelId: OnnxLayoutModelId;

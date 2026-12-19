@@ -112,8 +112,12 @@ export type VlmImageQuality = 'fast' | 'balanced' | 'hd';
 // 双页摊开教辅/A3 试卷中缝自动切分策略
 export type DualPageSplitMode = 'auto' | 'off';
 
-// 端侧 ONNX 文档版面检测模型档位（第一期仅接入前后处理同构的 PP-DocLayout-S / M）
-export type OnnxLayoutModelId = 'pp_doclayout_s' | 'pp_doclayout_m';
+// 端侧 ONNX 文档版面检测模型档位（Apache-2.0，按需下载存 IndexedDB）
+export type OnnxLayoutModelId =
+  | 'pp_doclayout_s'
+  | 'pp_doclayout_m'
+  | 'pp_doclayout_l_int8'
+  | 'pp_doclayout_plus_l';
 
 // 端侧 ONNX 模型下载源
 export type OnnxLayoutDownloadSource = 'huggingface' | 'hf_mirror' | 'custom';

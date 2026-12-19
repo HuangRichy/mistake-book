@@ -1118,8 +1118,10 @@ export async function getAdvancedCaptureConfig(): Promise<AdvancedCaptureConfig>
         ? raw.enableOnnxLayout
         : DEFAULT_ADVANCED_CAPTURE_CONFIG.enableOnnxLayout,
     onnxLayoutModelId:
-      raw.onnxLayoutModelId === 'pp_doclayout_m'
-        ? 'pp_doclayout_m'
+      raw.onnxLayoutModelId === 'pp_doclayout_m' ||
+      raw.onnxLayoutModelId === 'pp_doclayout_l_int8' ||
+      raw.onnxLayoutModelId === 'pp_doclayout_plus_l'
+        ? raw.onnxLayoutModelId
         : 'pp_doclayout_s',
     onnxLayoutDownloadSource:
       raw.onnxLayoutDownloadSource === 'hf_mirror' ||

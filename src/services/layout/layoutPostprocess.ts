@@ -20,21 +20,25 @@ export interface DecodeLayoutOptions {
   crossClassIoUThreshold?: number;
   /** 最大保留检测框数量（默认 100） */
   maxDetections?: number;
+  /** 可选：模型专属 class_id -> rawLabel 映射表（默认使用 PP_DOCLAYOUT_LABELS） */
+  labels?: readonly string[];
 }
 
 /**
- * 将已缩放至目标尺寸（480×480 或 640×640）的 RGBA 像素缓冲转为 NCHW float32 张量：
- * RGB 归一化至 [0, 1] 后执行 ImageNet 标准化 (x - mean) / std。
+ * 将已缩放至目标尺寸（480 / 640 / 800）的 RGBA 像素缓冲转为 NCHW float32 张量：
+ * RGB 归一化至 [0, 1] 后执行 (x - mean) / std。
  */
 export function preprocessRgbaToChwTensor(
   rgba: Uint8ClampedArray | Uint8Array,
   width: number,
   height: number,
+  mean: readonly [number, number, number] = PP_DOCLAYOUT_MEAN,
+  std: readonly [number, number, number] = PP_DOCLAYOUT_STD,
 ): Float32Array {
   const area = width * height;
   const out = new Float32Array(3 * area);
-  const [m0, m1, m2] = PP_DOCLAYOUT_MEAN;
-  const [s0, s1, s2] = PP_DOCLAYOUT_STD;
+  const [m0, m1, m2] = mean;
+  const [s0, s1, s2] = std;
   const inv255 = 1 / 255;
 
   const offG = area;
@@ -145,9 +149,10 @@ export function decodePPDocLayoutOutput(
     if (bbox[2] - bbox[0] < 3 || bbox[3] - bbox[1] < 3) continue;
 
     const classId = Math.round(rawCls);
+    const labels = options.labels ?? PP_DOCLAYOUT_LABELS;
     const rawLabel =
-      classId >= 0 && classId < PP_DOCLAYOUT_LABELS.length
-        ? PP_DOCLAYOUT_LABELS[classId]
+      classId >= 0 && classId < labels.length
+        ? labels[classId]
         : `class_${classId}`;
 
     candidates.push({

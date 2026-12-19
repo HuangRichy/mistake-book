@@ -1528,7 +1528,7 @@ try {
     const { verifyModelSha256OrThrow, validateResolvedModelResponseUrl, MAX_MODEL_BYTES } =
       modelMgrMod;
 
-    assert.equal(MAX_MODEL_BYTES, 64 * 1024 * 1024);
+    assert.equal(MAX_MODEL_BYTES, 180 * 1024 * 1024);
     assert.throws(
       () => verifyModelSha256OrThrow('huggingface', 'abcdef123456', ''),
       '官方/镜像源在 WebCrypto 不可用（actualSha256 为空）时必须 Fail-Closed 抛错',
@@ -2285,8 +2285,66 @@ try {
     );
   }
 
+  // 40. Phase 2 回归：PP-DocLayout-L INT8 与 PP-DocLayout_plus-L 四档模型规格、归一化、20 类标签解码与硬件推荐
+  {
+    const layoutTypes = await loadTsModule('src/services/layout/layoutTypes.ts');
+    const layoutPost = await loadTsModule('src/services/layout/layoutPostprocess.ts');
+    const {
+      ONNX_LAYOUT_MODEL_SPECS,
+      PP_DOCLAYOUT_PLUS_L_LABELS,
+      PP_DOCLAYOUT_ZERO_MEAN,
+      PP_DOCLAYOUT_UNIT_STD,
+      mapRawLabelToCategory,
+      recommendOnnxLayoutModel,
+      isNarrowPhoneViewport,
+    } = layoutTypes;
+    assert.equal(ONNX_LAYOUT_MODEL_SPECS.pp_doclayout_l_int8.inputSize, 640);
+    assert.equal(ONNX_LAYOUT_MODEL_SPECS.pp_doclayout_l_int8.license, 'Apache-2.0');
+    assert.equal(ONNX_LAYOUT_MODEL_SPECS.pp_doclayout_plus_l.inputSize, 800);
+    assert.equal(ONNX_LAYOUT_MODEL_SPECS.pp_doclayout_plus_l.license, 'Apache-2.0');
+    assert.equal(PP_DOCLAYOUT_PLUS_L_LABELS.length, 20);
+    assert.equal(mapRawLabelToCategory('reference_content'), 'text');
+    assert.equal(mapRawLabelToCategory('display_formula'), 'formula');
+    assert.equal(mapRawLabelToCategory('inline_formula'), 'formula');
+    assert.equal(mapRawLabelToCategory('vision_footnote'), 'header_footer');
+
+    // 验证 mean=0, std=1 仅执行 [0, 1] 归一化
+    const rgba = new Uint8Array([255, 127, 0, 255]);
+    const chw = layoutPost.preprocessRgbaToChwTensor(
+      rgba,
+      1,
+      1,
+      PP_DOCLAYOUT_ZERO_MEAN,
+      PP_DOCLAYOUT_UNIT_STD,
+    );
+    assert.ok(Math.abs(chw[0] - 1) < 1e-5);
+    assert.ok(Math.abs(chw[1] - 127 / 255) < 1e-5);
+    assert.ok(Math.abs(chw[2] - 0) < 1e-5);
+
+    // 验证 PP-DocLayout_plus-L 第 16 类 chart 与第 19 类 reference_content 解码
+    const dets = new Float32Array([
+      16, 0.92, 100, 100, 500, 400, // chart -> figure
+      19, 0.85, 100, 450, 700, 550, // reference_content -> text
+    ]);
+    const blocks = layoutPost.decodePPDocLayoutOutput(dets, 2, 1000, 1000, {
+      labels: PP_DOCLAYOUT_PLUS_L_LABELS,
+    });
+    assert.equal(blocks.length, 2);
+    assert.equal(blocks[0].rawLabel, 'chart');
+    assert.equal(blocks[0].category, 'figure');
+    assert.equal(blocks[1].rawLabel, 'reference_content');
+    assert.equal(blocks[1].category, 'text');
+
+    assert.equal(recommendOnnxLayoutModel({ viewportWidth: 390, userAgent: 'iPhone' }), 'pp_doclayout_l_int8');
+    assert.equal(recommendOnnxLayoutModel({ viewportWidth: 820, userAgent: 'Mozilla/5.0 (iPad)' }), 'pp_doclayout_plus_l');
+    assert.equal(recommendOnnxLayoutModel({ viewportWidth: 1280 }), 'pp_doclayout_plus_l');
+    assert.equal(recommendOnnxLayoutModel({ viewportWidth: 390, deviceMemoryGb: 2 }), 'pp_doclayout_s');
+    assert.equal(isNarrowPhoneViewport(390), true);
+    assert.equal(isNarrowPhoneViewport(1024), false);
+  }
+
   console.log(
-    '✅ Core algorithm verification passed (filename template/UTF-8/Windows, Markdown prototype guard, Seeded CC Grouping ROI-whitened crop/Otsu/bridge/ruled-line/white-gap wall/inward option trim/heteroatom & reaction-arrow hard-stop/2-hop cap, local background division white-paper cleaner & bw_enhance color diagram guard, print layout anti-collapse & oversized page vertical slicing, Stage-1/2 non-overlapping figures merge protection, choice anti-split, i18n ICU plural, question bbox ink snap & dangling digit 1 rescue, XY-Cut sort & edge-stub filter, dual-page seam split & merge, SemVer 2.0 prerelease & channel selection, ONNX PP-DocLayout decode/NMS/fusion, hard exclusion zone & anti-self-whitening guardrail, stream reconcile ONNX preserve, SHA-256 Fail-Closed & redirect guard, official GitHub URL/port guard, staged prerelease versionCode slots, same-col overlap capstone fusion, guarded dropFigureIds, cross-page question merge & undo, continuation heuristic, wide synthesis-route diagram protection, Vision coord convert, native OCR snap/CJK edge trim, pure diagram+subquestion fusion, Stage-2 thin edge-stub fake FIG rejection, removeFigureFromQuestion renumber/undo, smiles-drawer SVG validation, wide diagram anti-truncation & (1) bottom hard-stop, Stage-2 ID collision sentinel rename).',
+    '✅ Core algorithm verification passed (filename template/UTF-8/Windows, Markdown prototype guard, Seeded CC Grouping ROI-whitened crop/Otsu/bridge/ruled-line/white-gap wall/inward option trim/heteroatom & reaction-arrow hard-stop/2-hop cap, local background division white-paper cleaner & bw_enhance color diagram guard, print layout anti-collapse & oversized page vertical slicing, Stage-1/2 non-overlapping figures merge protection, choice anti-split, i18n ICU plural, question bbox ink snap & dangling digit 1 rescue, XY-Cut sort & edge-stub filter, dual-page seam split & merge, SemVer 2.0 prerelease & channel selection, ONNX PP-DocLayout decode/NMS/fusion, hard exclusion zone & anti-self-whitening guardrail, stream reconcile ONNX preserve, SHA-256 Fail-Closed & redirect guard, official GitHub URL/port guard, staged prerelease versionCode slots, same-col overlap capstone fusion, guarded dropFigureIds, cross-page question merge & undo, continuation heuristic, wide synthesis-route diagram protection, Vision coord convert, native OCR snap/CJK edge trim, pure diagram+subquestion fusion, Stage-2 thin edge-stub fake FIG rejection, removeFigureFromQuestion renumber/undo, smiles-drawer SVG validation, wide diagram anti-truncation & (1) bottom hard-stop, Stage-2 ID collision sentinel rename, 4-tier ONNX plus-L/L-INT8 decode & hardware recommend).',
   );
 } finally {
   fs.rmSync(tmpDir, { recursive: true, force: true });
