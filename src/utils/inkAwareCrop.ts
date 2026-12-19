@@ -1171,6 +1171,8 @@ export function computeInkAwareExpandedCropRect(
   let clY0 = relT;
   let clX1 = relR;
   let clY1 = relB;
+  let leftHardStopX = 0;
+  let rightHardStopX = searchW - 1;
 
   if (seedIndices.length > 0) {
     const seedComps = seedIndices.map((idx) => components[idx]);
@@ -1202,6 +1204,86 @@ export function computeInkAwareExpandedCropRect(
     const limitMaxX = Math.min(searchW - 1, relR + maxExtX);
     const limitMinY = Math.max(wallTopY, relT - maxExtY);
     const limitMaxY = Math.min(wallBottomY, relB + maxExtY);
+
+    // 规则 2：水平反应箭头与条件簇硬停（Arrow Hard-Stop）
+    const bandPadY = Math.round(charH * 0.6);
+    const isOutsideReactionArrow = (c: ConnectedComponent): boolean => {
+      const strictlyLeft = c.x1 < relL;
+      const strictlyRight = c.x0 > relR;
+      if (!strictlyLeft && !strictlyRight) return false;
+      if (c.y1 < relT - bandPadY || c.y0 > relB + bandPadY) return false;
+      if (c.isReactionArrow) return true;
+      const aspect = c.w / Math.max(1, c.h);
+      // 细长水平箭杆特征（例如 w >= 10px、w/h >= 1.8、h <= 0.75 * charH）
+      if (c.w >= 10 && aspect >= 1.8 && c.h <= Math.max(8, Math.round(0.75 * charH))) {
+        return true;
+      }
+      // 水平窄条且垂直正上方/正下方存在紧邻小字块构成「条件+箭头」组合
+      if (c.w >= 10 && aspect >= 1.5 && c.h <= Math.max(12, Math.round(0.95 * charH))) {
+        const maxCondVGap = Math.max(10, Math.round(charH * 0.85));
+        const maxCondH = Math.round(charH * 1.4);
+        for (let k = 0; k < components.length; k += 1) {
+          const other = components[k];
+          if (other === c || other.isRuledLine || other.h > maxCondH) continue;
+          if (other.x1 < c.x0 - 4 || other.x0 > c.x1 + 4) continue;
+          const vGap =
+            other.y1 < c.y0 ? c.y0 - other.y1 - 1 : other.y0 > c.y1 ? other.y0 - c.y1 - 1 : -1;
+          if (vGap >= 0 && vGap <= maxCondVGap) {
+            return true;
+          }
+        }
+      }
+      return false;
+    };
+
+    const isBlockedArrow = new Uint8Array(components.length);
+    const blockedArrows: ConnectedComponent[] = [];
+    leftHardStopX = 0;
+    rightHardStopX = searchW - 1;
+
+    for (let i = 0; i < components.length; i += 1) {
+      if (inCluster[i]) continue;
+      const c = components[i];
+      if (c.isRuledLine) continue;
+      if (isOutsideReactionArrow(c)) {
+        isBlockedArrow[i] = 1;
+        blockedArrows.push(c);
+        if (c.x1 < relL && c.x1 + 1 > leftHardStopX) {
+          leftHardStopX = c.x1 + 1;
+        }
+        if (c.x0 > relR && c.x0 - 1 < rightHardStopX) {
+          rightHardStopX = c.x0 - 1;
+        }
+      }
+    }
+
+    const condHaloVGap = Math.max(14, Math.round(charH * 1.4));
+    const isBlockedByArrowHardStop = (c: ConnectedComponent): boolean => {
+      if (leftHardStopX > 0 && c.x0 < leftHardStopX) return true;
+      if (rightHardStopX < searchW - 1 && c.x1 > rightHardStopX) return true;
+      if (blockedArrows.length > 0 && (c.x1 < relL || c.x0 > relR)) {
+        for (let k = 0; k < blockedArrows.length; k += 1) {
+          const arrow = blockedArrows[k];
+          if (c.x1 < arrow.x0 - 4 || c.x0 > arrow.x1 + 4) continue;
+          if (c.y1 < arrow.y0) {
+            const vGap = arrow.y0 - c.y1 - 1;
+            if (vGap <= condHaloVGap) return true;
+          } else if (c.y0 > arrow.y1) {
+            const vGap = c.y0 - arrow.y1 - 1;
+            if (vGap <= condHaloVGap) return true;
+          }
+        }
+      }
+      return false;
+    };
+
+    // 规则 1：紧凑行内小图（原框高 < 140px）额外给原框左侧外扩设置硬上限
+    const initBoxH = initBottom - initTop;
+    const effectiveLimitMinX =
+      initBoxH < 140
+        ? Math.max(limitMinX, leftHardStopX, relL - Math.max(18, Math.round(1.25 * charH)))
+        : Math.max(limitMinX, leftHardStopX);
+    const effectiveLimitMaxX = Math.min(limitMaxX, rightHardStopX);
 
     // 辅助：检测候选部件所在水平行带是否为多字符正文行（若是则拒绝垂直吸收）
     const isPartOfWideTextRow = (cand: ConnectedComponent): boolean => {
@@ -1240,7 +1322,15 @@ export function computeInkAwareExpandedCropRect(
       return span > 44 || clusters >= 3;
     };
 
-    const clusterList: ConnectedComponent[] = [...seedComps];
+    const clusterEntries: Array<{
+      comp: ConnectedComponent;
+      hopDepth: number;
+      isOutsideInitial: boolean;
+    }> = seedComps.map((comp) => ({
+      comp,
+      hopDepth: 0,
+      isOutsideInitial: false,
+    }));
     let changed = true;
     let passes = 0;
     const MAX_BFS_PASSES = 6;
@@ -1252,12 +1342,14 @@ export function computeInkAwareExpandedCropRect(
       for (let i = 0; i < components.length; i += 1) {
         if (inCluster[i]) continue;
         const c = components[i];
-        if (c.isRuledLine || c.isReactionArrow) continue;
+        if (c.isRuledLine || c.isReactionArrow || isBlockedArrow[i]) continue;
         // 硬禁区拦截：严禁吸收中心落入外部硬禁区的连通域
         if (isComponentCenterInExclusion(c)) continue;
+        // 反应箭头及条件簇硬停边界拦截
+        if (isBlockedByArrowHardStop(c)) continue;
         if (
-          c.x0 < limitMinX ||
-          c.x1 > limitMaxX ||
+          c.x0 < effectiveLimitMinX ||
+          c.x1 > effectiveLimitMaxX ||
           c.y0 < limitMinY ||
           c.y1 > limitMaxY
         ) {
@@ -1268,55 +1360,81 @@ export function computeInkAwareExpandedCropRect(
         if (bottomTrim.trimmed && c.y1 > relB) continue;
 
         let absorb = false;
+        let nextHopDepth = 1;
 
-        // 规则 A：与当前聚类中任一部件存在直接交集 -> 完整吸收
-        for (let j = 0; j < clusterList.length; j += 1) {
-          const s = clusterList[j];
+        // 规则 A：与原始种子（hopDepth === 0）存在直接交集 -> 完整吸收
+        for (let j = 0; j < clusterEntries.length; j += 1) {
+          const entry = clusterEntries[j];
+          if (entry.hopDepth !== 0 && entry.isOutsideInitial) continue;
+          const s = entry.comp;
           if (boxesOverlap(c.x0, c.y0, c.x1, c.y1, s.x0, s.y0, s.x1, s.y1)) {
             absorb = true;
+            nextHopDepth = entry.hopDepth + 1;
             break;
           }
         }
 
-        // 规则 B：左右近距字簇聚合（收紧向外部的横向跳距，远端再收紧防链式吞入左侧反应条件）
+        // 规则 B：左右近距字簇聚合（严格限制框外部件禁止二跳链式蔓延，仅保留极窄「下标 -> 宿主字母」单步补全）
         if (!absorb && c.w <= maxGlyphDim && c.h <= maxGlyphDim) {
           const isFarOutward =
             c.x1 < relL - nearEdgeBandPx || c.x0 > relR + nearEdgeBandPx;
           const allowedHGap = isFarOutward ? maxFarOutwardHorizGap : maxHorizGap;
-          for (let j = 0; j < clusterList.length; j += 1) {
-            const s = clusterList[j];
+          for (let j = 0; j < clusterEntries.length; j += 1) {
+            const entry = clusterEntries[j];
+            if (entry.hopDepth >= 2) continue;
+            const s = entry.comp;
             const hGap =
               c.x1 < s.x0 ? s.x0 - c.x1 - 1 : c.x0 > s.x1 ? c.x0 - s.x1 - 1 : 0;
-            if (hGap > allowedHGap) continue;
 
-            const vOverlap = Math.min(c.y1, s.y1) - Math.max(c.y0, s.y0) + 1;
-            const minH = Math.min(c.h, s.h);
-            const hasVerticalOverlap = vOverlap >= Math.max(2, Math.round(minH * 0.32));
-            // 兼容化学下标（如 `H` 与略偏低的下标 `₂`）：允许纵向轻度错位但仍紧邻
-            const isSubscriptNeighbor =
-              c.h <= charH &&
-              s.h <= maxGlyphDim &&
-              c.y0 <= s.y1 + 2 &&
-              c.y1 >= s.y0 + Math.floor(s.h * 0.25);
+            if (entry.hopDepth === 0 || !entry.isOutsideInitial) {
+              if (hGap > allowedHGap) continue;
+              const vOverlap = Math.min(c.y1, s.y1) - Math.max(c.y0, s.y0) + 1;
+              const minH = Math.min(c.h, s.h);
+              const hasVerticalOverlap = vOverlap >= Math.max(2, Math.round(minH * 0.32));
+              // 兼容化学下标（如 `H` 与略偏低的下标 `₂`）：允许纵向轻度错位但仍紧邻
+              const isSubscriptNeighbor =
+                c.h <= charH &&
+                s.h <= maxGlyphDim &&
+                c.y0 <= s.y1 + 2 &&
+                c.y1 >= s.y0 + Math.floor(s.h * 0.25);
 
-            if (hasVerticalOverlap || isSubscriptNeighbor) {
-              absorb = true;
-              break;
+              if (hasVerticalOverlap || isSubscriptNeighbor) {
+                absorb = true;
+                nextHopDepth = entry.hopDepth + 1;
+                break;
+              }
+            } else if (entry.hopDepth === 1 && entry.isOutsideInitial) {
+              // 框外 hopDepth=1 部件严禁一般性向外蔓延；仅放行紧贴下标（如 `₂`）左/右 3px 内的大写宿主字母（如 `H`）且置为终结跳 hopDepth=2
+              const isTinySubscriptSeed =
+                s.h <= Math.round(charH * 0.72) && s.w <= Math.round(charH * 0.65);
+              const isHostLetter =
+                c.w <= Math.round(charH * 1.15) &&
+                c.h <= Math.round(charH * 1.25) &&
+                c.h >= Math.round(charH * 0.75) &&
+                c.y1 >= s.y0 &&
+                c.y0 <= s.y1;
+              if (isTinySubscriptSeed && hGap <= 3 && isHostLetter) {
+                absorb = true;
+                nextHopDepth = 2;
+                break;
+              }
             }
           }
         }
 
-        // 规则 C：上下窄宽度杂原子短缝聚合（如环氧乙烷顶部隔 3–7px 白隙的 `O`/`N`/`S`）
+        // 规则 C：上下窄宽度杂原子短缝聚合（仅允许由 hopDepth=0 原始核心种子锚定触发，禁止框外部件二跳向上吞入 Ca(OH)₂）
         if (
           !absorb &&
           c.w <= maxHeteroatomDim &&
           c.h <= maxHeteroatomDim &&
-          c.x0 >= unionX0 - 6 &&
-          c.x1 <= unionX1 + 6
+          c.x0 >= relL - 6 &&
+          c.x1 <= relR + 6
         ) {
           let nearBondVertically = false;
-          for (let j = 0; j < clusterList.length; j += 1) {
-            const s = clusterList[j];
+          for (let j = 0; j < clusterEntries.length; j += 1) {
+            const entry = clusterEntries[j];
+            if (entry.hopDepth !== 0 || entry.isOutsideInitial) continue;
+            const s = entry.comp;
             // 水平投影需落在邻近键线/骨架附近
             if (c.x1 < s.x0 - 8 || c.x0 > s.x1 + 8) continue;
             const vGap =
@@ -1328,12 +1446,14 @@ export function computeInkAwareExpandedCropRect(
           }
           if (nearBondVertically && !isPartOfWideTextRow(c)) {
             absorb = true;
+            nextHopDepth = 1;
           }
         }
 
         if (absorb) {
           inCluster[i] = 1;
-          clusterList.push(c);
+          const isOutsideInitial = !boxesOverlap(c.x0, c.y0, c.x1, c.y1, relL, relT, relR, relB);
+          clusterEntries.push({ comp: c, hopDepth: nextHopDepth, isOutsideInitial });
           if (c.x0 < unionX0) unionX0 = c.x0;
           if (c.y0 < unionY0) unionY0 = c.y0;
           if (c.x1 > unionX1) unionX1 = c.x1;
@@ -1397,18 +1517,18 @@ export function computeInkAwareExpandedCropRect(
     for (let step = 0; step < clusterBreathPx; step += 1) {
       const cand = finalRelL - 1;
       const lookahead = cand - 1;
-      if (cand < 0) break;
+      if (cand < leftHardStopX) break;
       if (!isColClean(cand, finalRelT, finalRelB)) break;
-      if (step >= 2 && lookahead >= 0 && !isColClean(lookahead, finalRelT, finalRelB)) break;
+      if (step >= 2 && lookahead >= leftHardStopX && !isColClean(lookahead, finalRelT, finalRelB)) break;
       finalRelL = cand;
     }
   } else {
     for (let step = 0; step < idleWhiteMarginPx; step += 1) {
       const cand = finalRelL - 1;
       const lookahead = cand - 1;
-      if (cand < 0) break;
+      if (cand < leftHardStopX) break;
       if (!isColClean(cand, finalRelT, finalRelB)) break;
-      if (lookahead >= 0 && !isColClean(lookahead, finalRelT, finalRelB)) break;
+      if (lookahead >= leftHardStopX && !isColClean(lookahead, finalRelT, finalRelB)) break;
       finalRelL = cand;
     }
   }
@@ -1417,18 +1537,18 @@ export function computeInkAwareExpandedCropRect(
     for (let step = 0; step < clusterBreathPx; step += 1) {
       const cand = finalRelR + 1;
       const lookahead = cand + 1;
-      if (cand >= searchW) break;
+      if (cand > rightHardStopX) break;
       if (!isColClean(cand, finalRelT, finalRelB)) break;
-      if (step >= 2 && lookahead < searchW && !isColClean(lookahead, finalRelT, finalRelB)) break;
+      if (step >= 2 && lookahead <= rightHardStopX && !isColClean(lookahead, finalRelT, finalRelB)) break;
       finalRelR = cand;
     }
   } else {
     for (let step = 0; step < idleWhiteMarginPx; step += 1) {
       const cand = finalRelR + 1;
       const lookahead = cand + 1;
-      if (cand >= searchW) break;
+      if (cand > rightHardStopX) break;
       if (!isColClean(cand, finalRelT, finalRelB)) break;
-      if (lookahead < searchW && !isColClean(lookahead, finalRelT, finalRelB)) break;
+      if (lookahead <= rightHardStopX && !isColClean(lookahead, finalRelT, finalRelB)) break;
       finalRelR = cand;
     }
   }

@@ -1426,8 +1426,76 @@ try {
     assert.equal(thermalUnsliced.length, 1, '热敏连续卷纸不得被横向/纵向分页切片');
   }
 
+  // 22. 行内紧凑环氧乙烷防二跳蔓延与反应箭头硬停回归测试（`H` 左侧 6px 细长箭头 `→` + 箭头正上方 3px `Ca(OH)₂`）
+  {
+    const rxW = 300;
+    const rxH = 150;
+    const rxRgba = new Uint8ClampedArray(rxW * rxH * 4).fill(255);
+    // 初始框：{ x: 96, y: 54, width: 118, height: 46 } -> left=96, right=214, top=54, bottom=100
+    // 左侧反应箭头 `→`（x=68..88, y=77..81，距 H 左边界 x=95 仅 6px 窄缝）
+    drawRectRgba(rxRgba, rxW, rxH, 68, 78, 86, 80, 25, 25, 25); // 箭杆 w=19, h=3 (aspect 6.33)
+    drawRectRgba(rxRgba, rxW, rxH, 84, 77, 88, 81, 25, 25, 25); // 箭头尖
+    // 箭头正上方 3px 处的 `Ca(OH)₂` 文字块（y=59..73, x=48..88）
+    const condGlyphs = [
+      [48, 59, 55, 73], // C
+      [57, 63, 62, 73], // a
+      [64, 59, 67, 73], // (
+      [69, 59, 76, 73], // O
+      [78, 59, 84, 73], // H
+      [85, 65, 88, 73], // 2
+    ];
+    for (const [gx0, gy0, gx1, gy1] of condGlyphs) {
+      drawRectRgba(rxRgba, rxW, rxH, gx0, gy0, gx1, gy1, 25, 25, 25);
+    }
+
+    // 环氧乙烷主体 `H₂C—CH₂`（H 左边界 x=95 略被左框 x=96 擦切）
+    drawRectRgba(rxRgba, rxW, rxH, 95, 70, 97, 90, 22, 22, 22); // H 左竖
+    drawRectRgba(rxRgba, rxW, rxH, 102, 70, 104, 90, 22, 22, 22); // H 右竖
+    drawRectRgba(rxRgba, rxW, rxH, 97, 79, 102, 81, 22, 22, 22); // H 横杠
+    drawRectRgba(rxRgba, rxW, rxH, 107, 78, 113, 91, 22, 22, 22); // 2
+    drawRectRgba(rxRgba, rxW, rxH, 116, 72, 126, 88, 22, 22, 22); // C
+    drawRectRgba(rxRgba, rxW, rxH, 129, 80, 180, 82, 22, 22, 22); // —
+    drawRectRgba(rxRgba, rxW, rxH, 183, 72, 206, 88, 22, 22, 22); // CH₂
+    for (let s = 0; s <= 18; s += 1) {
+      drawRectRgba(rxRgba, rxW, rxH, 132 + s, 72 - s, 133 + s, 73 - s, 22, 22, 22);
+      drawRectRgba(rxRgba, rxW, rxH, 176 - s, 72 - s, 177 - s, 73 - s, 22, 22, 22);
+    }
+    // 顶部隔 3px 白隙的杂原子 `O`（y=40..50, x=149..161）
+    drawRectRgba(rxRgba, rxW, rxH, 149, 40, 161, 42, 22, 22, 22);
+    drawRectRgba(rxRgba, rxW, rxH, 149, 48, 161, 50, 22, 22, 22);
+    drawRectRgba(rxRgba, rxW, rxH, 149, 40, 151, 50, 22, 22, 22);
+    drawRectRgba(rxRgba, rxW, rxH, 159, 40, 161, 50, 22, 22, 22);
+
+    const rxRes = computeInkAwareExpandedCropRect(
+      rxRgba,
+      rxW,
+      rxH,
+      { x: 96, y: 54, width: 118, height: 46 },
+      { width: 1400, height: 1800 },
+      { maxExpandRatio: 0.04, breathingPx: 5, idleWhiteMarginPx: 3 },
+    );
+
+    assert.ok(rxRes.x <= 95, `输出框必须完整保留被擦切的 H（x=95），实际 x=${rxRes.x}`);
+    assert.ok(rxRes.y <= 40, `输出框必须完整保留顶部隔 3px 的 O（y=40），实际 y=${rxRes.y}`);
+    assert.ok(rxRes.x > 88, `输出框左边界必须硬停在反应箭头（止于 x=88）右侧，实际 x=${rxRes.x}`);
+
+    // 校验箭头及正上方 Ca(OH)₂ 区域 0 像素落入输出裁剪矩形
+    let bleedDarkPixels = 0;
+    const outX0 = rxRes.x;
+    const outX1 = rxRes.x + rxRes.width;
+    const outY0 = rxRes.y;
+    const outY1 = rxRes.y + rxRes.height;
+    for (let y = Math.max(59, outY0); y < Math.min(82, outY1); y += 1) {
+      for (let x = Math.max(48, outX0); x < Math.min(89, outX1); x += 1) {
+        const p = (y * rxW + x) * 4;
+        if (rxRgba[p] < 180) bleedDarkPixels += 1;
+      }
+    }
+    assert.equal(bleedDarkPixels, 0, `输出框绝不得吸入左侧反应箭头或上方 Ca(OH)₂，实际渗入像素=${bleedDarkPixels}`);
+  }
+
   console.log(
-    '✅ Core algorithm verification passed (filename template/UTF-8/Windows, Markdown prototype guard, Seeded CC Grouping ROI-whitened crop/Otsu/bridge/ruled-line/white-gap wall/inward option trim/heteroatom & reaction-arrow guard, local background division white-paper cleaner & bw_enhance color diagram guard, print layout anti-collapse & oversized page vertical slicing, Stage-1/2 non-overlapping figures merge protection, choice anti-split, i18n ICU plural, question bbox ink snap, XY-Cut sort & edge-stub filter, dual-page seam split & merge, SemVer 2.0 prerelease & channel selection, ONNX PP-DocLayout decode/NMS/fusion, hard exclusion zone & anti-self-whitening guardrail).',
+    '✅ Core algorithm verification passed (filename template/UTF-8/Windows, Markdown prototype guard, Seeded CC Grouping ROI-whitened crop/Otsu/bridge/ruled-line/white-gap wall/inward option trim/heteroatom & reaction-arrow hard-stop/2-hop cap, local background division white-paper cleaner & bw_enhance color diagram guard, print layout anti-collapse & oversized page vertical slicing, Stage-1/2 non-overlapping figures merge protection, choice anti-split, i18n ICU plural, question bbox ink snap, XY-Cut sort & edge-stub filter, dual-page seam split & merge, SemVer 2.0 prerelease & channel selection, ONNX PP-DocLayout decode/NMS/fusion, hard exclusion zone & anti-self-whitening guardrail).',
   );
 } finally {
   fs.rmSync(tmpDir, { recursive: true, force: true });
