@@ -3,7 +3,7 @@ import { webview } from '@kit.ArkWeb';
 import { promptAction, window } from '@kit.ArkUI';
 import { BusinessError, deviceInfo } from '@kit.BasicServicesKit';
 import { fileIo, fileUri } from '@kit.CoreFileKit';
-import { http } from '@kit.NetworkKit';
+import { rcp } from '@kit.RemoteCommunicationKit';
 import { notificationManager } from '@kit.NotificationKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { vibrator } from '@kit.SensorServiceKit';
@@ -30,6 +30,7 @@ import {
 const LOG_DOMAIN = 0x0000;
 const LOG_TAG = 'NativeHarmonyBridge';
 const MAX_HTTP_RESPONSE_BYTES = 20 * 1024 * 1024;
+const MAX_HTTP_REDIRECTS = 5;
 const DEFAULT_CAPTURE_NOTIFICATION_ID = 20260330;
 
 export const PENDING_SYSTEM_BAR_DARK_KEY = 'pendingSystemBarDark';
@@ -90,6 +91,9 @@ interface PaperDimensionInches {
 interface ParsedHttpUrl {
   scheme: 'http' | 'https';
   host: string;
+  port: number;
+  origin: string;
+  normalizedUrl: string;
 }
 
 export function applySystemBarStyle(win: window.Window, isDark: boolean): void {
@@ -150,25 +154,20 @@ export function sliceUint8ArrayBuffer(bytes: Uint8Array): ArrayBuffer {
   return out;
 }
 
-function resolveHttpMethod(rawMethod?: string): http.RequestMethod {
+function resolveHttpMethod(rawMethod?: string): rcp.HttpMethod {
   const upper = (rawMethod ?? 'GET').trim().toUpperCase();
   switch (upper) {
     case 'GET':
-      return http.RequestMethod.GET;
     case 'HEAD':
-      return http.RequestMethod.HEAD;
     case 'POST':
-      return http.RequestMethod.POST;
     case 'PUT':
-      return http.RequestMethod.PUT;
     case 'DELETE':
-      return http.RequestMethod.DELETE;
     case 'OPTIONS':
-      return http.RequestMethod.OPTIONS;
+      return upper as rcp.HttpMethod;
     case 'PROPFIND':
     case 'MKCOL':
-      // API 23+ 支持 WebDAV 扩展方法；低版本抛错由前端安全降级处理
-      return upper as http.RequestMethod;
+      // WebDAV 扩展方法（受服务端与运行时能力支持约束）
+      return upper as rcp.HttpMethod;
     default:
       throw new Error(`不允许的 HTTP 请求方法：${upper}`);
   }
@@ -470,30 +469,61 @@ function isBlockedIpv6Bytes(bytes: Uint8Array): boolean {
 }
 
 function parseAndValidateHttpUrl(rawUrl: string): ParsedHttpUrl {
-  const trimmed = (rawUrl ?? '').trim();
+  if (typeof rawUrl !== 'string' || /[\u0000-\u001f\u007f]/.test(rawUrl)) {
+    throw new Error('请求地址包含非法 ASCII 控制字符');
+  }
+  const trimmed = rawUrl.trim();
   if (trimmed.includes('\\')) {
     throw new Error('请求地址包含非法反斜杠字符');
   }
-  const match = /^(https?):\/\/([^/?#]+)/i.exec(trimmed);
+  const match = /^(https?):\/\/([^/?#]+)([\s\S]*)$/i.exec(trimmed);
   if (!match) {
     throw new Error('仅允许 http:// 或 https:// 协议的请求地址');
   }
   const scheme = match[1].toLowerCase() as 'http' | 'https';
   const authority = match[2];
-  const atIdx = authority.lastIndexOf('@');
-  const hostPort = atIdx >= 0 ? authority.slice(atIdx + 1) : authority;
+  const rest = match[3] ?? '';
+  if (authority.includes('@')) {
+    throw new Error('请求地址不得内嵌账号密码');
+  }
+
   let host = '';
+  let parsedPort: number | null = null;
   let isBracketedIpv6 = false;
-  if (hostPort.startsWith('[')) {
-    const endBracket = hostPort.indexOf(']');
+  if (authority.startsWith('[')) {
+    const endBracket = authority.indexOf(']');
     if (endBracket < 0) {
       throw new Error('无效的 IPv6 主机地址');
     }
-    host = hostPort.slice(1, endBracket).toLowerCase();
+    host = authority.slice(1, endBracket).toLowerCase();
+    const afterBracket = authority.slice(endBracket + 1);
+    if (afterBracket.length > 0) {
+      if (!/^:\d+$/.test(afterBracket)) {
+        throw new Error('请求地址端口号无效');
+      }
+      const portVal = Number.parseInt(afterBracket.slice(1), 10);
+      if (!Number.isFinite(portVal) || portVal < 1 || portVal > 65535) {
+        throw new Error('请求地址端口号超出合法范围');
+      }
+      parsedPort = portVal;
+    }
     isBracketedIpv6 = true;
   } else {
-    const colonIdx = hostPort.indexOf(':');
-    host = (colonIdx >= 0 ? hostPort.slice(0, colonIdx) : hostPort).toLowerCase();
+    const colonIdx = authority.indexOf(':');
+    if (colonIdx >= 0) {
+      host = authority.slice(0, colonIdx).toLowerCase();
+      const portStr = authority.slice(colonIdx + 1);
+      if (!/^\d+$/.test(portStr)) {
+        throw new Error('请求地址端口号无效');
+      }
+      const portVal = Number.parseInt(portStr, 10);
+      if (!Number.isFinite(portVal) || portVal < 1 || portVal > 65535) {
+        throw new Error('请求地址端口号超出合法范围');
+      }
+      parsedPort = portVal;
+    } else {
+      host = authority.toLowerCase();
+    }
   }
   // 去除末尾 FQDN 点号（防 localhost. / 127.0.0.1. 绕过）
   host = host.replace(/\.+$/, '');
@@ -501,12 +531,19 @@ function parseAndValidateHttpUrl(rawUrl: string): ParsedHttpUrl {
     throw new Error('请求地址缺少有效主机名');
   }
 
+  const defaultPort = scheme === 'https' ? 443 : 80;
+  const effectivePort = parsedPort ?? defaultPort;
+  const hostLiteral = isBracketedIpv6 ? `[${host}]` : host;
+  const portSuffix = effectivePort === defaultPort ? '' : `:${effectivePort}`;
+  const origin = `${scheme}://${hostLiteral}${portSuffix}`;
+  const normalizedUrl = `${origin}${rest}`;
+
   if (isBracketedIpv6 || host.includes(':')) {
     const v6Bytes = parseIpv6ToBytes(host);
     if (v6Bytes === null || isBlockedIpv6Bytes(v6Bytes)) {
       throw new Error('已拦截访问非法或本机/链路本地 IPv6 地址的请求');
     }
-    return { scheme, host };
+    return { scheme, host, port: effectivePort, origin, normalizedUrl };
   }
 
   // 禁止回环域名、非标准进制 IPv4 绕过与回环/未指定/链路本地/云元数据 IPv4
@@ -518,7 +555,102 @@ function parseAndValidateHttpUrl(rawUrl: string): ParsedHttpUrl {
     throw new Error('已拦截访问本机回环、链路本地或保留网段地址的请求');
   }
 
-  return { scheme, host };
+  return { scheme, host, port: effectivePort, origin, normalizedUrl };
+}
+
+function resolveRedirectUrl(base: ParsedHttpUrl, location: string): string {
+  if (typeof location !== 'string' || /[\u0000-\u001f\u007f]/.test(location)) {
+    throw new Error('重定向响应包含非法 ASCII 控制字符');
+  }
+  const loc = location.trim();
+  if (!loc) {
+    throw new Error('重定向响应缺少目标地址');
+  }
+  if (/^https?:\/\//i.test(loc)) {
+    return loc;
+  }
+  if (loc.startsWith('//')) {
+    return `${base.scheme}:${loc}`;
+  }
+  const tail = base.normalizedUrl.slice(base.origin.length);
+  const hashIdx = tail.indexOf('#');
+  const tailNoHash = hashIdx >= 0 ? tail.slice(0, hashIdx) : tail;
+  const queryIdx = tailNoHash.indexOf('?');
+  const basePath = queryIdx >= 0 ? tailNoHash.slice(0, queryIdx) : tailNoHash;
+  if (loc.startsWith('/')) {
+    return `${base.origin}${loc}`;
+  }
+  if (loc.startsWith('?')) {
+    return `${base.origin}${basePath || '/'}${loc}`;
+  }
+  if (loc.startsWith('#')) {
+    return `${base.origin}${tailNoHash || '/'}${loc}`;
+  }
+  const normalizedPath = basePath || '/';
+  const lastSlash = normalizedPath.lastIndexOf('/');
+  const dir = lastSlash >= 0 ? normalizedPath.slice(0, lastSlash + 1) : '/';
+  return `${base.origin}${dir}${loc}`;
+}
+
+function sanitizeStringHeaders(rawHeaders?: Record<string, string>): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (!rawHeaders || typeof rawHeaders !== 'object' || Array.isArray(rawHeaders)) {
+    return out;
+  }
+  const keys = Object.keys(rawHeaders);
+  for (const key of keys) {
+    const val = rawHeaders[key];
+    if (typeof key === 'string' && typeof val === 'string') {
+      out[key] = val;
+    }
+  }
+  return out;
+}
+
+function stripSensitiveRedirectHeaders(headers: Record<string, string>): Record<string, string> {
+  const out: Record<string, string> = {};
+  const keys = Object.keys(headers);
+  for (const key of keys) {
+    const lower = key.toLowerCase();
+    if (lower === 'authorization' || lower === 'proxy-authorization' || lower === 'cookie') {
+      continue;
+    }
+    out[key] = headers[key];
+  }
+  return out;
+}
+
+function stripBodyRedirectHeaders(headers: Record<string, string>): Record<string, string> {
+  const out: Record<string, string> = {};
+  const keys = Object.keys(headers);
+  for (const key of keys) {
+    const lower = key.toLowerCase();
+    if (lower === 'content-length' || lower === 'content-type') {
+      continue;
+    }
+    out[key] = headers[key];
+  }
+  return out;
+}
+
+function getHeaderCaseInsensitive(headers: Record<string, string>, targetKey: string): string | null {
+  const targetLower = targetKey.toLowerCase();
+  const keys = Object.keys(headers);
+  for (const key of keys) {
+    if (key.toLowerCase() === targetLower) {
+      return headers[key];
+    }
+  }
+  return null;
+}
+
+function toRcpRequestHeaders(headers: Record<string, string>): rcp.RequestHeaders {
+  const out: Record<string, string | string[] | undefined> = {};
+  const keys = Object.keys(headers);
+  for (const key of keys) {
+    out[key] = headers[key];
+  }
+  return out as rcp.RequestHeaders;
 }
 
 function isRfc1918OrPrivateHost(host: string): boolean {
@@ -1435,71 +1567,131 @@ export class NativeHarmonyBridge {
       return JSON.stringify(bad);
     }
 
-    const client = http.createHttp();
+    let session: rcp.Session | null = null;
     try {
-      const parsedUrl = parseAndValidateHttpUrl(req.url);
-      const requestHeaders: Record<string, string> =
-        req.headers && typeof req.headers === 'object' && !Array.isArray(req.headers)
-          ? req.headers
-          : {};
-      if (
-        parsedUrl.scheme === 'http' &&
-        hasAuthorizationHeader(requestHeaders) &&
-        !isRfc1918OrPrivateHost(parsedUrl.host)
-      ) {
-        throw new Error('禁止通过明文 http:// 向公网主机发送 Authorization 凭据');
-      }
+      session = rcp.createSession();
+      let currentUrl = req.url;
+      let currentMethod: rcp.HttpMethod = resolveHttpMethod(req.method);
+      let currentHeaders = sanitizeStringHeaders(req.headers);
 
       const wantBinary = req.responseType === 'blob';
-      let extraData: string | ArrayBuffer | undefined = undefined;
+      let currentBody: string | ArrayBuffer | undefined = undefined;
       if (req.body !== undefined) {
         if (req.isBase64Body) {
-          extraData = sliceUint8ArrayBuffer(this.base64Helper.decodeSync(req.body));
+          currentBody = sliceUint8ArrayBuffer(this.base64Helper.decodeSync(req.body));
         } else {
-          extraData = req.body;
+          currentBody = req.body;
         }
       }
 
-      // 注：HarmonyOS API 14 @kit.NetworkKit 的 http.HttpRequestOptions 尚未暴露禁用自动重定向字段
-      // （无 followRedirects / maxRedirects 选项），因此无法在 API 14 上关闭底层自动跳转；
-      // 此处已对首跳 URL 做完整 IPv4/IPv6 CIDR SSRF 拦截、超时范围夹紧与明文公网 Authorization 阻断。
-      const options: http.HttpRequestOptions = {
-        method: resolveHttpMethod(req.method),
-        header: requestHeaders,
-        extraData,
-        expectDataType: wantBinary ? http.HttpDataType.ARRAY_BUFFER : http.HttpDataType.STRING,
-        connectTimeout: clampTimeout(req.connectTimeout, 20000, 1000, 60000),
-        readTimeout: clampTimeout(req.readTimeout, 60000, 1000, 180000),
-        maxLimit: MAX_HTTP_RESPONSE_BYTES,
-        usingCache: false,
-      };
+      const connectTimeoutMs = clampTimeout(req.connectTimeout, 20000, 1000, 60000);
+      const readTimeoutMs = clampTimeout(req.readTimeout, 60000, 1000, 180000);
 
-      const resp = await client.request(req.url, options);
-      const headerMap: Record<string, string> = {};
-      if (resp.header && typeof resp.header === 'object') {
-        const entries = Object.entries(resp.header as Record<string, Object>);
-        for (const entry of entries) {
-          headerMap[entry[0]] = String(entry[1]);
+      for (let hop = 0; hop <= MAX_HTTP_REDIRECTS; hop += 1) {
+        const parsedUrl = parseAndValidateHttpUrl(currentUrl);
+        if (
+          parsedUrl.scheme === 'http' &&
+          hasAuthorizationHeader(currentHeaders) &&
+          !isRfc1918OrPrivateHost(parsedUrl.host)
+        ) {
+          throw new Error('禁止通过明文 http:// 向公网主机发送 Authorization 凭据');
         }
+
+        const transferCfg: rcp.TransferConfiguration = {
+          autoRedirect: false,
+          timeout: {
+            connectMs: connectTimeoutMs,
+            transferMs: readTimeoutMs,
+          },
+        };
+        const reqCfg: rcp.Configuration = {
+          transfer: transferCfg,
+        };
+        const rcpReq = new rcp.Request(
+          parsedUrl.normalizedUrl,
+          currentMethod,
+          toRcpRequestHeaders(currentHeaders),
+          currentBody,
+          undefined,
+          undefined,
+          reqCfg,
+        );
+
+        const resp = await session.fetch(rcpReq);
+        const headerMap: Record<string, string> = {};
+        if (resp.headers && typeof resp.headers === 'object') {
+          const respHeaders = resp.headers as Record<string, string | string[] | undefined>;
+          const headerKeys = Object.keys(respHeaders);
+          for (const key of headerKeys) {
+            const val = respHeaders[key];
+            if (Array.isArray(val)) {
+              headerMap[key] = val.join(', ');
+            } else if (val !== undefined) {
+              headerMap[key] = String(val);
+            }
+          }
+        }
+
+        const statusCode = resp.statusCode;
+        const isRedirect =
+          statusCode === 301 ||
+          statusCode === 302 ||
+          statusCode === 303 ||
+          statusCode === 307 ||
+          statusCode === 308;
+        const locationHeader = isRedirect
+          ? getHeaderCaseInsensitive(headerMap, 'location')
+          : null;
+
+        if (isRedirect && locationHeader !== null && locationHeader.trim().length > 0) {
+          if (hop >= MAX_HTTP_REDIRECTS) {
+            throw new Error('HTTP 重定向次数超过上限');
+          }
+          const nextRawUrl = resolveRedirectUrl(parsedUrl, locationHeader);
+          const nextParsed = parseAndValidateHttpUrl(nextRawUrl);
+          if (
+            nextParsed.origin !== parsedUrl.origin ||
+            (parsedUrl.scheme === 'https' && nextParsed.scheme === 'http')
+          ) {
+            currentHeaders = stripSensitiveRedirectHeaders(currentHeaders);
+          }
+          if (
+            (statusCode === 303 && currentMethod !== 'HEAD') ||
+            ((statusCode === 301 || statusCode === 302) && currentMethod === 'POST')
+          ) {
+            currentMethod = 'GET';
+            currentBody = undefined;
+            currentHeaders = stripBodyRedirectHeaders(currentHeaders);
+          }
+          currentUrl = nextParsed.normalizedUrl;
+          continue;
+        }
+
+        if (resp.body && resp.body.byteLength > MAX_HTTP_RESPONSE_BYTES) {
+          throw new Error('HTTP 响应体积超过 20 MB 安全上限');
+        }
+
+        let dataStr = '';
+        if (wantBinary) {
+          if (resp.body && resp.body.byteLength > 0) {
+            dataStr = this.base64Helper.encodeToStringSync(new Uint8Array(resp.body));
+          }
+        } else {
+          const textVal = resp.toString();
+          dataStr = textVal !== null ? textVal : '';
+        }
+
+        const okRes: NativeHttpResponse = {
+          ok: true,
+          status: statusCode,
+          headers: headerMap,
+          data: dataStr,
+          isBase64: wantBinary,
+        };
+        return JSON.stringify(okRes);
       }
 
-      let dataStr = '';
-      if (wantBinary && resp.result instanceof ArrayBuffer) {
-        dataStr = this.base64Helper.encodeToStringSync(new Uint8Array(resp.result));
-      } else if (typeof resp.result === 'string') {
-        dataStr = resp.result;
-      } else if (resp.result !== undefined && resp.result !== null) {
-        dataStr = JSON.stringify(resp.result);
-      }
-
-      const okRes: NativeHttpResponse = {
-        ok: true,
-        status: resp.responseCode,
-        headers: headerMap,
-        data: dataStr,
-        isBase64: wantBinary,
-      };
-      return JSON.stringify(okRes);
+      throw new Error('HTTP 重定向次数超过上限');
     } catch (err) {
       const e = err as BusinessError;
       const fail: NativeHttpResponse = {
@@ -1512,7 +1704,13 @@ export class NativeHarmonyBridge {
       };
       return JSON.stringify(fail);
     } finally {
-      client.destroy();
+      if (session !== null) {
+        try {
+          session.close();
+        } catch (_e) {
+          // 忽略会话关闭异常
+        }
+      }
     }
   }
 

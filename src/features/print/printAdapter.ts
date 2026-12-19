@@ -11,6 +11,12 @@ import {
   isNativeHarmonyPlatform,
 } from '../../utils/harmonyBridge';
 import { setNativePdfExportSuppressed } from '../../utils/nativeIOSKit';
+import {
+  sliceExportPageRect,
+  type ExportPageRect,
+} from './printLayout';
+
+export { sliceExportPageRect, type ExportPageRect };
 
 export interface ExecutePrintOptions {
   title: string;
@@ -81,9 +87,43 @@ function assertRenderedPrintQuestionCount(expectedQuestionCount?: number): void 
   }
 }
 
+async function waitAndDecodeImage(
+  img: HTMLImageElement,
+  timeoutMs: number,
+): Promise<{ ok: boolean; timedOut: boolean }> {
+  let timedOut = false;
+  if (!img.complete || img.naturalWidth === 0) {
+    await new Promise<void>((resolve) => {
+      const timer = window.setTimeout(() => {
+        timedOut = true;
+        img.removeEventListener('load', done);
+        img.removeEventListener('error', done);
+        resolve();
+      }, timeoutMs);
+      const done = () => {
+        window.clearTimeout(timer);
+        resolve();
+      };
+      img.addEventListener('load', done, { once: true });
+      img.addEventListener('error', done, { once: true });
+    });
+  }
+  if (!img.complete || img.naturalWidth === 0) {
+    return { ok: false, timedOut };
+  }
+  if (typeof img.decode === 'function') {
+    try {
+      await img.decode();
+    } catch {
+      return { ok: false, timedOut };
+    }
+  }
+  return { ok: true, timedOut };
+}
+
 /**
- * 等待 KaTeX 字体与打印区（含离屏测量沙箱）内所有图片加载并完成 decode()，随后执行一次长公式缩放，
- * 确保导出矢量 PDF 或打印时无缺图、无字体回退、无公式溢出
+ * 等待 KaTeX 字体与打印区（含离屏测量沙箱）内所有图片加载并完成 decode()，随后执行一次长公式缩放；
+ * 对超时或解码异常图片自动重试一次，若关键打印图仍未就绪则中断导出并给出明确提示，防止静默生成缺图试卷。
  */
 async function waitForPrintAssetsReady(onBeforeCapture?: () => void): Promise<void> {
   if (typeof document !== 'undefined' && document.fonts?.ready) {
@@ -98,22 +138,38 @@ async function waitForPrintAssetsReady(onBeforeCapture?: () => void): Promise<vo
     );
     await Promise.all(
       imgs.map(async (img) => {
+        const first = await waitAndDecodeImage(img, 4000);
+        if (first.ok) return;
+
+        // 自动重试一次加载/解码，应对 Blob URL 或大图首帧解码偶发超时
         if (!img.complete || img.naturalWidth === 0) {
-          await new Promise<void>((resolve) => {
-            const timer = window.setTimeout(resolve, 4000);
-            const done = () => {
-              window.clearTimeout(timer);
-              resolve();
-            };
-            img.addEventListener('load', done, { once: true });
-            img.addEventListener('error', done, { once: true });
-          });
-        }
-        if (img.naturalWidth > 0 && typeof img.decode === 'function') {
+          const srcAttr = img.getAttribute('src') || img.src;
+          if (srcAttr) {
+            img.src = '';
+            img.src = srcAttr;
+            await waitAndDecodeImage(img, 3000);
+          }
+        } else if (typeof img.decode === 'function') {
+          await nextAnimationFrame();
           await img.decode().catch(() => undefined);
         }
       }),
     );
+
+    const brokenCriticalImgs = Array.from(
+      document.querySelectorAll<HTMLImageElement>('.print-preview-stage img'),
+    ).filter((img) => {
+      const hasSrc = Boolean((img.getAttribute('src') || img.src || '').trim());
+      return hasSrc && (!img.complete || img.naturalWidth === 0);
+    });
+    if (brokenCriticalImgs.length > 0) {
+      console.warn(
+        `[printAdapter] ${brokenCriticalImgs.length} critical figure image(s) failed to load before PDF export`,
+      );
+      throw new Error(
+        t('print.adapter.imagesNotReady', { count: brokenCriticalImgs.length }),
+      );
+    }
   }
 
   onBeforeCapture?.();
@@ -124,7 +180,7 @@ async function waitForPrintAssetsReady(onBeforeCapture?: () => void): Promise<vo
  * 测量当前打印舞台内所有 `.print-page`（或热敏卷纸容器）在文档坐标系中的精确矩形，
  * 供 iOS 原生侧通过 WKWebView.createPDF(configuration:) 逐页确定性矢量导出/打印。
  */
-function measureExportPageRects(): Array<{ x: number; y: number; width: number; height: number }> {
+function measureExportPageRects(paperSize: NativePdfPaperSize): ExportPageRect[] {
   if (typeof document === 'undefined') return [];
   let pages = Array.from(
     document.querySelectorAll<HTMLElement>('.print-preview-stage .print-page'),
@@ -139,17 +195,20 @@ function measureExportPageRects(): Array<{ x: number; y: number; width: number; 
   const scrollX = window.scrollX || window.pageXOffset || 0;
   const scrollY = window.scrollY || window.pageYOffset || 0;
 
-  return pages
-    .map((el) => {
-      const rect = el.getBoundingClientRect();
-      return {
-        x: Math.max(0, Number((rect.left + scrollX).toFixed(2))),
-        y: Math.max(0, Number((rect.top + scrollY).toFixed(2))),
-        width: Number(rect.width.toFixed(2)),
-        height: Number(rect.height.toFixed(2)),
-      };
-    })
-    .filter((r) => r.width > 1 && r.height > 1);
+  const rects: ExportPageRect[] = [];
+  for (const el of pages) {
+    const rect = el.getBoundingClientRect();
+    const baseRect: ExportPageRect = {
+      x: Math.max(0, Number((rect.left + scrollX).toFixed(2))),
+      y: Math.max(0, Number((rect.top + scrollY).toFixed(2))),
+      width: Number(rect.width.toFixed(2)),
+      height: Number(rect.height.toFixed(2)),
+    };
+    if (baseRect.width <= 1 || baseRect.height <= 1) continue;
+    const isOversized = el.classList.contains('is-oversized');
+    rects.push(...sliceExportPageRect(baseRect, paperSize, isOversized));
+  }
+  return rects;
 }
 
 /**
@@ -167,7 +226,7 @@ async function withNativeIosPdfLayout<T>(
   invokeNative: (payload: {
     filename: string;
     paperSize: NativePdfPaperSize;
-    pageRects?: Array<{ x: number; y: number; width: number; height: number }>;
+    pageRects?: ExportPageRect[];
     expectedPageCount?: number;
     contentHeightMm?: number;
   }) => Promise<T>,
@@ -196,7 +255,7 @@ async function withNativeIosPdfLayout<T>(
     await nextAnimationFrame();
 
     assertRenderedPrintQuestionCount(options.expectedQuestionCount);
-    const pageRects = measureExportPageRects();
+    const pageRects = measureExportPageRects(options.paperSize);
     const measuredContentHeightMm = options.measureContentHeightMm?.();
 
     return await invokeNative({

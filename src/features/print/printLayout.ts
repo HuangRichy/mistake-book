@@ -554,3 +554,54 @@ export function fitOverflowingKatex(rootEl: HTMLElement | null): void {
     }
   });
 }
+
+export interface ExportPageRect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+/**
+ * 将超出 A4/B5 单页物理高度的 `.is-oversized` 页面矩形按单页纵横比纵向切片为多页连续矩形，
+ * 避免被 `renderDeterministicVectorPdfToDisk` 整体等比缩小至 0.57× 造成左右大片留白。
+ */
+export function sliceExportPageRect(
+  rect: ExportPageRect,
+  paperSize: PaperType,
+  isOversized: boolean,
+): ExportPageRect[] {
+  if (!isOversized || (paperSize !== 'a4' && paperSize !== 'b5')) {
+    return [rect];
+  }
+  const spec = PAPER_SPECS[paperSize];
+  if (!spec || spec.widthMm <= 0 || spec.heightMm <= 0) {
+    return [rect];
+  }
+  const singlePageHeight = rect.width * (spec.heightMm / spec.widthMm);
+  if (
+    !Number.isFinite(singlePageHeight) ||
+    singlePageHeight <= 1 ||
+    rect.height <= singlePageHeight + 2
+  ) {
+    return [rect];
+  }
+
+  const slices: ExportPageRect[] = [];
+  let offsetY = 0;
+  while (offsetY < rect.height) {
+    const remaining = rect.height - offsetY;
+    if (slices.length > 0 && remaining <= 2) {
+      break;
+    }
+    const sliceH = Math.min(singlePageHeight, remaining);
+    slices.push({
+      x: rect.x,
+      y: Number((rect.y + offsetY).toFixed(2)),
+      width: rect.width,
+      height: Number(sliceH.toFixed(2)),
+    });
+    offsetY += sliceH;
+  }
+  return slices.length > 0 ? slices : [rect];
+}

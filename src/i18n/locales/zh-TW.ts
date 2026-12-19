@@ -659,6 +659,7 @@ const zhTW: Record<TranslationKey, string> = {
   'print.adapter.webSavePdfHint': '請在列印面板中選擇「另存為 PDF」',
   'print.adapter.iosExported': '已產生 {pages} 頁向量 PDF（{fileName}）',
   'print.adapter.harmonyExported': '已產生向量 PDF（{fileName}），可在系統分享面板儲存或列印',
+  'print.adapter.imagesNotReady': '匯出中止：有 {count} 張題目配圖尚未載入或解碼失敗，請等待圖片顯示完整後重試',
   'print.pagesUnit': '{count} 頁',
   'print.questionsUnit': '{count} 題',
   'print.layoutBtnShort': '排版',

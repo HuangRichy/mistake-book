@@ -1129,8 +1129,108 @@ try {
     );
   }
 
+  // 19. P1-05 回归：bw_enhance 模式完整保留彩色配图与几何辅助线（绝不触发彩笔擦除），同时保留防洗白守卫
+  {
+    const imgProcMod = await loadTsModule('src/utils/imageProcessor.ts');
+    const { cleanImageBufferWithGuard } = imgProcMod;
+    const cW = 120;
+    const cH = 90;
+    const bwColorBuf = {
+      width: cW,
+      height: cH,
+      data: new Uint8ClampedArray(cW * cH * 4),
+    };
+    for (let i = 0; i < cW * cH; i += 1) {
+      const p = i * 4;
+      bwColorBuf.data[p] = 240;
+      bwColorBuf.data[p + 1] = 240;
+      bwColorBuf.data[p + 2] = 240;
+      bwColorBuf.data[p + 3] = 255;
+    }
+    // 绘制红色辅助线、蓝色矢量线、紫色圆弧与黑色坐标轴
+    drawRectRgba(bwColorBuf.data, cW, cH, 15, 25, 95, 28, 220, 35, 35); // 红线
+    drawRectRgba(bwColorBuf.data, cW, cH, 15, 45, 95, 48, 30, 80, 225); // 蓝线
+    drawRectRgba(bwColorBuf.data, cW, cH, 15, 65, 95, 68, 175, 40, 195); // 紫线
+    drawRectRgba(bwColorBuf.data, cW, cH, 20, 10, 23, 80, 25, 25, 25); // 黑轴
+
+    const rbCheckBuf = {
+      width: cW,
+      height: cH,
+      data: new Uint8ClampedArray(bwColorBuf.data),
+    };
+
+    const bwColorReport = cleanImageBufferWithGuard(bwColorBuf, 'bw_enhance');
+    assert.ok(bwColorReport.origNeutralDarkCount > 0, 'bw_enhance 统计应包含彩色辅助线与黑轴灰度墨迹');
+
+    const redPx = (26 * cW + 50) * 4;
+    const bluePx = (46 * cW + 50) * 4;
+    const purplePx = (66 * cW + 50) * 4;
+    assert.ok(
+      bwColorBuf.data[redPx] <= 150 &&
+        bwColorBuf.data[bluePx] <= 140 &&
+        bwColorBuf.data[purplePx] <= 150,
+      `bw_enhance 必须完整保留红/蓝/紫彩色示意图与几何辅助线，实际 luma=(${bwColorBuf.data[redPx]}, ${bwColorBuf.data[bluePx]}, ${bwColorBuf.data[purplePx]})`,
+    );
+
+    cleanImageBufferWithGuard(rbCheckBuf, 'remove_red_blue');
+    assert.ok(
+      rbCheckBuf.data[redPx] >= 245 && rbCheckBuf.data[bluePx] >= 245,
+      'remove_red_blue 模式仍应正常擦除红蓝手写笔迹',
+    );
+  }
+
+  // 20. P1-06 回归：阶段一已有 FIG_0 时，阶段二保留 FIG_0 紧致坐标并追加新检出的非重叠插图（防止 {{FIG_1}} 悬空）
+  {
+    const vlmMod = await loadTsModule('src/features/capture/vlmService.ts');
+    const { mergeStage2OcrFiguresAndMarkdown } = vlmMod;
+    const stage1 = [
+      { id: 'FIG_0', bbox: [180, 120, 320, 380], cleanMode: 'remove_red_blue' },
+    ];
+    const stage2 = [
+      // 与 Stage-1 重叠且被拉宽的 FIG_0 -> 继续保留 Stage-1 紧致坐标
+      { id: 'FIG_0', bbox: [175, 110, 330, 560] },
+      // Stage-1 漏检的新非重叠插图 FIG_1 -> 必须追加纳入
+      { id: 'FIG_1', bbox: [420, 520, 620, 820] },
+    ];
+    const mergedWithExtra = mergeStage2OcrFiguresAndMarkdown(
+      stage1,
+      stage2,
+      '根据图 {{FIG_0}} 与图 {{FIG_1}} 分析反应过程',
+      (fig) => ({ id: fig.id, bbox: fig.bbox, cleanMode: 'remove_red_blue' }),
+    );
+    assert.equal(mergedWithExtra.figures.length, 2, '应保留 Stage-1 FIG_0 并追加非重叠的 Stage-2 FIG_1');
+    assert.deepEqual(mergedWithExtra.figures[0].bbox, [180, 120, 320, 380]);
+    assert.equal(mergedWithExtra.figures[1].id, 'FIG_1');
+    assert.deepEqual(mergedWithExtra.figures[1].bbox, [420, 520, 620, 820]);
+    assert.ok(mergedWithExtra.markdownContent.includes('{{FIG_1}}'));
+  }
+
+  // 21. P1-03 回归：A4/B5 超高单题（.is-oversized）纵向切片，不缩小塞进单页，热敏卷纸不切片
+  {
+    const layoutMod = await loadTsModule('src/features/print/printLayout.ts');
+    const { sliceExportPageRect } = layoutMod;
+    const a4Width = 793.7;
+    const a4Height = a4Width * (297 / 210); // ~1122.52
+    const slicedA4 = sliceExportPageRect(
+      { x: 0, y: 100, width: a4Width, height: Math.round(a4Height * 1.6) },
+      'a4',
+      true,
+    );
+    assert.equal(slicedA4.length, 2, `1.6x 页高的 A4 超长题应切片为 2 页，实际 ${slicedA4.length}`);
+    assert.equal(slicedA4[0].y, 100);
+    assert.ok(Math.abs(slicedA4[0].height - a4Height) < 0.05);
+    assert.ok(Math.abs(slicedA4[1].y - (100 + slicedA4[0].height)) < 0.05);
+
+    const thermalUnsliced = sliceExportPageRect(
+      { x: 0, y: 0, width: 302.36, height: 2400 },
+      'thermal80',
+      true,
+    );
+    assert.equal(thermalUnsliced.length, 1, '热敏连续卷纸不得被横向/纵向分页切片');
+  }
+
   console.log(
-    '✅ Core algorithm verification passed (filename template/UTF-8/Windows, Markdown prototype guard, Seeded CC Grouping ROI-whitened crop/Otsu/bridge/ruled-line/white-gap wall/inward option trim/heteroatom & reaction-arrow guard, local background division white-paper cleaner, print layout anti-collapse, Stage-1/2 figures merge protection, choice anti-split, i18n ICU plural, question bbox ink snap, XY-Cut sort & edge-stub filter, dual-page seam split & merge).',
+    '✅ Core algorithm verification passed (filename template/UTF-8/Windows, Markdown prototype guard, Seeded CC Grouping ROI-whitened crop/Otsu/bridge/ruled-line/white-gap wall/inward option trim/heteroatom & reaction-arrow guard, local background division white-paper cleaner & bw_enhance color diagram guard, print layout anti-collapse & oversized page vertical slicing, Stage-1/2 non-overlapping figures merge protection, choice anti-split, i18n ICU plural, question bbox ink snap, XY-Cut sort & edge-stub filter, dual-page seam split & merge).',
   );
 } finally {
   fs.rmSync(tmpDir, { recursive: true, force: true });

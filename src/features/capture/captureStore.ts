@@ -1665,6 +1665,41 @@ export function addManualQuestionToPage(pageId: string, bbox: BBox): void {
   }));
 }
 
+function isFigureInsideQuestionBBox(figBBox: BBox, qBBox: BBox): boolean {
+  const fy1 = Math.min(figBBox[0], figBBox[2]);
+  const fx1 = Math.min(figBBox[1], figBBox[3]);
+  const fy2 = Math.max(figBBox[0], figBBox[2]);
+  const fx2 = Math.max(figBBox[1], figBBox[3]);
+
+  const qy1 = Math.min(qBBox[0], qBBox[2]);
+  const qx1 = Math.min(qBBox[1], qBBox[3]);
+  const qy2 = Math.max(qBBox[0], qBBox[2]);
+  const qx2 = Math.max(qBBox[1], qBBox[3]);
+
+  const interW = Math.max(0, Math.min(fx2, qx2) - Math.max(fx1, qx1));
+  const interH = Math.max(0, Math.min(fy2, qy2) - Math.max(fy1, qy1));
+  const interArea = interW * interH;
+  if (interArea <= 0) return false;
+
+  const figArea = Math.max(1, (fy2 - fy1) * (fx2 - fx1));
+  return interArea / figArea >= 0.5;
+}
+
+function stripPrunedFigurePlaceholders(
+  markdownContent: string,
+  removedIds: readonly string[],
+): string {
+  if (!markdownContent || removedIds.length === 0) return markdownContent;
+  let next = markdownContent;
+  for (const rawId of removedIds) {
+    const cleanId = rawId.trim();
+    if (!cleanId) continue;
+    const escaped = cleanId.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    next = next.replace(new RegExp(`\\{\\{\\s*${escaped}\\s*\\}\\}`, 'g'), '');
+  }
+  return next.replace(/\n{3,}/g, '\n\n').trim();
+}
+
 export function updateQuestionBBoxInPage(pageId: string, tempId: string, bbox: BBox): void {
   if (isPageEditLocked(pageId)) return;
   const pageBefore = state.pages.find((p) => p.id === pageId);
@@ -1693,22 +1728,35 @@ export function updateQuestionBBoxInPage(pageId: string, tempId: string, bbox: B
   }
 
   updatePageQuestions(pageId, (prev) => ({
-    questions: prev.map((q) =>
-      q.tempId === tempId
-        ? {
-            ...q,
-            questionBBox: bbox,
-            customCropBlob: undefined,
-            ...(wasOcrActive
-              ? {
-                  recognizing: false,
-                  ocrStatus: q.markdownContent.trim() ? 'done' : 'idle',
-                  recognizeError: null,
-                }
-              : {}),
-          }
-        : q,
-    ),
+    questions: prev.map((q) => {
+      if (q.tempId !== tempId) return q;
+      const keptFigures = q.figures.filter((fig) =>
+        isFigureInsideQuestionBBox(fig.bbox, bbox),
+      );
+      const keptSet = new Set(keptFigures.map((fig) => fig.id));
+      const removedIds = q.figures
+        .filter((fig) => !keptSet.has(fig.id))
+        .map((fig) => fig.id);
+      const nextMarkdown =
+        removedIds.length > 0
+          ? stripPrunedFigurePlaceholders(q.markdownContent, removedIds)
+          : q.markdownContent;
+
+      return {
+        ...q,
+        questionBBox: bbox,
+        customCropBlob: undefined,
+        figures: keptFigures,
+        markdownContent: nextMarkdown,
+        ...(wasOcrActive
+          ? {
+              recognizing: false,
+              ocrStatus: nextMarkdown.trim() ? 'done' : 'idle',
+              recognizeError: null,
+            }
+          : {}),
+      };
+    }),
   }));
 
   if (shouldRequeueOcr) {
@@ -2162,12 +2210,12 @@ async function runSingleQuestionOcr(
 
     const latestPageForPrompt = state.pages.find((p) => p.id === pageId);
     const latestQuestionForPrompt = latestPageForPrompt?.questions.find((q) => q.tempId === tempId);
-    const existingFiguresForPrompt = (latestQuestionForPrompt?.figures ?? target.figures).map(
-      (fig) => ({
-        id: fig.id,
-        bbox: [...fig.bbox] as BBox,
-      }),
-    );
+    const existingFiguresForPrompt = isStage2Batch
+      ? (latestQuestionForPrompt?.figures ?? target.figures).map((fig) => ({
+          id: fig.id,
+          bbox: [...fig.bbox] as BBox,
+        }))
+      : undefined;
 
     const result = await recognizeSingleQuestionCrop(
       preparedCrop.dataUrl,
@@ -2178,7 +2226,9 @@ async function runSingleQuestionOcr(
       {
         thinkingMode: adv.vlmThinkingMode,
         imageSizeKb: preparedCrop.sizeKb,
-        existingFigures: existingFiguresForPrompt,
+        ...(existingFiguresForPrompt && existingFiguresForPrompt.length > 0
+          ? { existingFigures: existingFiguresForPrompt }
+          : {}),
       },
     );
 
@@ -2206,9 +2256,10 @@ async function runSingleQuestionOcr(
       if (!sameBBox(q.questionBBox, startBBox)) {
         return q;
       }
-      // 将阶段一已有合法 figures 作为坐标主真相源：严禁阶段二覆写拉歪或清空；正文漏写 {{FIG_X}} 时自动兜底补回
+      // 阶段二自动批处理：保留阶段一精准插图并追加新发现的非重叠插图；
+      // 手动单题重识别（!isStage2Batch）：允许阶段二结果完整覆盖旧 q.figures
       const merged = mergeStage2OcrFiguresAndMarkdown(
-        q.figures,
+        isStage2Batch ? q.figures : [],
         recognized.figures,
         recognized.markdown_content,
         (fig) => ({

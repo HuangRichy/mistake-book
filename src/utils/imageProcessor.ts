@@ -1201,7 +1201,7 @@ function applySmoothToneCurve(
 /**
  * 局部光照背景归一化白底净化管线（Local Background Division，纯像素函数，支持 Node 单元测试）：
  * 1. 降采样估算每个像素处的真实纸张底色 B(x,y) 并双线性放大回原尺寸；
- * 2. 优先将红/粉/橙/蓝/紫等彩色手写像素直接置纯白 (255,255,255)；
+ * 2. 仅在去红蓝笔迹（remove_red_blue）模式下将红/粉/橙/蓝/紫等彩色手写像素置纯白 (255,255,255)，bw_enhance 完整保留彩色配图与辅助线；
  * 3. 对非彩笔像素执行背景归一化除平 v' = clamp(v / max(B, 40) * 255)，将灰暗不均纸底拉平至 ~255 纯白同时完整保留细黑键线相对暗度；
  * 4. 施加温和连续软阈值/S 曲线；仅在极端异常（原图有清晰暗笔画但输出几乎无暗像素）时放宽白点压制参数在已展平图上重试，绝不回退到未去底的深灰原图。
  */
@@ -1225,7 +1225,7 @@ export function cleanImageBufferWithGuard(
   const flattened = new Uint8Array(total);
   let origNeutralDarkCount = 0;
 
-  // 逐像素双线性插值局部纸底 B(x,y)，先擦彩笔再执行背景归一化除平
+  // 逐像素双线性插值局部纸底 B(x,y)；仅在 remove_red_blue 模式下剥离彩笔，再执行背景归一化除平
   const scaleX = width > 1 ? (gw - 1) / (width - 1) : 0;
   const scaleY = height > 1 ? (gh - 1) / (height - 1) : 0;
 
@@ -1268,7 +1268,10 @@ export function cleanImageBufferWithGuard(
       const g = data[p + 1];
       const b = data[p + 2];
 
-      if (isColoredHandwritingPixel(r, g, b, localR, localG, localBl)) {
+      if (
+        cleanMode === 'remove_red_blue' &&
+        isColoredHandwritingPixel(r, g, b, localR, localG, localBl)
+      ) {
         flattened[idx] = 255;
         continue;
       }

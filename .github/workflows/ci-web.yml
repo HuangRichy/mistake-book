@@ -2,6 +2,11 @@ name: CI Web Build
 
 on:
   push:
+    branches:
+      - main
+      - 'feat/**'
+    tags:
+      - 'v*'
   pull_request:
 
 jobs:
@@ -24,6 +29,12 @@ jobs:
           else
             npm install
           fi
+
+      - name: 四语词典与核心算法单测门禁
+        run: npm test
+
+      - name: TypeScript 全量静态类型检查
+        run: npx tsc --noEmit
 
       - name: 全仓库类型检查与打包
         run: npm run build
