@@ -13,7 +13,7 @@ interface NormalizedImage {
 /**
  * 编辑态插图草稿
  */
-interface DraftFigure {
+export interface DraftFigure {
   id: string;
   bbox: BBox;
   cleanMode: CleanMode;

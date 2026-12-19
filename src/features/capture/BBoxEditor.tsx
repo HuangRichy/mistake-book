@@ -389,9 +389,40 @@ export function BBoxEditor({
     }
   }, []);
 
-  // 组件卸载时彻底回收 rAF
+  const windowPointerEndRef = useRef<(ev: PointerEvent) => void>(() => undefined);
+  const windowPointerCancelRef = useRef<(ev: PointerEvent | Event) => void>(() => undefined);
+  const windowDragActiveRef = useRef(false);
+
+  const detachWindowDragListeners = useCallback(() => {
+    if (!windowDragActiveRef.current) return;
+    windowDragActiveRef.current = false;
+    window.removeEventListener('pointerup', onWindowPointerUp, true);
+    window.removeEventListener('pointercancel', onWindowPointerCancel, true);
+    window.removeEventListener('blur', onWindowBlur);
+  }, []);
+
+  function onWindowPointerUp(ev: PointerEvent): void {
+    windowPointerEndRef.current(ev);
+  }
+  function onWindowPointerCancel(ev: PointerEvent): void {
+    windowPointerCancelRef.current(ev);
+  }
+  function onWindowBlur(): void {
+    windowPointerCancelRef.current(new Event('blur'));
+  }
+
+  const attachWindowDragListeners = useCallback(() => {
+    if (windowDragActiveRef.current) return;
+    windowDragActiveRef.current = true;
+    window.addEventListener('pointerup', onWindowPointerUp, true);
+    window.addEventListener('pointercancel', onWindowPointerCancel, true);
+    window.addEventListener('blur', onWindowBlur);
+  }, []);
+
+  // 组件卸载时彻底回收 rAF 与 window 级拖拽兜底监听
   useEffect(() => {
     return () => {
+      detachWindowDragListeners();
       if (rafIdRef.current !== null) {
         cancelAnimationFrame(rafIdRef.current);
         rafIdRef.current = null;
@@ -399,11 +430,12 @@ export function BBoxEditor({
       dragRef.current = null;
       pendingFrameRef.current = null;
     };
-  }, []);
+  }, [detachWindowDragListeners]);
 
   // 若题目清空或进入禁用态/流式定位态，自动退出补画模式并中断未完成拖拽
   useEffect(() => {
     if (disabled || streamingLayout) {
+      detachWindowDragListeners();
       setDrawMode('none');
       const activeSession = dragRef.current;
       if (activeSession && activeSession.action !== 'draw') {
@@ -417,7 +449,7 @@ export function BBoxEditor({
     } else if (drawMode === 'figure' && questions.length === 0) {
       setDrawMode('none');
     }
-  }, [disabled, streamingLayout, drawMode, questions.length, hideOverlayVisuals]);
+  }, [disabled, streamingLayout, drawMode, questions.length, hideOverlayVisuals, detachWindowDragListeners]);
 
   // 直接绘制 2 倍局部放大镜并按手指位置自动避让到对侧安全角落（零 React 重渲染、无全屏暗化遮罩）
   const paintMagnifier = useCallback((lens: LensFrameData) => {
@@ -653,6 +685,7 @@ export function BBoxEditor({
       currentBBox: null,
       hasMoved: false,
     };
+    attachWindowDragListeners();
 
     const anchorX =
       handle === 'nw' || handle === 'sw' || handle === 'w'
@@ -726,6 +759,7 @@ export function BBoxEditor({
       hasMoved: false,
       wasFocusedBeforeDown,
     };
+    attachWindowDragListeners();
   };
 
   // 手动补画新框开始（单指锁定）
@@ -754,6 +788,7 @@ export function BBoxEditor({
       currentBBox: initialBBox,
       hasMoved: false,
     };
+    attachWindowDragListeners();
 
     if (drawPreviewRef.current) {
       drawPreviewRef.current.style.display = 'block';
@@ -976,6 +1011,7 @@ export function BBoxEditor({
       }
     }
 
+    detachWindowDragListeners();
     dragRef.current = null;
   };
 
@@ -987,6 +1023,53 @@ export function BBoxEditor({
 
     safeReleasePointerCapture(e.currentTarget, e.pointerId);
 
+    if (session.action !== 'draw' && session.hasMoved) {
+      applyBBoxToElement(boxDomRefs.current.get(session.targetKey), session.originBBox);
+    }
+    hideOverlayVisuals();
+    detachWindowDragListeners();
+    dragRef.current = null;
+  };
+
+  windowPointerEndRef.current = (ev: PointerEvent) => {
+    const session = dragRef.current;
+    if (!session || session.pointerId !== ev.pointerId) return;
+    detachWindowDragListeners();
+    hideOverlayVisuals();
+    if (!disabled && !streamingLayout) {
+      if (session.action === 'draw') {
+        const { nx, ny } = clientToNorm(ev.clientX, ev.clientY);
+        const y1 = Math.min(session.startNormY, ny);
+        const x1 = Math.min(session.startNormX, nx);
+        const y2 = Math.max(session.startNormY, ny);
+        const x2 = Math.max(session.startNormX, nx);
+        if (y2 - y1 >= MIN_BBOX_SIZE && x2 - x1 >= MIN_BBOX_SIZE) {
+          const finalBBox = normalizeBBox([y1, x1, y2, x2], MIN_BBOX_SIZE);
+          if (session.kind === 'question') {
+            onAddManualQuestion(finalBBox);
+          } else if (session.questionTempId) {
+            onAddFigure(session.questionTempId, finalBBox);
+          }
+          void haptics.notifySuccess();
+          setDrawMode('none');
+        }
+      } else if (session.hasMoved && session.currentBBox && session.questionTempId) {
+        applyBBoxToElement(boxDomRefs.current.get(session.targetKey), session.currentBBox);
+        if (session.kind === 'question') {
+          onUpdateQuestionBBox(session.questionTempId, session.currentBBox);
+        } else if (session.figureId) {
+          onUpdateFigureBBox(session.questionTempId, session.figureId, session.currentBBox);
+        }
+      }
+    }
+    dragRef.current = null;
+  };
+
+  windowPointerCancelRef.current = (ev: PointerEvent | Event) => {
+    const session = dragRef.current;
+    if (!session) return;
+    if ('pointerId' in ev && ev.pointerId !== session.pointerId) return;
+    detachWindowDragListeners();
     if (session.action !== 'draw' && session.hasMoved) {
       applyBBoxToElement(boxDomRefs.current.get(session.targetKey), session.originBBox);
     }

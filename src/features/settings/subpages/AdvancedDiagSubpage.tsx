@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   CheckCircle2,
   ChevronDown,
@@ -16,13 +16,15 @@ import {
   cancelOnnxModelDownload,
   clearAllStoredOnnxModels,
   downloadOnnxLayoutModel,
+  getOnnxDownloadRuntimeState,
   getOnnxLayoutRuntimeStats,
   getOnnxModelStorageStats,
   ONNX_LAYOUT_MODEL_SPECS,
   releaseOnnxLayoutEngine,
+  subscribeOnnxDownloadRuntimeState,
   subscribeOnnxLayoutRuntimeStats,
+  type OnnxDownloadRuntimeState,
   type OnnxLayoutRuntimeStats,
-  type OnnxModelDownloadProgress,
   type OnnxModelStorageStats,
 } from '../../../services/layout';
 import type {
@@ -82,7 +84,15 @@ export function AdvancedDiagSubpage({
   const isAndroidM3 = useIsAndroidM3();
   const [logPreviewOpen, setLogPreviewOpen] = useState(false);
 
-  // 端侧 ONNX 版面模型下载、缓存与运行遥测状态
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  // 端侧 ONNX 版面模型下载、缓存与运行遥测状态（下载进度提升至模块级 store，切页返回不丢失进度与取消句柄）
   const [onnxStorage, setOnnxStorage] = useState<OnnxModelStorageStats>({
     totalBytes: 0,
     models: {},
@@ -90,8 +100,12 @@ export function AdvancedDiagSubpage({
   const [onnxRuntime, setOnnxRuntime] = useState<OnnxLayoutRuntimeStats>(() =>
     getOnnxLayoutRuntimeStats(),
   );
-  const [onnxDownloading, setOnnxDownloading] = useState(false);
-  const [onnxProgress, setOnnxProgress] = useState<OnnxModelDownloadProgress | null>(null);
+  const [onnxDownloadState, setOnnxDownloadState] = useState<OnnxDownloadRuntimeState>(() =>
+    getOnnxDownloadRuntimeState(),
+  );
+  const onnxDownloading = onnxDownloadState.activeModelId !== null;
+  const onnxProgress = onnxDownloadState.progress;
+  const lastCompletedAtRef = useRef<number | null>(onnxDownloadState.lastCompletedAt);
   const [onnxNotice, setOnnxNotice] = useState<StatusNotice | null>(null);
   const [clearingOnnxCache, setClearingOnnxCache] = useState(false);
   const [customUrlInput, setCustomUrlInput] = useState(
@@ -104,14 +118,29 @@ export function AdvancedDiagSubpage({
 
   const refreshOnnxStorage = useCallback(async () => {
     const stats = await getOnnxModelStorageStats();
+    if (!mountedRef.current) return;
     setOnnxStorage(stats);
   }, []);
 
   useEffect(() => {
     void refreshOnnxStorage();
-    return subscribeOnnxLayoutRuntimeStats(() => {
+    const unsubRuntime = subscribeOnnxLayoutRuntimeStats(() => {
+      if (!mountedRef.current) return;
       setOnnxRuntime(getOnnxLayoutRuntimeStats());
     });
+    const unsubDownload = subscribeOnnxDownloadRuntimeState(() => {
+      if (!mountedRef.current) return;
+      const next = getOnnxDownloadRuntimeState();
+      setOnnxDownloadState(next);
+      if (next.lastCompletedAt !== lastCompletedAtRef.current) {
+        lastCompletedAtRef.current = next.lastCompletedAt;
+        void refreshOnnxStorage();
+      }
+    });
+    return () => {
+      unsubRuntime();
+      unsubDownload();
+    };
   }, [refreshOnnxStorage]);
 
   const selectedModelId = advancedConfig.onnxLayoutModelId ?? 'pp_doclayout_s';
@@ -119,16 +148,8 @@ export function AdvancedDiagSubpage({
   const selectedModelMeta = onnxStorage.models[selectedModelId];
 
   const handleDownloadOnnxModel = async () => {
-    if (onnxDownloading) return;
+    if (onnxDownloading || clearingOnnxCache) return;
     setOnnxNotice(null);
-    setOnnxDownloading(true);
-    setOnnxProgress({
-      modelId: selectedModelId,
-      phase: 'downloading',
-      loadedBytes: 0,
-      totalBytes: selectedModelSpec.expectedBytes,
-      percent: 0,
-    });
     const source = advancedConfig.onnxLayoutDownloadSource ?? 'huggingface';
     const trimmedCustomUrl = customUrlInput.trim();
     if (source === 'custom' && trimmedCustomUrl !== advancedConfig.onnxLayoutCustomUrl) {
@@ -139,9 +160,10 @@ export function AdvancedDiagSubpage({
         modelId: selectedModelId,
         source,
         customUrl: trimmedCustomUrl,
-        onProgress: (prog) => setOnnxProgress(prog),
       });
+      if (!mountedRef.current) return;
       await refreshOnnxStorage();
+      if (!mountedRef.current) return;
       if (!advancedConfig.enableOnnxLayout) {
         onUpdateAdvancedConfig({ enableOnnxLayout: true });
       }
@@ -154,6 +176,7 @@ export function AdvancedDiagSubpage({
         }),
       });
     } catch (err) {
+      if (!mountedRef.current) return;
       const isAbort =
         err instanceof DOMException
           ? err.name === 'AbortError'
@@ -167,19 +190,16 @@ export function AdvancedDiagSubpage({
           text: err instanceof Error ? err.message : t('advanced.onnx.downloadFailed'),
         });
       }
-    } finally {
-      setOnnxDownloading(false);
-      setOnnxProgress(null);
     }
   };
 
   const handleCancelOnnxDownload = () => {
-    cancelOnnxModelDownload(selectedModelId);
+    cancelOnnxModelDownload(onnxDownloadState.activeModelId ?? selectedModelId);
     void haptics.impactLight();
   };
 
   const handleClearOnnxCache = async () => {
-    if (clearingOnnxCache || onnxStorage.totalBytes <= 0) return;
+    if (clearingOnnxCache || onnxDownloading || onnxStorage.totalBytes <= 0) return;
     if (hasNativeShellChrome()) {
       const actionId = await presentNativeAlert({
         title: t('advanced.onnx.clearConfirmTitle'),
@@ -191,24 +211,29 @@ export function AdvancedDiagSubpage({
           { id: 'clear', title: t('common.clear'), style: 'destructive' },
         ],
       });
-      if (actionId !== 'clear') return;
+      if (actionId !== 'clear' || !mountedRef.current) return;
     }
     setClearingOnnxCache(true);
     setOnnxNotice(null);
     try {
       await clearAllStoredOnnxModels();
       await releaseOnnxLayoutEngine();
+      if (!mountedRef.current) return;
       await refreshOnnxStorage();
+      if (!mountedRef.current) return;
       void haptics.notifySuccess();
       setOnnxNotice({ type: 'info', text: t('advanced.onnx.cacheCleared') });
     } catch (err) {
+      if (!mountedRef.current) return;
       void haptics.notifyWarning();
       setOnnxNotice({
         type: 'error',
         text: err instanceof Error ? err.message : t('advanced.onnx.clearFailed'),
       });
     } finally {
-      setClearingOnnxCache(false);
+      if (mountedRef.current) {
+        setClearingOnnxCache(false);
+      }
     }
   };
 

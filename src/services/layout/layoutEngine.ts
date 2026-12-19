@@ -26,6 +26,7 @@ let loadedModelId: OnnxLayoutModelId | null = null;
 let nextReqId = 1;
 let serialQueue: Promise<void> = Promise.resolve();
 let workerIdleTimer: ReturnType<typeof setTimeout> | null = null;
+const pendingRejectors = new Set<(err: Error) => void>();
 
 let runtimeStats: OnnxLayoutRuntimeStats = {
   loadedModelId: null,
@@ -63,8 +64,14 @@ function clearWorkerIdleTimer(): void {
   }
 }
 
-function terminateWorkerNow(): void {
+function terminateWorkerNow(expectedWorker?: Worker): void {
+  // 防止旧 Worker 的过期超时回调误杀已重建的新 Worker
+  if (expectedWorker && worker !== expectedWorker) {
+    return;
+  }
   clearWorkerIdleTimer();
+  const rejectors = Array.from(pendingRejectors);
+  pendingRejectors.clear();
   if (worker) {
     try {
       worker.terminate();
@@ -75,12 +82,19 @@ function terminateWorkerNow(): void {
   }
   loadedModelId = null;
   updateStats({ loadedModelId: null });
+  const abortErr = new Error('ONNX Worker 已终止');
+  for (const rejectPending of rejectors) {
+    rejectPending(abortErr);
+  }
 }
 
 function scheduleWorkerIdleTerminate(): void {
   clearWorkerIdleTimer();
+  const targetWorker = worker;
   workerIdleTimer = setTimeout(() => {
-    terminateWorkerNow();
+    if (worker === targetWorker && targetWorker) {
+      void releaseOnnxLayoutEngine();
+    }
   }, WORKER_IDLE_TERMINATE_MS);
 }
 
@@ -101,14 +115,38 @@ function postWorkerRequest<T extends LayoutWorkerResponse>(
   req: LayoutWorkerRequest,
   transfer: Transferable[] = [],
   timeoutMs = INFERENCE_HARD_TIMEOUT_MS,
+  signal?: AbortSignal,
 ): Promise<T> {
   return new Promise<T>((resolve, reject) => {
-    const w = ensureWorker();
+    if (signal?.aborted) {
+      reject(new DOMException('Aborted', 'AbortError'));
+      return;
+    }
+
+    const targetWorker = ensureWorker();
     let settled = false;
 
+    const onTerminated = (err: Error) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(err);
+    };
+
+    const onAbort = () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      terminateWorkerNow(targetWorker);
+      reject(new DOMException('Aborted', 'AbortError'));
+    };
+
     const cleanup = () => {
-      w.removeEventListener('message', onMessage);
-      w.removeEventListener('error', onError);
+      pendingRejectors.delete(onTerminated);
+      targetWorker.removeEventListener('message', onMessage);
+      targetWorker.removeEventListener('error', onError);
+      targetWorker.removeEventListener('messageerror', onMessageError);
+      signal?.removeEventListener('abort', onAbort);
       clearTimeout(timer);
     };
 
@@ -116,8 +154,8 @@ function postWorkerRequest<T extends LayoutWorkerResponse>(
       if (settled) return;
       settled = true;
       cleanup();
-      // 硬超时：直接销毁卡死 Worker 防止后台持续占用 CPU/内存
-      terminateWorkerNow();
+      // 硬超时：仅销毁当前卡死 Worker，避免误杀后续重建实例
+      terminateWorkerNow(targetWorker);
       reject(new Error(`ONNX 版面检测超过 ${timeoutMs}ms 硬超时`));
     }, timeoutMs);
 
@@ -138,13 +176,24 @@ function postWorkerRequest<T extends LayoutWorkerResponse>(
       if (settled) return;
       settled = true;
       cleanup();
-      terminateWorkerNow();
+      terminateWorkerNow(targetWorker);
       reject(new Error(ev.message || 'ONNX Worker 运行时异常'));
     };
 
-    w.addEventListener('message', onMessage);
-    w.addEventListener('error', onError);
-    w.postMessage(req, transfer);
+    const onMessageError = () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      terminateWorkerNow(targetWorker);
+      reject(new Error('ONNX Worker 消息反序列化异常'));
+    };
+
+    pendingRejectors.add(onTerminated);
+    targetWorker.addEventListener('message', onMessage);
+    targetWorker.addEventListener('error', onError);
+    targetWorker.addEventListener('messageerror', onMessageError);
+    signal?.addEventListener('abort', onAbort, { once: true });
+    targetWorker.postMessage(req, transfer);
   });
 }
 
@@ -243,19 +292,26 @@ async function extractResizedRgbaForLayout(
  * 主动释放端侧 ONNX Session 并回收 Worker 内存（例如切换模型或清理缓存时调用）。
  */
 export async function releaseOnnxLayoutEngine(): Promise<void> {
-  clearWorkerIdleTimer();
-  if (!worker) {
-    loadedModelId = null;
-    updateStats({ loadedModelId: null });
-    return;
-  }
-  try {
-    await postWorkerRequest({ type: 'release', id: nextReqId++ }, [], 2000);
-  } catch {
-    // ignore
-  } finally {
-    terminateWorkerNow();
-  }
+  const runRelease = async (): Promise<void> => {
+    clearWorkerIdleTimer();
+    const targetWorker = worker;
+    if (!targetWorker) {
+      loadedModelId = null;
+      updateStats({ loadedModelId: null });
+      return;
+    }
+    try {
+      await postWorkerRequest({ type: 'release', id: nextReqId++ }, [], 2000);
+    } catch {
+      // ignore
+    } finally {
+      terminateWorkerNow(targetWorker);
+    }
+  };
+
+  const chained = serialQueue.then(runRelease);
+  serialQueue = chained.catch(() => undefined);
+  await chained;
 }
 
 /**
@@ -299,18 +355,18 @@ export async function detectDocumentLayoutOnDevice(
       if (!worker || loadedModelId !== modelId) {
         const storedBuf = await getStoredModelBuffer(modelId);
         if (!storedBuf || options?.signal?.aborted) return null;
-        // 拷贝一份 Transferable 给 Worker，避免 detach IndexedDB 返回缓冲
-        const transferBuf = storedBuf.slice(0);
+        // 直接 Transferable 移交独立的 IndexedDB 返回缓冲，消除冗余 .slice(0) 峰值拷贝
         await postWorkerRequest(
           {
             type: 'init',
             id: nextReqId++,
             modelId,
-            modelBuffer: transferBuf,
+            modelBuffer: storedBuf,
             wasmBaseUrl: resolveOrtWasmBaseUrl(),
           },
-          [transferBuf],
+          [storedBuf],
           Math.max(timeoutMs, 15_000),
+          options?.signal,
         );
         loadedModelId = modelId;
         updateStats({ loadedModelId: modelId });
@@ -341,6 +397,7 @@ export async function detectDocumentLayoutOnDevice(
         },
         [rgbaBuffer],
         timeoutMs,
+        options?.signal,
       );
 
       const totalMs = Math.max(1, Math.round(performance.now() - totalStart));
@@ -369,6 +426,8 @@ export async function detectDocumentLayoutOnDevice(
       };
     } catch (err) {
       const errMsg = err instanceof Error ? err.message : String(err);
+      // 异常后重置会话状态并回收 Worker，避免后续推理复用失效 Session 永久失败
+      terminateWorkerNow();
       updateStats({
         lastError: errMsg,
         lastRunAt: Date.now(),

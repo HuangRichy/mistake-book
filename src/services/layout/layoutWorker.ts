@@ -53,21 +53,11 @@ export type LayoutWorkerResponse =
       message: string;
     };
 
-const IDLE_RELEASE_MS = 60_000;
-
 let activeSession: ort.InferenceSession | null = null;
 let activeModelId: OnnxLayoutModelId | null = null;
-let idleTimer: ReturnType<typeof setTimeout> | null = null;
-
-function clearIdleTimer(): void {
-  if (idleTimer !== null) {
-    clearTimeout(idleTimer);
-    idleTimer = null;
-  }
-}
+let messageQueue: Promise<void> = Promise.resolve();
 
 async function releaseSessionNow(): Promise<void> {
-  clearIdleTimer();
   const sess = activeSession;
   activeSession = null;
   activeModelId = null;
@@ -80,17 +70,7 @@ async function releaseSessionNow(): Promise<void> {
   }
 }
 
-function scheduleIdleRelease(): void {
-  clearIdleTimer();
-  idleTimer = setTimeout(() => {
-    void releaseSessionNow();
-  }, IDLE_RELEASE_MS);
-}
-
-self.onmessage = async (event: MessageEvent<LayoutWorkerRequest>) => {
-  const msg = event.data;
-  if (!msg) return;
-
+async function handleWorkerMessage(msg: LayoutWorkerRequest): Promise<void> {
   try {
     if (msg.type === 'release') {
       await releaseSessionNow();
@@ -116,7 +96,6 @@ self.onmessage = async (event: MessageEvent<LayoutWorkerRequest>) => {
         graphOptimizationLevel: 'all',
       });
       activeModelId = msg.modelId;
-      scheduleIdleRelease();
 
       const res: LayoutWorkerResponse = {
         type: 'init_ok',
@@ -132,7 +111,6 @@ self.onmessage = async (event: MessageEvent<LayoutWorkerRequest>) => {
         throw new Error(`ONNX Session 未初始化或模型不匹配（期望 ${msg.modelId}）`);
       }
 
-      clearIdleTimer();
       const t0 = performance.now();
       const spec = ONNX_LAYOUT_MODEL_SPECS[msg.modelId];
       const targetSize = msg.targetSize || spec.inputSize;
@@ -229,7 +207,6 @@ self.onmessage = async (event: MessageEvent<LayoutWorkerRequest>) => {
             }
           }
         }
-        scheduleIdleRelease();
       }
     }
   } catch (err) {
@@ -240,4 +217,11 @@ self.onmessage = async (event: MessageEvent<LayoutWorkerRequest>) => {
     };
     self.postMessage(res);
   }
+}
+
+// 严格串行化 Worker 消息处理，杜绝 release 与在途 init/detect 并发释放 WASM Session
+self.onmessage = (event: MessageEvent<LayoutWorkerRequest>) => {
+  const msg = event.data;
+  if (!msg) return;
+  messageQueue = messageQueue.then(() => handleWorkerMessage(msg)).catch(() => undefined);
 };

@@ -107,6 +107,7 @@ export function SigningUpdateSubpage({ onBack }: SigningUpdateSubpageProps) {
   const [latestRelease, setLatestRelease] = useState<AppReleaseInfo | null>(null);
   const [checkingRelease, setCheckingRelease] = useState(false);
   const [releaseError, setReleaseError] = useState<string | null>(null);
+  const releaseReqIdRef = useRef(0);
 
   const [notice, setNotice] = useState<StatusNotice | null>(null);
   const [appIdLimitFallback, setAppIdLimitFallback] = useState<
@@ -178,6 +179,7 @@ export function SigningUpdateSubpage({ onBack }: SigningUpdateSubpageProps) {
 
   const refreshLatestRelease = useCallback(
     async (mirrorUrl: string, force = false, channelOverride?: UpdateChannel) => {
+      const reqId = ++releaseReqIdRef.current;
       if (mountedRef.current) {
         setCheckingRelease(true);
         setReleaseError(null);
@@ -187,12 +189,12 @@ export function SigningUpdateSubpage({ onBack }: SigningUpdateSubpageProps) {
           channel: channelOverride,
           platform: 'ios',
         });
-        if (mountedRef.current) {
+        if (mountedRef.current && releaseReqIdRef.current === reqId) {
           setLatestRelease(rel);
         }
         return rel;
       } catch (err) {
-        if (mountedRef.current) {
+        if (mountedRef.current && releaseReqIdRef.current === reqId) {
           setLatestRelease(null);
           setReleaseError(
             err instanceof Error ? err.message : i18nT('signing.notice.releaseCheckFailed'),
@@ -200,7 +202,7 @@ export function SigningUpdateSubpage({ onBack }: SigningUpdateSubpageProps) {
         }
         return null;
       } finally {
-        if (mountedRef.current) {
+        if (mountedRef.current && releaseReqIdRef.current === reqId) {
           setCheckingRelease(false);
         }
       }
@@ -329,7 +331,10 @@ export function SigningUpdateSubpage({ onBack }: SigningUpdateSubpageProps) {
   const handleChangeUpdateChannel = async (nextChannel: UpdateChannel) => {
     if (nextChannel === updateChannel) return;
     void haptics.selection();
+    releaseReqIdRef.current += 1;
     setUpdateChannel(nextChannel);
+    setLatestRelease(null);
+    setReleaseError(null);
     setNotice(null);
     try {
       await selfSigningService.saveUpdateChannel(nextChannel);
@@ -551,13 +556,13 @@ export function SigningUpdateSubpage({ onBack }: SigningUpdateSubpageProps) {
         stage: 'bundle',
         message: i18nT('signing.progress.preparingRenew'),
         percent: 5,
-        targetVersion: status?.appVersion ?? null,
+        targetVersion: effectiveInstalledVersion || null,
       },
     });
     setNotice(null);
     try {
       const prepared = await selfSigningService.prepareRenewal(
-        status?.appVersion ?? 'local',
+        effectiveInstalledVersion || 'local',
         config,
         { removeExtensions: useRemoveExtensions },
       );
@@ -1271,7 +1276,7 @@ export function SigningUpdateSubpage({ onBack }: SigningUpdateSubpageProps) {
             {/* 下载并安装更新 */}
             <button
               type="button"
-              disabled={!isNativeIOS || !hasUpdate || isBusy}
+              disabled={!isNativeIOS || !hasUpdate || isBusy || checkingRelease}
               onClick={() => void handleDownloadAndPrepareUpdate()}
               className="lg-primary-pill min-h-[44px] w-full px-4 text-[15px] font-semibold"
             >

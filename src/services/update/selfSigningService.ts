@@ -28,6 +28,7 @@ import {
   isNewerVersion as isNewerSemVer,
   isPrereleaseVersion,
   normalizeVersionTag,
+  parseSemVer,
   resolveEffectiveInstalledVersion,
   selectBestReleaseForChannel,
 } from './versionCompare';
@@ -61,8 +62,18 @@ import {
   type Submit2FAOptions,
   type ThirdPartyInstalledOutcome,
 } from '../../utils/nativeIOSKit';
+import {
+  GITHUB_REPO,
+  isOfficialGitHubReleasePageUrl,
+  isOfficialGitHubUrl,
+  isSafePathSegment,
+} from './githubUrlGuards';
 
-export const GITHUB_REPO = 'HuangRichy/mistake-book';
+export {
+  GITHUB_REPO,
+  isOfficialGitHubReleasePageUrl,
+  isOfficialGitHubUrl,
+};
 export const DEFAULT_IPA_ASSET_NAME = 'MistakeBook-unsigned.ipa';
 export const AUTO_RENEW_LEAD_SECONDS = 3 * 24 * 3600; // 到期前 3 天自动准备续签
 export const EXPIRY_URGENT_SECONDS = 24 * 3600; // 不足 24 小时标红提示
@@ -273,49 +284,6 @@ export function validateLoopbackIp(raw: string): { ok: true; value: string } | {
     return { ok: true, value: trimmed };
   }
   return { ok: false, error: t('signingService.loopbackInvalid') };
-}
-
-function isOfficialGitHubUrl(raw: string): boolean {
-  try {
-    const parsed = new URL(raw);
-    if (parsed.protocol !== 'https:') return false;
-    if (parsed.username || parsed.password) return false;
-    if (parsed.hostname !== 'github.com') return false;
-    const expectedPrefix = `/${GITHUB_REPO}/releases/download/`;
-    if (!parsed.pathname.startsWith(expectedPrefix)) return false;
-    const lowerRaw = raw.toLowerCase();
-    if (
-      parsed.pathname.includes('..') ||
-      parsed.pathname.includes('\\') ||
-      lowerRaw.includes('%2e') ||
-      lowerRaw.includes('%2f') ||
-      lowerRaw.includes('%5c')
-    ) {
-      return false;
-    }
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-function isSafePathSegment(raw: string): boolean {
-  const trimmed = raw.trim();
-  if (!trimmed || trimmed.length > 128 || trimmed === '.' || trimmed === '..') return false;
-  const lower = trimmed.toLowerCase();
-  if (
-    trimmed.includes('/') ||
-    trimmed.includes('\\') ||
-    trimmed.includes('..') ||
-    trimmed.includes('?') ||
-    trimmed.includes('#') ||
-    lower.includes('%2e') ||
-    lower.includes('%2f') ||
-    lower.includes('%5c')
-  ) {
-    return false;
-  }
-  return /^[A-Za-z0-9._+-]+$/.test(trimmed);
 }
 
 function applyMirrorPrefix(url: string, mirror: string): string {
@@ -559,7 +527,10 @@ function extractPlatformAssetFromExpandedHtml(
   return matched?.name ?? null;
 }
 
-function isValidCachedReleaseInfo(info: unknown): info is AppReleaseInfo {
+function isValidCachedReleaseInfo(
+  info: unknown,
+  expectedChannel?: UpdateChannel,
+): info is AppReleaseInfo {
   if (!info || typeof info !== 'object') return false;
   const rec = info as Partial<AppReleaseInfo>;
   if (
@@ -575,10 +546,22 @@ function isValidCachedReleaseInfo(info: unknown): info is AppReleaseInfo {
   if (typeof rec.downloadUrl !== 'string' || !isOfficialGitHubUrl(rec.downloadUrl)) {
     return false;
   }
+  if (typeof rec.releaseUrl !== 'string' || !isOfficialGitHubReleasePageUrl(rec.releaseUrl)) {
+    return false;
+  }
   if (typeof rec.isPrerelease !== 'boolean') {
     return false;
   }
   if (rec.channel !== 'stable' && rec.channel !== 'snapshot') {
+    return false;
+  }
+  if (
+    (expectedChannel === 'stable' || rec.channel === 'stable') &&
+    (rec.isPrerelease || isPrereleaseVersion(rec.tag))
+  ) {
+    return false;
+  }
+  if (expectedChannel && rec.channel !== expectedChannel) {
     return false;
   }
   if (rec.sha256SumsUrl !== null && rec.sha256SumsUrl !== undefined) {
@@ -597,13 +580,13 @@ function isValidCachedReleaseInfo(info: unknown): info is AppReleaseInfo {
   return true;
 }
 
-function readCachedRelease(cacheKey: string): AppReleaseInfo | null {
+function readCachedRelease(cacheKey: string, expectedChannel?: UpdateChannel): AppReleaseInfo | null {
   const now = Date.now();
   if (
     memoryReleaseCache &&
     memoryReleaseCache.cacheKey === cacheKey &&
     now - memoryReleaseCache.fetchedAt < RELEASE_CACHE_TTL_MS &&
-    isValidCachedReleaseInfo(memoryReleaseCache.info)
+    isValidCachedReleaseInfo(memoryReleaseCache.info, expectedChannel)
   ) {
     return memoryReleaseCache.info;
   }
@@ -616,12 +599,12 @@ function readCachedRelease(cacheKey: string): AppReleaseInfo | null {
           parsed.cacheKey === cacheKey &&
           typeof parsed.fetchedAt === 'number' &&
           now - parsed.fetchedAt < RELEASE_CACHE_TTL_MS &&
-          isValidCachedReleaseInfo(parsed.info)
+          isValidCachedReleaseInfo(parsed.info, expectedChannel)
         ) {
           memoryReleaseCache = parsed as ReleaseCacheEntry;
           return parsed.info;
         }
-        if (parsed.info && !isValidCachedReleaseInfo(parsed.info)) {
+        if (parsed.info && !isValidCachedReleaseInfo(parsed.info, expectedChannel)) {
           window.localStorage.removeItem(RELEASE_CACHE_STORAGE_KEY);
         }
       }
@@ -664,8 +647,8 @@ async function buildReleaseInfoFromTag(
   mirrorKey: string,
   channel: UpdateChannel,
   platform: UpdatePlatform,
-): Promise<AppReleaseInfo> {
-  let assetName = DEFAULT_IPA_ASSET_NAME;
+): Promise<AppReleaseInfo | null> {
+  let assetName: string | null = null;
   const expandedDirectUrl = `https://github.com/${GITHUB_REPO}/releases/expanded_assets/${tag}`;
   const expandedCandidates = mirrorKey
     ? [applyMirrorPrefix(expandedDirectUrl, mirrorKey), expandedDirectUrl]
@@ -682,8 +665,12 @@ async function buildReleaseInfoFromTag(
         }
       }
     } catch {
-      // 忽略并尝试下一个候选或回退默认文件名
+      // 忽略并尝试下一个候选
     }
+  }
+  // 严禁对非 iOS 或缺失产物的 Release 盲目回退到 .ipa
+  if (!assetName) {
+    return null;
   }
 
   const downloadUrl = `https://github.com/${GITHUB_REPO}/releases/download/${tag}/${assetName}`;
@@ -728,17 +715,20 @@ async function discoverReleaseViaAtom(
         12000,
       );
       if (!resp.ok) continue;
-      const tags = extractAllAppTagsFromAtom(resp.text);
-      const picked = selectBestReleaseForChannel(
-        tags.map((tag_name) => ({
-          tag_name,
-          draft: false,
-          prerelease: isPrereleaseVersion(tag_name),
-        })),
-        channel,
-      );
-      if (!picked?.tag_name) continue;
-      return await buildReleaseInfoFromTag(picked.tag_name, mirrorKey, channel, platform);
+      const validTags = extractAllAppTagsFromAtom(resp.text)
+        .filter((tag) => parseSemVer(tag) !== null)
+        .filter((tag) => (channel === 'stable' ? !isPrereleaseVersion(tag) : true))
+        .sort((a, b) => compareSemVer(b, a));
+      const seen = new Set<string>();
+      let tried = 0;
+      for (const tag of validTags) {
+        if (seen.has(tag)) continue;
+        seen.add(tag);
+        if (tried >= 8) break;
+        tried += 1;
+        const built = await buildReleaseInfoFromTag(tag, mirrorKey, channel, platform);
+        if (built) return built;
+      }
     } catch {
       // 尝试下一个候选
     }
@@ -768,7 +758,8 @@ async function discoverReleaseViaLatestRedirect(
         null;
       if (!tag) continue;
       if (channel === 'stable' && isPrereleaseVersion(tag)) continue;
-      return await buildReleaseInfoFromTag(tag, mirrorKey, channel, platform);
+      const built = await buildReleaseInfoFromTag(tag, mirrorKey, channel, platform);
+      if (built) return built;
     } catch {
       // 尝试下一个候选
     }
@@ -778,12 +769,12 @@ async function discoverReleaseViaLatestRedirect(
 
 /**
  * 按当前/指定更新通道检查 GitHub Releases 最新版本：
- * - `stable` 通道：仅检索非 draft 且非 prerelease 的正式版，完全忽略快照/预发布版；
- * - `snapshot` 通道：拉取 `/releases?per_page=20`（过滤 draft），按完整 SemVer 2.0 规则统一比较正式版与快照版，
+ * - `stable` 通道：仅检索非 draft 且非 prerelease 的正式版，完全忽略快照/预发布版；列表未命中时回退查询 `/releases/latest`；
+ * - `snapshot` 通道：拉取 `/releases?per_page=100`（过滤 draft），按完整 SemVer 2.0 规则统一比较正式版与快照版，
  *   选出版本号最高且包含当前平台有效安装包资产（iOS `.ipa` / Android `.apk` / HarmonyOS `.hap`）的 Release；
  * - 当 api.github.com 限流 (403/429) 或超时时，自动无缝降级到 releases.atom 与 releases/latest 重定向解析；
  * - 强制仅采信官方 API digest 或直连 GitHub 官方 SHA256SUMS.txt；
- * - 内置 10 分钟缓存（按 channel|platform|mirror 分桶）并在读取时重校验官方域与哈希格式。
+ * - 内置 10 分钟缓存（按 channel|platform|mirror 分桶）并在读取时重校验官方域、通道一致性与哈希格式。
  */
 export async function fetchLatestAppRelease(
   mirrorUrl?: string,
@@ -797,11 +788,11 @@ export async function fetchLatestAppRelease(
   const cacheKey = `${channel}|${platform}|${mirrorKey}`;
 
   if (!forceRefresh) {
-    const cached = readCachedRelease(cacheKey);
+    const cached = readCachedRelease(cacheKey, channel);
     if (cached) return cached;
   }
 
-  const officialApiUrl = `https://api.github.com/repos/${GITHUB_REPO}/releases?per_page=20`;
+  const officialApiUrl = `https://api.github.com/repos/${GITHUB_REPO}/releases?per_page=100`;
   const candidates: Array<{ url: string; official: boolean }> = [
     { url: officialApiUrl, official: true },
   ];
@@ -919,10 +910,47 @@ export async function fetchLatestAppRelease(
     return true;
   });
 
-  const bestRel = selectBestReleaseForChannel(eligibleReleases, channel, (rel) => {
+  let bestRel = selectBestReleaseForChannel(eligibleReleases, channel, (rel) => {
     const assets = Array.isArray(rel.assets) ? rel.assets : [];
     return Boolean(selectPlatformAssetFromList(assets, platform));
   });
+
+  // 当正式版列表被大量预发布挤出或暂未命中时，回退查询 /releases/latest 接口
+  if (!bestRel && channel === 'stable') {
+    const latestApiUrl = `https://api.github.com/repos/${GITHUB_REPO}/releases/latest`;
+    const latestCandidates: Array<{ url: string; official: boolean }> = [
+      { url: latestApiUrl, official: true },
+    ];
+    if (mirrorKey) {
+      const mirroredLatest = applyMirrorPrefix(latestApiUrl, mirrorKey);
+      if (mirroredLatest !== latestApiUrl) {
+        latestCandidates.push({ url: mirroredLatest, official: false });
+      }
+    }
+    for (const candidate of latestCandidates) {
+      try {
+        const resp = await httpGetText(
+          candidate.url,
+          { Accept: 'application/vnd.github+json' },
+          12000,
+        );
+        if (!resp.ok) continue;
+        const raw = parseJsonFromHttpResult(resp) as GhRelease | null;
+        if (!raw || raw.draft || raw.prerelease) continue;
+        const tag = (raw.tag_name ?? '').trim();
+        if (!tag || tag.startsWith('setup-v') || !isSafePathSegment(tag) || isPrereleaseVersion(tag)) {
+          continue;
+        }
+        const assets = Array.isArray(raw.assets) ? raw.assets : [];
+        if (!selectPlatformAssetFromList(assets, platform)) continue;
+        bestRel = raw;
+        fromOfficialApi = candidate.official;
+        break;
+      } catch {
+        // 继续尝试下一个候选
+      }
+    }
+  }
 
   if (!bestRel) {
     throw new Error(t('signingService.errNoIpaAsset'));
@@ -1095,7 +1123,7 @@ export async function maybeRunAutoPrepareOnForeground(options?: {
       }
 
       return await prepareNativeRenewalOrUpdate({
-        targetVersion: status.appVersion,
+        targetVersion: resolveEffectiveInstalledVersion(status.appVersion),
         anisetteUrl: config.anisetteUrl || undefined,
         loopbackIp: config.loopbackIp || undefined,
         removeExtensions: config.removeExtensionsOnSelfRenew,

@@ -19,19 +19,59 @@ export interface StoredOnnxModelMeta {
   downloadedAt: number;
 }
 
-interface StoredOnnxModelRecord extends StoredOnnxModelMeta {
-  /** 直接以 ArrayBuffer 存入独立 IndexedDB，兼容 iOS WKWebView 且与错题库同步/GC 完全隔离 */
+export const MAX_MODEL_BYTES = 64 * 1024 * 1024;
+
+interface StoredOnnxModelBlobRecord {
+  modelId: OnnxLayoutModelId;
+  /** 直接以 ArrayBuffer 存入独立表，避免元信息查询时加载大体积权重 */
   buffer: ArrayBuffer;
 }
 
+interface LegacyStoredOnnxModelRecord extends StoredOnnxModelMeta {
+  buffer?: ArrayBuffer;
+}
+
 class OnnxModelStorageDB extends Dexie {
-  models!: Table<StoredOnnxModelRecord, OnnxLayoutModelId>;
+  models!: Table<LegacyStoredOnnxModelRecord, OnnxLayoutModelId>;
+  modelMeta!: Table<StoredOnnxModelMeta, OnnxLayoutModelId>;
+  modelBlobs!: Table<StoredOnnxModelBlobRecord, OnnxLayoutModelId>;
 
   constructor() {
     super('MistakeBookOnnxModelsDB');
     this.version(1).stores({
       models: 'modelId, downloadedAt',
     });
+    // 升级至 v2 时保留 models 声明供 upgrade() 读取迁移并清空（切勿设 null）
+    this.version(2)
+      .stores({
+        models: 'modelId, downloadedAt',
+        modelMeta: 'modelId, downloadedAt',
+        modelBlobs: 'modelId',
+      })
+      .upgrade(async (tx) => {
+        const legacyTable = tx.table<LegacyStoredOnnxModelRecord, OnnxLayoutModelId>('models');
+        const metaTable = tx.table<StoredOnnxModelMeta, OnnxLayoutModelId>('modelMeta');
+        const blobsTable = tx.table<StoredOnnxModelBlobRecord, OnnxLayoutModelId>('modelBlobs');
+        const rows = await legacyTable.toArray();
+        for (const rec of rows) {
+          if (!rec || !rec.modelId || !rec.buffer || rec.buffer.byteLength <= 0) continue;
+          const sizeBytes = rec.sizeBytes || rec.buffer.byteLength;
+          await metaTable.put({
+            modelId: rec.modelId,
+            name: rec.name,
+            sizeBytes,
+            sha256: rec.sha256,
+            source: rec.source,
+            sourceUrl: rec.sourceUrl,
+            downloadedAt: rec.downloadedAt,
+          });
+          await blobsTable.put({
+            modelId: rec.modelId,
+            buffer: rec.buffer,
+          });
+        }
+        await legacyTable.clear();
+      });
   }
 }
 
@@ -51,7 +91,72 @@ export interface OnnxModelStorageStats {
   models: Partial<Record<OnnxLayoutModelId, StoredOnnxModelMeta>>;
 }
 
+export interface OnnxDownloadRuntimeState {
+  activeModelId: OnnxLayoutModelId | null;
+  progress: OnnxModelDownloadProgress | null;
+  lastCompletedAt: number | null;
+  lastError: string | null;
+}
+
+let downloadRuntimeState: OnnxDownloadRuntimeState = {
+  activeModelId: null,
+  progress: null,
+  lastCompletedAt: null,
+  lastError: null,
+};
+const downloadRuntimeListeners = new Set<() => void>();
+let isClearingModels = false;
+
+function updateDownloadRuntimeState(patch: Partial<OnnxDownloadRuntimeState>): void {
+  downloadRuntimeState = { ...downloadRuntimeState, ...patch };
+  downloadRuntimeListeners.forEach((fn) => fn());
+}
+
+export function getOnnxDownloadRuntimeState(): OnnxDownloadRuntimeState {
+  return downloadRuntimeState;
+}
+
+export function subscribeOnnxDownloadRuntimeState(listener: () => void): () => void {
+  downloadRuntimeListeners.add(listener);
+  return () => {
+    downloadRuntimeListeners.delete(listener);
+  };
+}
+
 const activeDownloadControllers = new Map<OnnxLayoutModelId, AbortController>();
+
+export function isAnyOnnxModelDownloading(): boolean {
+  return activeDownloadControllers.size > 0;
+}
+
+function isPrivateOrLoopbackHost(rawHostname: string): boolean {
+  const host = rawHostname.toLowerCase().replace(/^\[|\]$/g, '');
+  if (
+    !host ||
+    host === 'localhost' ||
+    host.endsWith('.local') ||
+    host.endsWith('.internal') ||
+    host === '::1' ||
+    host === '0.0.0.0'
+  ) {
+    return true;
+  }
+  // IPv6 ULA / link-local / IPv4-mapped IPv6
+  if (/^(fc|fd|fe80:|::ffff:)/i.test(host)) {
+    return true;
+  }
+  const ipv4Match = host.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+  if (ipv4Match) {
+    const a = Number(ipv4Match[1]);
+    const b = Number(ipv4Match[2]);
+    if (a === 10 || a === 127 || a === 0) return true;
+    if (a === 169 && b === 254) return true;
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 192 && b === 168) return true;
+    if (a === 100 && b >= 64 && b <= 127) return true;
+  }
+  return false;
+}
 
 function validateModelUrl(rawUrl: string): string {
   const trimmed = rawUrl.trim();
@@ -78,15 +183,49 @@ function validateModelUrl(rawUrl: string): string {
 }
 
 /**
- * 魔数与体积校验：拦截 HTML 错误页、Git LFS 指针文本及异常截断文件。
+ * 校验 fetch 重定向后的最终落地 URL（防官方/镜像源被降级或跳板至内网地址）。
+ */
+export function validateResolvedModelResponseUrl(
+  finalUrl: string,
+  source: OnnxLayoutDownloadSource,
+): void {
+  const trimmed = finalUrl.trim();
+  if (!trimmed) return;
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    throw new Error('模型下载重定向地址无效');
+  }
+  if (parsed.username || parsed.password) {
+    throw new Error('模型下载重定向地址不得内嵌账号密码');
+  }
+  if (source !== 'custom') {
+    if (parsed.protocol !== 'https:') {
+      throw new Error('官方或镜像模型下载重定向必须保持 HTTPS 协议');
+    }
+    if (isPrivateOrLoopbackHost(parsed.hostname)) {
+      throw new Error('官方或镜像模型下载禁止重定向至内网或本地地址');
+    }
+  }
+}
+
+/**
+ * 魔数与体积校验：拦截 HTML 错误页、Git LFS 指针文本、异常截断及超限载荷。
  */
 export function validateOnnxBinaryPayload(
   bytes: Uint8Array,
   minValidBytes: number,
+  maxValidBytes = MAX_MODEL_BYTES,
 ): void {
   if (bytes.byteLength < minValidBytes) {
     throw new Error(
       `模型文件体积异常（${(bytes.byteLength / (1024 * 1024)).toFixed(2)} MB），可能未下载完整或为无效响应`,
+    );
+  }
+  if (bytes.byteLength > maxValidBytes) {
+    throw new Error(
+      `模型文件体积超过安全上限（${(bytes.byteLength / (1024 * 1024)).toFixed(2)} MB > ${(maxValidBytes / (1024 * 1024)).toFixed(0)} MB）`,
     );
   }
   const headLen = Math.min(96, bytes.byteLength);
@@ -117,6 +256,26 @@ export function validateOnnxBinaryPayload(
   }
 }
 
+/**
+ * 模型 SHA-256 校验（Fail-Closed）：非自定义源且存在期望哈希时，缺失计算能力或不匹配一律拒绝落盘。
+ */
+export function verifyModelSha256OrThrow(
+  source: OnnxLayoutDownloadSource,
+  expectedSha256: string,
+  actualSha256: string,
+): void {
+  if (source !== 'custom' && expectedSha256) {
+    if (!actualSha256) {
+      throw new Error('当前运行环境不支持 WebCrypto SHA-256 校验，已拒绝保存未验签模型');
+    }
+    if (actualSha256 !== expectedSha256) {
+      throw new Error(
+        `模型完整性校验失败（SHA-256 不匹配）：期望 ${expectedSha256.slice(0, 12)}…，实际 ${actualSha256.slice(0, 12)}…`,
+      );
+    }
+  }
+}
+
 async function computeSha256Hex(buffer: ArrayBuffer): Promise<string> {
   if (typeof crypto === 'undefined' || !crypto.subtle) {
     return '';
@@ -134,17 +293,9 @@ export async function getStoredModelMeta(
   modelId: OnnxLayoutModelId,
 ): Promise<StoredOnnxModelMeta | null> {
   try {
-    const rec = await modelDb.models.get(modelId);
-    if (!rec || !rec.buffer || rec.buffer.byteLength <= 0) return null;
-    return {
-      modelId: rec.modelId,
-      name: rec.name,
-      sizeBytes: rec.sizeBytes || rec.buffer.byteLength,
-      sha256: rec.sha256,
-      source: rec.source,
-      sourceUrl: rec.sourceUrl,
-      downloadedAt: rec.downloadedAt,
-    };
+    const rec = await modelDb.modelMeta.get(modelId);
+    if (!rec || rec.sizeBytes <= 0) return null;
+    return rec;
   } catch {
     return null;
   }
@@ -154,7 +305,7 @@ export async function getStoredModelBuffer(
   modelId: OnnxLayoutModelId,
 ): Promise<ArrayBuffer | null> {
   try {
-    const rec = await modelDb.models.get(modelId);
+    const rec = await modelDb.modelBlobs.get(modelId);
     if (!rec || !rec.buffer || rec.buffer.byteLength <= 0) return null;
     return rec.buffer;
   } catch {
@@ -168,19 +319,10 @@ export async function getOnnxModelStorageStats(): Promise<OnnxModelStorageStats>
     models: {},
   };
   try {
-    await modelDb.models.each((rec) => {
-      const sizeBytes = rec.sizeBytes || rec.buffer?.byteLength || 0;
-      if (sizeBytes <= 0) return;
-      stats.totalBytes += sizeBytes;
-      stats.models[rec.modelId] = {
-        modelId: rec.modelId,
-        name: rec.name,
-        sizeBytes,
-        sha256: rec.sha256,
-        source: rec.source,
-        sourceUrl: rec.sourceUrl,
-        downloadedAt: rec.downloadedAt,
-      };
+    await modelDb.modelMeta.each((rec) => {
+      if (!rec || rec.sizeBytes <= 0) return;
+      stats.totalBytes += rec.sizeBytes;
+      stats.models[rec.modelId] = rec;
     });
   } catch {
     // 忽略读取异常
@@ -190,14 +332,26 @@ export async function getOnnxModelStorageStats(): Promise<OnnxModelStorageStats>
 
 export async function deleteStoredOnnxModel(modelId: OnnxLayoutModelId): Promise<void> {
   cancelOnnxModelDownload(modelId);
-  await modelDb.models.delete(modelId);
+  await modelDb.transaction('rw', modelDb.modelMeta, modelDb.modelBlobs, async () => {
+    await modelDb.modelMeta.delete(modelId);
+    await modelDb.modelBlobs.delete(modelId);
+  });
 }
 
 export async function clearAllStoredOnnxModels(): Promise<void> {
-  for (const modelId of Array.from(activeDownloadControllers.keys())) {
-    cancelOnnxModelDownload(modelId);
+  if (isClearingModels) return;
+  isClearingModels = true;
+  try {
+    for (const modelId of Array.from(activeDownloadControllers.keys())) {
+      cancelOnnxModelDownload(modelId);
+    }
+    await modelDb.transaction('rw', modelDb.modelMeta, modelDb.modelBlobs, async () => {
+      await modelDb.modelMeta.clear();
+      await modelDb.modelBlobs.clear();
+    });
+  } finally {
+    isClearingModels = false;
   }
-  await modelDb.models.clear();
 }
 
 export function cancelOnnxModelDownload(modelId: OnnxLayoutModelId): void {
@@ -205,6 +359,9 @@ export function cancelOnnxModelDownload(modelId: OnnxLayoutModelId): void {
   if (controller) {
     controller.abort();
     activeDownloadControllers.delete(modelId);
+    if (downloadRuntimeState.activeModelId === modelId) {
+      updateDownloadRuntimeState({ activeModelId: null, progress: null });
+    }
   }
 }
 
@@ -214,8 +371,8 @@ export function isOnnxModelDownloading(modelId: OnnxLayoutModelId): boolean {
 
 /**
  * 流式下载 ONNX 版面模型至 IndexedDB：
- * - 支持实时字节/百分比进度回调与 AbortController 随时取消；
- * - 内置魔数/体积/非 LFS 校验与官方/镜像源 SHA-256 强校验；
+ * - 支持模块级状态订阅、实时字节/百分比进度回调与 AbortController 随时取消；
+ * - 内置重定向安全校验、64 MB 硬上限、魔数/体积/非 LFS 校验与 Fail-Closed SHA-256 强校验；
  * - 官方/镜像源返回 CORS 友好头（Access-Control-Allow-Origin: *），跨 iOS/Android/HarmonyOS/Web 统一生效。
  */
 export async function downloadOnnxLayoutModel(options: {
@@ -229,15 +386,35 @@ export async function downloadOnnxLayoutModel(options: {
   if (!spec) {
     throw new Error(`未知的端侧版面模型档位：${modelId}`);
   }
-
-  // 若已有同一模型在途下载，先中止旧请求
-  cancelOnnxModelDownload(modelId);
+  if (isClearingModels) {
+    throw new Error('正在清理模型缓存，请稍后再试');
+  }
+  if (activeDownloadControllers.size > 0) {
+    throw new Error('当前已有模型正在下载，请等待完成或先取消后再试');
+  }
 
   const resolvedUrl = validateModelUrl(
     resolveModelDownloadUrl(modelId, source, customUrl),
   );
   const controller = new AbortController();
   activeDownloadControllers.set(modelId, controller);
+
+  const reportProgress = (prog: OnnxModelDownloadProgress) => {
+    updateDownloadRuntimeState({
+      activeModelId: modelId,
+      progress: prog,
+      lastError: null,
+    });
+    onProgress?.(prog);
+  };
+
+  reportProgress({
+    modelId,
+    phase: 'downloading',
+    loadedBytes: 0,
+    totalBytes: spec.expectedBytes,
+    percent: 0,
+  });
 
   try {
     appLogger.info('system', `开始下载端侧版面模型 ${spec.name}`, {
@@ -254,15 +431,23 @@ export async function downloadOnnxLayoutModel(options: {
     if (!resp.ok) {
       throw new Error(`下载模型失败（HTTP ${resp.status}）`);
     }
+    if (resp.url) {
+      validateResolvedModelResponseUrl(resp.url, source);
+    }
 
     const headerLen = Number(resp.headers.get('content-length') ?? '0');
+    if (Number.isFinite(headerLen) && headerLen > MAX_MODEL_BYTES) {
+      throw new Error(
+        `模型响应体积超过安全上限（${(headerLen / (1024 * 1024)).toFixed(2)} MB > 64 MB）`,
+      );
+    }
     const totalBytes =
       Number.isFinite(headerLen) && headerLen > 0 ? headerLen : spec.expectedBytes;
 
     let arrayBuffer: ArrayBuffer;
     if (resp.body && typeof resp.body.getReader === 'function') {
       const reader = resp.body.getReader();
-      const chunks: Uint8Array[] = [];
+      const chunks: Array<Uint8Array | null> = [];
       let loadedBytes = 0;
 
       try {
@@ -270,13 +455,17 @@ export async function downloadOnnxLayoutModel(options: {
           const { done, value } = await reader.read();
           if (done) break;
           if (value && value.byteLength > 0) {
-            chunks.push(value);
             loadedBytes += value.byteLength;
+            if (loadedBytes > MAX_MODEL_BYTES) {
+              await reader.cancel().catch(() => undefined);
+              throw new Error('模型下载流超过 64 MB 安全上限，已中止下载');
+            }
+            chunks.push(value);
             const percent = Math.min(
               99,
               Math.max(0, Math.round((loadedBytes / Math.max(1, totalBytes)) * 100)),
             );
-            onProgress?.({
+            reportProgress({
               modelId,
               phase: 'downloading',
               loadedBytes,
@@ -291,14 +480,22 @@ export async function downloadOnnxLayoutModel(options: {
 
       const merged = new Uint8Array(loadedBytes);
       let offset = 0;
-      for (const chunk of chunks) {
+      for (let i = 0; i < chunks.length; i += 1) {
+        const chunk = chunks[i];
+        chunks[i] = null;
+        if (!chunk) continue;
         merged.set(chunk, offset);
         offset += chunk.byteLength;
       }
       arrayBuffer = merged.buffer;
     } else {
       arrayBuffer = await resp.arrayBuffer();
-      onProgress?.({
+      if (arrayBuffer.byteLength > MAX_MODEL_BYTES) {
+        throw new Error(
+          `模型下载体积超过安全上限（${(arrayBuffer.byteLength / (1024 * 1024)).toFixed(2)} MB > 64 MB）`,
+        );
+      }
+      reportProgress({
         modelId,
         phase: 'downloading',
         loadedBytes: arrayBuffer.byteLength,
@@ -311,7 +508,7 @@ export async function downloadOnnxLayoutModel(options: {
       throw new DOMException('Aborted', 'AbortError');
     }
 
-    onProgress?.({
+    reportProgress({
       modelId,
       phase: 'verifying',
       loadedBytes: arrayBuffer.byteLength,
@@ -321,16 +518,12 @@ export async function downloadOnnxLayoutModel(options: {
 
     const bytes = new Uint8Array(arrayBuffer);
     const minBytes = source === 'custom' ? 500_000 : spec.minValidBytes;
-    validateOnnxBinaryPayload(bytes, minBytes);
+    validateOnnxBinaryPayload(bytes, minBytes, MAX_MODEL_BYTES);
 
     const sha256 = await computeSha256Hex(arrayBuffer);
-    if (source !== 'custom' && sha256 && spec.sha256 && sha256 !== spec.sha256) {
-      throw new Error(
-        `模型完整性校验失败（SHA-256 不匹配）：期望 ${spec.sha256.slice(0, 12)}…，实际 ${sha256.slice(0, 12)}…`,
-      );
-    }
+    verifyModelSha256OrThrow(source, spec.sha256, sha256);
 
-    onProgress?.({
+    reportProgress({
       modelId,
       phase: 'saving',
       loadedBytes: arrayBuffer.byteLength,
@@ -338,36 +531,52 @@ export async function downloadOnnxLayoutModel(options: {
       percent: 100,
     });
 
-    const record: StoredOnnxModelRecord = {
+    const meta: StoredOnnxModelMeta = {
       modelId,
       name: spec.name,
       sizeBytes: arrayBuffer.byteLength,
       sha256,
       source,
-      sourceUrl: resolvedUrl,
+      sourceUrl: resp.url || resolvedUrl,
       downloadedAt: Date.now(),
-      buffer: arrayBuffer,
     };
 
-    await modelDb.models.put(record);
+    await modelDb.transaction('rw', modelDb.modelMeta, modelDb.modelBlobs, async () => {
+      await modelDb.modelMeta.put(meta);
+      await modelDb.modelBlobs.put({ modelId, buffer: arrayBuffer });
+    });
+
+    updateDownloadRuntimeState({
+      activeModelId: null,
+      progress: null,
+      lastCompletedAt: Date.now(),
+      lastError: null,
+    });
+
     appLogger.info('system', `端侧版面模型 ${spec.name} 下载并校验完成`, {
       modelId,
-      sizeBytes: record.sizeBytes,
+      sizeBytes: meta.sizeBytes,
       sha256Prefix: sha256.slice(0, 12),
     });
 
-    return {
-      modelId: record.modelId,
-      name: record.name,
-      sizeBytes: record.sizeBytes,
-      sha256: record.sha256,
-      source: record.source,
-      sourceUrl: record.sourceUrl,
-      downloadedAt: record.downloadedAt,
-    };
+    return meta;
+  } catch (err) {
+    const isAbort =
+      err instanceof DOMException
+        ? err.name === 'AbortError'
+        : err instanceof Error && err.name === 'AbortError';
+    updateDownloadRuntimeState({
+      activeModelId: null,
+      progress: null,
+      lastError: isAbort ? null : err instanceof Error ? err.message : String(err),
+    });
+    throw err;
   } finally {
     if (activeDownloadControllers.get(modelId) === controller) {
       activeDownloadControllers.delete(modelId);
+    }
+    if (downloadRuntimeState.activeModelId === modelId) {
+      updateDownloadRuntimeState({ activeModelId: null, progress: null });
     }
   }
 }

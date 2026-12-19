@@ -95,12 +95,29 @@ jobs:
               process.exit(1);
             }
             const major = Number(m[1]), minor = Number(m[2]), patch = Number(m[3]);
+            if (minor >= 100 || patch >= 100) {
+              console.error("::error::次版本或修订号超出 versionCode 编码上限 (< 100):", v);
+              process.exit(1);
+            }
             const baseCode = major * 1000000 + minor * 10000 + patch * 100;
             let code = baseCode;
             if (m[4]) {
+              const stage = m[4].split(".")[0].toLowerCase().replace(/\d+$/, "");
               const numMatch = m[4].match(/(\d+)(?!.*\d)/);
-              const preNum = numMatch ? Math.min(99, Math.max(1, Number(numMatch[1]))) : 1;
-              code = Math.max(1, baseCode - 100 + preNum);
+              const seq = numMatch ? Number(numMatch[1]) : 1;
+              let baseOffset = 0, maxSeq = 39;
+              if (stage === "alpha") { baseOffset = 39; maxSeq = 20; }
+              else if (stage === "beta") { baseOffset = 59; maxSeq = 20; }
+              else if (stage === "rc") { baseOffset = 79; maxSeq = 20; }
+              if (!Number.isInteger(seq) || seq < 1 || seq > maxSeq) {
+                console.error(`::error::预发布阶段 ${stage || "snapshot"} 序号越界 (1..${maxSeq}):`, seq, v);
+                process.exit(1);
+              }
+              code = baseCode - 100 + baseOffset + seq;
+            }
+            if (!Number.isSafeInteger(code) || code <= 0) {
+              console.error("::error::生成的 BUILD_NUMBER 非法:", code, v);
+              process.exit(1);
             }
             process.stdout.write(String(code));
           ')

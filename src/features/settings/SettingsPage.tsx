@@ -53,6 +53,7 @@ import {
 import {
   getCurrentAppVersion,
   isNewerVersion,
+  isOfficialGitHubReleasePageUrl,
   isPrereleaseVersion,
   selfSigningService,
   type AppReleaseInfo,
@@ -1105,6 +1106,7 @@ export function SettingsPage() {
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [latestReleaseInfo, setLatestReleaseInfo] = useState<AppReleaseInfo | null>(null);
   const [platformUpdateNotice, setPlatformUpdateNotice] = useState<StatusNotice | null>(null);
+  const releaseReqIdRef = useRef(0);
 
   useEffect(() => {
     if (isNativeIOS) return;
@@ -1118,6 +1120,12 @@ export function SettingsPage() {
   }, [isNativeIOS]);
 
   const handleOpenReleaseDownload = useCallback((release: AppReleaseInfo) => {
+    if (!isOfficialGitHubReleasePageUrl(release.releaseUrl)) {
+      appLogger.warn('system', '已拦截非官方 GitHub Release 下载页链接', {
+        releaseUrl: release.releaseUrl,
+      });
+      return;
+    }
     void haptics.selection();
     if (isNativeHarmonyPlatform()) {
       window.location.href = release.releaseUrl;
@@ -1131,7 +1139,8 @@ export function SettingsPage() {
 
   const handleCheckPlatformUpdate = useCallback(
     async (channelOverride?: UpdateChannel) => {
-      if (checkingUpdate) return;
+      if (!channelOverride && checkingUpdate) return;
+      const reqId = ++releaseReqIdRef.current;
       const targetChannel = channelOverride ?? updateChannel;
       void haptics.selection();
       setCheckingUpdate(true);
@@ -1148,7 +1157,7 @@ export function SettingsPage() {
           channel: targetChannel,
           platform: updatePlatform,
         });
-        if (!mountedRef.current) return;
+        if (!mountedRef.current || releaseReqIdRef.current !== reqId) return;
         setLatestReleaseInfo(release);
         if (isNewerVersion(currentAppVersion, release.tag)) {
           if (hasNativeShellChrome()) {
@@ -1163,7 +1172,7 @@ export function SettingsPage() {
                 { id: 'open', title: i18nT('settings.harmonyUpdate.openReleases'), style: 'default' },
               ],
             });
-            if (actionId === 'open') {
+            if (actionId === 'open' && releaseReqIdRef.current === reqId) {
               handleOpenReleaseDownload(release);
             }
           }
@@ -1183,14 +1192,14 @@ export function SettingsPage() {
           }
         }
       } catch {
-        if (!mountedRef.current) return;
+        if (!mountedRef.current || releaseReqIdRef.current !== reqId) return;
         void haptics.notifyWarning();
         const errMsg = i18nT('settings.harmonyUpdate.failed');
         if (!(isNativeHarmonyPlatform() && harmonyShowToast(errMsg, 2400))) {
           setPlatformUpdateNotice({ type: 'error', text: errMsg });
         }
       } finally {
-        if (mountedRef.current) {
+        if (mountedRef.current && releaseReqIdRef.current === reqId) {
           setCheckingUpdate(false);
         }
       }
@@ -1208,6 +1217,7 @@ export function SettingsPage() {
     async (nextChannel: UpdateChannel) => {
       if (nextChannel === updateChannel) return;
       void haptics.selection();
+      releaseReqIdRef.current += 1;
       setUpdateChannel(nextChannel);
       setLatestReleaseInfo(null);
       setPlatformUpdateNotice(null);
@@ -1427,6 +1437,7 @@ export function SettingsPage() {
                   </div>
                   <button
                     type="button"
+                    disabled={checkingUpdate}
                     onClick={() => handleOpenReleaseDownload(latestReleaseInfo)}
                     className="lg-primary-pill min-h-[36px] px-3.5 text-[13px] font-semibold"
                   >

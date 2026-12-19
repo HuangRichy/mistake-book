@@ -1494,8 +1494,145 @@ try {
     assert.equal(bleedDarkPixels, 0, `输出框绝不得吸入左侧反应箭头或上方 Ca(OH)₂，实际渗入像素=${bleedDarkPixels}`);
   }
 
+  // 23. P1-07 回归：mergeRefinedStage1Figures 采纳 ONNX 精修坐标、保护 customBlob、并按需保留 Stage-2 额外非重叠插图
+  {
+    const reconcileMod = await loadTsModule('src/features/capture/streamReconcile.ts');
+    const { mergeRefinedStage1Figures } = reconcileMod;
+
+    const customBlob = new Blob(['custom'], { type: 'image/png' });
+    const existing = [
+      { id: 'FIG_0', bbox: [100, 100, 220, 260], cleanMode: 'remove_red_blue' },
+      { id: 'FIG_1', bbox: [300, 100, 420, 280], cleanMode: 'remove_red_blue', customBlob },
+      { id: 'FIG_2', bbox: [520, 120, 640, 320], cleanMode: 'remove_red_blue' },
+    ];
+    const refinedStage1 = [
+      { id: 'FIG_0', bbox: [96, 98, 226, 268], cleanMode: 'remove_red_blue' },
+      { id: 'FIG_1', bbox: [292, 94, 428, 290], cleanMode: 'remove_red_blue' },
+    ];
+
+    const mergedDone = mergeRefinedStage1Figures(existing, refinedStage1, true);
+    assert.equal(mergedDone.length, 3, '已完成识字融合应保留额外非重叠 Stage-2 插图 FIG_2');
+    assert.deepEqual(mergedDone[0].bbox, [96, 98, 226, 268], '未自定义 FIG_0 必须采纳 ONNX 精修坐标');
+    assert.deepEqual(mergedDone[1].bbox, [300, 100, 420, 280], '含 customBlob 的 FIG_1 必须原样保留');
+    assert.equal(mergedDone[2].id, 'FIG_2', '额外非重叠 Stage-2 插图 FIG_2 必须保留');
+
+    const mergedActive = mergeRefinedStage1Figures(existing, refinedStage1, false);
+    assert.equal(mergedActive.length, 2, '在途识字融合不得产生重复 ID 且应收敛至 stage1Figures');
+    assert.deepEqual(mergedActive[0].bbox, [96, 98, 226, 268]);
+    assert.deepEqual(mergedActive[1].bbox, [300, 100, 420, 280]);
+  }
+
+  // 24. P0-2 & P1-08 回归：ONNX 模型 SHA-256 Fail-Closed 校验与重定向落地 URL/私网拦截守卫
+  {
+    const modelMgrMod = await loadTsModule('src/services/layout/layoutModelManager.ts');
+    const { verifyModelSha256OrThrow, validateResolvedModelResponseUrl, MAX_MODEL_BYTES } =
+      modelMgrMod;
+
+    assert.equal(MAX_MODEL_BYTES, 64 * 1024 * 1024);
+    assert.throws(
+      () => verifyModelSha256OrThrow('huggingface', 'abcdef123456', ''),
+      '官方/镜像源在 WebCrypto 不可用（actualSha256 为空）时必须 Fail-Closed 抛错',
+    );
+    assert.throws(
+      () => verifyModelSha256OrThrow('hf_mirror', 'abcdef123456', '000000111111'),
+      '官方/镜像源 SHA-256 不匹配时必须抛错',
+    );
+    assert.doesNotThrow(() => verifyModelSha256OrThrow('huggingface', 'abcdef123456', 'abcdef123456'));
+    assert.doesNotThrow(() => verifyModelSha256OrThrow('custom', '', ''));
+
+    assert.doesNotThrow(() =>
+      validateResolvedModelResponseUrl('https://huggingface.co/repo/resolve/main/model.onnx', 'huggingface'),
+    );
+    for (const badUrl of [
+      'http://cdn.example.com/model.onnx',
+      'https://127.0.0.1/model.onnx',
+      'https://192.168.1.2/model.onnx',
+      'https://10.0.0.1/model.onnx',
+      'https://localhost/model.onnx',
+      'https://internal.service.internal/model.onnx',
+      'https://user:pass@huggingface.co/model.onnx',
+    ]) {
+      assert.throws(
+        () => validateResolvedModelResponseUrl(badUrl, 'huggingface'),
+        `官方/镜像源重定向必须拒绝非法地址: ${badUrl}`,
+      );
+      assert.throws(
+        () => validateResolvedModelResponseUrl(badUrl, 'hf_mirror'),
+        `镜像源重定向必须拒绝非法地址: ${badUrl}`,
+      );
+    }
+  }
+
+  // 25. P1-12 回归：GitHub 官方下载与 Release 页面 URL/端口/查询参数守卫
+  {
+    const signingMod = await loadTsModule('src/services/update/githubUrlGuards.ts');
+    const { isOfficialGitHubUrl, isOfficialGitHubReleasePageUrl } = signingMod;
+
+    assert.equal(
+      isOfficialGitHubUrl(
+        'https://github.com/HuangRichy/mistake-book/releases/download/v0.4.0-snapshot.2/MistakeBook-unsigned.ipa',
+      ),
+      true,
+    );
+    assert.equal(
+      isOfficialGitHubUrl(
+        'https://github.com:8443/HuangRichy/mistake-book/releases/download/v0.4.0-snapshot.2/MistakeBook-unsigned.ipa',
+      ),
+      false,
+      'isOfficialGitHubUrl 必须拒绝非默认端口',
+    );
+    assert.equal(
+      isOfficialGitHubReleasePageUrl(
+        'https://github.com/HuangRichy/mistake-book/releases/tag/v0.4.0-snapshot.2',
+      ),
+      true,
+    );
+    for (const badPage of [
+      'https://github.com:8443/HuangRichy/mistake-book/releases/tag/v0.4.0-snapshot.2',
+      'https://evil.github.com/HuangRichy/mistake-book/releases/tag/v0.4.0-snapshot.2',
+      'https://github.com/HuangRichy/mistake-book/releases/tag/v0.4.0-snapshot.2?foo=1',
+      'https://github.com/HuangRichy/mistake-book/releases/tag/v0.4.0-snapshot.2#frag',
+      'https://github.com/HuangRichy/mistake-book/releases/tag/..%2Fadmin',
+    ]) {
+      assert.equal(
+        isOfficialGitHubReleasePageUrl(badPage),
+        false,
+        `isOfficialGitHubReleasePageUrl 必须拒绝非法链接: ${badPage}`,
+      );
+    }
+  }
+
+  // 26. P1-17 回归：跨端分阶段单调 versionCode 槽位与越界抛错
+  {
+    const { computePlatformVersionCode } = await import('./sync-harmony-web.mjs');
+    const cases = [
+      ['0.3.6', 30600],
+      ['0.4.0-snapshot.1', 39901],
+      ['0.4.0-snapshot.2', 39902],
+      ['0.4.0-snapshot.39', 39939],
+      ['0.4.0-alpha.1', 39940],
+      ['0.4.0-beta.1', 39960],
+      ['0.4.0-rc.1', 39980],
+      ['0.4.0-rc.20', 39999],
+      ['0.4.0', 40000],
+    ];
+    let prev = 0;
+    for (const [ver, expected] of cases) {
+      const actual = computePlatformVersionCode(ver).versionCode;
+      assert.equal(actual, expected, `${ver} 的 versionCode 应为 ${expected}，实际 ${actual}`);
+      assert.ok(actual > prev, `versionCode 必须严格递增：${ver} (${actual}) <= ${prev}`);
+      prev = actual;
+    }
+    for (const badVer of ['0.4.0-snapshot.40', '0.4.0-rc.21', '0.4.0-snapshot.0', '0.100.0']) {
+      assert.throws(
+        () => computePlatformVersionCode(badVer),
+        `越界版本号必须抛错拒绝构建: ${badVer}`,
+      );
+    }
+  }
+
   console.log(
-    '✅ Core algorithm verification passed (filename template/UTF-8/Windows, Markdown prototype guard, Seeded CC Grouping ROI-whitened crop/Otsu/bridge/ruled-line/white-gap wall/inward option trim/heteroatom & reaction-arrow hard-stop/2-hop cap, local background division white-paper cleaner & bw_enhance color diagram guard, print layout anti-collapse & oversized page vertical slicing, Stage-1/2 non-overlapping figures merge protection, choice anti-split, i18n ICU plural, question bbox ink snap, XY-Cut sort & edge-stub filter, dual-page seam split & merge, SemVer 2.0 prerelease & channel selection, ONNX PP-DocLayout decode/NMS/fusion, hard exclusion zone & anti-self-whitening guardrail).',
+    '✅ Core algorithm verification passed (filename template/UTF-8/Windows, Markdown prototype guard, Seeded CC Grouping ROI-whitened crop/Otsu/bridge/ruled-line/white-gap wall/inward option trim/heteroatom & reaction-arrow hard-stop/2-hop cap, local background division white-paper cleaner & bw_enhance color diagram guard, print layout anti-collapse & oversized page vertical slicing, Stage-1/2 non-overlapping figures merge protection, choice anti-split, i18n ICU plural, question bbox ink snap, XY-Cut sort & edge-stub filter, dual-page seam split & merge, SemVer 2.0 prerelease & channel selection, ONNX PP-DocLayout decode/NMS/fusion, hard exclusion zone & anti-self-whitening guardrail, stream reconcile ONNX preserve, SHA-256 Fail-Closed & redirect guard, official GitHub URL/port guard, staged prerelease versionCode slots).',
   );
 } finally {
   fs.rmSync(tmpDir, { recursive: true, force: true });
