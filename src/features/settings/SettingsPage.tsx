@@ -185,11 +185,7 @@ interface SettingsIndexRowProps {
   onClick: () => void;
 }
 
-/**
- * 设置一级索引行：
- * - Android 端呈现 Material 3 两行列表项（40dp 色调圆标 + 主标题 + 副标题摘要 + 轻指引箭头）
- * - iOS / Web / 鸿蒙端保持原样 29pt 彩色圆角图标 + 标题 + 右侧短摘要 + 「›」
- */
+/** 设置首页使用双行信息层级，避免窄屏上标题与摘要互相挤压。 */
 function SettingsIndexRow({
   title,
   value,
@@ -199,54 +195,28 @@ function SettingsIndexRow({
 }: SettingsIndexRowProps) {
   const isAndroidM3 = useIsAndroidM3();
 
-  if (isAndroidM3) {
-    return (
-      <button
-        type="button"
-        onClick={onClick}
-        data-has-icon="true"
-        className="lg-list-row m3-state-layer min-h-[68px] py-3"
-      >
-        <span
-          aria-hidden="true"
-          className="lg-row-icon"
-          style={{ background: iconColor }}
-        >
-          <Icon className="h-5 w-5" strokeWidth={2} />
-        </span>
-        <div className="min-w-0 flex-1 text-left">
-          <div className="lg-row-title truncate">{title}</div>
-          <div className="lg-row-value mt-0.5 truncate">{value}</div>
-        </div>
-        <ChevronRight
-          aria-hidden="true"
-          className="lg-row-chevron -mr-1 h-5 w-5"
-          strokeWidth={2}
-        />
-      </button>
-    );
-  }
-
   return (
     <button
       type="button"
       onClick={onClick}
       data-has-icon="true"
-      className="lg-list-row lg-settings-index-row min-h-[50px] py-2.5"
+      className={`lg-list-row lg-settings-index-row settings-index-row ${isAndroidM3 ? 'm3-state-layer' : ''}`}
     >
       <span
         aria-hidden="true"
-        className="lg-row-icon"
+        className="lg-row-icon settings-index-icon"
         style={{ background: iconColor }}
       >
-        <Icon className="h-[17px] w-[17px]" strokeWidth={2.1} />
+        <Icon className="h-[18px] w-[18px]" strokeWidth={2} />
       </span>
-      <span className="lg-row-title lg-settings-index-title">{title}</span>
-      <span className="lg-row-value">{value}</span>
+      <span className="settings-index-copy">
+        <span className="settings-index-title">{title}</span>
+        <span className="settings-index-summary">{value}</span>
+      </span>
       <ChevronRight
         aria-hidden="true"
-        className="lg-row-chevron -mr-1 h-[18px] w-[18px]"
-        strokeWidth={2.2}
+        className="lg-row-chevron h-[18px] w-[18px]"
+        strokeWidth={2}
       />
     </button>
   );

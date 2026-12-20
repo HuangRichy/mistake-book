@@ -647,3 +647,91 @@
     }
   }
 }
+
+/* Settings: readable summaries and a consistent type scale in every subpage. */
+@media screen {
+  .settings-overview .settings-index-row {
+    --lg-row-inset: 66px;
+    min-height: 76px;
+    gap: 14px;
+    padding: 14px 16px;
+  }
+
+  .settings-overview .settings-index-row .settings-index-icon {
+    width: 36px;
+    height: 36px;
+    border-radius: 11px;
+  }
+
+  .settings-index-copy {
+    display: flex;
+    min-width: 0;
+    flex: 1 1 auto;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 3px;
+  }
+
+  .settings-index-title {
+    color: var(--lg-text);
+    font-size: 16px;
+    font-weight: 600;
+    line-height: 1.4;
+    overflow-wrap: anywhere;
+  }
+
+  .settings-index-summary {
+    display: -webkit-box;
+    width: 100%;
+    overflow: hidden;
+    color: var(--lg-text-secondary);
+    font-size: 14px;
+    line-height: 1.45;
+    overflow-wrap: anywhere;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+  }
+
+  .settings-overview > div:first-child > section > .lg-group-header,
+  .settings-detail .lg-group-header {
+    padding: 0 4px 10px;
+    font-size: 14px;
+    font-weight: 600;
+    line-height: 1.4;
+  }
+
+  .settings-detail .lg-group-footer {
+    padding: 10px 4px 0;
+    font-size: 14px;
+    line-height: 1.6;
+    overflow-wrap: anywhere;
+  }
+
+  .settings-detail .lg-meta {
+    font-size: 14px;
+    line-height: 1.5;
+  }
+
+  .settings-detail :is(p, label)[class~='text-[12px]'],
+  .settings-detail :is(p, label)[class~='text-[12.5px]'],
+  .settings-detail :is(p, label)[class~='text-[13px]'] {
+    font-size: 14px;
+    line-height: 1.55;
+  }
+
+  .settings-detail .lg-inset-group {
+    border-radius: var(--lg-radius-card);
+  }
+
+  /* 16px avoids automatic form zoom on iPhone; controls keep a comfortable touch target. */
+  .settings-detail input.lg-input,
+  .settings-detail textarea.lg-input {
+    min-height: 44px;
+    font-size: 16px;
+  }
+
+  .settings-detail .lg-banner {
+    font-size: 14px;
+    line-height: 1.5;
+  }
+}

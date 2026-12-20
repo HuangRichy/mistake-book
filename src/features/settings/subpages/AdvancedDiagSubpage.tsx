@@ -466,10 +466,10 @@ export function AdvancedDiagSubpage({
                               )}
                             </div>
                           </div>
-                          <span className="font-mono text-[11px] text-[var(--lg-text-secondary)]">
+                          <span className="font-mono text-[13px] text-[var(--lg-text-secondary)]">
                             {spec.name} · {formatBytesMb(spec.expectedBytes)} · {spec.inputSize}px
                           </span>
-                          <span className="text-[11.5px] leading-snug text-[var(--lg-text-secondary)]">
+                          <span className="text-[14px] leading-relaxed text-[var(--lg-text-secondary)]">
                             {tierMeta[modelId].desc}
                           </span>
                         </button>
@@ -477,7 +477,7 @@ export function AdvancedDiagSubpage({
                     })}
                   </div>
                   {showNarrowFlagshipWarning && (
-                    <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-[12px] leading-relaxed text-amber-800 dark:text-amber-200">
+                    <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-[14px] leading-relaxed text-amber-800 dark:text-amber-200">
                       {t('layoutModels.narrowScreenHighMemoryWarning')}
                     </div>
                   )}
@@ -775,7 +775,7 @@ export function AdvancedDiagSubpage({
               </div>
 
               {logPreviewOpen && (
-                <div className="no-scrollbar max-h-56 space-y-1.5 overflow-y-auto border-t border-[var(--lg-separator)] bg-[var(--lg-surface-secondary)] px-4 py-3 font-mono text-[11px] leading-relaxed text-[var(--lg-text)]">
+                <div className="no-scrollbar max-h-56 space-y-1.5 overflow-y-auto border-t border-[var(--lg-separator)] bg-[var(--lg-surface-secondary)] px-4 py-3 font-mono text-[13px] leading-relaxed text-[var(--lg-text)]">
                   {logEntries
                     .slice(-20)
                     .reverse()

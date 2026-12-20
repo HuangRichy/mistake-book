@@ -1985,7 +1985,7 @@ export function SigningUpdateSubpage({ onBack }: SigningUpdateSubpageProps) {
                   </div>
                 )}
 
-                <div className="rounded-[var(--lg-radius-inner)] bg-[var(--lg-surface-secondary)] p-3 text-[12px] leading-relaxed text-[var(--lg-text-secondary)]">
+                <div className="rounded-[var(--lg-radius-inner)] bg-[var(--lg-surface-secondary)] p-3 text-[14px] leading-relaxed text-[var(--lg-text-secondary)]">
                   <p className="font-semibold text-[var(--lg-text)]">
                     {t('signing.vpnGuideTitle')}
                   </p>
