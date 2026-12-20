@@ -552,19 +552,20 @@ jobs:
             const proguardPath = "android/app/proguard-rules.pro";
             let proguard = fs.existsSync(proguardPath) ? fs.readFileSync(proguardPath, "utf8") : "";
             const mlKitProguardRules = [
-              "# ML Kit 中文离线 OCR keep rules",
+              "# ML Kit 中文离线 OCR & 原生 Photo Picker keep rules",
+              "-keep class **.NativeAndroidOcrPlugin { *; }",
               "-keep class com.google.mlkit.vision.text.** { *; }",
               "-keep class com.google.android.gms.internal.mlkit_vision_text_common.** { *; }",
               "-keep class com.google.android.gms.internal.mlkit_vision_text_chinese.** { *; }",
               "-dontwarn com.google.mlkit.**",
               "-dontwarn com.google.android.gms.internal.mlkit_vision_text_**",
             ];
-            if (!proguard.includes("com.google.mlkit.vision.text.**")) {
+            if (!proguard.includes("com.google.mlkit.vision.text.**") || !proguard.includes("NativeAndroidOcrPlugin")) {
               proguard = `${proguard.trimEnd()}\n\n${mlKitProguardRules.join("\n")}\n`;
               fs.writeFileSync(proguardPath, proguard, "utf8");
             }
 
-            // 4. 强断言校验 Edge-to-Edge、arm64-v8a 瘦身、ProGuard 与离线 ML Kit OCR 关键配置已完整落盘
+            // 4. 强断言校验 Edge-to-Edge、arm64-v8a 瘦身、ProGuard 与离线 ML Kit OCR / Photo Picker 关键配置已完整落盘
             const finalManifest = fs.readFileSync(manifestPath, "utf8");
             const finalLight = fs.readFileSync(lightStylesPath, "utf8");
             const finalNight = fs.readFileSync(nightStylesPath, "utf8");
@@ -579,14 +580,16 @@ jobs:
               !finalMain.includes("WindowInsetsCompat.Type.ime()") ||
               !finalMain.includes("registerPlugin(NativeAndroidOcrPlugin.class)") ||
               !fs.existsSync(ocrTargetPath) ||
+              !ocrJava.includes("handlePickPhotosResult") ||
               !finalGradle.includes("abiFilters \x27arm64-v8a\x27") ||
               !finalGradle.includes("text-recognition:16.0.1") ||
               !finalGradle.includes("text-recognition-chinese:16.0.1") ||
               !finalGradle.includes("exifinterface:1.3.7") ||
+              !finalProguard.includes("NativeAndroidOcrPlugin") ||
               !finalProguard.includes("com.google.mlkit.vision.text.**") ||
               !finalProguard.includes("mlkit_vision_text_chinese.**")
             ) {
-              console.error("::error::Android Edge-to-Edge / arm64-v8a / ProGuard / ML Kit OCR 适配校验失败");
+              console.error("::error::Android Edge-to-Edge / arm64-v8a / ProGuard / ML Kit OCR / Photo Picker 适配校验失败");
               process.exit(1);
             }
             console.log(`已完成 Android 11–16 Edge-to-Edge、arm64-v8a 瘦身与离线 ML Kit OCR 适配：${mainActivityPath}`);

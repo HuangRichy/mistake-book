@@ -7,6 +7,8 @@ import WebKit
 import PDFKit
 import Vision
 import ImageIO
+import PhotosUI
+import UniformTypeIdentifiers
 import Capacitor
 
 // 注意：本文件首个 @objc(...) 类声明将被 Capacitor 8 CLI 自动扫描写入 packageClassList，
@@ -50,6 +52,7 @@ public class NativeIOSKitPlugin: CAPPlugin, CAPBridgedPlugin {
         CAPPluginMethod(name: "updateCaptureLiveActivity", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "endCaptureLiveActivity", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "recognizeTextLayout", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "pickPhotos", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "setLocaleConfig", returnType: CAPPluginReturnPromise)
     ]
 
@@ -63,6 +66,8 @@ public class NativeIOSKitPlugin: CAPPlugin, CAPBridgedPlugin {
     @MainActor private var lastInjectedSafeTop: CGFloat?
     @MainActor private var lastInjectedSafeBottom: CGFloat?
     @MainActor private var isExportingPdf: Bool = false
+    @MainActor private var pendingPhotoPickCall: CAPPluginCall?
+    @MainActor private var activePhotoPickerDelegate: NativePhotoPickerDelegate?
 
     private static let safeTopDefaultsPrefix = "NativeIOSKit.safeAreaTop."
     private static let safeBottomDefaultsPrefix = "NativeIOSKit.safeAreaBottom."
@@ -1823,6 +1828,232 @@ public class NativeIOSKitPlugin: CAPPlugin, CAPBridgedPlugin {
                 ])
             }
         }
+    }
+
+    // MARK: - 原生半屏系统相册选择器（PHPickerViewController，零相册权限）
+
+    @objc func pickPhotos(_ call: CAPPluginCall) {
+        let multiple = call.getBool("multiple") ?? true
+        let requestedMax = call.getInt("maxCount") ?? 20
+        let selectionLimit = multiple ? max(1, min(requestedMax, 20)) : 1
+
+        DispatchQueue.main.async { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self = self else {
+                    call.resolve(["cancelled": true, "images": []])
+                    return
+                }
+                if self.pendingPhotoPickCall != nil {
+                    call.reject("相册选择器已在打开中，请先完成当前选择")
+                    return
+                }
+
+                // 清理上一轮临时图片目录，防止多轮选图堆积占用磁盘
+                let pickedDir = FileManager.default.temporaryDirectory
+                    .appendingPathComponent("picked-photos", isDirectory: true)
+                try? FileManager.default.removeItem(at: pickedDir)
+                try? FileManager.default.createDirectory(at: pickedDir, withIntermediateDirectories: true)
+
+                guard let rootVC = self.bridge?.viewController else {
+                    call.resolve(["cancelled": true, "images": []])
+                    return
+                }
+                var topVC: UIViewController = rootVC
+                while let presented = topVC.presentedViewController {
+                    topVC = presented
+                }
+
+                var config = PHPickerConfiguration()
+                config.filter = .images
+                config.selectionLimit = selectionLimit
+                config.preferredAssetRepresentationMode = .compatible
+
+                let picker = PHPickerViewController(configuration: config)
+                picker.modalPresentationStyle = .pageSheet
+
+                if let sheet = picker.sheetPresentationController {
+                    sheet.detents = [.medium(), .large()]
+                    sheet.selectedDetentIdentifier = .medium
+                    sheet.prefersGrabberVisible = true
+                    sheet.prefersScrollingExpandsWhenScrolledToEdge = true
+                    sheet.prefersEdgeAttachedInCompactHeight = true
+                }
+
+                self.pendingPhotoPickCall = call
+                let delegate = NativePhotoPickerDelegate(outputDir: pickedDir) { [weak self] payload in
+                    DispatchQueue.main.async {
+                        MainActor.assumeIsolated {
+                            guard let self = self else { return }
+                            let pending = self.pendingPhotoPickCall
+                            self.pendingPhotoPickCall = nil
+                            self.activePhotoPickerDelegate = nil
+                            pending?.resolve(payload)
+                        }
+                    }
+                }
+                self.activePhotoPickerDelegate = delegate
+                picker.delegate = delegate
+                picker.presentationController?.delegate = delegate
+
+                topVC.present(picker, animated: true)
+            }
+        }
+    }
+}
+
+// MARK: - 原生半屏 PHPicker 保序导出与防挂起代理
+
+private final class NativePhotoPickerDelegate: NSObject, PHPickerViewControllerDelegate, UIAdaptivePresentationControllerDelegate {
+    private let outputDir: URL
+    private let onComplete: ([String: Any]) -> Void
+    private let lock = NSLock()
+    private var hasFinished = false
+
+    init(outputDir: URL, onComplete: @escaping ([String: Any]) -> Void) {
+        self.outputDir = outputDir
+        self.onComplete = onComplete
+    }
+
+    private func finishOnce(_ payload: [String: Any]) {
+        lock.lock()
+        let shouldFinish = !hasFinished
+        hasFinished = true
+        lock.unlock()
+        if shouldFinish {
+            onComplete(payload)
+        }
+    }
+
+    func presentationControllerDidDismiss(_ presentationController: UIPresentationController) {
+        finishOnce(["cancelled": true, "images": []])
+    }
+
+    func picker(_ picker: PHPickerViewController, didFinishPicking results: [PHPickerResult]) {
+        picker.dismiss(animated: true)
+
+        if results.isEmpty {
+            finishOnce(["cancelled": true, "images": []])
+            return
+        }
+
+        let total = results.count
+        let buffer = OrderedPhotoBuffer(count: total)
+        let group = DispatchGroup()
+
+        for (index, result) in results.enumerated() {
+            let provider = result.itemProvider
+            group.enter()
+
+            let storeResult: @Sendable (Data?, String, String) -> Void = { [outputDir] data, ext, mimeType in
+                autoreleasepool {
+                    guard let data = data, !data.isEmpty else { return }
+                    let shortId = String(UUID().uuidString.prefix(8))
+                    let fileName = String(format: "photo_%02d_%@.%@", index + 1, shortId, ext)
+                    let destUrl = outputDir.appendingPathComponent(fileName)
+                    do {
+                        try data.write(to: destUrl, options: .atomic)
+                        buffer.set([
+                            "filePath": destUrl.path,
+                            "mimeType": mimeType,
+                            "fileName": fileName
+                        ], at: index)
+                    } catch {
+                        // 忽略单张写入失败，避免中断其余页面
+                    }
+                }
+            }
+
+            if provider.hasItemConformingToTypeIdentifier(UTType.image.identifier) {
+                provider.loadDataRepresentation(forTypeIdentifier: UTType.image.identifier) { data, _ in
+                    if let data = data, !data.isEmpty {
+                        let (ext, mime) = Self.detectImageMeta(from: provider, data: data)
+                        storeResult(data, ext, mime)
+                        group.leave()
+                        return
+                    }
+                    // 回退：loadObject(ofClass: UIImage.self) 并转为高质量 JPEG
+                    Self.loadFallbackJpeg(provider: provider, storeResult: storeResult) {
+                        group.leave()
+                    }
+                }
+            } else {
+                Self.loadFallbackJpeg(provider: provider, storeResult: storeResult) {
+                    group.leave()
+                }
+            }
+        }
+
+        group.notify(queue: .global(qos: .userInitiated)) {
+            let images = buffer.compacted()
+            self.finishOnce([
+                "cancelled": images.isEmpty,
+                "images": images
+            ])
+        }
+    }
+
+    private static func loadFallbackJpeg(
+        provider: NSItemProvider,
+        storeResult: @escaping (Data?, String, String) -> Void,
+        completion: @escaping () -> Void
+    ) {
+        guard provider.canLoadObject(ofClass: UIImage.self) else {
+            completion()
+            return
+        }
+        provider.loadObject(ofClass: UIImage.self) { object, _ in
+            autoreleasepool {
+                if let image = object as? UIImage,
+                   let jpeg = image.jpegData(compressionQuality: 0.92) {
+                    storeResult(jpeg, "jpg", "image/jpeg")
+                }
+            }
+            completion()
+        }
+    }
+
+    private static func detectImageMeta(from provider: NSItemProvider, data: Data) -> (String, String) {
+        if let reg = provider.registeredTypeIdentifiers.first,
+           let utType = UTType(reg) {
+            if utType.conforms(to: .png) { return ("png", "image/png") }
+            if utType.conforms(to: .jpeg) { return ("jpg", "image/jpeg") }
+            if utType.conforms(to: .heic) || utType.conforms(to: .heif) { return ("heic", "image/heic") }
+            if utType.conforms(to: .webP) { return ("webp", "image/webp") }
+        }
+        if data.count >= 8 {
+            let header = [UInt8](data.prefix(12))
+            if header[0] == 0x89 && header[1] == 0x50 && header[2] == 0x4E && header[3] == 0x47 {
+                return ("png", "image/png")
+            }
+            if header[0] == 0xFF && header[1] == 0xD8 && header[2] == 0xFF {
+                return ("jpg", "image/jpeg")
+            }
+        }
+        return ("jpg", "image/jpeg")
+    }
+}
+
+private final class OrderedPhotoBuffer: @unchecked Sendable {
+    private let lock = NSLock()
+    private var items: [[String: Any]?]
+
+    init(count: Int) {
+        self.items = Array(repeating: nil, count: max(0, count))
+    }
+
+    func set(_ entry: [String: Any], at index: Int) {
+        lock.lock()
+        if index >= 0 && index < items.count {
+            items[index] = entry
+        }
+        lock.unlock()
+    }
+
+    func compacted() -> [[String: Any]] {
+        lock.lock()
+        let result = items.compactMap { $0 }
+        lock.unlock()
+        return result
     }
 }
 

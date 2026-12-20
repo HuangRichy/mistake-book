@@ -22,6 +22,8 @@ import type {
   NativeIOSKitPlugin,
   NativeLocaleConfigOptions,
   PickLocalIpaResult,
+  PickPhotosOptions,
+  PickPhotosResult,
   PreparedPackageInfo,
   PrepareRenewalOrUpdateOptions,
   PresentAlertOptions,
@@ -244,6 +246,10 @@ class NativeIOSKitWeb extends WebPlugin implements NativeIOSKitPlugin {
     _options: RecognizeTextLayoutOptions,
   ): Promise<RecognizeTextLayoutResult> {
     return { supported: false, engine: 'none', elapsedMs: 0, lines: [] };
+  }
+
+  async pickPhotos(_options?: PickPhotosOptions): Promise<PickPhotosResult> {
+    throw this.unavailable('原生半屏相册选择器仅在 iOS App 内可用');
   }
 }
 

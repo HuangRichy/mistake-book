@@ -1,5 +1,6 @@
-import { useEffect, useId, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import type { ChangeEvent, PointerEvent as ReactPointerEvent } from 'react';
+import { pickPhotosFromNativeGallery } from '../../services/media/nativePhotoPicker';
 import { useLiveQuery } from 'dexie-react-hooks';
 import {
   AlertCircle,
@@ -149,10 +150,30 @@ export function CapturePage({
   const [folderError, setFolderError] = useState<string | null>(null);
   const cameraInputRef = useRef<HTMLInputElement | null>(null);
   const albumInputRef = useRef<HTMLInputElement | null>(null);
+  const galleryPickingRef = useRef(false);
   const apiKeyDialogRef = useRef<HTMLDialogElement | null>(null);
   const dialogBackdropDownRef = useRef(false);
   const dialogTitleId = useId();
   const isNativeIOS = hasNativeShellChrome();
+
+  const handleOpenGallery = useCallback(async () => {
+    if (saving || galleryPickingRef.current) return;
+    galleryPickingRef.current = true;
+    try {
+      const res = await pickPhotosFromNativeGallery({ multiple: true, maxCount: 20 });
+      if (res.supported) {
+        if (!res.cancelled && res.files.length > 0) {
+          enqueueCaptureFiles(res.files);
+        }
+        return;
+      }
+      albumInputRef.current?.click();
+    } catch {
+      albumInputRef.current?.click();
+    } finally {
+      galleryPickingRef.current = false;
+    }
+  }, [saving]);
 
   useEffect(() => {
     return () => {
@@ -475,7 +496,7 @@ export function CapturePage({
         if (itemId === 'camera') {
           cameraInputRef.current?.click();
         } else if (itemId === 'album') {
-          albumInputRef.current?.click();
+          void handleOpenGallery();
         } else if (itemId === 'reset') {
           handleRequestResetCapturePages();
         } else if (itemId === 'cancel') {
@@ -789,7 +810,7 @@ export function CapturePage({
           configLoaded={configLoaded}
           hasApiKey={hasApiKey}
           onOpenCamera={() => cameraInputRef.current?.click()}
-          onOpenAlbum={() => albumInputRef.current?.click()}
+          onOpenAlbum={() => void handleOpenGallery()}
           onOpenSettings={onOpenSettings}
         />
       ) : (
@@ -828,7 +849,7 @@ export function CapturePage({
                     disabled={saving}
                     onClick={() => {
                       void haptics.impactLight();
-                      albumInputRef.current?.click();
+                      void handleOpenGallery();
                     }}
                     aria-label={t('capture.toolbar.addImage')}
                     title={t('capture.toolbar.addImage')}
@@ -922,7 +943,7 @@ export function CapturePage({
                     disabled={saving}
                     onClick={() => {
                       void haptics.impactLight();
-                      albumInputRef.current?.click();
+                      void handleOpenGallery();
                     }}
                     className="lg-pill-btn h-8 px-2.5 text-[13px] font-medium"
                   >
@@ -1112,7 +1133,7 @@ export function CapturePage({
                     disabled={saving}
                     onClick={() => {
                       void haptics.impactLight();
-                      albumInputRef.current?.click();
+                      void handleOpenGallery();
                     }}
                     className="flex h-[5rem] w-14 shrink-0 flex-col items-center justify-center gap-1 rounded-[12px] border border-dashed border-[var(--lg-separator-opaque)] bg-[var(--lg-surface-secondary)] text-[11px] font-medium text-[var(--lg-text-secondary)] active:opacity-70 disabled:opacity-40"
                   >

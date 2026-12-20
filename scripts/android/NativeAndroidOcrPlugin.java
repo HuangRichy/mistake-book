@@ -1,16 +1,28 @@
 package __ANDROID_APP_PACKAGE__;
 
+import android.app.Activity;
+import android.content.ActivityNotFoundException;
+import android.content.ClipData;
+import android.content.ContentResolver;
 import android.content.Context;
+import android.content.Intent;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Rect;
+import android.net.Uri;
+import android.os.Build;
+import android.os.ext.SdkExtensions;
+import android.provider.MediaStore;
 import android.util.Base64;
+import android.webkit.MimeTypeMap;
+import androidx.activity.result.ActivityResult;
 import androidx.exifinterface.media.ExifInterface;
 import com.getcapacitor.JSArray;
 import com.getcapacitor.JSObject;
 import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
+import com.getcapacitor.annotation.ActivityCallback;
 import com.getcapacitor.annotation.CapacitorPlugin;
 import com.google.mlkit.vision.common.InputImage;
 import com.google.mlkit.vision.text.Text;
@@ -20,8 +32,14 @@ import com.google.mlkit.vision.text.chinese.ChineseTextRecognizerOptions;
 import java.io.ByteArrayInputStream;
 import java.io.File;
 import java.io.FileInputStream;
+import java.io.FileOutputStream;
 import java.io.IOException;
+import java.io.InputStream;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -147,6 +165,216 @@ public class NativeAndroidOcrPlugin extends Plugin {
         } catch (Exception ignored) {
             resolveUnsupported(call, callState);
         }
+    }
+
+    private static final int DEFAULT_MAX_PICK_PHOTOS = 20;
+    private static final int COPY_BUFFER_BYTES = 16 * 1024;
+    private static final String PICKED_PHOTOS_DIR = "picked-photos";
+    private int activePickMaxCount = DEFAULT_MAX_PICK_PHOTOS;
+
+    private static boolean isSystemPhotoPickerAvailable() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            return true;
+        }
+        return Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
+            && SdkExtensions.getExtensionVersion(Build.VERSION_CODES.R) >= 2;
+    }
+
+    private static int resolveRequestedMaxCount(PluginCall call) {
+        boolean multiple = call == null || Boolean.TRUE.equals(call.getBoolean("multiple", true));
+        int requestedMax = (call != null) ? call.getInt("maxCount", DEFAULT_MAX_PICK_PHOTOS) : DEFAULT_MAX_PICK_PHOTOS;
+        return multiple ? Math.max(1, Math.min(requestedMax, DEFAULT_MAX_PICK_PHOTOS)) : 1;
+    }
+
+    @PluginMethod
+    public void pickPhotos(PluginCall call) {
+        boolean multiple = Boolean.TRUE.equals(call.getBoolean("multiple", true));
+        int maxCount = resolveRequestedMaxCount(call);
+        this.activePickMaxCount = maxCount;
+
+        Intent primaryIntent;
+        if (isSystemPhotoPickerAvailable()) {
+            primaryIntent = new Intent(MediaStore.ACTION_PICK_IMAGES);
+            primaryIntent.setType("image/*");
+            if (multiple && maxCount > 1) {
+                int systemMax = maxCount;
+                try {
+                    systemMax = Math.max(1, Math.min(maxCount, MediaStore.getPickImagesMaxLimit()));
+                } catch (Exception ignored) {
+                    // Fallback to requested maxCount
+                }
+                primaryIntent.putExtra(MediaStore.EXTRA_PICK_IMAGES_MAX, systemMax);
+                this.activePickMaxCount = systemMax;
+            }
+        } else {
+            primaryIntent = buildLegacyGetContentIntent(multiple);
+        }
+
+        try {
+            startActivityForResult(call, primaryIntent, "handlePickPhotosResult");
+        } catch (ActivityNotFoundException ignored) {
+            try {
+                startActivityForResult(call, buildLegacyGetContentIntent(multiple), "handlePickPhotosResult");
+            } catch (Exception err) {
+                call.reject("无法打开系统相册选择器：" + err.getMessage());
+            }
+        } catch (Exception err) {
+            call.reject("无法打开系统相册选择器：" + err.getMessage());
+        }
+    }
+
+    private static Intent buildLegacyGetContentIntent(boolean multiple) {
+        Intent fallback = new Intent(Intent.ACTION_GET_CONTENT);
+        fallback.addCategory(Intent.CATEGORY_OPENABLE);
+        fallback.setType("image/*");
+        if (multiple) {
+            fallback.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+        }
+        return fallback;
+    }
+
+    @ActivityCallback
+    private void handlePickPhotosResult(PluginCall call, ActivityResult result) {
+        if (call == null) {
+            return;
+        }
+        if (result == null || result.getResultCode() != Activity.RESULT_OK || result.getData() == null) {
+            JSObject cancelled = new JSObject();
+            cancelled.put("cancelled", true);
+            cancelled.put("images", new JSArray());
+            call.resolve(cancelled);
+            return;
+        }
+
+        Intent data = result.getData();
+        final List<Uri> uris = new ArrayList<>();
+        int limit = resolveRequestedMaxCount(call);
+        if (this.activePickMaxCount > 0 && this.activePickMaxCount < limit) {
+            limit = this.activePickMaxCount;
+        }
+
+        ClipData clipData = data.getClipData();
+        if (clipData != null && clipData.getItemCount() > 0) {
+            int count = Math.min(clipData.getItemCount(), limit);
+            for (int i = 0; i < count; i++) {
+                ClipData.Item item = clipData.getItemAt(i);
+                if (item != null && item.getUri() != null) {
+                    uris.add(item.getUri());
+                }
+            }
+        } else if (data.getData() != null) {
+            uris.add(data.getData());
+        }
+
+        if (uris.isEmpty()) {
+            JSObject cancelled = new JSObject();
+            cancelled.put("cancelled", true);
+            cancelled.put("images", new JSArray());
+            call.resolve(cancelled);
+            return;
+        }
+
+        final Context appContext = getContext() != null ? getContext().getApplicationContext() : null;
+        if (appContext == null) {
+            JSObject cancelled = new JSObject();
+            cancelled.put("cancelled", true);
+            cancelled.put("images", new JSArray());
+            call.resolve(cancelled);
+            return;
+        }
+
+        executor.execute(() -> {
+            JSArray images = new JSArray();
+            File outDir = new File(appContext.getCacheDir(), PICKED_PHOTOS_DIR);
+            clearDirectory(outDir);
+            if (!outDir.exists()) {
+                //noinspection ResultOfMethodCallIgnored
+                outDir.mkdirs();
+            }
+
+            ContentResolver resolver = appContext.getContentResolver();
+            for (int i = 0; i < uris.size(); i++) {
+                Uri uri = uris.get(i);
+                if (uri == null) continue;
+                String mimeType = resolver.getType(uri);
+                if (mimeType == null || mimeType.trim().isEmpty()) {
+                    mimeType = "image/jpeg";
+                }
+                String ext = resolveImageExtension(mimeType);
+                String shortId = UUID.randomUUID().toString().substring(0, 8);
+                String fileName = String.format(Locale.US, "photo_%02d_%s.%s", i + 1, shortId, ext);
+                File dest = new File(outDir, fileName);
+
+                long totalBytes = 0L;
+                boolean ok = false;
+                try (InputStream is = resolver.openInputStream(uri);
+                     FileOutputStream fos = new FileOutputStream(dest)) {
+                    if (is != null) {
+                        byte[] buf = new byte[COPY_BUFFER_BYTES];
+                        int read;
+                        while ((read = is.read(buf)) >= 0) {
+                            totalBytes += read;
+                            if (totalBytes > MAX_FILE_BYTES) {
+                                break;
+                            }
+                            fos.write(buf, 0, read);
+                        }
+                        fos.flush();
+                        ok = totalBytes > 0 && totalBytes <= MAX_FILE_BYTES;
+                    }
+                } catch (Exception ignored) {
+                    ok = false;
+                }
+
+                if (ok) {
+                    JSObject item = new JSObject();
+                    item.put("filePath", dest.getAbsolutePath());
+                    item.put("mimeType", mimeType);
+                    item.put("fileName", fileName);
+                    images.put(item);
+                } else if (dest.exists()) {
+                    //noinspection ResultOfMethodCallIgnored
+                    dest.delete();
+                }
+            }
+
+            JSObject payload = new JSObject();
+            payload.put("cancelled", images.length() == 0);
+            payload.put("images", images);
+            try {
+                call.resolve(payload);
+            } catch (Exception ignored) {
+                // Ignore if bridge already torn down
+            }
+        });
+    }
+
+    private static void clearDirectory(File dir) {
+        if (dir == null || !dir.exists()) return;
+        File[] children = dir.listFiles();
+        if (children != null) {
+            for (File child : children) {
+                if (child.isDirectory()) {
+                    clearDirectory(child);
+                }
+                //noinspection ResultOfMethodCallIgnored
+                child.delete();
+            }
+        }
+    }
+
+    private static String resolveImageExtension(String mimeType) {
+        String lower = mimeType.toLowerCase(Locale.US);
+        if (lower.contains("png")) return "png";
+        if (lower.contains("webp")) return "webp";
+        if (lower.contains("heic")) return "heic";
+        if (lower.contains("heif")) return "heif";
+        if (lower.contains("jpeg") || lower.contains("jpg")) return "jpg";
+        String mapped = MimeTypeMap.getSingleton().getExtensionFromMimeType(lower);
+        if (mapped != null && !mapped.trim().isEmpty()) {
+            return mapped.trim().toLowerCase(Locale.US);
+        }
+        return "jpg";
     }
 
     @Override

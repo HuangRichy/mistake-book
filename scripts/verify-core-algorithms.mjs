@@ -80,8 +80,14 @@ function transpileGraph(absEntryPath) {
   // 移除纯样式副作用导入（如 katex.min.css），Node ESM 环境下不加载 CSS
   code = code.replace(/^\s*import\s+['"][^'"]+\.css['"];?\s*$/gm, '');
 
-  // 递归转译本地相对路径导入并重写为 .mjs
+  // 递归转译本地相对路径导入与本地 workspace 插件 native-ios-kit 并重写为 .mjs
   const rewriteSpecifier = (spec) => {
+    if (spec === 'native-ios-kit') {
+      const targetOut = transpileGraph(path.join(rootDir, 'plugins/native-ios-kit/src/index.ts'));
+      let rel = path.relative(path.dirname(outPath), targetOut).replace(/\\/g, '/');
+      if (!rel.startsWith('.')) rel = `./${rel}`;
+      return rel;
+    }
     if (!spec.startsWith('.')) return spec;
     const resolved = resolveLocalTsFile(absEntryPath, spec);
     if (!resolved) return spec;
@@ -94,7 +100,7 @@ function transpileGraph(absEntryPath) {
   };
 
   code = code.replace(
-    /((?:import|export)\s+(?:[\s\S]*?\s+from\s+)?)(['"])(\.[^'"]+)\2/g,
+    /((?:import|export)\s+(?:[\s\S]*?\s+from\s+)?)(['"])(\.[^'"]+|native-ios-kit)\2/g,
     (_m, prefix, quote, spec) => `${prefix}${quote}${rewriteSpecifier(spec)}${quote}`,
   );
   code = code.replace(
@@ -2540,8 +2546,100 @@ try {
     assert.equal(dualSnap.mobileUpdate.shouldPrompt, true);
   }
 
+  // 36. nativePhotoPicker 状态分流、多图保序、取消静默与 Web/HarmonyOS/UNIMPLEMENTED 自动回退
+  {
+    const pickerMod = await loadTsModule('src/services/media/nativePhotoPicker.ts');
+    const { pickPhotosWithAdapters } = pickerMod;
+
+    const makeAdapters = (overrides = {}) => ({
+      isNativePlatform: () => true,
+      getPlatform: () => 'ios',
+      pickIOS: async () => ({
+        cancelled: false,
+        images: [
+          { filePath: '/tmp/p1.jpg', mimeType: 'image/jpeg', fileName: 'photo_01.jpg' },
+          { filePath: '/tmp/p2.png', mimeType: 'image/png', fileName: 'photo_02.png' },
+          { filePath: '/tmp/p3.jpg', mimeType: 'image/jpeg', fileName: 'photo_03.jpg' },
+        ],
+      }),
+      pickAndroid: async () => ({
+        cancelled: false,
+        images: [
+          { filePath: '/cache/a1.jpg', mimeType: 'image/jpeg', fileName: 'a1.jpg' },
+          { filePath: '/cache/a2.png', mimeType: 'image/png', fileName: 'a2.png' },
+        ],
+      }),
+      convertFileSrc: (p) => `capacitor://localhost/_capacitor_file_${p}`,
+      fetchBlob: async (url) => new Blob([url], { type: url.endsWith('.png') ? 'image/png' : 'image/jpeg' }),
+      ...overrides,
+    });
+
+    // iOS 保序 P1 -> P2 -> P3
+    const iosRes = await pickPhotosWithAdapters({ multiple: true, maxCount: 20 }, makeAdapters());
+    assert.equal(iosRes.supported, true);
+    assert.equal(iosRes.cancelled, false);
+    assert.deepEqual(
+      iosRes.files.map((f) => f.name),
+      ['photo_01.jpg', 'photo_02.png', 'photo_03.jpg'],
+      'iOS 原生选图必须严格保持用户点选顺序',
+    );
+
+    // Android 保序
+    const andRes = await pickPhotosWithAdapters(
+      { multiple: true, maxCount: 10 },
+      makeAdapters({ getPlatform: () => 'android' }),
+    );
+    assert.equal(andRes.supported, true);
+    assert.equal(andRes.cancelled, false);
+    assert.deepEqual(
+      andRes.files.map((f) => f.name),
+      ['a1.jpg', 'a2.png'],
+      'Android 原生选图必须严格保持用户点选顺序',
+    );
+
+    // 取消静默
+    const cancelRes = await pickPhotosWithAdapters(
+      undefined,
+      makeAdapters({ pickIOS: async () => ({ cancelled: true, images: [] }) }),
+    );
+    assert.equal(cancelRes.supported, true);
+    assert.equal(cancelRes.cancelled, true);
+    assert.equal(cancelRes.files.length, 0);
+
+    // Web 回退
+    const webRes = await pickPhotosWithAdapters(
+      undefined,
+      makeAdapters({ isNativePlatform: () => false, getPlatform: () => 'web' }),
+    );
+    assert.equal(webRes.supported, false);
+    assert.equal(webRes.cancelled, false);
+    assert.equal(webRes.files.length, 0);
+
+    // HarmonyOS 回退
+    const hmRes = await pickPhotosWithAdapters(
+      undefined,
+      makeAdapters({ isNativePlatform: () => true, getPlatform: () => 'harmonyos' }),
+    );
+    assert.equal(hmRes.supported, false);
+    assert.equal(hmRes.files.length, 0);
+
+    // 原生 UNIMPLEMENTED 自动回退
+    const unimplRes = await pickPhotosWithAdapters(
+      undefined,
+      makeAdapters({
+        pickIOS: async () => {
+          const e = new Error('not implemented');
+          e.code = 'UNIMPLEMENTED';
+          throw e;
+        },
+      }),
+    );
+    assert.equal(unimplRes.supported, false);
+    assert.equal(unimplRes.cancelled, false);
+  }
+
   console.log(
-    '✅ Core algorithm verification passed (filename template/UTF-8/Windows, Markdown prototype guard, Seeded CC Grouping ROI-whitened crop/Otsu/bridge/ruled-line/white-gap wall/inward option trim/heteroatom & reaction-arrow hard-stop/2-hop cap, local background division white-paper cleaner & bw_enhance color diagram guard, print layout anti-collapse & oversized page vertical slicing, Stage-1/2 non-overlapping figures merge protection, choice anti-split, i18n ICU plural, question bbox ink snap & dangling digit 1 rescue, XY-Cut sort & edge-stub filter, dual-page seam split & merge, SemVer 2.0 prerelease & channel selection, ONNX PP-DocLayout decode/NMS/fusion, hard exclusion zone & anti-self-whitening guardrail, stream reconcile ONNX preserve, SHA-256 Fail-Closed & redirect guard, official GitHub URL/port guard, staged prerelease versionCode slots, same-col overlap capstone fusion, guarded dropFigureIds, cross-page question merge & undo, continuation heuristic, wide synthesis-route diagram protection, Vision coord convert, native OCR snap/CJK edge trim, pure diagram+subquestion fusion, Stage-2 thin edge-stub fake FIG rejection, removeFigureFromQuestion renumber/undo, smiles-drawer SVG validation, wide diagram anti-truncation & (1) bottom hard-stop, Stage-2 ID collision sentinel rename, 4-tier ONNX plus-L/L-INT8 decode & hardware recommend, tri-state viewport & fold crease protection).',
+    '✅ Core algorithm verification passed (filename template/UTF-8/Windows, Markdown prototype guard, Seeded CC Grouping ROI-whitened crop/Otsu/bridge/ruled-line/white-gap wall/inward option trim/heteroatom & reaction-arrow hard-stop/2-hop cap, local background division white-paper cleaner & bw_enhance color diagram guard, print layout anti-collapse & oversized page vertical slicing, Stage-1/2 non-overlapping figures merge protection, choice anti-split, i18n ICU plural, question bbox ink snap & dangling digit 1 rescue, XY-Cut sort & edge-stub filter, dual-page seam split & merge, SemVer 2.0 prerelease & channel selection, ONNX PP-DocLayout decode/NMS/fusion, hard exclusion zone & anti-self-whitening guardrail, stream reconcile ONNX preserve, SHA-256 Fail-Closed & redirect guard, official GitHub URL/port guard, staged prerelease versionCode slots, same-col overlap capstone fusion, guarded dropFigureIds, cross-page question merge & undo, continuation heuristic, wide synthesis-route diagram protection, Vision coord convert, native OCR snap/CJK edge trim, pure diagram+subquestion fusion, Stage-2 thin edge-stub fake FIG rejection, removeFigureFromQuestion renumber/undo, smiles-drawer SVG validation, wide diagram anti-truncation & (1) bottom hard-stop, Stage-2 ID collision sentinel rename, 4-tier ONNX plus-L/L-INT8 decode & hardware recommend, tri-state viewport & fold crease protection, nativePhotoPicker routing/ordering/cancel/fallback).',
   );
 } finally {
   fs.rmSync(tmpDir, { recursive: true, force: true });

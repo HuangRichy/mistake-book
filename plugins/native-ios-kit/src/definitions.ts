@@ -486,6 +486,22 @@ export interface RecognizeTextLayoutResult {
   lines: NativeOcrLineResult[];
 }
 
+export interface PickPhotosOptions {
+  multiple?: boolean;
+  maxCount?: number;
+}
+
+export interface PickedPhotoItem {
+  filePath: string;
+  mimeType: string;
+  fileName: string;
+}
+
+export interface PickPhotosResult {
+  cancelled: boolean;
+  images: PickedPhotoItem[];
+}
+
 export interface NativeIOSKitPlugin {
   showTabBar(options: ShowTabBarOptions): Promise<void>;
   hideTabBar(): Promise<void>;
@@ -522,6 +538,7 @@ export interface NativeIOSKitPlugin {
   updateCaptureLiveActivity(options: UpdateCaptureLiveActivityOptions): Promise<{ updated: boolean }>;
   endCaptureLiveActivity(options?: EndCaptureLiveActivityOptions): Promise<EndCaptureLiveActivityResult>;
   recognizeTextLayout(options: RecognizeTextLayoutOptions): Promise<RecognizeTextLayoutResult>;
+  pickPhotos(options?: PickPhotosOptions): Promise<PickPhotosResult>;
   addListener(
     eventName: 'tabSelected',
     listenerFunc: (event: TabSelectedEvent) => void,
