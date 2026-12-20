@@ -103,7 +103,7 @@ const enUS: Record<TranslationKey, string> = {
   'capture.empty.batchTip': 'Tip: Batch scanning continues in the background. Dynamic Island or notifications will alert you when done.',
 
   'capture.apiDialog.title': 'AI API Key Not Configured',
-  'capture.apiDialog.entryDesc': 'Add an API Key in Settings for automatic question recognition, or draw boxes manually to save image crops.',
+  'capture.apiDialog.entryDesc': 'After adding an API Key in Settings, images are sent directly to your configured provider for recognition. Your library stays local by default and cloud sync is off. You can also draw boxes manually to save crops.',
   'capture.apiDialog.retryDesc': 'Automatic recognition requires an OpenAI or Gemini API Key.',
   'capture.apiDialog.goSettings': 'Open Settings',
   'capture.apiDialog.manualContinue': 'Crop Manually',
@@ -800,7 +800,7 @@ const enUS: Record<TranslationKey, string> = {
   'settings.row.advanced': 'Advanced',
   'settings.row.advancedLogs': '{count} {count, plural, one {log} other {logs}}',
   'settings.row.aboutVersion': 'Version',
-  'settings.footer': 'All mistakes and images are stored locally by default. API Keys never leave your device except to call your configured provider.',
+  'settings.footer': 'Your question bank stays on this device by default with no app backend required. When cloud AI recognition runs, images are sent directly to your configured provider. Cloud sync is off by default and optional.',
   'settings.saveModelFailed': 'Failed to save model settings: {error}',
   'settings.saveModelFailedGeneric': 'Failed to save model settings. Please retry.',
   'settings.saveAdvancedFailed': 'Failed to save advanced settings: {error}',
@@ -1582,6 +1582,14 @@ const enUS: Record<TranslationKey, string> = {
   'autoUpdate.settings.channelStable': 'Stable',
   'autoUpdate.settings.channelSnapshot': 'Snapshot',
   'autoUpdate.settings.checkNow': 'Check for updates now',
+  'aiModels.privacyNote': 'Your question bank stays on this device by default with no app backend required. When cloud AI recognition runs, images are sent directly to your configured provider. Cloud sync is off by default and optional.',
+  'dataBackup.missingBlobs.title': 'Backup is missing images',
+  'dataBackup.missingBlobs.message': '{questions} {questions, plural, one {question references} other {questions reference}} {blobs} missing or empty {blobs, plural, one {image} other {images}} in this backup (items: {indices}). Skip missing images and continue partial restore?',
+  'dataBackup.missingBlobs.moreSuffix': ' (+{total} total)',
+  'dataBackup.missingBlobs.cancel': 'Cancel import',
+  'dataBackup.missingBlobs.proceed': 'Continue partial restore',
+  'dataBackup.missingBlobs.cancelled': 'Import cancelled. Local data was not modified.',
+  'dataBackup.missingBlobs.partialDone': 'Partial restore complete: +{added} added, {updated} updated, {skipped} skipped, {blobs} imported, {missing} still missing.',
 };
 
 export default enUS;

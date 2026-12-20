@@ -115,6 +115,9 @@ function makeQuestion(id, updatedAt, opts = {}) {
     subject: opts.subject ?? '数学',
     tags: opts.tags ?? [],
     answerSpaceMm: 30,
+    ...(opts.userNote !== undefined ? { userNote: opts.userNote } : {}),
+    ...(opts.aiAnalysis !== undefined ? { aiAnalysis: opts.aiAnalysis } : {}),
+    ...(opts.folderId !== undefined ? { folderId: opts.folderId } : {}),
     createdAt: opts.createdAt ?? updatedAt,
     updatedAt,
     ...(opts.deleted ? { deleted: true } : {}),
@@ -149,14 +152,32 @@ class MemoryLocalStore {
     let appliedFolders = 0;
     for (const f of folderCandidates) {
       const cur = this.folders.get(f.id);
-      if (!cur || f.updatedAt > cur.updatedAt || (f.updatedAt === cur.updatedAt && !cur.deleted && f.deleted)) {
+      if (
+        !cur ||
+        f.updatedAt > cur.updatedAt ||
+        (f.updatedAt === cur.updatedAt && !cur.deleted && f.deleted) ||
+        (f.updatedAt === cur.updatedAt &&
+          !cur.deleted &&
+          !f.deleted &&
+          this.canonicalFolderFp &&
+          this.canonicalFolderFp(f) > this.canonicalFolderFp(cur))
+      ) {
         this.folders.set(f.id, structuredClone(f));
         appliedFolders += 1;
       }
     }
     for (const q of questionCandidates) {
       const cur = this.questions.get(q.id);
-      if (!cur || q.updatedAt > cur.updatedAt || (q.updatedAt === cur.updatedAt && !cur.deleted && q.deleted)) {
+      if (
+        !cur ||
+        q.updatedAt > cur.updatedAt ||
+        (q.updatedAt === cur.updatedAt && !cur.deleted && q.deleted) ||
+        (q.updatedAt === cur.updatedAt &&
+          !cur.deleted &&
+          !q.deleted &&
+          this.canonicalQuestionFp &&
+          this.canonicalQuestionFp(q) > this.canonicalQuestionFp(cur))
+      ) {
         this.questions.set(q.id, structuredClone(q));
         appliedQuestions += 1;
       }
@@ -240,8 +261,18 @@ class MockRemoteProvider {
 
 try {
   const syncMod = await loadTsModule('src/services/sync/syncEngine.ts');
+  const zipMod = await loadTsModule('src/services/sync/zipBackup.ts');
   const dbMod = await loadTsModule('src/db/index.ts');
-  const { runIncrementalSyncWithStore, SyncConflictError } = syncMod;
+  const { default: JSZip } = await import(pathToFileURL(path.join(rootDir, 'node_modules/jszip/lib/index.js')).href);
+  const {
+    runIncrementalSyncWithStore,
+    SyncConflictError,
+    mergeQuestionLists,
+    mergeFolderLists,
+    canonicalQuestionFingerprint,
+    canonicalFolderFingerprint,
+  } = syncMod;
+  const { importBackupZipWithStore } = zipMod;
   const {
     withBlobGcSuspended,
     isBlobGcSuspended,
@@ -460,8 +491,208 @@ try {
     assert.ok(protectedKeys.has('k_active.png'));
   }
 
+  // 8. ZIP 导入缺失 / 0 字节图片预检阻断、本地已有图无感通过与用户确认后部分恢复
+  {
+    const makeMemoryZipStore = (questions = [], folders = [], blobs = {}, hooks = {}) => {
+      const qMap = new Map(questions.map((q) => [q.id, structuredClone(q)]));
+      const fMap = new Map(folders.map((f) => [f.id, structuredClone(f)]));
+      const bMap = new Map(Object.entries(blobs));
+      return {
+        qMap,
+        fMap,
+        bMap,
+        async getQuestions() {
+          const list = Array.from(qMap.values()).map((q) => structuredClone(q));
+          if (hooks.onAfterSnapshot) await hooks.onAfterSnapshot(this);
+          return list;
+        },
+        async getFolders() {
+          return Array.from(fMap.values()).map((f) => structuredClone(f));
+        },
+        async getBlob(key) {
+          return bMap.get(key);
+        },
+        async runRestoreTransaction(fn) {
+          if (hooks.onBeforeTx) await hooks.onBeforeTx(this);
+          return fn({
+            getQuestions: async () => Array.from(qMap.values()).map((q) => structuredClone(q)),
+            getFolders: async () => Array.from(fMap.values()).map((f) => structuredClone(f)),
+            getBlob: async (key) => bMap.get(key),
+            saveBlob: async (key, blob) => {
+              bMap.set(key, blob);
+            },
+            putFolders: async (list) => {
+              for (const item of list) fMap.set(item.id, structuredClone(item));
+            },
+            putQuestions: async (list) => {
+              for (const item of list) qMap.set(item.id, structuredClone(item));
+            },
+          });
+        },
+      };
+    };
+
+    const qMissing = makeQuestion('qm_1', 2000, { sourceBlobKey: 'missing_src.png' });
+    const qZero = makeQuestion('qm_2', 2000, { sourceBlobKey: 'zero_src.png' });
+    const qGood = makeQuestion('qm_3', 2000, { sourceBlobKey: 'good_src.png' });
+    const badZip = new JSZip();
+    badZip.file('manifest.json', JSON.stringify({
+      version: 1,
+      updatedAt: 2000,
+      questions: [qMissing, qZero, qGood],
+      folders: [],
+    }));
+    badZip.file('blobs/zero_src.png', new Uint8Array(0));
+    badZip.file('blobs/good_src.png', new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]));
+    const badZipBytes = await badZip.generateAsync({ type: 'uint8array' });
+
+    // 8a. 未允许部分恢复时必须阻断并零写入，且准确列出受影响题号与缺失/0 字节图片
+    const emptyStore = makeMemoryZipStore();
+    const blockedRes = await importBackupZipWithStore(badZipBytes, emptyStore);
+    assert.equal(blockedRes.status, 'needs_confirmation', '存在缺失或 0 字节图片时必须暂停等待用户确认');
+    assert.equal(emptyStore.qMap.size, 0, '确认前绝不能向本地写入任何题目');
+    assert.equal(emptyStore.bMap.size, 0, '确认前绝不能向本地写入任何图片');
+    assert.equal(blockedRes.preflight.affectedQuestions.length, 2);
+    assert.deepEqual(
+      blockedRes.preflight.affectedQuestions.map((x) => x.questionIndex),
+      [1, 2],
+    );
+    assert.deepEqual(blockedRes.preflight.missingBlobKeys, ['missing_src.png']);
+    assert.deepEqual(blockedRes.preflight.zeroByteBlobKeys, ['zero_src.png']);
+
+    // 8b. 本地已存在有效 blob 时自动排除缺图告警并无感完整恢复
+    const storeWithLocal = makeMemoryZipStore([], [], {
+      'missing_src.png': fakeImg('local-ok-1'),
+      'zero_src.png': fakeImg('local-ok-2'),
+    });
+    const okRes = await importBackupZipWithStore(badZipBytes, storeWithLocal);
+    assert.equal(okRes.status, 'completed', '本地已有有效图片时应直接通过预检无感恢复');
+    assert.equal(okRes.addedQuestions, 3);
+    assert.equal(okRes.importedBlobs, 1);
+    assert.equal(okRes.skippedBlobs, 2);
+    assert.equal(okRes.missingReferencedBlobs.length, 0);
+
+    // 8c. 用户明确确认忽略缺图继续部分恢复
+    const partialStore = makeMemoryZipStore();
+    const partialRes = await importBackupZipWithStore(badZipBytes, partialStore, {
+      allowPartialMissingBlobs: true,
+    });
+    assert.equal(partialRes.status, 'completed');
+    assert.equal(partialRes.addedQuestions, 3);
+    assert.equal(partialRes.importedBlobs, 1);
+    assert.deepEqual(partialRes.missingReferencedBlobs.sort(), ['missing_src.png', 'zero_src.png']);
+  }
+
+  // 9. ZIP 导入解压期间本地记录被更新 -> 事务内重读保护，绝不被旧快照覆盖，且统计准确
+  {
+    const oldQ = makeQuestion('q_race', 1000, { sourceBlobKey: 'race_old.png', userNote: '初始' });
+    const backupQ = makeQuestion('q_race', 2000, { sourceBlobKey: 'race_bak.png', userNote: '旧备份' });
+    const backupNew = makeQuestion('q_new', 2000, { sourceBlobKey: 'race_new.png', userNote: '新题' });
+    const oldF = { id: 'f_race', name: '旧名', createdAt: 100, updatedAt: 1000 };
+    const backupF = { id: 'f_race', name: '备份名', createdAt: 100, updatedAt: 2000 };
+
+    const raceZip = new JSZip();
+    raceZip.file('manifest.json', JSON.stringify({
+      version: 1,
+      updatedAt: 2000,
+      questions: [backupQ, backupNew],
+      folders: [backupF],
+    }));
+    raceZip.file('blobs/race_bak.png', new Uint8Array([1, 2, 3, 4]));
+    raceZip.file('blobs/race_new.png', new Uint8Array([5, 6, 7, 8]));
+    const raceZipBytes = await raceZip.generateAsync({ type: 'uint8array' });
+
+    const qMap = new Map([[oldQ.id, structuredClone(oldQ)]]);
+    const fMap = new Map([[oldF.id, structuredClone(oldF)]]);
+    const bMap = new Map([['race_old.png', fakeImg('old')]]);
+    const raceStore = {
+      async getQuestions() {
+        return Array.from(qMap.values()).map((q) => structuredClone(q));
+      },
+      async getFolders() {
+        return Array.from(fMap.values()).map((f) => structuredClone(f));
+      },
+      async getBlob(key) {
+        return bMap.get(key);
+      },
+      async runRestoreTransaction(fn) {
+        // 模拟解压校验完毕、进入写入事务前，用户已在本地把 q_race 和 f_race 更新到 updatedAt=5000
+        qMap.set('q_race', makeQuestion('q_race', 5000, { sourceBlobKey: 'race_old.png', userNote: '用户最新笔记' }));
+        fMap.set('f_race', { id: 'f_race', name: '用户最新文件夹', createdAt: 100, updatedAt: 5000 });
+        return fn({
+          getQuestions: async () => Array.from(qMap.values()).map((q) => structuredClone(q)),
+          getFolders: async () => Array.from(fMap.values()).map((f) => structuredClone(f)),
+          getBlob: async (key) => bMap.get(key),
+          saveBlob: async (key, blob) => { bMap.set(key, blob); },
+          putFolders: async (list) => { for (const item of list) fMap.set(item.id, structuredClone(item)); },
+          putQuestions: async (list) => { for (const item of list) qMap.set(item.id, structuredClone(item)); },
+        });
+      },
+    };
+
+    const raceRes = await importBackupZipWithStore(raceZipBytes, raceStore);
+    assert.equal(raceRes.status, 'completed');
+    assert.equal(qMap.get('q_race').userNote, '用户最新笔记', '事务内重读保护必须阻止旧备份覆盖更新的本地题目');
+    assert.equal(fMap.get('f_race').name, '用户最新文件夹', '事务内重读保护必须阻止旧备份覆盖更新的本地文件夹');
+    assert.ok(qMap.has('q_new'), '未冲突的新题仍须正常导入');
+    assert.equal(raceRes.addedQuestions, 1, '实际新增题数必须为 1');
+    assert.equal(raceRes.updatedQuestions, 0, '被跳过的冲突题绝不能计入更新数');
+    assert.equal(raceRes.importedBlobs, 1, '被跳过题目的备份图片不应作为孤儿图写入');
+    assert.ok(!bMap.has('race_bak.png'), 'race_bak.png 不应落盘');
+  }
+
+  // 10. 相同 ID、相同 updatedAt、不同笔记的确定性收敛与双份笔记保留（含文件夹对称收敛）
+  {
+    const qA = makeQuestion('same_id', 3000, {
+      sourceBlobKey: 'shared.png',
+      markdownContent: '题目正文',
+      userNote: '设备 A 的笔记内容',
+    });
+    const qB = makeQuestion('same_id', 3000, {
+      sourceBlobKey: 'shared.png',
+      markdownContent: '题目正文',
+      userNote: '设备 B 的笔记内容',
+    });
+
+    const mergeAB = mergeQuestionLists([qA], [qB]);
+    const mergeBA = mergeQuestionLists([qB], [qA]);
+
+    assert.equal(mergeAB.merged.length, 2, '应保留主版本与确定性冲突副本');
+    assert.equal(mergeBA.merged.length, 2, '交换输入顺序后记录数必须完全一致');
+
+    const mainAB = mergeAB.merged.find((q) => q.id === 'same_id');
+    const mainBA = mergeBA.merged.find((q) => q.id === 'same_id');
+    assert.equal(
+      canonicalQuestionFingerprint(mainAB),
+      canonicalQuestionFingerprint(mainBA),
+      '交换 local/remote 输入顺序后主版本必须完全一致',
+    );
+
+    const allNotesAB = new Set(mergeAB.merged.map((q) => q.userNote));
+    const allNotesBA = new Set(mergeBA.merged.map((q) => q.userNote));
+    assert.ok(allNotesAB.has('设备 A 的笔记内容') && allNotesAB.has('设备 B 的笔记内容'), 'AB 方向两份笔记均可找回');
+    assert.ok(allNotesBA.has('设备 A 的笔记内容') && allNotesBA.has('设备 B 的笔记内容'), 'BA 方向两份笔记均可找回');
+
+    // 再执行一次合并必须 100% 幂等（0 推送、0 本地更新、无重复冲突副本）
+    const idempotent = mergeQuestionLists(mergeAB.merged, mergeBA.merged);
+    assert.equal(idempotent.merged.length, 2);
+    assert.equal(idempotent.toUpdateLocal.length, 0);
+    assert.equal(idempotent.pushedToRemote, 0);
+
+    // 文件夹同时间戳对称收敛
+    const fA = { id: 'f_eq', name: '文件夹甲', createdAt: 100, updatedAt: 3000 };
+    const fB = { id: 'f_eq', name: '文件夹乙', createdAt: 100, updatedAt: 3000 };
+    const fmAB = mergeFolderLists([fA], [fB]);
+    const fmBA = mergeFolderLists([fB], [fA]);
+    assert.equal(
+      canonicalFolderFingerprint(fmAB.merged[0]),
+      canonicalFolderFingerprint(fmBA.merged[0]),
+      '文件夹同时间戳合并交换输入顺序后必须选出完全一致的版本',
+    );
+  }
+
   console.log(
-    '✅ Sync engine mock integration tests passed (first sync/zero secrets, incremental sync & idempotency, soft-delete propagation, 412 conflict retry & exhaustion, round-1 failed upload retry & partial status, GC mutex guard & soft-delete protection).',
+    '✅ Sync engine & ZIP backup integration tests passed (first sync/zero secrets, incremental sync & idempotency, soft-delete propagation, 412 conflict retry & exhaustion, round-1 failed upload retry & partial status, GC mutex guard & soft-delete protection, ZIP missing/zero-byte preflight, ZIP in-tx re-read protection, equal-timestamp deterministic convergence).',
   );
 } finally {
   fs.rmSync(tmpDir, { recursive: true, force: true });

@@ -1006,6 +1006,8 @@ export function AiModelsSubpage({
               </div>
             </div>
           )}
+
+          <p className="lg-group-footer">{t('aiModels.privacyNote')}</p>
         </section>
       </SubpageShell>
 

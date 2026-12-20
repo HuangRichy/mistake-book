@@ -174,9 +174,89 @@ export function collectReferencedBlobKeys(
   return keys;
 }
 
+function normalizeFiguresForFingerprint(figures: MistakeQuestion['figures']) {
+  const list = Array.isArray(figures) ? figures : [];
+  return list
+    .map((f) => ({
+      bbox: Array.isArray(f.bbox) ? f.bbox : [0, 0, 0, 0],
+      blobKey: f.blobKey ?? '',
+      cleanMode: f.cleanMode ?? 'original',
+      id: f.id ?? '',
+      renderMode: f.renderMode ?? 'image',
+      smiles: f.smiles ?? '',
+    }))
+    .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+}
+
+function normalizeTagsForFingerprint(tags: string[] | undefined): string[] {
+  if (!Array.isArray(tags)) return [];
+  return Array.from(new Set(tags)).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+}
+
+/**
+ * 计算题目的规范化内容指纹（按键名有序序列化，仅用 UTF-16 码元比较，跨语言环境 100% 确定）
+ */
+export function canonicalQuestionFingerprint(q: MistakeQuestion): string {
+  return JSON.stringify({
+    aiAnalysis: q.aiAnalysis ?? '',
+    answerSpaceMm: Number(q.answerSpaceMm) || 0,
+    createdAt: Number(q.createdAt) || 0,
+    cropCleanMode: q.cropCleanMode ?? '',
+    croppedQuestionBlobKey: q.croppedQuestionBlobKey ?? '',
+    figures: normalizeFiguresForFingerprint(q.figures),
+    folderId: q.folderId ?? '',
+    markdownContent: q.markdownContent ?? '',
+    questionBBox: Array.isArray(q.questionBBox) ? q.questionBBox : [0, 0, 0, 0],
+    renderMode: q.renderMode ?? 'hybrid',
+    sourceBlobKey: q.sourceBlobKey ?? '',
+    subject: q.subject ?? '',
+    tags: normalizeTagsForFingerprint(q.tags),
+    userNote: q.userNote ?? '',
+  });
+}
+
+/**
+ * 计算文件夹的规范化内容指纹（跨语言环境 100% 确定）
+ */
+export function canonicalFolderFingerprint(f: FolderItem): string {
+  return JSON.stringify({
+    color: f.color ?? '',
+    createdAt: Number(f.createdAt) || 0,
+    name: f.name ?? '',
+  });
+}
+
+function buildConflictCopy(
+  originalId: string,
+  loser: MistakeQuestion,
+  loserFingerprint: string,
+): MistakeQuestion {
+  const shortHash = computeManifestHash(loserFingerprint).replace(/^fnv1a-/, '').slice(0, 8);
+  const conflictId = `${originalId}__conflict_${shortHash}`;
+  const conflictTag = '同步冲突副本';
+  const nextTags = Array.isArray(loser.tags)
+    ? loser.tags.includes(conflictTag)
+      ? loser.tags
+      : [...loser.tags, conflictTag]
+    : [conflictTag];
+  const existingNote = (loser.userNote ?? '').trim();
+  const nextNote = existingNote
+    ? existingNote
+    : '与另一端同时修改，已自动保留为冲突副本';
+  return {
+    ...loser,
+    id: conflictId,
+    tags: nextTags,
+    userNote: nextNote,
+    deleted: false,
+  };
+}
+
 /**
  * 按每道题的 updatedAt 执行 Last-Write-Wins（LWW）双向合并
- * 完整保留 deleted: true 软删除标记以保证删除状态在多端正确传播
+ * - 完整保留 deleted: true 软删除标记以保证删除状态在多端正确传播
+ * - 时间戳相同但内容不同时：以规范化指纹字典序确定性选出主版本（两端交换顺序结果完全一致），
+ *   并将落败版本保留为确定性冲突副本，防止任何一端笔记静默丢失
  */
 export function mergeQuestionLists(
   localQuestions: MistakeQuestion[],
@@ -194,6 +274,7 @@ export function mergeQuestionLists(
 
   const allIds = new Set<string>([...localMap.keys(), ...remoteMap.keys()]);
   const merged: MistakeQuestion[] = [];
+  const mergedIdSet = new Set<string>();
   const toUpdateLocal: MistakeQuestion[] = [];
 
   let addedFromRemote = 0;
@@ -201,18 +282,24 @@ export function mergeQuestionLists(
   let pushedToRemote = 0;
   let unchangedCount = 0;
 
+  const pushMerged = (item: MistakeQuestion) => {
+    if (mergedIdSet.has(item.id)) return;
+    mergedIdSet.add(item.id);
+    merged.push(item);
+  };
+
   for (const id of allIds) {
     const local = localMap.get(id);
     const remote = remoteMap.get(id);
 
     if (local && !remote) {
-      merged.push(local);
+      pushMerged(local);
       pushedToRemote += 1;
       continue;
     }
 
     if (!local && remote) {
-      merged.push(remote);
+      pushMerged(remote);
       toUpdateLocal.push(remote);
       addedFromRemote += 1;
       continue;
@@ -223,31 +310,63 @@ export function mergeQuestionLists(
       const remoteTs = Number(remote.updatedAt) || 0;
 
       if (remoteTs > localTs) {
-        merged.push(remote);
+        pushMerged(remote);
         toUpdateLocal.push(remote);
         updatedFromRemote += 1;
       } else if (localTs > remoteTs) {
-        merged.push(local);
+        pushMerged(local);
         pushedToRemote += 1;
       } else {
         // 时间戳一致时若仅一方标记软删除，优先保留删除标记以避免已删条目回弹
         if (!local.deleted && remote.deleted) {
-          merged.push(remote);
+          pushMerged(remote);
           toUpdateLocal.push(remote);
           updatedFromRemote += 1;
         } else if (local.deleted && !remote.deleted) {
-          merged.push(local);
+          pushMerged(local);
           pushedToRemote += 1;
-        } else {
-          merged.push(local);
+        } else if (local.deleted && remote.deleted) {
+          pushMerged(local);
           unchangedCount += 1;
+        } else {
+          const fpLocal = canonicalQuestionFingerprint(local);
+          const fpRemote = canonicalQuestionFingerprint(remote);
+          if (fpLocal === fpRemote) {
+            pushMerged(local);
+            unchangedCount += 1;
+          } else {
+            const remoteWins = fpRemote > fpLocal;
+            const winner = remoteWins ? remote : local;
+            const loser = remoteWins ? local : remote;
+            const loserFp = remoteWins ? fpLocal : fpRemote;
+
+            pushMerged(winner);
+            if (remoteWins) {
+              toUpdateLocal.push(winner);
+              updatedFromRemote += 1;
+            } else {
+              pushedToRemote += 1;
+            }
+
+            const conflictCopy = buildConflictCopy(id, loser, loserFp);
+            if (!localMap.has(conflictCopy.id) && !remoteMap.has(conflictCopy.id)) {
+              pushMerged(conflictCopy);
+              toUpdateLocal.push(conflictCopy);
+              addedFromRemote += 1;
+              pushedToRemote += 1;
+            }
+          }
         }
       }
     }
   }
 
-  // 按更新时间保持稳定顺序
-  merged.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+  // 按更新时间及 ID 保持完全稳定的跨端顺序
+  merged.sort((a, b) => {
+    const diff = (b.updatedAt || 0) - (a.updatedAt || 0);
+    if (diff !== 0) return diff;
+    return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+  });
 
   return {
     merged,
@@ -260,7 +379,8 @@ export function mergeQuestionLists(
 }
 
 /**
- * 按文件夹 updatedAt 执行 Last-Write-Wins（LWW）双向合并，完整保留 deleted: true 软删除墓碑
+ * 按文件夹 updatedAt 执行 Last-Write-Wins（LWW）双向合并，完整保留 deleted: true 软删除墓碑；
+ * 时间戳相同且均为未删除但内容不同时，按规范化指纹确定性收敛
  */
 export function mergeFolderLists(
   localFolders: FolderItem[],
@@ -321,15 +441,33 @@ export function mergeFolderLists(
         } else if (local.deleted && !remote.deleted) {
           merged.push(local);
           pushedToRemote += 1;
-        } else {
+        } else if (local.deleted && remote.deleted) {
           merged.push(local);
           unchangedCount += 1;
+        } else {
+          const fpLocal = canonicalFolderFingerprint(local);
+          const fpRemote = canonicalFolderFingerprint(remote);
+          if (fpLocal === fpRemote) {
+            merged.push(local);
+            unchangedCount += 1;
+          } else if (fpRemote > fpLocal) {
+            merged.push(remote);
+            toUpdateLocal.push(remote);
+            updatedFromRemote += 1;
+          } else {
+            merged.push(local);
+            pushedToRemote += 1;
+          }
         }
       }
     }
   }
 
-  merged.sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0));
+  merged.sort((a, b) => {
+    const diff = (a.createdAt || 0) - (b.createdAt || 0);
+    if (diff !== 0) return diff;
+    return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+  });
 
   return {
     merged,
@@ -342,7 +480,8 @@ export function mergeFolderLists(
 }
 
 /**
- * 在 Dexie 事务内逐条比对 updatedAt 后落盘远端题目与文件夹，防止同步期间用户的本地编辑被旧快照覆盖
+ * 在 Dexie 事务内逐条比对 updatedAt 与确定性内容指纹后落盘远端题目与文件夹，
+ * 防止同步期间用户的本地编辑被旧快照覆盖，并确保同时间戳并发修改双端最终收敛
  */
 async function applyLocalUpdatesInTransaction(
   questionCandidates: MistakeQuestion[],
@@ -366,15 +505,21 @@ async function applyLocalUpdatesInTransaction(
       const currentTs = Number(current.updatedAt) || 0;
       const incomingTs = Number(incoming.updatedAt) || 0;
 
-      if (
-        incomingTs > currentTs ||
-        (incomingTs === currentTs && !current.deleted && incoming.deleted)
-      ) {
-        await db.folders.put({
-          ...incoming,
-          updatedAt: incomingTs > currentTs ? incomingTs : nextUpdatedAt(currentTs),
-        });
+      if (incomingTs > currentTs) {
+        await db.folders.put({ ...incoming, updatedAt: incomingTs });
         appliedFolders += 1;
+      } else if (incomingTs === currentTs) {
+        if (!current.deleted && incoming.deleted) {
+          await db.folders.put({ ...incoming, updatedAt: nextUpdatedAt(currentTs) });
+          appliedFolders += 1;
+        } else if (
+          !current.deleted &&
+          !incoming.deleted &&
+          canonicalFolderFingerprint(incoming) > canonicalFolderFingerprint(current)
+        ) {
+          await db.folders.put({ ...incoming, updatedAt: incomingTs });
+          appliedFolders += 1;
+        }
       }
     }
 
@@ -389,15 +534,21 @@ async function applyLocalUpdatesInTransaction(
       const currentTs = Number(current.updatedAt) || 0;
       const incomingTs = Number(incoming.updatedAt) || 0;
 
-      if (
-        incomingTs > currentTs ||
-        (incomingTs === currentTs && !current.deleted && incoming.deleted)
-      ) {
-        await db.questions.put({
-          ...incoming,
-          updatedAt: incomingTs > currentTs ? incomingTs : nextUpdatedAt(currentTs),
-        });
+      if (incomingTs > currentTs) {
+        await db.questions.put({ ...incoming, updatedAt: incomingTs });
         appliedQuestions += 1;
+      } else if (incomingTs === currentTs) {
+        if (!current.deleted && incoming.deleted) {
+          await db.questions.put({ ...incoming, updatedAt: nextUpdatedAt(currentTs) });
+          appliedQuestions += 1;
+        } else if (
+          !current.deleted &&
+          !incoming.deleted &&
+          canonicalQuestionFingerprint(incoming) > canonicalQuestionFingerprint(current)
+        ) {
+          await db.questions.put({ ...incoming, updatedAt: incomingTs });
+          appliedQuestions += 1;
+        }
       }
     }
   });

@@ -48,12 +48,14 @@ import {
 } from '../../db';
 import { t as i18nT, useI18n, type TranslationKey } from '../../i18n';
 import { detectThinkingDialect } from '../../services/ai/thinkingDialect';
+import { createPortal } from 'react-dom';
 import {
   createSyncProvider,
   exportBackupZip,
   importBackupZip,
   runSyncWithConfig,
   type SyncLogEntry,
+  type ZipBackupPreflightReport,
 } from '../../services/sync';
 import {
   getCurrentAppVersion,
@@ -355,6 +357,11 @@ export function SettingsPage({ viewport }: SettingsPageProps = {}) {
   const [exporting, setExporting] = useState(false);
   const [importing, setImporting] = useState(false);
   const [backupNotice, setBackupNotice] = useState<StatusNotice | null>(null);
+  const [pendingZipConfirm, setPendingZipConfirm] = useState<{
+    file: File;
+    preflight: ZipBackupPreflightReport;
+    message: string;
+  } | null>(null);
   const backupOpLockRef = useRef(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -968,36 +975,78 @@ export function SettingsPage({ viewport }: SettingsPageProps = {}) {
     fileInputRef.current?.click();
   };
 
-  const handleImportZipChange = async (e: ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    e.target.value = '';
-    if (!file) return;
-    if (!configLoaded || syncRuntime.syncing || backupOpLockRef.current) return;
+  const formatMissingBlobMessage = (preflight: ZipBackupPreflightReport): string => {
+    const indices = preflight.affectedQuestions
+      .map((item) => (item.questionIndex > 0 ? `#${item.questionIndex}` : item.questionId.slice(0, 6)));
+    const maxPreview = 6;
+    const previewList = indices.slice(0, maxPreview).join('、');
+    const indicesText =
+      indices.length > maxPreview
+        ? `${previewList}${i18nT('dataBackup.missingBlobs.moreSuffix', { total: indices.length })}`
+        : previewList;
+    return i18nT('dataBackup.missingBlobs.message', {
+      questions: preflight.affectedQuestions.length,
+      blobs: preflight.totalMissingBlobCount,
+      indices: indicesText,
+    });
+  };
 
+  const executeZipImport = async (file: File, allowPartialMissingBlobs: boolean) => {
+    if (!configLoaded || syncRuntime.syncing || backupOpLockRef.current) return;
     backupOpLockRef.current = true;
     setImporting(true);
     setBackupNotice({
       type: 'info',
       text: i18nT('settings.backupParsing', { fileName: file.name }),
     });
+    let pendingNativePrompt: { preflight: ZipBackupPreflightReport; message: string } | null = null;
     try {
-      const res = await importBackupZip(file, (msg) => {
-        if (mountedRef.current) {
-          setBackupNotice({ type: 'info', text: msg });
-        }
+      const res = await importBackupZip(file, {
+        allowPartialMissingBlobs,
+        onProgress: (msg) => {
+          if (mountedRef.current) {
+            setBackupNotice({ type: 'info', text: msg });
+          }
+        },
       });
+      if (!mountedRef.current) return;
+      if (res.status === 'needs_confirmation' && res.preflight) {
+        const message = formatMissingBlobMessage(res.preflight);
+        if (isNativeIOSPlatform()) {
+          pendingNativePrompt = { preflight: res.preflight, message };
+        } else {
+          void haptics.notifyWarning();
+          setPendingZipConfirm({ file, preflight: res.preflight, message });
+          setBackupNotice({ type: 'info', text: message });
+        }
+        return;
+      }
       await refreshStorageStats();
       if (!mountedRef.current) return;
-      void haptics.notifySuccess();
-      setBackupNotice({
-        type: 'success',
-        text: i18nT('settings.backupImportedFull', {
-          added: res.addedQuestions,
-          updated: res.updatedQuestions,
-          skipped: res.skippedQuestions,
-          blobs: res.importedBlobs,
-        }),
-      });
+      if (res.missingReferencedBlobs.length > 0) {
+        void haptics.notifyWarning();
+        setBackupNotice({
+          type: 'success',
+          text: i18nT('dataBackup.missingBlobs.partialDone', {
+            added: res.addedQuestions,
+            updated: res.updatedQuestions,
+            skipped: res.skippedQuestions,
+            blobs: res.importedBlobs,
+            missing: res.missingReferencedBlobs.length,
+          }),
+        });
+      } else {
+        void haptics.notifySuccess();
+        setBackupNotice({
+          type: 'success',
+          text: i18nT('settings.backupImportedFull', {
+            added: res.addedQuestions,
+            updated: res.updatedQuestions,
+            skipped: res.skippedQuestions,
+            blobs: res.importedBlobs,
+          }),
+        });
+      }
     } catch (err) {
       if (!mountedRef.current) return;
       void haptics.notifyWarning();
@@ -1011,6 +1060,41 @@ export function SettingsPage({ viewport }: SettingsPageProps = {}) {
         setImporting(false);
       }
     }
+
+    if (pendingNativePrompt && mountedRef.current) {
+      const actionId = await presentNativeAlert({
+        title: i18nT('dataBackup.missingBlobs.title'),
+        message: pendingNativePrompt.message,
+        actions: [
+          {
+            id: 'cancel',
+            title: i18nT('dataBackup.missingBlobs.cancel'),
+            style: 'cancel',
+          },
+          {
+            id: 'proceed',
+            title: i18nT('dataBackup.missingBlobs.proceed'),
+            style: 'default',
+          },
+        ],
+      });
+      if (!mountedRef.current) return;
+      if (actionId === 'proceed') {
+        await executeZipImport(file, true);
+      } else {
+        setBackupNotice({
+          type: 'info',
+          text: i18nT('dataBackup.missingBlobs.cancelled'),
+        });
+      }
+    }
+  };
+
+  const handleImportZipChange = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    await executeZipImport(file, false);
   };
 
   // ---------------- 5. 安装签名与更新摘要 ----------------
@@ -1648,6 +1732,116 @@ export function SettingsPage({ viewport }: SettingsPageProps = {}) {
         <SigningUpdateSubpage onBack={handleCloseSubpage} />
       )}
       </div>
+
+      {pendingZipConfirm &&
+        createPortal(
+          <div
+            className={`no-print fixed inset-0 z-[70] flex items-center justify-center p-4 ${
+              isAndroidM3 ? 'm3-sheet-backdrop' : 'bg-black/45 backdrop-blur-sm'
+            }`}
+            role="alertdialog"
+            aria-modal="true"
+            aria-labelledby="zip-missing-blobs-title"
+            onClick={() => {
+              setPendingZipConfirm(null);
+              setBackupNotice({
+                type: 'info',
+                text: i18nT('dataBackup.missingBlobs.cancelled'),
+              });
+            }}
+          >
+            {isAndroidM3 ? (
+              <div
+                className="m3-dialog w-full max-w-[340px] p-6"
+                onClick={(e) => e.stopPropagation()}
+              >
+                <h3
+                  id="zip-missing-blobs-title"
+                  className="text-[20px] font-medium leading-7 text-[var(--md-sys-color-on-surface)]"
+                >
+                  {t('dataBackup.missingBlobs.title')}
+                </h3>
+                <p className="mt-3 text-[14px] leading-5 text-[var(--md-sys-color-on-surface-variant)] tabular-nums">
+                  {pendingZipConfirm.message}
+                </p>
+                <div className="mt-6 flex flex-wrap items-center justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void haptics.impactLight();
+                      setPendingZipConfirm(null);
+                      setBackupNotice({
+                        type: 'info',
+                        text: i18nT('dataBackup.missingBlobs.cancelled'),
+                      });
+                    }}
+                    className="m3-btn-text"
+                  >
+                    {t('dataBackup.missingBlobs.cancel')}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void haptics.impactMedium();
+                      const file = pendingZipConfirm.file;
+                      setPendingZipConfirm(null);
+                      void executeZipImport(file, true);
+                    }}
+                    className="m3-btn-filled px-4"
+                  >
+                    {t('dataBackup.missingBlobs.proceed')}
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div
+                className="lg-popover w-full max-w-[330px] overflow-hidden"
+                onClick={(e) => e.stopPropagation()}
+              >
+                <div className="space-y-2 px-5 pb-4 pt-5 text-center">
+                  <h3
+                    id="zip-missing-blobs-title"
+                    className="text-[17px] font-semibold text-[var(--lg-text)]"
+                  >
+                    {t('dataBackup.missingBlobs.title')}
+                  </h3>
+                  <p className="text-[13px] leading-relaxed text-[var(--lg-text-secondary)] tabular-nums">
+                    {pendingZipConfirm.message}
+                  </p>
+                </div>
+                <div className="flex flex-col border-t border-[var(--lg-separator)]">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void haptics.impactMedium();
+                      const file = pendingZipConfirm.file;
+                      setPendingZipConfirm(null);
+                      void executeZipImport(file, true);
+                    }}
+                    className="min-h-[46px] border-b border-[var(--lg-separator)] px-4 text-[15px] font-semibold text-[var(--lg-accent)] active:bg-[var(--lg-surface-secondary)]"
+                  >
+                    {t('dataBackup.missingBlobs.proceed')}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void haptics.impactLight();
+                      setPendingZipConfirm(null);
+                      setBackupNotice({
+                        type: 'info',
+                        text: i18nT('dataBackup.missingBlobs.cancelled'),
+                      });
+                    }}
+                    className="min-h-[46px] px-4 text-[15px] font-medium text-[var(--lg-text-secondary)] active:bg-[var(--lg-surface-secondary)]"
+                  >
+                    {t('dataBackup.missingBlobs.cancel')}
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>,
+          document.body,
+        )}
       </SettingsDualPaneContext.Provider>
     </div>
   );

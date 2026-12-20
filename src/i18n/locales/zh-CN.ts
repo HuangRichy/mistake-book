@@ -101,7 +101,7 @@ const zhCN = {
   'capture.empty.batchTip': '提示：切到后台也能继续批量识图，完成后灵动岛 / 通知会提醒你回来核对。',
 
   'capture.apiDialog.title': '未配置模型 API Key',
-  'capture.apiDialog.entryDesc': '前往设置填写 API Key 后可自动识别错题；也可先手动框选原图保存。',
+  'capture.apiDialog.entryDesc': '前往设置填写 API Key 后，待识别图片会直接发往你配置的模型服务商完成识别；题库默认存本机，云同步默认关闭。也可先手动框选原图保存。',
   'capture.apiDialog.retryDesc': '自动识别需要配置 OpenAI 或 Gemini API Key。',
   'capture.apiDialog.goSettings': '前往设置',
   'capture.apiDialog.manualContinue': '先手动框选',
@@ -798,7 +798,7 @@ const zhCN = {
   'settings.row.advanced': '高级与诊断',
   'settings.row.advancedLogs': '{count} 条日志',
   'settings.row.aboutVersion': '版本',
-  'settings.footer': '所有错题与图片默认加密存储在设备本地，API Key 仅保存在本机。',
+  'settings.footer': '题库数据默认保存在本机，无需自建业务后端；启用云端模型识别时，待识别图片会直接发往你配置的模型服务商；云同步默认关闭且完全可选。',
   'settings.saveModelFailed': '保存模型配置失败：{error}',
   'settings.saveModelFailedGeneric': '保存模型配置失败，请重试',
   'settings.saveAdvancedFailed': '保存高级配置失败：{error}',
@@ -1580,6 +1580,14 @@ const zhCN = {
   'autoUpdate.settings.channelStable': '正式版',
   'autoUpdate.settings.channelSnapshot': '快照版',
   'autoUpdate.settings.checkNow': '立即检查更新',
+  'aiModels.privacyNote': '题库数据默认保存在本机，无需自建业务后端；启用云端模型识别时，待识别图片会直接发往你配置的模型服务商；云同步默认关闭且完全可选。',
+  'dataBackup.missingBlobs.title': '备份包缺少部分图片',
+  'dataBackup.missingBlobs.message': '检测到 {questions} 道题目引用的 {blobs} 张图片在备份包中缺失或为空文件（受影响题号：{indices}）。是否忽略缺图并继续部分恢复？',
+  'dataBackup.missingBlobs.moreSuffix': ' 等 {total} 题',
+  'dataBackup.missingBlobs.cancel': '取消导入',
+  'dataBackup.missingBlobs.proceed': '忽略缺图继续部分恢复',
+  'dataBackup.missingBlobs.cancelled': '已取消导入，本机数据未做任何改动。',
+  'dataBackup.missingBlobs.partialDone': '部分恢复完成：新增 {added} 题，更新 {updated} 题，跳过 {skipped} 题，导入 {blobs} 图，仍缺 {missing} 图。',
 } as const;
 
 export type TranslationKey = keyof typeof zhCN;

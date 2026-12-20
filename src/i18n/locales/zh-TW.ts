@@ -103,7 +103,7 @@ const zhTW: Record<TranslationKey, string> = {
   'capture.empty.batchTip': '提示：切換至背景仍會繼續批次辨識，完成後動態島／通知將提醒你回來核對。',
 
   'capture.apiDialog.title': '未設定模型 API Key',
-  'capture.apiDialog.entryDesc': '前往設定填寫 API Key 後即可自動辨識錯題；也可以先手動框選原圖儲存。',
+  'capture.apiDialog.entryDesc': '前往設定填寫 API Key 後，待辨識圖片會直接傳送至你設定的模型服務商完成辨識；題庫預設存本機，雲端同步預設關閉。也可以先手動框選原圖儲存。',
   'capture.apiDialog.retryDesc': '自動辨識需要設定 OpenAI 或 Gemini API Key。',
   'capture.apiDialog.goSettings': '前往設定',
   'capture.apiDialog.manualContinue': '先手動框選',
@@ -800,7 +800,7 @@ const zhTW: Record<TranslationKey, string> = {
   'settings.row.advanced': '進階與診斷',
   'settings.row.advancedLogs': '{count} 筆紀錄',
   'settings.row.aboutVersion': '版本',
-  'settings.footer': '所有錯題與圖片預設加密儲存在本機裝置，API Key 僅保存在本機。',
+  'settings.footer': '題庫資料預設儲存在本機，無需自建業務後端；啟用雲端模型辨識時，待辨識圖片會直接傳送至你設定的模型服務商；雲端同步預設關閉且完全可選。',
   'settings.saveModelFailed': '儲存模型設定失敗：{error}',
   'settings.saveModelFailedGeneric': '儲存模型設定失敗，請重試',
   'settings.saveAdvancedFailed': '儲存進階設定失敗：{error}',
@@ -1582,6 +1582,14 @@ const zhTW: Record<TranslationKey, string> = {
   'autoUpdate.settings.channelStable': '正式版',
   'autoUpdate.settings.channelSnapshot': '快照版',
   'autoUpdate.settings.checkNow': '立即檢查更新',
+  'aiModels.privacyNote': '題庫資料預設儲存在本機，無需自建業務後端；啟用雲端模型辨識時，待辨識圖片會直接傳送至你設定的模型服務商；雲端同步預設關閉且完全可選。',
+  'dataBackup.missingBlobs.title': '備份包缺少部分圖片',
+  'dataBackup.missingBlobs.message': '偵測到 {questions} 道題目引用的 {blobs} 張圖片在備份包中缺失或為空檔案（受影響題號：{indices}）。是否略過缺圖並繼續部分還原？',
+  'dataBackup.missingBlobs.moreSuffix': ' 等 {total} 題',
+  'dataBackup.missingBlobs.cancel': '取消匯入',
+  'dataBackup.missingBlobs.proceed': '略過缺圖繼續部分還原',
+  'dataBackup.missingBlobs.cancelled': '已取消匯入，本機資料未作任何變更。',
+  'dataBackup.missingBlobs.partialDone': '部分還原完成：新增 {added} 題，更新 {updated} 題，略過 {skipped} 題，匯入 {blobs} 圖，仍缺 {missing} 圖。',
 };
 
 export default zhTW;

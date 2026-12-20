@@ -10,4 +10,8 @@ export {
 export {
   exportBackupZip,
   importBackupZip,
+  type ImportBackupOptions,
+  type ImportBackupResult,
+  type ZipBackupMissingBlobIssue,
+  type ZipBackupPreflightReport,
 } from './zipBackup';
