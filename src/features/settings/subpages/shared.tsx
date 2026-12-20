@@ -1,4 +1,4 @@
-import { createContext, useContext, useMemo, useState, type ReactNode } from 'react';
+import { createContext, useContext, useMemo, useRef, useState, type ReactNode } from 'react';
 import { AlertCircle, ArrowLeft, CheckCircle2, ChevronLeft, Info } from 'lucide-react';
 import { isNativeIOSPlatform } from 'native-ios-kit';
 import { t, useI18n } from '../../../i18n';
@@ -151,6 +151,7 @@ export function SubpageShell({
   useHideTabBarForSubpage(!isDualPane);
   const resolvedZIndexClass = zIndexClass ?? (isAndroidM3 ? 'z-[35]' : 'z-[28]');
   const [subpageScrolled, setSubpageScrolled] = useState(false);
+  const subpageTopEdgeRef = useRef<HTMLDivElement | null>(null);
   const { t: tr } = useI18n();
   const resolvedBackLabel = backLabel ?? tr('settings.title');
 
@@ -254,7 +255,8 @@ export function SubpageShell({
       {hasNativeChrome && isNativeIOS && (
         <div
           aria-hidden="true"
-          data-hidden={subpageScrolled ? 'false' : 'true'}
+          ref={subpageTopEdgeRef}
+          style={{ opacity: 0 }}
           className="ios-subpage-scroll-edge-top no-print"
         />
       )}
@@ -262,7 +264,11 @@ export function SubpageShell({
       <div
         className="h-full w-full overflow-y-auto overscroll-y-contain pb-[calc(44px+var(--safe-bottom))]"
         onScroll={(e) => {
-          const next = e.currentTarget.scrollTop > 8;
+          const st = e.currentTarget.scrollTop;
+          if (subpageTopEdgeRef.current) {
+            subpageTopEdgeRef.current.style.opacity = String(Math.min(1, Math.max(0, st / 28)));
+          }
+          const next = st > 8;
           setSubpageScrolled((prev) => (prev === next ? prev : next));
         }}
       >

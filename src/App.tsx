@@ -134,7 +134,7 @@ export function App() {
   const [selectedPrintIds, setSelectedPrintIds] = useState<string[]>([]);
   const [printFolderId, setPrintFolderId] = useState<string | null>(null);
   const [isScrolled, setIsScrolled] = useState(false);
-  const [isAtTop, setIsAtTop] = useState(true);
+  const topScrollEdgeRef = useRef<HTMLDivElement | null>(null);
   const [exitToastVisible, setExitToastVisible] = useState(false);
   const hasCapturePages = useHasCapturePages();
   const autoUpdateState = useAutoUpdateState();
@@ -251,33 +251,29 @@ export function App() {
     if (isPrintPreview) {
       window.scrollTo({ top: 0, behavior: 'auto' });
       setIsScrolled(false);
-      setIsAtTop(true);
+      if (topScrollEdgeRef.current) {
+        topScrollEdgeRef.current.style.opacity = '0';
+      }
       return;
     }
 
     const savedY = scrollPositionsRef.current[activeTab] ?? 0;
     window.scrollTo({ top: savedY, behavior: 'auto' });
 
-    const handleScroll = (event?: Event) => {
-      const target = event?.target;
-      const innerScrollTop =
-        target instanceof HTMLElement && target !== document.documentElement && target !== document.body
-          ? target.scrollTop
-          : 0;
-      const y = Math.max(window.scrollY, innerScrollTop);
-      if (!event || target === document || target === window || target === document.documentElement || target === document.body) {
-        scrollPositionsRef.current[activeTab] = window.scrollY;
+    const handleScroll = () => {
+      const y = window.scrollY;
+      scrollPositionsRef.current[activeTab] = y;
+      const opacity = Math.min(1, Math.max(0, y / 28));
+      if (topScrollEdgeRef.current) {
+        topScrollEdgeRef.current.style.opacity = String(opacity);
       }
-      setIsAtTop(y <= 8);
       setIsScrolled(y > 34);
     };
     handleScroll();
 
     window.addEventListener('scroll', handleScroll, { passive: true });
-    document.addEventListener('scroll', handleScroll, { passive: true, capture: true });
     return () => {
       window.removeEventListener('scroll', handleScroll);
-      document.removeEventListener('scroll', handleScroll, { capture: true });
     };
   }, [isPrintPreview, activeTab]);
 
@@ -704,7 +700,8 @@ export function App() {
             <>
               <div
                 aria-hidden="true"
-                data-hidden={isAtTop ? 'true' : 'false'}
+                ref={topScrollEdgeRef}
+                style={{ opacity: 0 }}
                 className={`${isNativeIOS ? 'ios-scroll-edge-top' : 'lg-fade-top'} no-print`}
               />
               {!isTabBarHidden && (
