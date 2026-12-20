@@ -1398,8 +1398,8 @@ export function SettingsPage({ viewport }: SettingsPageProps = {}) {
     <div
       className={
         isDualSettings
-          ? 'workbench-dual-grid px-4 pb-8 pt-1.5'
-          : 'space-y-6 px-4 pb-8 pt-1.5'
+          ? 'settings-overview workbench-dual-grid px-4 pb-8 pt-1.5'
+          : 'settings-overview space-y-6 px-4 pb-8 pt-1.5'
       }
       style={
         isDualSettings
@@ -1429,9 +1429,7 @@ export function SettingsPage({ viewport }: SettingsPageProps = {}) {
 
       {/* 分组 1：外观与语言 & 打印与 PDF 导出 */}
       <section aria-label={t('settings.group.appAndAppearance')}>
-        {(isAndroidM3 || isHarmonyDesign) && (
-          <h2 className="lg-group-header">{t('settings.group.appAndAppearance')}</h2>
-        )}
+        <h2 className="lg-group-header">{t('settings.group.appAndAppearance')}</h2>
         <div className="lg-inset-group">
           <SettingsIndexRow
             title={t('settings.row.appearance')}
@@ -1452,9 +1450,7 @@ export function SettingsPage({ viewport }: SettingsPageProps = {}) {
 
       {/* 分组 2：AI 模型 & 云端同步 */}
       <section aria-label={t('settings.group.aiAndSync')}>
-        {(isAndroidM3 || isHarmonyDesign) && (
-          <h2 className="lg-group-header">{t('settings.group.aiAndSync')}</h2>
-        )}
+        <h2 className="lg-group-header">{t('settings.group.aiAndSync')}</h2>
         <div className="lg-inset-group">
           <SettingsIndexRow
             title={t('settings.row.aiModels')}
@@ -1475,9 +1471,7 @@ export function SettingsPage({ viewport }: SettingsPageProps = {}) {
 
       {/* 分组 3：数据与备份 & 高级与诊断（iOS 端保留「安装签名与更新」） */}
       <section aria-label={t('settings.group.dataAndSystem')}>
-        {(isAndroidM3 || isHarmonyDesign) && (
-          <h2 className="lg-group-header">{t('settings.group.dataAndSystem')}</h2>
-        )}
+        <h2 className="lg-group-header">{t('settings.group.dataAndSystem')}</h2>
         <div className="lg-inset-group">
           <SettingsIndexRow
             title={t('settings.row.dataBackup')}

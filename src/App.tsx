@@ -1004,7 +1004,7 @@ export function App() {
           className="no-print fixed left-1/2 z-30 w-[calc(100%-24px)] max-w-[424px] -translate-x-1/2"
           style={{ bottom: 'calc(12px + var(--safe-bottom))' }}
         >
-          <div className="lg-capsule relative p-[5px]">
+          <div className="app-tab-bar lg-capsule relative p-[5px]">
             {/* 液态滑动玻璃透镜滑块（3-Tab 等分宽度与偏移） */}
             <span
               aria-hidden="true"

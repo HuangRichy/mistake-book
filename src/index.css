@@ -425,3 +425,225 @@
   }
 }
 
+
+/* Minimal workspace refinements. Scoped to screen so exported/printed papers stay unchanged. */
+@media screen {
+  .capture-welcome {
+    width: 100%;
+    max-width: 620px;
+    margin-inline: auto;
+    gap: 16px;
+  }
+
+  .capture-welcome-notice {
+    line-height: 1.45;
+  }
+
+  .capture-welcome-hero {
+    display: flex;
+    min-height: clamp(270px, 42dvh, 390px);
+    flex: 1 0 auto;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    padding: 32px 24px;
+    overflow: hidden;
+    border: 1px solid var(--lg-card-border);
+    border-radius: var(--lg-radius-outer);
+    background: var(--lg-surface);
+    text-align: center;
+  }
+
+  .capture-welcome-art {
+    position: relative;
+    display: grid;
+    width: 148px;
+    height: 148px;
+    margin-bottom: 25px;
+    place-items: center;
+    border-radius: 46px;
+    background: var(--lg-accent-soft);
+    color: var(--lg-accent);
+  }
+
+  .capture-welcome-paper {
+    display: flex;
+    width: 80px;
+    height: 103px;
+    flex-direction: column;
+    gap: 7px;
+    padding: 15px 13px;
+    transform: rotate(-5deg);
+    border: 1px solid var(--lg-card-border);
+    border-radius: 11px;
+    background: var(--lg-surface-elevated);
+    box-shadow: 0 8px 20px rgba(20, 35, 60, 0.10);
+  }
+
+  .capture-welcome-paper-heading,
+  .capture-welcome-paper-line,
+  .capture-welcome-paper-question span {
+    display: block;
+    height: 4px;
+    flex: none;
+    border-radius: 999px;
+    background: var(--lg-text-quaternary);
+  }
+
+  .capture-welcome-paper-heading {
+    width: 55%;
+    height: 5px;
+    margin-bottom: 3px;
+    background: var(--lg-accent);
+    opacity: 0.8;
+  }
+
+  .capture-welcome-paper-line.is-short { width: 57%; }
+  .capture-welcome-paper-line.is-medium { width: 72%; }
+
+  .capture-welcome-paper-question {
+    display: flex;
+    height: 23px;
+    flex: none;
+    flex-direction: column;
+    justify-content: center;
+    gap: 5px;
+    margin: -1px -5px;
+    padding: 0 5px;
+    border: 1.5px solid var(--lg-accent);
+    border-radius: 5px;
+  }
+
+  .capture-welcome-paper-question span:last-child { width: 65%; }
+
+  .capture-welcome-scan {
+    position: absolute;
+    right: 12px;
+    bottom: 13px;
+    display: grid;
+    width: 42px;
+    height: 42px;
+    place-items: center;
+    border: 3px solid var(--lg-surface);
+    border-radius: 15px;
+    background: var(--lg-accent-fill);
+    color: #fff;
+  }
+
+  .capture-welcome-title {
+    margin: 0;
+    color: var(--lg-text);
+    font-size: 23px;
+    font-weight: 700;
+    letter-spacing: -0.025em;
+    line-height: 1.3;
+  }
+
+  .capture-welcome-description {
+    max-width: 280px;
+    margin: 9px 0 0;
+    color: var(--lg-text-secondary);
+    font-size: 14px;
+    line-height: 1.6;
+  }
+
+  .capture-welcome-actions {
+    display: grid;
+    gap: 10px;
+  }
+
+  .library-filters .lg-search {
+    height: 46px;
+    gap: 10px;
+    padding-inline: 14px;
+    border: 1px solid var(--lg-card-border);
+    border-radius: 15px;
+    background: var(--lg-surface);
+  }
+
+  .library-question-card {
+    padding: 16px;
+    border-radius: var(--lg-radius-card);
+  }
+
+  .library-question-card .library-subject {
+    padding: 3px 8px;
+    border-radius: 7px;
+    background: var(--lg-accent-soft);
+    color: var(--lg-accent);
+    line-height: 1.35;
+  }
+
+  .library-empty {
+    min-height: 260px;
+    border: 1px solid var(--lg-card-border);
+    border-radius: var(--lg-radius-outer);
+    background: var(--lg-surface);
+  }
+
+  .library-empty > svg {
+    box-sizing: content-box;
+    padding: 16px;
+    border-radius: 22px;
+    background: var(--lg-accent-soft);
+    color: var(--lg-accent);
+  }
+
+  .settings-overview > .workbench-dual-pane > section > .lg-group-header,
+  .settings-overview > div:first-child > section > .lg-group-header {
+    padding: 0 4px 9px;
+    font-size: 13px;
+    font-weight: 600;
+    letter-spacing: 0.01em;
+  }
+
+  .settings-overview .lg-inset-group {
+    border-radius: var(--lg-radius-card);
+  }
+
+  .settings-overview .lg-settings-index-row {
+    min-height: 62px;
+  }
+
+  .settings-overview .lg-settings-index-row .lg-row-icon {
+    width: 34px;
+    height: 34px;
+    border-radius: 10px;
+  }
+
+  .app-tab-bar {
+    box-shadow: 0 8px 28px rgba(20, 35, 60, 0.10);
+  }
+
+  @media (hover: hover) {
+    .library-question-card:hover {
+      border-color: var(--lg-accent-border);
+    }
+
+    .settings-overview button.lg-list-row:hover:not(:disabled) {
+      background-color: var(--lg-surface-secondary);
+    }
+  }
+
+  @media (min-width: 600px) {
+    .capture-welcome-actions {
+      grid-template-columns: 1fr 1fr;
+    }
+  }
+
+  @media (max-height: 650px) {
+    .capture-welcome-hero {
+      min-height: 220px;
+      padding-block: 22px;
+    }
+    .capture-welcome-art {
+      width: 112px;
+      height: 112px;
+      margin-bottom: 16px;
+      border-radius: 34px;
+    }
+    .capture-welcome-paper {
+      transform: scale(0.8) rotate(-5deg);
+    }
+  }
+}
