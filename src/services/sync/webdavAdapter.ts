@@ -184,6 +184,25 @@ function isAndroidUnsupportedMethodError(err: unknown): boolean {
  * - 原生环境（iOS / Android）显式走 CapacitorHttp.request 绕过 WebView CORS
  * - 浏览器环境降级使用原生 fetch
  */
+export function isAllowedWebDavUrl(rawUrl: string): boolean {
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return false;
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return false;
+  }
+  if (parsed.protocol === 'https:') {
+    return true;
+  }
+  if (parsed.protocol === 'http:') {
+    const host = parsed.hostname.toLowerCase();
+    return host === 'localhost' || host === '127.0.0.1' || host === '[::1]' || host === '::1';
+  }
+  return false;
+}
+
 export class WebDavSyncProvider implements ExtendedSyncProvider {
   readonly id = 'webdav';
 
@@ -197,6 +216,14 @@ export class WebDavSyncProvider implements ExtendedSyncProvider {
     this.dirSegments = parseDirSegments(config.remoteDir || '');
     const credentials = `${config.username}:${config.password}`;
     this.authHeader = `Basic ${utf8ToBase64(credentials)}`;
+  }
+
+  private assertSecureBaseUrl(): void {
+    if (!this.baseUrl || !isAllowedWebDavUrl(this.baseUrl)) {
+      throw new Error(
+        '为保护 WebDAV 账密安全，仅允许使用 https:// 地址（本地调试支持 localhost / 127.0.0.1）。',
+      );
+    }
   }
 
   /**
@@ -214,6 +241,7 @@ export class WebDavSyncProvider implements ExtendedSyncProvider {
    * 统一封装底层 HTTP 请求：原生端用 CapacitorHttp.request，Web 端降级为 fetch
    */
   private async sendRequest(req: UnifiedHttpRequest): Promise<UnifiedHttpResponse> {
+    this.assertSecureBaseUrl();
     const headers: Record<string, string> = {
       Authorization: this.authHeader,
       ...(req.headers ?? {}),
@@ -467,6 +495,12 @@ export class WebDavSyncProvider implements ExtendedSyncProvider {
     if (!this.baseUrl) {
       return { ok: false, message: t('syncAdapter.webdav.missingUrl') };
     }
+    if (!isAllowedWebDavUrl(this.baseUrl)) {
+      return {
+        ok: false,
+        message: '为保护 WebDAV 账密安全，仅允许使用 https:// 地址（本地调试支持 localhost / 127.0.0.1）。',
+      };
+    }
     if (!this.config.username.trim() || !this.config.password) {
       return { ok: false, message: t('syncAdapter.webdav.missingCredentials') };
     }
@@ -614,6 +648,9 @@ export class WebDavSyncProvider implements ExtendedSyncProvider {
         revision,
         questions: parsed.questions,
         ...(Array.isArray(parsed.folders) ? { folders: parsed.folders } : {}),
+        ...(parsed.blobSha256 && typeof parsed.blobSha256 === 'object' && !Array.isArray(parsed.blobSha256)
+          ? { blobSha256: parsed.blobSha256 as Record<string, string> }
+          : {}),
       },
       etag,
       lastModified,

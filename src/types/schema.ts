@@ -168,6 +168,7 @@ export interface SyncManifest {
   revision?: number;
   questions: MistakeQuestion[];
   folders?: FolderItem[];
+  blobSha256?: Record<string, string>;
 }
 
 export interface SyncManifestWithMeta {

@@ -5,6 +5,7 @@ import {
   getAdvancedCaptureConfig,
   getVlmConfig,
   saveBlob,
+  withBlobGcSuspended,
 } from '../../db';
 import { t } from '../../i18n';
 import type {
@@ -2942,6 +2943,7 @@ async function persistSinglePage(
   const sourceBlobKey = generateLocalId('src');
   const writtenBlobKeys: string[] = [];
 
+  return withBlobGcSuspended(async () => {
   try {
     let resolvedFolderId: string | undefined;
     if (state.targetFolderId) {
@@ -3074,6 +3076,7 @@ async function persistSinglePage(
     }
     throw err;
   }
+  });
 }
 
 /**

@@ -389,6 +389,7 @@ export interface OrphanBlobGcOptions {
 }
 
 const DEFAULT_GC_GRACE_PERIOD_MS = 24 * 60 * 60 * 1000;
+export const DEFAULT_NEW_BLOB_GRACE_MS = 10 * 60 * 1000;
 let activeGcSuspendCount = 0;
 let activeGcPromise: Promise<OrphanBlobGcResult> | null = null;
 
@@ -457,6 +458,21 @@ export function collectProtectedBlobKeysForGc(
 }
 
 /**
+ * 判断未引用的新建 Blob 是否仍在创建保护宽限期内
+ */
+export function isBlobWithinNewGracePeriod(
+  updatedAt: number | undefined,
+  nowMs: number,
+  gracePeriodMs: number = DEFAULT_NEW_BLOB_GRACE_MS,
+): boolean {
+  if (gracePeriodMs <= 0) return false;
+  if (typeof updatedAt !== 'number' || !Number.isFinite(updatedAt) || updatedAt <= 0) {
+    return false;
+  }
+  return nowMs - updatedAt < gracePeriodMs;
+}
+
+/**
  * 在单个 Dexie 读写事务中清理不再受保护的孤儿图片（与云同步/备份互斥，防止并发误删）
  */
 export async function gcOrphanBlobs(
@@ -485,15 +501,25 @@ export async function gcOrphanBlobs(
         return;
       }
       const questions = await db.questions.toArray();
+      const nowMs = Date.now();
+      const effectiveGraceMs = options?.gracePeriodMs ?? DEFAULT_GC_GRACE_PERIOD_MS;
+      const newBlobGraceMs =
+        typeof options?.gracePeriodMs === 'number'
+          ? options.gracePeriodMs
+          : DEFAULT_NEW_BLOB_GRACE_MS;
+
       const referenced = collectProtectedBlobKeysForGc(questions, {
-        now: Date.now(),
-        gracePeriodMs: options?.gracePeriodMs ?? DEFAULT_GC_GRACE_PERIOD_MS,
+        now: nowMs,
+        gracePeriodMs: effectiveGraceMs,
         lastSyncAt: effectiveLastSyncAt,
       });
 
       const orphanKeys: string[] = [];
       await db.blobs.each((record) => {
         if (!referenced.has(record.key)) {
+          if (isBlobWithinNewGracePeriod(record.updatedAt, nowMs, newBlobGraceMs)) {
+            return;
+          }
           orphanKeys.push(record.key);
           freedBytes +=
             typeof record.size === 'number' ? record.size : (record.blob?.size ?? 0);

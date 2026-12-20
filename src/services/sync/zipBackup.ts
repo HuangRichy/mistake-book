@@ -23,6 +23,27 @@ import {
   mergeFolderLists,
   mergeQuestionLists,
 } from './syncEngine';
+import { withSyncOperationLock } from './syncMutex';
+
+export const MAX_ZIP_ENTRIES = 5000;
+export const MAX_MANIFEST_BYTES = 20 * 1024 * 1024;
+export const MAX_SINGLE_BLOB_BYTES = 25 * 1024 * 1024;
+export const MAX_TOTAL_UNCOMPRESSED_BYTES = 512 * 1024 * 1024;
+
+export class ZipMissingBlobsAbortError extends Error {
+  readonly missingKeys: string[];
+  constructor(missingKeys: string[]) {
+    super(`恢复事务检测到 ${missingKeys.length} 张图片缺失，已原子回滚`);
+    this.name = 'ZipMissingBlobsAbortError';
+    this.missingKeys = missingKeys;
+  }
+}
+
+function getZipEntryUncompressedSizeHint(entry: JSZip.JSZipObject): number | null {
+  const raw = entry as unknown as { _data?: { uncompressedSize?: unknown } };
+  const hint = raw?._data?.uncompressedSize;
+  return typeof hint === 'number' && Number.isFinite(hint) && hint >= 0 ? hint : null;
+}
 
 const BACKUP_CACHE_PREFIX = 'mistake-book-backup-';
 
@@ -177,7 +198,7 @@ function validateBackupFolder(raw: unknown, index: number): FolderItem {
 /**
  * 导入前严格校验题目必填字段与所有引用的 blobKey，防止畸形数据写库或残留孤儿图片
  */
-function validateBackupQuestion(raw: unknown, index: number): MistakeQuestion {
+export function validateBackupQuestion(raw: unknown, index: number): MistakeQuestion {
   if (!raw || typeof raw !== 'object') {
     throw new Error(`备份包第 ${index + 1} 条题目数据不是有效对象`);
   }
@@ -248,33 +269,58 @@ function validateBackupQuestion(raw: unknown, index: number): MistakeQuestion {
     throw new Error(`备份包题目 ${q.id} 的 updatedAt 时间戳无效`);
   }
 
+  const whitelistedFigures: FigureItem[] = q.figures.map((rawFig) => {
+    const f = rawFig as unknown as Record<string, unknown>;
+    const fig: FigureItem = {
+      id: (f.id as string).trim(),
+      bbox: [...(f.bbox as [number, number, number, number])],
+      cleanMode: f.cleanMode as CleanMode,
+      blobKey: (f.blobKey as string).trim(),
+    };
+    if (typeof f.smiles === 'string' && f.smiles.trim()) {
+      fig.smiles = f.smiles.trim();
+    }
+    if (f.renderMode === 'image' || f.renderMode === 'vector') {
+      fig.renderMode = f.renderMode;
+    }
+    return fig;
+  });
+
   const normalized: MistakeQuestion = {
-    ...(raw as MistakeQuestion),
     id: q.id.trim(),
+    sourceBlobKey: (q.sourceBlobKey as string).trim(),
+    renderMode: q.renderMode as MistakeQuestion['renderMode'],
+    questionBBox: [...(q.questionBBox as [number, number, number, number])],
+    markdownContent: q.markdownContent,
+    figures: whitelistedFigures,
+    subject: q.subject,
+    tags: [...(q.tags as string[])],
+    answerSpaceMm: q.answerSpaceMm,
+    createdAt: q.createdAt,
+    updatedAt: q.updatedAt,
   };
+
+  if (typeof q.croppedQuestionBlobKey === 'string' && q.croppedQuestionBlobKey.trim()) {
+    normalized.croppedQuestionBlobKey = q.croppedQuestionBlobKey.trim();
+  }
+  if (typeof q.cropCleanMode === 'string') {
+    normalized.cropCleanMode = q.cropCleanMode as CleanMode;
+  }
 
   if (typeof q.folderId === 'string' && q.folderId.trim()) {
     normalized.folderId = q.folderId.trim();
-  } else {
-    delete normalized.folderId;
   }
 
   if (typeof q.userNote === 'string' && q.userNote.trim()) {
     normalized.userNote = q.userNote;
-  } else {
-    delete normalized.userNote;
   }
 
   if (typeof q.aiAnalysis === 'string' && q.aiAnalysis.trim()) {
     normalized.aiAnalysis = q.aiAnalysis;
-  } else {
-    delete normalized.aiAnalysis;
   }
 
   if (q.deleted === true) {
     normalized.deleted = true;
-  } else {
-    delete normalized.deleted;
   }
 
   return normalized;
@@ -629,6 +675,11 @@ export async function importBackupZipWithStore(
       throw new Error('无法解析该文件，请确认选择的是有效的 .zip 错题备份包');
     }
 
+    const zipEntries = Object.keys(zip.files);
+    if (zipEntries.length > MAX_ZIP_ENTRIES) {
+      throw new Error(`备份包包含文件过多（${zipEntries.length} > ${MAX_ZIP_ENTRIES}），已拒绝导入以防压缩炸弹攻击`);
+    }
+
     // 查找 manifest.json（兼容位于根目录或单层父目录下的情况）
     let manifestEntry = zip.file('manifest.json');
     let basePrefix = '';
@@ -646,7 +697,16 @@ export async function importBackupZipWithStore(
       throw new Error('备份包中缺少 manifest.json，无法恢复');
     }
 
-    const manifestText = await manifestEntry.async('string');
+    const manifestSizeHint = getZipEntryUncompressedSizeHint(manifestEntry);
+    if (manifestSizeHint !== null && manifestSizeHint > MAX_MANIFEST_BYTES) {
+      throw new Error(`备份包 manifest.json 超过大小上限（20 MB），已拒绝导入`);
+    }
+    const manifestBytes = await manifestEntry.async('uint8array');
+    if (manifestBytes.byteLength > MAX_MANIFEST_BYTES) {
+      throw new Error(`备份包 manifest.json 超过大小上限（20 MB），已拒绝导入`);
+    }
+    let totalUncompressedBytes = manifestBytes.byteLength;
+    const manifestText = new TextDecoder('utf-8').decode(manifestBytes);
     let parsed: Partial<SyncManifest>;
     try {
       parsed = JSON.parse(manifestText) as Partial<SyncManifest>;
@@ -706,7 +766,22 @@ export async function importBackupZipWithStore(
         continue;
       }
 
+      const blobSizeHint = getZipEntryUncompressedSizeHint(blobEntry);
+      if (blobSizeHint !== null && blobSizeHint > MAX_SINGLE_BLOB_BYTES) {
+        throw new Error(`备份包图片 ${key} 解压体积超过单文件上限（25 MB），已拒绝导入`);
+      }
+      if (blobSizeHint !== null && totalUncompressedBytes + blobSizeHint > MAX_TOTAL_UNCOMPRESSED_BYTES) {
+        throw new Error('备份包累计解压体积超过安全上限（512 MB），已拒绝导入');
+      }
+
       const arrayBuffer = await blobEntry.async('arraybuffer');
+      if (arrayBuffer.byteLength > MAX_SINGLE_BLOB_BYTES) {
+        throw new Error(`备份包图片 ${key} 解压体积超过单文件上限（25 MB），已拒绝导入`);
+      }
+      totalUncompressedBytes += arrayBuffer.byteLength;
+      if (totalUncompressedBytes > MAX_TOTAL_UNCOMPRESSED_BYTES) {
+        throw new Error('备份包累计解压体积超过安全上限（512 MB），已拒绝导入');
+      }
       if (arrayBuffer.byteLength === 0) {
         zeroByteBlobKeySet.add(key);
         continue;
@@ -767,65 +842,102 @@ export async function importBackupZipWithStore(
     onProgress?.('正在安全事务中重新核对本地版本并合并写入...');
 
     // 在单个写入事务内重读最新本地记录并重新执行合并决策，杜绝解压期间并发编辑被旧快照覆盖
-    const txOutcome = await store.runRestoreTransaction(async (tx) => {
-      const [latestLocalQuestions, latestLocalFolders] = await Promise.all([
-        tx.getQuestions(),
-        tx.getFolders(),
-      ]);
+    let txOutcome: {
+      addedQuestions: number;
+      updatedQuestions: number;
+      syncedFolders: number;
+      importedBlobs: number;
+      skippedBlobs: number;
+      missingReferencedBlobs: string[];
+    };
+    try {
+      txOutcome = await store.runRestoreTransaction(async (tx) => {
+        const [latestLocalQuestions, latestLocalFolders] = await Promise.all([
+          tx.getQuestions(),
+          tx.getFolders(),
+        ]);
 
-      const txQuestionMerge = mergeQuestionLists(latestLocalQuestions, backupQuestions);
-      const txFolderMerge = mergeFolderLists(latestLocalFolders, backupFolders);
-      const txActiveNeededKeys = Array.from(
-        collectReferencedBlobKeys(txQuestionMerge.toUpdateLocal.filter((q) => !q.deleted)),
-      );
+        const txQuestionMerge = mergeQuestionLists(latestLocalQuestions, backupQuestions);
+        const txFolderMerge = mergeFolderLists(latestLocalFolders, backupFolders);
+        const txActiveNeededKeys = Array.from(
+          collectReferencedBlobKeys(txQuestionMerge.toUpdateLocal.filter((q) => !q.deleted)),
+        );
 
-      let importedBlobs = 0;
-      let skippedBlobs = 0;
-      const missingInTx: string[] = [];
+        let importedBlobs = 0;
+        let skippedBlobs = 0;
+        const missingInTx: string[] = [];
 
-      for (const key of txActiveNeededKeys) {
-        if (!isValidBlobKey(key)) continue;
-        const curBlob = await tx.getBlob(key);
-        if (curBlob && curBlob.size > 0) {
-          skippedBlobs += 1;
-          continue;
+        for (const key of txActiveNeededKeys) {
+          if (!isValidBlobKey(key)) continue;
+          const curBlob = await tx.getBlob(key);
+          if (curBlob && curBlob.size > 0) {
+            skippedBlobs += 1;
+            continue;
+          }
+          const ready = readyBlobMap.get(key);
+          if (ready && ready.size > 0) {
+            await tx.saveBlob(key, ready);
+            importedBlobs += 1;
+          } else {
+            missingInTx.push(key);
+          }
         }
-        const ready = readyBlobMap.get(key);
-        if (ready && ready.size > 0) {
-          await tx.saveBlob(key, ready);
-          importedBlobs += 1;
-        } else {
-          missingInTx.push(key);
+
+        // 若未授权忽略缺图且事务内发现图片缺失，立即抛错中止整个事务实现原子回滚
+        if (missingInTx.length > 0 && !allowPartialMissingBlobs) {
+          throw new ZipMissingBlobsAbortError(missingInTx);
         }
-      }
 
-      if (txFolderMerge.toUpdateLocal.length > 0) {
-        await tx.putFolders(txFolderMerge.toUpdateLocal);
-      }
-      if (txQuestionMerge.toUpdateLocal.length > 0) {
-        await tx.putQuestions(txQuestionMerge.toUpdateLocal);
-      }
-
-      const addedIds = new Set(latestLocalQuestions.map((q) => q.id));
-      let actualAdded = 0;
-      let actualUpdated = 0;
-      for (const item of txQuestionMerge.toUpdateLocal) {
-        if (addedIds.has(item.id)) {
-          actualUpdated += 1;
-        } else {
-          actualAdded += 1;
+        if (txFolderMerge.toUpdateLocal.length > 0) {
+          await tx.putFolders(txFolderMerge.toUpdateLocal);
         }
-      }
+        if (txQuestionMerge.toUpdateLocal.length > 0) {
+          await tx.putQuestions(txQuestionMerge.toUpdateLocal);
+        }
 
-      return {
-        addedQuestions: actualAdded,
-        updatedQuestions: actualUpdated,
-        syncedFolders: txFolderMerge.toUpdateLocal.length,
-        importedBlobs,
-        skippedBlobs,
-        missingReferencedBlobs: missingInTx,
-      };
-    });
+        const addedIds = new Set(latestLocalQuestions.map((q) => q.id));
+        let actualAdded = 0;
+        let actualUpdated = 0;
+        for (const item of txQuestionMerge.toUpdateLocal) {
+          if (addedIds.has(item.id)) {
+            actualUpdated += 1;
+          } else {
+            actualAdded += 1;
+          }
+        }
+
+        return {
+          addedQuestions: actualAdded,
+          updatedQuestions: actualUpdated,
+          syncedFolders: txFolderMerge.toUpdateLocal.length,
+          importedBlobs,
+          skippedBlobs,
+          missingReferencedBlobs: missingInTx,
+        };
+      });
+    } catch (err) {
+      if (err instanceof ZipMissingBlobsAbortError) {
+        const mergedBadKeys = Array.from(new Set([...allBadKeys, ...err.missingKeys])).sort();
+        const txPreflight: ZipBackupPreflightReport = {
+          ...preflight,
+          missingBlobKeys: Array.from(new Set([...preflight.missingBlobKeys, ...err.missingKeys])).sort(),
+          totalMissingBlobCount: mergedBadKeys.length,
+          hasMissingBlobs: true,
+        };
+        return {
+          status: 'needs_confirmation',
+          preflight: txPreflight,
+          totalInBackup: backupQuestions.length,
+          addedQuestions: 0,
+          updatedQuestions: 0,
+          skippedQuestions: backupQuestions.length,
+          importedBlobs: 0,
+          skippedBlobs: preflightSkippedBlobs,
+          missingReferencedBlobs: mergedBadKeys,
+        };
+      }
+      throw err;
+    }
 
     const skippedQuestions = Math.max(
       0,
@@ -865,7 +977,9 @@ export async function importBackupZipWithStore(
     };
   };
 
-  return store.withGcSuspended ? store.withGcSuspended(execute) : execute();
+  return withSyncOperationLock(() =>
+    store.withGcSuspended ? store.withGcSuspended(execute) : execute(),
+  );
 }
 
 /**

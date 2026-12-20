@@ -17,7 +17,14 @@ import {
   X,
 } from 'lucide-react';
 import { LiquidSegmented } from '../../components/LiquidSegmented';
-import { db, FOLDER_COLOR_PRESETS, getBlob, nextUpdatedAt, saveBlob } from '../../db';
+import {
+  db,
+  FOLDER_COLOR_PRESETS,
+  getBlob,
+  nextUpdatedAt,
+  saveBlob,
+  withBlobGcSuspended,
+} from '../../db';
 import type { CleanMode, FigureItem, FolderItem, MistakeQuestion } from '../../types/schema';
 import { useBlobUrls } from '../../utils/blobUrlPool';
 import { useBackHandler } from '../../utils/androidBack';
@@ -748,44 +755,46 @@ export function QuestionEditSheet({
       let detectedConflictTs: number | null = null;
       let missingOrDeleted = false;
 
-      await db.transaction('rw', [db.questions, db.blobs, db.folders], async () => {
-        const latest = await db.questions.get(question.id);
-        if (!latest || latest.deleted === true) {
-          missingOrDeleted = true;
-          return;
-        }
-        if (
-          latest.updatedAt > initialSnapshotRef.current.updatedAt &&
-          remoteConflictUpdatedAt !== latest.updatedAt
-        ) {
-          detectedConflictTs = latest.updatedAt;
-          return;
-        }
-
-        const trimmedFolderId = folderId.trim();
-        let resolvedFolderId: string | undefined;
-        if (trimmedFolderId) {
-          const targetFolder = await db.folders.get(trimmedFolderId);
-          if (targetFolder && targetFolder.deleted !== true) {
-            resolvedFolderId = targetFolder.id;
+      await withBlobGcSuspended(async () => {
+        await db.transaction('rw', [db.questions, db.blobs, db.folders], async () => {
+          const latest = await db.questions.get(question.id);
+          if (!latest || latest.deleted === true) {
+            missingOrDeleted = true;
+            return;
           }
-        }
-        for (const item of blobsToPersist) {
-          await saveBlob(item.key, item.blob);
-        }
-        await db.questions.update(question.id, {
-          markdownContent,
-          subject: subject.trim() || '其他',
-          folderId: resolvedFolderId,
-          tags: finalTags,
-          userNote: userNote.trim() || undefined,
-          aiAnalysis: aiAnalysis.trim() || undefined,
-          answerSpaceMm,
-          renderMode,
-          croppedQuestionBlobKey: effectiveCroppedQuestionBlobKey,
-          cropCleanMode: effectiveCropCleanMode,
-          figures,
-          updatedAt: nextUpdatedAt(latest.updatedAt),
+          if (
+            latest.updatedAt > initialSnapshotRef.current.updatedAt &&
+            remoteConflictUpdatedAt !== latest.updatedAt
+          ) {
+            detectedConflictTs = latest.updatedAt;
+            return;
+          }
+
+          const trimmedFolderId = folderId.trim();
+          let resolvedFolderId: string | undefined;
+          if (trimmedFolderId) {
+            const targetFolder = await db.folders.get(trimmedFolderId);
+            if (targetFolder && targetFolder.deleted !== true) {
+              resolvedFolderId = targetFolder.id;
+            }
+          }
+          for (const item of blobsToPersist) {
+            await saveBlob(item.key, item.blob);
+          }
+          await db.questions.update(question.id, {
+            markdownContent,
+            subject: subject.trim() || '其他',
+            folderId: resolvedFolderId,
+            tags: finalTags,
+            userNote: userNote.trim() || undefined,
+            aiAnalysis: aiAnalysis.trim() || undefined,
+            answerSpaceMm,
+            renderMode,
+            croppedQuestionBlobKey: effectiveCroppedQuestionBlobKey,
+            cropCleanMode: effectiveCropCleanMode,
+            figures,
+            updatedAt: nextUpdatedAt(latest.updatedAt),
+          });
         });
       });
 

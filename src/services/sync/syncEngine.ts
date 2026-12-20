@@ -23,9 +23,113 @@ import {
   isSyncConflictError,
   SyncConflictError,
 } from './syncErrors';
+import { withSyncOperationLock } from './syncMutex';
 import { type ExtendedSyncProvider, WebDavSyncProvider } from './webdavAdapter';
 
 export { SyncConflictError, isSyncConflictError, computeManifestHash };
+
+const ASCII_DECODER = new TextDecoder('ascii', { fatal: false });
+
+export function validateImageBlobBytes(bytes: Uint8Array): { valid: boolean; reason?: string } {
+  if (!bytes || bytes.byteLength === 0) {
+    return { valid: false, reason: 'empty' };
+  }
+
+  // Reject HTML / Captive Portal responses disguised as 200 OK blobs
+  const headText = ASCII_DECODER.decode(bytes.subarray(0, Math.min(256, bytes.byteLength)))
+    .trimStart()
+    .toLowerCase();
+  if (
+    headText.startsWith('<!doctype') ||
+    headText.startsWith('<html') ||
+    headText.startsWith('<head') ||
+    headText.startsWith('<script') ||
+    headText.startsWith('<body')
+  ) {
+    return { valid: false, reason: 'html_response' };
+  }
+
+  // PNG: 89 50 4E 47 0D 0A 1A 0A
+  if (
+    bytes.byteLength >= 8 &&
+    bytes[0] === 0x89 &&
+    bytes[1] === 0x50 &&
+    bytes[2] === 0x4e &&
+    bytes[3] === 0x47 &&
+    bytes[4] === 0x0d &&
+    bytes[5] === 0x0a &&
+    bytes[6] === 0x1a &&
+    bytes[7] === 0x0a
+  ) {
+    return { valid: true };
+  }
+  // JPEG: FF D8 FF
+  if (bytes.byteLength >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) {
+    return { valid: true };
+  }
+  // WebP: RIFF....WEBP
+  if (
+    bytes.byteLength >= 12 &&
+    bytes[0] === 0x52 &&
+    bytes[1] === 0x49 &&
+    bytes[2] === 0x46 &&
+    bytes[3] === 0x46 &&
+    bytes[8] === 0x57 &&
+    bytes[9] === 0x45 &&
+    bytes[10] === 0x42 &&
+    bytes[11] === 0x50
+  ) {
+    return { valid: true };
+  }
+  // GIF: GIF87a / GIF89a
+  if (
+    bytes.byteLength >= 6 &&
+    bytes[0] === 0x47 &&
+    bytes[1] === 0x49 &&
+    bytes[2] === 0x46 &&
+    bytes[3] === 0x38
+  ) {
+    return { valid: true };
+  }
+  // BMP: BM
+  if (bytes.byteLength >= 2 && bytes[0] === 0x42 && bytes[1] === 0x4d) {
+    return { valid: true };
+  }
+  // ISO-BMFF (HEIC / HEIF / AVIF): ftyp at offset 4 with image brand
+  if (
+    bytes.byteLength >= 12 &&
+    bytes[4] === 0x66 &&
+    bytes[5] === 0x74 &&
+    bytes[6] === 0x79 &&
+    bytes[7] === 0x70
+  ) {
+    const brand = ASCII_DECODER.decode(bytes.subarray(8, 12)).toLowerCase();
+    if (/^(heic|heix|hevc|hevx|heim|heis|hevm|hevs|mif1|msf1|avif|avis)/.test(brand)) {
+      return { valid: true };
+    }
+  }
+  // SVG
+  if (
+    headText.startsWith('<svg') ||
+    (headText.startsWith('<?xml') && headText.includes('<svg'))
+  ) {
+    return { valid: true };
+  }
+
+  return { valid: false, reason: 'invalid_image_magic' };
+}
+
+export async function computeSha256Hex(bytes: Uint8Array): Promise<string> {
+  const copy = new Uint8Array(bytes.byteLength);
+  copy.set(bytes);
+  const digest = await globalThis.crypto.subtle.digest('SHA-256', copy.buffer);
+  const out = new Uint8Array(digest);
+  let hex = '';
+  for (let i = 0; i < out.length; i += 1) {
+    hex += out[i].toString(16).padStart(2, '0');
+  }
+  return hex;
+}
 
 type SyncLogLevel = 'info' | 'success' | 'warn' | 'error';
 
@@ -644,13 +748,39 @@ export async function runIncrementalSyncWithStore(
     const referencedKeys = collectReferencedBlobKeys(mergeResult.merged);
     const referencedKeyList = Array.from(referencedKeys);
 
-    // 1) 严格增量下载（单张重试最多 maxBlobRetries 次，记录失败键不误报成功）
+    // 1) 严格增量下载（单张重试最多 maxBlobRetries 次，校验图片魔数与可选 SHA-256，防止 Captive Portal HTML 假响应）
     const missingLocalKeys = referencedKeyList.filter(
       (key) => !localBlobKeySet.has(key),
     );
     let downloadedBlobs = 0;
     const missingRemoteBlobs = new Set<string>();
     const failedDownloadKeys = new Set<string>();
+    const computedShaMap = new Map<string, string>();
+    const remoteShaMap =
+      remoteManifest?.blobSha256 && typeof remoteManifest.blobSha256 === 'object'
+        ? remoteManifest.blobSha256
+        : {};
+
+    const validateAndVerifyDownloadedBlob = async (
+      key: string,
+      blob: Blob,
+      expectedShaMap: Record<string, string>,
+    ): Promise<{ ok: true; sha256: string } | { ok: false; reason: string }> => {
+      if (!blob || blob.size === 0) {
+        return { ok: false, reason: 'empty' };
+      }
+      const bytes = new Uint8Array(await blob.arrayBuffer());
+      const magicCheck = validateImageBlobBytes(bytes);
+      if (!magicCheck.valid) {
+        return { ok: false, reason: magicCheck.reason ?? 'invalid_image_magic' };
+      }
+      const sha256 = await computeSha256Hex(bytes);
+      const expected = expectedShaMap[key]?.trim().toLowerCase();
+      if (expected && /^[0-9a-f]{64}$/.test(expected) && sha256 !== expected) {
+        return { ok: false, reason: 'sha256_mismatch' };
+      }
+      return { ok: true, sha256 };
+    };
 
     if (missingLocalKeys.length > 0) {
       emit(
@@ -667,9 +797,16 @@ export async function runIncrementalSyncWithStore(
             baseDelayMs,
           );
           if (blob && blob.size > 0) {
-            await localStore.saveBlob(key, blob);
-            localBlobKeySet.add(key);
-            downloadedBlobs += 1;
+            const check = await validateAndVerifyDownloadedBlob(key, blob, remoteShaMap);
+            if (!check.ok) {
+              failedDownloadKeys.add(key);
+              emit('warn', `下载图片 ${key} 校验失败（${check.reason}），已拒绝落盘。`);
+            } else {
+              await localStore.saveBlob(key, blob);
+              localBlobKeySet.add(key);
+              computedShaMap.set(key, check.sha256);
+              downloadedBlobs += 1;
+            }
           } else {
             missingRemoteBlobs.add(key);
             emit('warn', `远端未找到图片 ${key}，已记录缺失。`);
@@ -759,11 +896,14 @@ export async function runIncrementalSyncWithStore(
         }
         emit('info', `正在上传图片 (${i + 1}/${keysToUpload.length})：${key}`);
         try {
+          const bytes = new Uint8Array(await blob.arrayBuffer());
+          const sha256 = await computeSha256Hex(bytes);
           await retryAsync(
             () => provider.uploadBlob(key, blob),
             maxBlobRetries,
             baseDelayMs,
           );
+          computedShaMap.set(key, sha256);
           uploadedBlobs += 1;
           uploadedKeySet.add(key);
           remoteBlobSet?.add(key);
@@ -798,6 +938,10 @@ export async function runIncrementalSyncWithStore(
       const latestRemoteFolders = Array.isArray(latestRemoteManifest?.folders)
         ? latestRemoteManifest.folders
         : [];
+      const latestRemoteShaMap =
+        latestRemoteManifest?.blobSha256 && typeof latestRemoteManifest.blobSha256 === 'object'
+          ? latestRemoteManifest.blobSha256
+          : {};
       const freshLocalQuestions = await localStore.getQuestions();
       const freshLocalFolders = await localStore.getFolders();
       const finalMerge = mergeQuestionLists(freshLocalQuestions, latestRemoteQuestions);
@@ -819,11 +963,18 @@ export async function runIncrementalSyncWithStore(
               baseDelayMs,
             );
             if (blob && blob.size > 0) {
-              await localStore.saveBlob(key, blob);
-              localBlobKeySet.add(key);
-              missingRemoteBlobs.delete(key);
-              failedDownloadKeys.delete(key);
-              downloadedBlobs += 1;
+              const check = await validateAndVerifyDownloadedBlob(key, blob, latestRemoteShaMap);
+              if (!check.ok) {
+                failedDownloadKeys.add(key);
+                emit('warn', `补充下载图片 ${key} 校验失败（${check.reason}），已拒绝落盘。`);
+              } else {
+                await localStore.saveBlob(key, blob);
+                localBlobKeySet.add(key);
+                computedShaMap.set(key, check.sha256);
+                missingRemoteBlobs.delete(key);
+                failedDownloadKeys.delete(key);
+                downloadedBlobs += 1;
+              }
             } else {
               missingRemoteBlobs.add(key);
               emit('warn', `远端未找到图片 ${key}，已记录缺失。`);
@@ -891,11 +1042,14 @@ export async function runIncrementalSyncWithStore(
           }
           emit('info', `正在补传图片 (${i + 1}/${extraKeysToUpload.length})：${key}`);
           try {
+            const bytes = new Uint8Array(await blob.arrayBuffer());
+            const sha256 = await computeSha256Hex(bytes);
             await retryAsync(
               () => provider.uploadBlob(key, blob),
               maxBlobRetries,
               baseDelayMs,
             );
+            computedShaMap.set(key, sha256);
             uploadedBlobs += 1;
             uploadedKeySet.add(key);
             failedUploadKeys.delete(key);
@@ -922,6 +1076,70 @@ export async function runIncrementalSyncWithStore(
         break;
       }
 
+      // 若存在上传失败的图片，绝不向远端 manifest 推送引用这些失败图片的题目（回退为远端旧版本或剔除），避免产生悬空引用
+      let safeQuestionsToPush = finalMerge.merged;
+      let hasEffectiveManifestDelta = true;
+      if (failedUploadKeys.size > 0) {
+        const remoteById = new Map(latestRemoteQuestions.map((q) => [q.id, q]));
+        const sanitized: MistakeQuestion[] = [];
+        for (const q of finalMerge.merged) {
+          if (q.deleted) {
+            sanitized.push(q);
+            continue;
+          }
+          const qBlobKeys = collectReferencedBlobKeys([q]);
+          const refsFailedBlob = Array.from(qBlobKeys).some((k) => failedUploadKeys.has(k));
+          if (refsFailedBlob) {
+            const prevRemote = remoteById.get(q.id);
+            if (prevRemote) {
+              sanitized.push(prevRemote);
+            }
+            continue;
+          }
+          sanitized.push(q);
+        }
+        safeQuestionsToPush = sanitized;
+        if (latestRemoteManifest) {
+          const prevQHash = computeManifestHash(JSON.stringify(latestRemoteQuestions));
+          const nextQHash = computeManifestHash(JSON.stringify(safeQuestionsToPush));
+          const folderChanged =
+            finalFolderMerge.pushedToRemote > 0 ||
+            (finalFolderMerge.merged.length > 0 && !Array.isArray(latestRemoteManifest.folders));
+          hasEffectiveManifestDelta = prevQHash !== nextQHash || folderChanged;
+        } else {
+          hasEffectiveManifestDelta =
+            safeQuestionsToPush.length > 0 || finalFolderMerge.merged.length > 0;
+        }
+        if (!hasEffectiveManifestDelta) {
+          emit(
+            'warn',
+            `存在 ${failedUploadKeys.size} 张图片上传失败，已跳过推送包含悬空引用的 manifest.json。`,
+          );
+          break;
+        }
+      }
+
+      // 组装 blobSha256 映射（排除失败上传键，保留远端已有哈希与本次已核验哈希）
+      const safeReferencedKeys = collectReferencedBlobKeys(safeQuestionsToPush);
+      const nextBlobSha256: Record<string, string> = {};
+      for (const key of safeReferencedKeys) {
+        if (failedUploadKeys.has(key)) continue;
+        const known = computedShaMap.get(key) ?? latestRemoteShaMap[key];
+        if (known && /^[0-9a-f]{64}$/i.test(known)) {
+          nextBlobSha256[key] = known.toLowerCase();
+          continue;
+        }
+        if (localBlobKeySet.has(key)) {
+          const localBlob = await localStore.getBlob(key);
+          if (localBlob && localBlob.size > 0) {
+            const bytes = new Uint8Array(await localBlob.arrayBuffer());
+            const sha256 = await computeSha256Hex(bytes);
+            computedShaMap.set(key, sha256);
+            nextBlobSha256[key] = sha256;
+          }
+        }
+      }
+
       const baseRevision =
         typeof latestRemoteManifest?.revision === 'number' &&
         Number.isFinite(latestRemoteManifest.revision)
@@ -932,8 +1150,9 @@ export async function runIncrementalSyncWithStore(
         version: 1,
         updatedAt: finalSyncedAt,
         revision: baseRevision + 1,
-        questions: finalMerge.merged,
+        questions: safeQuestionsToPush,
         folders: finalFolderMerge.merged,
+        ...(Object.keys(nextBlobSha256).length > 0 ? { blobSha256: nextBlobSha256 } : {}),
       };
 
       emit('info', `正在推送最新 manifest.json（revision=${nextManifest.revision}）至云端...`);
@@ -998,7 +1217,9 @@ export async function runIncrementalSyncWithStore(
     };
   };
 
-  return localStore.withGcSuspended ? localStore.withGcSuspended(execute) : execute();
+  return withSyncOperationLock(() =>
+    localStore.withGcSuspended ? localStore.withGcSuspended(execute) : execute(),
+  );
 }
 
 /**

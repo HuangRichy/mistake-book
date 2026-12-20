@@ -271,17 +271,35 @@ try {
     mergeFolderLists,
     canonicalQuestionFingerprint,
     canonicalFolderFingerprint,
+    validateImageBlobBytes,
+    computeSha256Hex,
   } = syncMod;
-  const { importBackupZipWithStore } = zipMod;
+  const webdavMod = await loadTsModule('src/services/sync/webdavAdapter.ts');
+  const { isAllowedWebDavUrl } = webdavMod;
+  const {
+    importBackupZipWithStore,
+    validateBackupQuestion,
+    MAX_ZIP_ENTRIES,
+    MAX_SINGLE_BLOB_BYTES,
+  } = zipMod;
   const {
     withBlobGcSuspended,
     isBlobGcSuspended,
     gcOrphanBlobs,
     collectProtectedBlobKeysForGc,
+    isBlobWithinNewGracePeriod,
+    DEFAULT_NEW_BLOB_GRACE_MS,
   } = dbMod;
 
   const opts = { retryBaseDelayMs: 0, maxConflictRetries: 3, maxBlobRetries: 2 };
-  const fakeImg = (tag) => new Blob([`img-${tag}`], { type: 'image/png' });
+  const PNG_SIG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  const fakeImg = (tag) => {
+    const body = new TextEncoder().encode(`img-${tag}`);
+    const out = new Uint8Array(PNG_SIG.length + body.length);
+    out.set(PNG_SIG, 0);
+    out.set(body, PNG_SIG.length);
+    return new Blob([out], { type: 'image/png' });
+  };
 
   // 1. 首次同步 & 载荷零凭据检查
   {
@@ -435,6 +453,11 @@ try {
     const resPartial = await runIncrementalSyncWithStore(remotePerm, local, undefined, opts);
     assert.equal(resPartial.status, 'partial', '存在未成功上传的图片绝不能误报 success');
     assert.deepEqual(resPartial.failedUploadBlobs, ['src_retry.png']);
+    assert.equal(
+      remotePerm.manifest?.questions?.some((q) => q.sourceBlobKey === 'src_retry.png') ?? false,
+      false,
+      '上传失败的图片绝不能被写入远端 manifest 造成悬空引用',
+    );
   }
 
   // 7. gcOrphanBlobs 并发互斥守卫 + 未同步/保护期内软删除题图保护
@@ -691,8 +714,168 @@ try {
     );
   }
 
+  // 11. Zip Bomb 硬限额（条目数上限 / 单文件上限）与 validateBackupQuestion 白名单剥离未知字段
+  {
+    const cleaned = validateBackupQuestion(
+      {
+        ...makeQuestion('q_wl', 1000),
+        __injectedEvil: 'drop-me',
+        extraField: 123,
+        figures: [
+          {
+            id: 'FIG_0',
+            bbox: [1, 2, 30, 40],
+            cleanMode: 'original',
+            blobKey: 'fig_ok.png',
+            unexpectedFigKey: 'drop-fig',
+          },
+        ],
+      },
+      0,
+    );
+    assert.equal('__injectedEvil' in cleaned, false, '未知顶层字段必须被白名单剥离');
+    assert.equal('extraField' in cleaned, false, '多余顶层字段必须被白名单剥离');
+    assert.equal('unexpectedFigKey' in cleaned.figures[0], false, 'figure 多余字段必须被白名单剥离');
+
+    const bombZip = new JSZip();
+    bombZip.file('manifest.json', JSON.stringify({ version: 1, updatedAt: 1, questions: [] }));
+    for (let i = 0; i <= MAX_ZIP_ENTRIES; i += 1) {
+      bombZip.file(`spam/${i}.txt`, 'x');
+    }
+    const bombBytes = await bombZip.generateAsync({ type: 'uint8array' });
+    const dummyStore = {
+      getQuestions: async () => [],
+      getFolders: async () => [],
+      getBlob: async () => undefined,
+      runRestoreTransaction: async (fn) => fn({
+        getQuestions: async () => [],
+        getFolders: async () => [],
+        getBlob: async () => undefined,
+        saveBlob: async () => {},
+        putFolders: async () => {},
+        putQuestions: async () => {},
+      }),
+    };
+    await assert.rejects(
+      () => importBackupZipWithStore(bombBytes, dummyStore),
+      /文件过多/,
+      '超过条目上限的 ZIP 必须被拒收',
+    );
+    assert.ok(MAX_SINGLE_BLOB_BYTES === 25 * 1024 * 1024);
+  }
+
+  // 12. ZIP 恢复事务内检测到缺失 Blob 且 !allowPartialMissingBlobs -> 抛错回滚（0 题写入、0 Blob 残留）
+  {
+    const q1 = makeQuestion('q_tx1', 2000, { sourceBlobKey: 'ok_tx.png' });
+    const q2 = makeQuestion('q_tx2', 2000, { sourceBlobKey: 'vanished_tx.png' });
+    const zipTx = new JSZip();
+    zipTx.file('manifest.json', JSON.stringify({ version: 1, updatedAt: 2000, questions: [q1, q2] }));
+    zipTx.file('blobs/ok_tx.png', new Uint8Array([...PNG_SIG, 1, 2, 3]));
+    const zipTxBytes = await zipTx.generateAsync({ type: 'uint8array' });
+
+    const committedQuestions = new Map();
+    const committedBlobs = new Map();
+    let preflightCalls = 0;
+    const txRollbackStore = {
+      getQuestions: async () => Array.from(committedQuestions.values()),
+      getFolders: async () => [],
+      getBlob: async (key) => {
+        // 模拟预检时 vanished_tx.png 在本地存在，但在进入事务时已被删除
+        if (key === 'vanished_tx.png' && preflightCalls === 0) {
+          preflightCalls += 1;
+          return fakeImg('temp');
+        }
+        return committedBlobs.get(key);
+      },
+      runRestoreTransaction: async (fn) => {
+        const snapQ = new Map(committedQuestions);
+        const snapB = new Map(committedBlobs);
+        try {
+          return await fn({
+            getQuestions: async () => Array.from(committedQuestions.values()),
+            getFolders: async () => [],
+            getBlob: async (key) => committedBlobs.get(key),
+            saveBlob: async (key, blob) => { committedBlobs.set(key, blob); },
+            putFolders: async () => {},
+            putQuestions: async (list) => {
+              for (const item of list) committedQuestions.set(item.id, item);
+            },
+          });
+        } catch (err) {
+          committedQuestions.clear();
+          snapQ.forEach((v, k) => committedQuestions.set(k, v));
+          committedBlobs.clear();
+          snapB.forEach((v, k) => committedBlobs.set(k, v));
+          throw err;
+        }
+      },
+    };
+    const rollbackRes = await importBackupZipWithStore(zipTxBytes, txRollbackStore);
+    assert.equal(rollbackRes.status, 'needs_confirmation');
+    assert.equal(committedQuestions.size, 0, '事务内缺图回滚后不得写入任何题目');
+    assert.equal(committedBlobs.size, 0, '事务内缺图回滚后不得残留已写 Blob');
+  }
+
+  // 13. 同步下载拒绝 Captive Portal HTML 假响应与 SHA-256 不匹配
+  {
+    const htmlBytes = new TextEncoder().encode('<!DOCTYPE html><html><body>Login WiFi</body></html>');
+    assert.equal(validateImageBlobBytes(htmlBytes).valid, false);
+    assert.equal(validateImageBlobBytes(new Uint8Array([...PNG_SIG, 9, 9])).valid, true);
+
+    const remoteHtml = new MockRemoteProvider(SyncConflictError);
+    remoteHtml.manifest = {
+      version: 1,
+      updatedAt: 5000,
+      revision: 1,
+      questions: [makeQuestion('q_html', 5000, { sourceBlobKey: 'portal.png' })],
+    };
+    remoteHtml.blobs.set('portal.png', new Blob([htmlBytes], { type: 'image/png' }));
+    const localEmpty = new MemoryLocalStore([], [], {});
+    const htmlRes = await runIncrementalSyncWithStore(remoteHtml, localEmpty, undefined, opts);
+    assert.equal(htmlRes.status, 'partial');
+    assert.ok(htmlRes.failedDownloadBlobs.includes('portal.png'));
+    assert.equal(localEmpty.blobs.has('portal.png'), false, 'HTML 假图片绝不能落盘');
+
+    const realPng = fakeImg('real-sha');
+    const goodSha = await computeSha256Hex(new Uint8Array(await realPng.arrayBuffer()));
+    const badSha = '0'.repeat(64);
+    assert.notEqual(goodSha, badSha);
+    const remoteBadSha = new MockRemoteProvider(SyncConflictError);
+    remoteBadSha.manifest = {
+      version: 1,
+      updatedAt: 5000,
+      revision: 1,
+      questions: [makeQuestion('q_sha', 5000, { sourceBlobKey: 'sha.png' })],
+      blobSha256: { 'sha.png': badSha },
+    };
+    remoteBadSha.blobs.set('sha.png', realPng);
+    const localSha = new MemoryLocalStore([], [], {});
+    const shaRes = await runIncrementalSyncWithStore(remoteBadSha, localSha, undefined, opts);
+    assert.equal(shaRes.status, 'partial');
+    assert.ok(shaRes.failedDownloadBlobs.includes('sha.png'));
+    assert.equal(localSha.blobs.has('sha.png'), false, 'SHA-256 不匹配的图片绝不能落盘');
+  }
+
+  // 14. 新建未关联 Blob 的 10 分钟 GC 保护宽限期
+  {
+    const nowMs = 1_000_000_000;
+    assert.equal(isBlobWithinNewGracePeriod(nowMs - 60_000, nowMs, DEFAULT_NEW_BLOB_GRACE_MS), true);
+    assert.equal(isBlobWithinNewGracePeriod(nowMs - 11 * 60_000, nowMs, DEFAULT_NEW_BLOB_GRACE_MS), false);
+    assert.equal(isBlobWithinNewGracePeriod(undefined, nowMs, DEFAULT_NEW_BLOB_GRACE_MS), false);
+  }
+
+  // 15. WebDAV 默认拒绝明文 HTTP（仅放行 HTTPS 与本地 localhost/127.0.0.1/[::1]）
+  {
+    assert.equal(isAllowedWebDavUrl('https://dav.jianguoyun.com/dav/'), true);
+    assert.equal(isAllowedWebDavUrl('http://localhost:8080/dav'), true);
+    assert.equal(isAllowedWebDavUrl('http://127.0.0.1:8080/dav'), true);
+    assert.equal(isAllowedWebDavUrl('http://[::1]:8080/dav'), true);
+    assert.equal(isAllowedWebDavUrl('http://example.com/dav'), false);
+    assert.equal(isAllowedWebDavUrl('ftp://example.com/dav'), false);
+  }
+
   console.log(
-    '✅ Sync engine & ZIP backup integration tests passed (first sync/zero secrets, incremental sync & idempotency, soft-delete propagation, 412 conflict retry & exhaustion, round-1 failed upload retry & partial status, GC mutex guard & soft-delete protection, ZIP missing/zero-byte preflight, ZIP in-tx re-read protection, equal-timestamp deterministic convergence).',
+    '✅ Sync engine & ZIP backup integration tests passed (first sync/zero secrets, incremental sync & idempotency, soft-delete propagation, 412 conflict retry & exhaustion, round-1 failed upload retry & partial status, GC mutex guard & soft-delete protection, ZIP missing/zero-byte preflight, ZIP in-tx re-read protection, equal-timestamp deterministic convergence, Zip Bomb & whitelist, atomic tx rollback, Captive Portal & SHA-256 guard, GC 10-min grace period, WebDAV HTTPS guard).',
   );
 } finally {
   fs.rmSync(tmpDir, { recursive: true, force: true });

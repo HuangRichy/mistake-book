@@ -214,6 +214,9 @@ export class SupabaseSyncProvider implements ExtendedSyncProvider {
         revision,
         questions: parsed.questions,
         ...(Array.isArray(parsed.folders) ? { folders: parsed.folders } : {}),
+        ...(parsed.blobSha256 && typeof parsed.blobSha256 === 'object' && !Array.isArray(parsed.blobSha256)
+          ? { blobSha256: parsed.blobSha256 as Record<string, string> }
+          : {}),
       },
       etag,
       revision,
