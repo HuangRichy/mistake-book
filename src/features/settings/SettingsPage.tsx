@@ -27,6 +27,11 @@ import {
 } from 'lucide-react';
 import { isNativeIOSPlatform } from 'native-ios-kit';
 import { LiquidSegmented } from '../../components/LiquidSegmented';
+import { PlatformSwitch } from '../../components/PlatformSwitch';
+import {
+  setAutoCheckOnLaunch,
+  useAutoUpdateState,
+} from '../../services/update/autoUpdateChecker';
 import {
   DEFAULT_ACTIVE_MODEL_BINDINGS,
   DEFAULT_ADVANCED_CAPTURE_CONFIG,
@@ -1134,6 +1139,24 @@ export function SettingsPage({ viewport }: SettingsPageProps = {}) {
   const [latestReleaseInfo, setLatestReleaseInfo] = useState<AppReleaseInfo | null>(null);
   const [platformUpdateNotice, setPlatformUpdateNotice] = useState<StatusNotice | null>(null);
   const releaseReqIdRef = useRef(0);
+  const autoUpdateState = useAutoUpdateState();
+
+  useEffect(() => {
+    const handleOpenUpdateTarget = () => {
+      if (isNativeIOS) {
+        handleOpenSubpage('signing_update');
+        return;
+      }
+      window.setTimeout(() => {
+        const el = document.getElementById('settings-version-update-section');
+        el?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      }, 60);
+    };
+    window.addEventListener('mistake-book:open-update-target', handleOpenUpdateTarget);
+    return () => {
+      window.removeEventListener('mistake-book:open-update-target', handleOpenUpdateTarget);
+    };
+  }, [isNativeIOS, handleOpenSubpage]);
 
   useEffect(() => {
     if (isNativeIOS) return;
@@ -1400,7 +1423,7 @@ export function SettingsPage({ viewport }: SettingsPageProps = {}) {
 
       {/* 分组 4（Android / HarmonyOS / Web）：版本更新与正式版/快照版通道选择 */}
       {!isNativeIOS && (
-        <section aria-label={t('settings.harmonyUpdate.rowTitle')}>
+        <section id="settings-version-update-section" aria-label={t('settings.harmonyUpdate.rowTitle')}>
           <h2 className="lg-group-header">{t('settings.harmonyUpdate.rowTitle')}</h2>
           <div className="lg-inset-group">
             {/* 当前版本 + 手动检测更新 */}
@@ -1465,6 +1488,16 @@ export function SettingsPage({ viewport }: SettingsPageProps = {}) {
               <p className="text-[12px] leading-snug text-[var(--lg-text-secondary)]">
                 {t('updateChannel.desc')}
               </p>
+            </div>
+
+            {/* 启动时自动静默检查更新 */}
+            <div className="lg-list-row justify-between gap-3 py-3">
+              <span className="lg-row-title">{t('autoUpdate.settings.autoCheckOnLaunch')}</span>
+              <PlatformSwitch
+                checked={autoUpdateState.autoCheckOnLaunch}
+                onChange={(checked) => void setAutoCheckOnLaunch(checked)}
+                ariaLabel={t('autoUpdate.settings.autoCheckOnLaunch')}
+              />
             </div>
 
             {/* 检测到更新结果（带快照版标签与跳转下载页入口） */}

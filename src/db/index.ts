@@ -1199,6 +1199,89 @@ export async function saveUpdateChannel(channel: UpdateChannel): Promise<void> {
   mirrorUpdateChannel(normalized);
 }
 
+const META_KEY_AUTO_UPDATE_SETTINGS = 'auto_update_settings';
+const AUTO_UPDATE_MIRROR_KEY = 'mistake_book_auto_update_settings_v1';
+
+export interface AutoUpdateSettings {
+  autoCheckOnLaunch: boolean;
+  ignoredUpdateVersion: string | null;
+  lastSuccessCheckAt: number | null;
+}
+
+const DEFAULT_AUTO_UPDATE_SETTINGS: AutoUpdateSettings = {
+  autoCheckOnLaunch: true,
+  ignoredUpdateVersion: null,
+  lastSuccessCheckAt: null,
+};
+
+function sanitizeAutoUpdateSettings(raw: unknown): AutoUpdateSettings {
+  if (!raw || typeof raw !== 'object') {
+    return { ...DEFAULT_AUTO_UPDATE_SETTINGS };
+  }
+  const obj = raw as Partial<AutoUpdateSettings>;
+  return {
+    autoCheckOnLaunch:
+      typeof obj.autoCheckOnLaunch === 'boolean'
+        ? obj.autoCheckOnLaunch
+        : DEFAULT_AUTO_UPDATE_SETTINGS.autoCheckOnLaunch,
+    ignoredUpdateVersion:
+      typeof obj.ignoredUpdateVersion === 'string' && obj.ignoredUpdateVersion.trim()
+        ? obj.ignoredUpdateVersion.trim()
+        : null,
+    lastSuccessCheckAt:
+      typeof obj.lastSuccessCheckAt === 'number' && Number.isFinite(obj.lastSuccessCheckAt)
+        ? obj.lastSuccessCheckAt
+        : null,
+  };
+}
+
+function mirrorAutoUpdateSettings(settings: AutoUpdateSettings): void {
+  try {
+    window.localStorage.setItem(AUTO_UPDATE_MIRROR_KEY, JSON.stringify(settings));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+export async function getAutoUpdateSettings(): Promise<AutoUpdateSettings> {
+  try {
+    const record = await db.meta.get(META_KEY_AUTO_UPDATE_SETTINGS);
+    if (record?.value && typeof record.value === 'object') {
+      const sanitized = sanitizeAutoUpdateSettings(record.value);
+      mirrorAutoUpdateSettings(sanitized);
+      return sanitized;
+    }
+  } catch {
+    // fallback to localStorage mirror
+  }
+  try {
+    const raw = window.localStorage.getItem(AUTO_UPDATE_MIRROR_KEY);
+    if (raw) {
+      return sanitizeAutoUpdateSettings(JSON.parse(raw));
+    }
+  } catch {
+    // ignore
+  }
+  return { ...DEFAULT_AUTO_UPDATE_SETTINGS };
+}
+
+export async function saveAutoUpdateSettings(
+  patch: Partial<AutoUpdateSettings>,
+): Promise<AutoUpdateSettings> {
+  const current = await getAutoUpdateSettings();
+  const next = sanitizeAutoUpdateSettings({
+    ...current,
+    ...patch,
+  });
+  await db.meta.put({
+    key: META_KEY_AUTO_UPDATE_SETTINGS,
+    value: next,
+    updatedAt: Date.now(),
+  });
+  mirrorAutoUpdateSettings(next);
+  return next;
+}
+
 /**
  * 读取 iOS 端内自签名续期与更新配置（若未设置则返回默认配置）
  */

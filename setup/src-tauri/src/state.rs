@@ -211,12 +211,38 @@ pub fn validate_anisette_url(raw: &str) -> Result<String, String> {
     }
 }
 
+pub fn default_update_channel() -> String {
+    if env!("CARGO_PKG_VERSION").contains('-') {
+        "snapshot".to_string()
+    } else {
+        "stable".to_string()
+    }
+}
+
+pub fn validate_update_channel(raw: &str) -> String {
+    if raw.trim().eq_ignore_ascii_case("snapshot") {
+        "snapshot".to_string()
+    } else {
+        "stable".to_string()
+    }
+}
+
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppSettings {
     #[serde(default)]
     pub github_mirror: String,
     #[serde(default = "default_anisette")]
     pub anisette_url: String,
+    #[serde(default = "default_update_channel")]
+    pub update_channel: String,
+    #[serde(default = "default_true")]
+    pub auto_check_updates: bool,
+    #[serde(default)]
+    pub ignored_setup_version: Option<String>,
 }
 
 fn default_anisette() -> String {
@@ -228,6 +254,9 @@ impl Default for AppSettings {
         Self {
             github_mirror: String::new(),
             anisette_url: default_anisette(),
+            update_channel: default_update_channel(),
+            auto_check_updates: true,
+            ignored_setup_version: None,
         }
     }
 }
@@ -245,6 +274,11 @@ pub fn load_settings() -> AppSettings {
     if validate_anisette_url(&settings.anisette_url).is_err() {
         settings.anisette_url = default_anisette();
     }
+    settings.update_channel = validate_update_channel(&settings.update_channel);
+    settings.ignored_setup_version = settings
+        .ignored_setup_version
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
     settings
 }
 
@@ -252,6 +286,14 @@ pub fn save_settings(settings: &AppSettings) -> Result<(), String> {
     let validated = AppSettings {
         github_mirror: validate_https_mirror(&settings.github_mirror)?,
         anisette_url: validate_anisette_url(&settings.anisette_url)?,
+        update_channel: validate_update_channel(&settings.update_channel),
+        auto_check_updates: settings.auto_check_updates,
+        ignored_setup_version: settings
+            .ignored_setup_version
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string),
     };
     let _guard = STATE_FILE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let path = ensure_dir("state").join("settings.json");

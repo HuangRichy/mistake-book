@@ -25,6 +25,7 @@ import {
   Undo2,
   X,
 } from 'lucide-react';
+import { FriendlyErrorBanner } from '../../components/FriendlyErrorBanner';
 import { createFolder, db, FOLDER_COLOR_PRESETS } from '../../db';
 import { useI18n } from '../../i18n';
 import type { FolderItem } from '../../types/schema';
@@ -1253,9 +1254,11 @@ export function CapturePage({
                     <div className="flex w-full items-start gap-2.5">
                       <AlertCircle className="lg-banner-icon h-4 w-4" />
                       <div className="min-w-0 flex-1 space-y-2.5">
-                        <p className="whitespace-pre-line break-words text-[13px] font-medium leading-relaxed">
-                          {activePage.errorMessage}
-                        </p>
+                        <FriendlyErrorBanner
+                          error={activePage.errorMessage}
+                          context="ocr"
+                          compact
+                        />
                         <div className="flex flex-wrap gap-2">
                           <button
                             type="button"

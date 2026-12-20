@@ -11,6 +11,12 @@ import { SettingsPage } from './features/settings/SettingsPage';
 import { SelfSigningGlobalOverlays } from './components/SelfSigningGlobalOverlays';
 import { useViewportMode } from './hooks/useViewportMode';
 import { buildNativeLocaleConfig, useI18n } from './i18n';
+import {
+  dismissUpdateBanner,
+  ignoreAvailableUpdate,
+  startAutoUpdateWatcher,
+  useAutoUpdateState,
+} from './services/update/autoUpdateChecker';
 import { maybeRunAutoPrepareOnForeground } from './services/update/selfSigningService';
 import { dispatchBackPress } from './utils/androidBack';
 import {
@@ -131,10 +137,15 @@ export function App() {
   const [isAtTop, setIsAtTop] = useState(true);
   const [exitToastVisible, setExitToastVisible] = useState(false);
   const hasCapturePages = useHasCapturePages();
+  const autoUpdateState = useAutoUpdateState();
   const isOverlayOpen = useIsNativeTabBarSuppressed();
   const isNativeIOS = isNativeIOSPlatform();
   const isNativeHarmonyShell = hasHarmonyNativeShell();
   const hasNativeChrome = hasNativeShellChrome();
+
+  useEffect(() => {
+    return startAutoUpdateWatcher();
+  }, []);
 
   useEffect(() => {
     const rafId = window.requestAnimationFrame(() => {
@@ -850,6 +861,7 @@ export function App() {
           )}
           {navTabs.map(({ key, label, icon: Icon }) => {
             const isActive = activeTab === key;
+            const showDot = key === 'settings' && autoUpdateState.hasDot;
             return (
               <button
                 key={key}
@@ -867,7 +879,15 @@ export function App() {
                     : 'text-[var(--lg-text-secondary)] hover:bg-[var(--lg-surface-secondary)]'
                 }`}
               >
-                <Icon className="h-5 w-5 shrink-0" strokeWidth={isActive ? 2.2 : 1.8} />
+                <span className="relative inline-flex">
+                  <Icon className="h-5 w-5 shrink-0" strokeWidth={isActive ? 2.2 : 1.8} />
+                  {showDot && (
+                    <span
+                      aria-hidden="true"
+                      className="absolute -right-0.5 -top-0.5 h-2 w-2 rounded-full bg-[var(--lg-red)] ring-2 ring-[var(--lg-surface)]"
+                    />
+                  )}
+                </span>
                 {showCollapsibleSidebar && <span className="truncate">{label}</span>}
               </button>
             );
@@ -885,6 +905,7 @@ export function App() {
             <div className="m3-nav-bar-inner">
               {navTabs.map(({ key, label }) => {
                 const isActive = activeTab === key;
+                const showDot = key === 'settings' && autoUpdateState.hasDot;
                 return (
                   <button
                     key={key}
@@ -894,8 +915,11 @@ export function App() {
                     data-active={isActive ? 'true' : 'false'}
                     className="m3-nav-item"
                   >
-                    <span className="m3-nav-pill" aria-hidden="true">
+                    <span className="m3-nav-pill relative" aria-hidden="true">
                       <M3NavIcon tab={key} active={isActive} />
+                      {showDot && (
+                        <span className="absolute right-1.5 top-1 h-2 w-2 rounded-full bg-[var(--lg-red)]" />
+                      )}
                     </span>
                     <span className="m3-nav-label">{label}</span>
                   </button>
@@ -910,6 +934,7 @@ export function App() {
           >
             {navTabs.map(({ key, label }) => {
               const isActive = activeTab === key;
+              const showDot = key === 'settings' && autoUpdateState.hasDot;
               return (
                 <button
                   key={key}
@@ -919,8 +944,11 @@ export function App() {
                   data-active={isActive ? 'true' : 'false'}
                   className="m3-nav-item"
                 >
-                  <span className="m3-nav-pill" aria-hidden="true">
+                  <span className="m3-nav-pill relative" aria-hidden="true">
                     <M3NavIcon tab={key} active={isActive} />
+                    {showDot && (
+                      <span className="absolute right-1.5 top-1 h-2 w-2 rounded-full bg-[var(--lg-red)]" />
+                    )}
                   </span>
                   <span className="m3-nav-label">{label}</span>
                 </button>
@@ -939,6 +967,7 @@ export function App() {
           <div className="hm-nav-bar-inner">
             {navTabs.map(({ key, label }) => {
               const isActive = activeTab === key;
+              const showDot = key === 'settings' && autoUpdateState.hasDot;
               return (
                 <button
                   key={key}
@@ -948,8 +977,11 @@ export function App() {
                   data-active={isActive ? 'true' : 'false'}
                   className="hm-nav-item"
                 >
-                  <span className="hm-nav-icon" aria-hidden="true">
+                  <span className="hm-nav-icon relative" aria-hidden="true">
                     <M3NavIcon tab={key} active={isActive} />
+                    {showDot && (
+                      <span className="absolute -right-0.5 -top-0.5 h-2 w-2 rounded-full bg-[var(--lg-red)]" />
+                    )}
                   </span>
                   <span className="hm-nav-label">{label}</span>
                 </button>
@@ -980,6 +1012,7 @@ export function App() {
             <div className="relative z-10 grid h-[52px] grid-cols-3">
               {navTabs.map(({ key, label, icon: Icon }) => {
                 const isActive = activeTab === key;
+                const showDot = key === 'settings' && autoUpdateState.hasDot;
                 return (
                   <button
                     key={key}
@@ -993,10 +1026,18 @@ export function App() {
                     }`}
                     style={{ transitionTimingFunction: 'var(--lg-spring)' }}
                   >
-                    <Icon
-                      className="h-[22px] w-[22px] transition-transform duration-200"
-                      strokeWidth={isActive ? 2.2 : 1.8}
-                    />
+                    <span className="relative inline-flex">
+                      <Icon
+                        className="h-[22px] w-[22px] transition-transform duration-200"
+                        strokeWidth={isActive ? 2.2 : 1.8}
+                      />
+                      {showDot && (
+                        <span
+                          aria-hidden="true"
+                          className="absolute -right-1 -top-0.5 h-2 w-2 rounded-full bg-[var(--lg-red)]"
+                        />
+                      )}
+                    </span>
                     <span className="text-[11px] font-medium leading-none tracking-[0.01em]">
                       {label}
                     </span>
@@ -1006,6 +1047,53 @@ export function App() {
             </div>
           </div>
         </nav>
+      )}
+
+      {/* 静默更新通知条：仅在发现有效新版且未被忽略时于顶部安全区内轻量展示 */}
+      {!isPrintPreview && autoUpdateState.availableRelease && !autoUpdateState.bannerDismissed && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="no-print fixed left-1/2 z-40 w-[calc(100%-24px)] max-w-md -translate-x-1/2"
+          style={{ top: 'calc(var(--safe-top) + 10px)' }}
+        >
+          <div className="lg-card flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 shadow-lg">
+            <div className="flex min-w-0 items-center gap-1.5 text-[13px] font-medium text-[var(--lg-text)]">
+              <span className="truncate">
+                {t('autoUpdate.banner.newVersion', {
+                  version: autoUpdateState.availableRelease.tag,
+                })}
+              </span>
+              {autoUpdateState.availableRelease.isPrerelease && (
+                <span className="shrink-0 rounded-full bg-[var(--lg-orange-soft)] px-2 py-0.5 text-[10px] font-semibold text-[var(--lg-orange)]">
+                  {t('autoUpdate.banner.snapshotBadge')}
+                </span>
+              )}
+            </div>
+            <div className="flex shrink-0 items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => {
+                  dismissUpdateBanner();
+                  switchTab('settings');
+                  window.setTimeout(() => {
+                    window.dispatchEvent(new CustomEvent('mistake-book:open-update-target'));
+                  }, 40);
+                }}
+                className="lg-primary-pill min-h-[30px] px-3 text-[12px] font-semibold"
+              >
+                {t('autoUpdate.banner.goUpdate')}
+              </button>
+              <button
+                type="button"
+                onClick={() => void ignoreAvailableUpdate()}
+                className="lg-pill-btn min-h-[30px] px-2.5 text-[12px] font-medium text-[var(--lg-text-secondary)]"
+              >
+                {t('autoUpdate.banner.ignoreVersion')}
+              </button>
+            </div>
+          </div>
+        </div>
       )}
 
       {/* Android / HarmonyOS 首页再按一次退出轻量提示 */}

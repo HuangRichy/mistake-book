@@ -14,6 +14,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
+import { FriendlyErrorBanner } from '../../components/FriendlyErrorBanner';
 import { LiquidSegmented } from '../../components/LiquidSegmented';
 import { getSubjectLabel, useI18n, type TranslationKey } from '../../i18n';
 import type { CleanMode } from '../../types/schema';
@@ -1003,26 +1004,15 @@ export function QuestionReviewCard({
             </div>
           )}
 
-          {/* 错误提示（中性高对比正文 + 语义底色） */}
+          {/* 错误提示（友好错误文案 + 可折叠脱敏诊断详情） */}
           {cropError && (
-            <div className="lg-banner mt-3 items-center" data-tone="error" role="alert">
-              <span className="min-w-0 flex-1 break-words">{cropError}</span>
-              <button
-                type="button"
-                aria-label={t('reviewCard.closeErrorAria')}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  setCropError(null);
-                }}
-                className={
-                  isAndroidM3
-                    ? 'm3-icon-btn -mr-2'
-                    : 'shrink-0 rounded-full p-1 text-[var(--lg-text-secondary)] active:opacity-65'
-                }
-              >
-                <X className={isAndroidM3 ? 'h-4 w-4' : 'h-3.5 w-3.5'} />
-              </button>
-            </div>
+            <FriendlyErrorBanner
+              error={cropError}
+              context="ocr"
+              compact
+              className="mt-3"
+              onDismiss={() => setCropError(null)}
+            />
           )}
 
           {question.recognizeError && (

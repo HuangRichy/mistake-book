@@ -2381,6 +2381,165 @@ try {
     assert.equal(fallback.navLayout, 'bottom-tab');
   }
 
+  // 42. Phase 4 回归：src/utils/friendlyError.ts 脱敏与跨上下文防串台
+  {
+    const { formatFriendlyError, redactSensitiveErrorText } = await loadTsModule(
+      'src/utils/friendlyError.ts',
+    );
+    const secretSample = [
+      'Authorization: Bearer abcdef123456.jwt.token',
+      'Basic dXNlcjpwYXNz',
+      'key=sk-test1234567890abcdef',
+      '{"api_key":"my-super-secret","password":"pw123","token":"tok999"}',
+      'data:image/png;base64,AAAA1111BBBB2222',
+      '/Users/runner/work/mistake-book/mistake-book/src/index.ts:10:2',
+      'A'.repeat(140),
+    ].join('\n');
+    const redacted = redactSensitiveErrorText(secretSample);
+    assert.ok(!redacted.includes('sk-test1234567890abcdef'), 'sk key must be redacted');
+    assert.ok(!redacted.includes('abcdef123456.jwt.token'), 'Bearer token must be redacted');
+    assert.ok(!redacted.includes('dXNlcjpwYXNz'), 'Basic auth must be redacted');
+    assert.ok(!redacted.includes('my-super-secret'), 'JSON api_key must be redacted');
+    assert.ok(!redacted.includes('pw123'), 'JSON password must be redacted');
+    assert.ok(!redacted.includes('tok999'), 'JSON token must be redacted');
+    assert.ok(!redacted.includes('AAAA1111BBBB2222'), 'data URL base64 must be redacted');
+    assert.ok(!redacted.includes('/Users/runner/work'), 'CI build path must be folded');
+    assert.ok(redacted.includes('[BUILD_PATH]/index.ts:10:2'));
+    assert.ok(redacted.includes('[REDACTED_BASE64]'));
+
+    const sync401 = formatFriendlyError('HTTP 401 Unauthorized', 'sync');
+    assert.equal(sync401.category, 'sync');
+    assert.notEqual(sync401.i18nKey, 'friendlyError.errors.aiKeyInvalid');
+
+    const anisette502 = formatFriendlyError('HTTP 502 Bad Gateway', 'anisette');
+    assert.equal(anisette502.category, 'anisette');
+    assert.equal(anisette502.i18nKey, 'friendlyError.errors.anisetteBusy');
+
+    const ocr401 = formatFriendlyError('HTTP 401 invalid_api_key', 'ocr');
+    assert.equal(ocr401.category, 'auth');
+    assert.equal(ocr401.i18nKey, 'friendlyError.errors.aiKeyInvalid');
+
+    const sync412 = formatFriendlyError('412 Precondition Failed', 'sync');
+    assert.equal(sync412.i18nKey, 'friendlyError.errors.syncConflict');
+  }
+
+  // 43. Phase 4 回归：setup/src/utils/friendlyError.ts 规则与脱敏
+  {
+    const { formatSetupFriendlyError } = await loadTsModule(
+      'setup/src/utils/friendlyError.ts',
+    );
+    const ani524 = formatSetupFriendlyError('Anisette HTTP 524 C:\\Users\\runneradmin\\repo\\src\\main.rs:42');
+    assert.equal(ani524.category, 'anisette');
+    assert.equal(ani524.i18nKey, 'friendlyError.errors.anisetteBusy');
+    assert.ok(ani524.technicalDetail.includes('[BUILD_PATH]/main.rs:42'));
+
+    const badPass = formatSetupFriendlyError('Apple login failed code -20101');
+    assert.equal(badPass.i18nKey, 'friendlyError.errors.appleLoginFailed');
+
+    const untrusted = formatSetupFriendlyError('Pairing rejected: trust this computer');
+    assert.equal(untrusted.i18nKey, 'friendlyError.errors.deviceNotTrusted');
+
+    const driver = formatSetupFriendlyError('usbmuxd not running');
+    assert.equal(driver.category, 'signing');
+
+    const usb = formatSetupFriendlyError('USB disconnect broken pipe');
+    assert.equal(usb.category, 'signing');
+  }
+
+  // 44. Phase 4 回归：autoUpdatePolicy.ts SemVer、冷却与 channel 透传
+  {
+    const {
+      compareSemver,
+      shouldRunSilentCheck,
+      evaluateUpdateNotification,
+      evaluateSetupDualUpdate,
+    } = await loadTsModule('src/services/update/autoUpdatePolicy.ts');
+
+    assert.equal(compareSemver('0.4.0-snapshot.5', '0.4.0-snapshot.6'), -1);
+    assert.equal(compareSemver('0.4.0-snapshot.6', '0.4.0'), -1);
+    assert.equal(compareSemver('v0.3.6', '0.3.6'), 0);
+
+    assert.equal(
+      shouldRunSilentCheck({ enabled: false, trigger: 'launch', lastSuccessCheckAt: null, now: 1000 }),
+      false,
+    );
+    assert.equal(
+      shouldRunSilentCheck({ enabled: false, trigger: 'manual', lastSuccessCheckAt: 1000, now: 1001 }),
+      true,
+    );
+    assert.equal(
+      shouldRunSilentCheck({ enabled: true, trigger: 'resume', lastSuccessCheckAt: 1000, now: 1000 + 60_000 }),
+      false,
+    );
+    assert.equal(
+      shouldRunSilentCheck({
+        enabled: true,
+        trigger: 'resume',
+        lastSuccessCheckAt: 1000,
+        now: 1000 + 6 * 60 * 60 * 1000,
+      }),
+      true,
+    );
+
+    const stableRejectPre = evaluateUpdateNotification({
+      currentVersion: '0.3.6',
+      remoteVersion: '0.4.0-snapshot.6',
+      ignoredVersion: null,
+      channel: 'stable',
+    });
+    assert.equal(stableRejectPre.hasUpdate, false);
+    assert.equal(stableRejectPre.shouldPrompt, false);
+
+    const snapAcceptPre = evaluateUpdateNotification({
+      currentVersion: '0.4.0-snapshot.5',
+      remoteVersion: '0.4.0-snapshot.6',
+      ignoredVersion: null,
+      channel: 'snapshot',
+    });
+    assert.equal(snapAcceptPre.hasUpdate, true);
+    assert.equal(snapAcceptPre.shouldPrompt, true);
+
+    const ignored = evaluateUpdateNotification({
+      currentVersion: '0.4.0-snapshot.5',
+      remoteVersion: '0.4.0-snapshot.6',
+      ignoredVersion: '0.4.0-snapshot.6',
+      channel: 'snapshot',
+    });
+    assert.equal(ignored.shouldPrompt, false);
+    assert.equal(ignored.reason, 'ignored');
+
+    const manualOverridesIgnore = evaluateUpdateNotification({
+      currentVersion: '0.4.0-snapshot.5',
+      remoteVersion: '0.4.0-snapshot.6',
+      ignoredVersion: '0.4.0-snapshot.6',
+      isManual: true,
+      channel: 'snapshot',
+    });
+    assert.equal(manualOverridesIgnore.shouldPrompt, true);
+
+    const dualStable = evaluateSetupDualUpdate({
+      currentSetupVersion: '0.3.6',
+      remoteSetupVersion: '0.4.0-snapshot.6',
+      ignoredSetupVersion: null,
+      deviceOrCachedMobileVersion: '0.3.6',
+      remoteMobileVersion: '0.4.0-snapshot.6',
+      channel: 'stable',
+    });
+    assert.equal(dualStable.setupUpdate.hasUpdate, false);
+    assert.equal(dualStable.mobileUpdate.hasUpdate, false);
+
+    const dualSnap = evaluateSetupDualUpdate({
+      currentSetupVersion: '0.4.0-snapshot.5',
+      remoteSetupVersion: '0.4.0-snapshot.6',
+      ignoredSetupVersion: null,
+      deviceOrCachedMobileVersion: '0.4.0-snapshot.5',
+      remoteMobileVersion: '0.4.0-snapshot.6',
+      channel: 'snapshot',
+    });
+    assert.equal(dualSnap.setupUpdate.shouldPrompt, true);
+    assert.equal(dualSnap.mobileUpdate.shouldPrompt, true);
+  }
+
   console.log(
     '✅ Core algorithm verification passed (filename template/UTF-8/Windows, Markdown prototype guard, Seeded CC Grouping ROI-whitened crop/Otsu/bridge/ruled-line/white-gap wall/inward option trim/heteroatom & reaction-arrow hard-stop/2-hop cap, local background division white-paper cleaner & bw_enhance color diagram guard, print layout anti-collapse & oversized page vertical slicing, Stage-1/2 non-overlapping figures merge protection, choice anti-split, i18n ICU plural, question bbox ink snap & dangling digit 1 rescue, XY-Cut sort & edge-stub filter, dual-page seam split & merge, SemVer 2.0 prerelease & channel selection, ONNX PP-DocLayout decode/NMS/fusion, hard exclusion zone & anti-self-whitening guardrail, stream reconcile ONNX preserve, SHA-256 Fail-Closed & redirect guard, official GitHub URL/port guard, staged prerelease versionCode slots, same-col overlap capstone fusion, guarded dropFigureIds, cross-page question merge & undo, continuation heuristic, wide synthesis-route diagram protection, Vision coord convert, native OCR snap/CJK edge trim, pure diagram+subquestion fusion, Stage-2 thin edge-stub fake FIG rejection, removeFigureFromQuestion renumber/undo, smiles-drawer SVG validation, wide diagram anti-truncation & (1) bottom hard-stop, Stage-2 ID collision sentinel rename, 4-tier ONNX plus-L/L-INT8 decode & hardware recommend, tri-state viewport & fold crease protection).',
   );

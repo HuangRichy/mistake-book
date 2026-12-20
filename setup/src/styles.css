@@ -380,3 +380,42 @@ html, body, #root {
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   font-size: 12px;
 }
+
+.friendly-error-box p {
+  line-height: 1.5;
+}
+
+.friendly-error-btn {
+  padding: 4px 10px;
+  font-size: 12px;
+  background: rgba(255, 255, 255, 0.85);
+}
+
+.friendly-error-detail {
+  margin-top: 8px;
+  max-height: 140px;
+  overflow: auto;
+  white-space: pre-wrap;
+  word-break: break-all;
+  border-radius: 8px;
+  padding: 8px 10px;
+  background: rgba(255, 255, 255, 0.72);
+  border: 1px solid rgba(185, 28, 28, 0.16);
+  font-size: 11px;
+  line-height: 1.45;
+  color: #7f1d1d;
+}
+
+.update-banner {
+  margin-bottom: 14px;
+  max-width: 720px;
+  border-radius: 12px;
+  border: 1px solid rgba(39, 71, 153, 0.22);
+  background: rgba(39, 71, 153, 0.08);
+  padding: 10px 14px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}

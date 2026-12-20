@@ -22,6 +22,7 @@ import {
   X,
 } from 'lucide-react';
 import { isNativeIOSPlatform } from 'native-ios-kit';
+import { FriendlyErrorBanner } from '../../components/FriendlyErrorBanner';
 import { LiquidSegmented } from '../../components/LiquidSegmented';
 import { PlatformSwitch } from '../../components/PlatformSwitch';
 import { db, resolveEffectiveAnalysisConfig } from '../../db';
@@ -2370,22 +2371,13 @@ export function PrintPage({
         )}
 
         {printError && (
-          <div className="no-print lg-banner mb-3 w-full max-w-md items-center" data-tone="error" role="alert">
-            <AlertTriangle className="lg-banner-icon h-4 w-4" />
-            <span className="min-w-0 flex-1 break-words">{printError}</span>
-            <button
-              type="button"
-              onClick={() => setPrintError(null)}
-              aria-label={t('reviewCard.closeErrorAria')}
-              className={
-                isAndroidM3
-                  ? 'm3-icon-btn -mr-2'
-                  : 'shrink-0 rounded-full p-1 text-[var(--lg-text-secondary)] active:opacity-65'
-              }
-            >
-              <X className={isAndroidM3 ? 'h-4 w-4' : 'h-3.5 w-3.5'} />
-            </button>
-          </div>
+          <FriendlyErrorBanner
+            error={printError}
+            context="print"
+            compact
+            className="no-print mb-3 w-full max-w-md"
+            onDismiss={() => setPrintError(null)}
+          />
         )}
 
         {pdfNotice && (

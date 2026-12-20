@@ -4,6 +4,7 @@ import { CheckCircle2, Loader2 } from 'lucide-react';
 import { isNativeIOSPlatform } from 'native-ios-kit';
 import { t as translateCurrent, useI18n } from '../i18n';
 import { selfSigningService } from '../services/update/selfSigningService';
+import { FriendlyErrorBanner } from './FriendlyErrorBanner';
 import { useBodyScrollLock } from '../utils/bodyScrollLock';
 import { haptics } from '../utils/haptics';
 import {
@@ -229,12 +230,7 @@ export function SelfSigningGlobalOverlays() {
         </div>
 
         {twofaError && (
-          <div
-            role="alert"
-            className="rounded-[var(--lg-radius-control)] bg-[var(--lg-red-soft)] px-3 py-2 text-[13px] font-medium text-[var(--lg-red)]"
-          >
-            {twofaError}
-          </div>
+          <FriendlyErrorBanner error={twofaError} context="signing" compact />
         )}
 
         <input

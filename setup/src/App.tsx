@@ -4,13 +4,19 @@ import {
   parseError,
   type AccountView,
   type AppInfo,
+  type AppSettings,
   type CertRevokeEvent,
+  type DualUpdateTarget,
   type TwoFactorEvent,
 } from './api';
+import FriendlyErrorBox from './components/FriendlyErrorBox';
 import { dict, type Lang } from './i18n';
+import { evaluateSetupDualUpdate } from './utils/autoUpdatePolicy';
 import SetupScreen from './screens/Setup';
 import DevicesScreen from './screens/Devices';
 import SettingsScreen from './screens/Settings';
+
+const OFFICIAL_RELEASE_PREFIX = 'https://github.com/HuangRichy/mistake-book/releases/';
 
 type Tab = 'setup' | 'devices' | 'settings';
 export type InstallSource = 'setup' | 'devices';
@@ -78,6 +84,10 @@ export default function App() {
   const [selectedCerts, setSelectedCerts] = useState<string[]>([]);
   const [certBusy, setCertBusy] = useState(false);
   const [certError, setCertError] = useState<string | null>(null);
+  const [setupUpdateBanner, setSetupUpdateBanner] = useState<{
+    target: DualUpdateTarget;
+    settings: AppSettings;
+  } | null>(null);
 
   const t = dict[lang];
 
@@ -181,6 +191,53 @@ export default function App() {
     };
   }, [refreshAccount]);
 
+  useEffect(() => {
+    if (!appInfo?.version) return;
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      void (async () => {
+        try {
+          const settings = await api.getSettings();
+          if (cancelled || !settings.auto_check_updates) return;
+          const res = await api.checkUpdates(settings.update_channel, 8000);
+          if (cancelled || !res.setup) return;
+          if (!res.setup.release_url.startsWith(OFFICIAL_RELEASE_PREFIX)) return;
+          const evalRes = evaluateSetupDualUpdate({
+            currentSetupVersion: appInfo.version,
+            remoteSetupVersion: res.setup.tag,
+            ignoredSetupVersion: settings.ignored_setup_version ?? null,
+            deviceOrCachedMobileVersion: null,
+            remoteMobileVersion: res.mobile?.tag ?? null,
+            channel: settings.update_channel,
+          });
+          if (evalRes.setupUpdate.shouldPrompt) {
+            setSetupUpdateBanner({ target: res.setup, settings });
+          }
+        } catch {
+          // 静默不打扰原则：断网、超时或限流时绝不弹窗或报错
+        }
+      })();
+    }, 1500);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [appInfo?.version]);
+
+  const handleIgnoreSetupUpdate = async () => {
+    const current = setupUpdateBanner;
+    setSetupUpdateBanner(null);
+    if (!current) return;
+    try {
+      await api.updateSettings({
+        ...current.settings,
+        ignored_setup_version: current.target.tag,
+      });
+    } catch {
+      // ignore
+    }
+  };
+
   const handleSubmit2fa = async (
     action: 'submit' | 'resend' | 'devices' | 'sms' | 'cancel',
     numberId?: number
@@ -281,6 +338,37 @@ export default function App() {
       </aside>
 
       <main className="main">
+        {setupUpdateBanner && (
+          <div className="update-banner" role="status">
+            <div className="row" style={{ gap: 8 }}>
+              <strong>{t.autoUpdateBannerNew(setupUpdateBanner.target.tag)}</strong>
+              {setupUpdateBanner.target.is_prerelease && (
+                <span className="badge badge-warn">{t.autoUpdateSnapshotBadge}</span>
+              )}
+            </div>
+            <div className="row" style={{ gap: 8 }}>
+              <button
+                type="button"
+                className="btn btn-primary"
+                onClick={() => {
+                  const url = setupUpdateBanner.target.release_url;
+                  if (url.startsWith(OFFICIAL_RELEASE_PREFIX)) {
+                    void api.openExternal(url);
+                  }
+                }}
+              >
+                {t.autoUpdateDownload}
+              </button>
+              <button
+                type="button"
+                className="btn"
+                onClick={() => void handleIgnoreSetupUpdate()}
+              >
+                {t.autoUpdateIgnore}
+              </button>
+            </div>
+          </div>
+        )}
         {/* 同时保持 SetupScreen 与 DevicesScreen 挂载，切换标签页时不丢失安装与续签进度 */}
         <div style={{ display: tab === 'setup' ? undefined : 'none' }}>
           <SetupScreen
@@ -329,8 +417,8 @@ export default function App() {
           >
             <h3>{t.codeTitle}</h3>
             <p className="muted">{twofa.hint}</p>
-            {twofa.last_error && <div className="banner banner-err">{twofa.last_error}</div>}
-            {twofaError && <div className="banner banner-err">{twofaError}</div>}
+            {twofa.last_error && <FriendlyErrorBox error={twofa.last_error} lang={lang} />}
+            {twofaError && <FriendlyErrorBox error={twofaError} lang={lang} />}
             <input
               className="input"
               style={{ marginTop: 12, textAlign: 'center', fontSize: 18, letterSpacing: '0.25em' }}
@@ -397,7 +485,7 @@ export default function App() {
           <div className="modal">
             <h3>{t.certModalTitle}</h3>
             <p className="muted">{t.certModalDesc}</p>
-            {certError && <div className="banner banner-err">{certError}</div>}
+            {certError && <FriendlyErrorBox error={certError} lang={lang} />}
             <div style={{ marginTop: 12, display: 'flex', flexDirection: 'column', gap: 8 }}>
               {certRevoke.certs.map((cert) => {
                 const checked = selectedCerts.includes(cert.serial_number);

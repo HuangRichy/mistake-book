@@ -95,6 +95,79 @@ export const dict = {
     langLabel: '界面语言',
     dataDirLabel: '本地数据目录',
     trayNote: '关闭窗口后可从系统托盘快速打开，到期前连接手机点击一键续签即可保留全部错题数据。',
+    friendlyErrorViewDetail: '查看技术详情',
+    friendlyErrorHideDetail: '收起技术详情',
+    friendlyErrorCopyDiagnostics: '复制诊断信息',
+    friendlyErrorCopiedDiagnostics: '已复制诊断信息（已自动脱敏）',
+    friendlyErrorErrors: {
+      'friendlyError.errors.anisetteBusy': {
+        title: '签名验证服务暂时繁忙',
+        message: '签名验证服务器暂时繁忙或超时，请稍后重试，或在设置中更换其他 Anisette 服务器地址。',
+      },
+      'friendlyError.errors.appleLoginFailed': {
+        title: 'Apple ID 账号或密码错误',
+        message: '无法验证您的 Apple ID，请检查账号与密码是否输入正确后重新登录。',
+      },
+      'friendlyError.errors.appleTwoFactor': {
+        title: '需要完成 Apple ID 双重认证',
+        message: '请在受信任的 Apple 设备上查看 6 位验证码并完成输入，再继续安装。',
+      },
+      'friendlyError.errors.freeAccountLimit': {
+        title: '已达到免费账号应用或 App ID 上限',
+        message: '免费 Apple ID 同一设备最多安装 3 个自签应用，且每 7 天最多注册 10 个 App ID，请先清理旧应用或稍后再试。',
+      },
+      'friendlyError.errors.deviceNotTrusted': {
+        title: '请解锁 iPhone 并点击「信任此电脑」',
+        message: '电脑暂时无法与设备建立信任连接，请先解锁 iPhone 屏幕并在弹窗中点击「信任」后重试。',
+      },
+      'friendlyError.errors.aiKeyInvalid': {
+        title: 'AI 接口密钥无效或无权限',
+        message: 'API Key 校验未通过或无权访问当前模型，请前往设置核对密钥配置。',
+      },
+      'friendlyError.errors.aiQuotaExceeded': {
+        title: 'AI 服务余额不足',
+        message: '当前接口账户余额或额度已耗尽，请前往服务商后台充值或切换其他可用接口。',
+      },
+      'friendlyError.errors.aiRateLimited': {
+        title: 'AI 请求过于频繁',
+        message: '当前模型接口触发限流，请等待十几秒后重试，或减少同时识别的数量。',
+      },
+      'friendlyError.errors.aiTimeout': {
+        title: 'AI 识图请求超时',
+        message: '识图等待时间过长已中断，请检查网络连接或稍后重试。',
+      },
+      'friendlyError.errors.syncConflict': {
+        title: '同步发生并发冲突',
+        message: '云端数据已在其他设备更新，请先拉取最新数据合并后再重新同步。',
+      },
+      'friendlyError.errors.syncPartialImages': {
+        title: '部分图片上传失败',
+        message: '错题文本已同步，但部分图片未能上传成功，请在网络稳定后再次同步补传。',
+      },
+      'friendlyError.errors.storageFull': {
+        title: '本地存储空间不足',
+        message: '设备或浏览器可用存储空间已满，请清理缓存或释放空间后重试。',
+      },
+    },
+    autoUpdateBannerNew: (ver: string) => `发现新版安装助手 ${ver}`,
+    autoUpdateSnapshotBadge: '快照版',
+    autoUpdateDownload: '前往下载',
+    autoUpdateIgnore: '忽略此版',
+    autoUpdateChannelLabel: '更新通道',
+    autoUpdateChannelStable: '正式版',
+    autoUpdateChannelSnapshot: '快照版',
+    autoUpdateAutoCheck: '启动时自动静默检查更新',
+    autoUpdateCheckNow: '立即检查更新',
+    autoUpdateChecking: '检查中…',
+    autoUpdateUpToDate: '当前已是最新版本',
+    autoUpdateSetupFound: (ver: string) => `发现安装助手新版 ${ver}`,
+    autoUpdateMobileFound: (ver: string) => `手机端新版 ${ver}`,
+    autoUpdateCheckFailed: '暂时无法检查更新（请检查网络或镜像设置）',
+    autoUpdatePromptTitle: '检测到手机端新版本',
+    autoUpdatePromptMessage: (remote: string, current: string) =>
+      `检测到手机端新版 ${remote}（当前 ${current}），是否改为安装新版？`,
+    autoUpdateInstallNew: '安装新版',
+    autoUpdateKeepCurrent: '继续当前版本',
   },
   en: {
     appName: 'MistakeBook Setup',
@@ -190,5 +263,78 @@ export const dict = {
     langLabel: 'Language',
     dataDirLabel: 'Data Directory',
     trayNote: 'Closing the window minimizes to the tray so you can quickly renew before expiration without losing data.',
+    friendlyErrorViewDetail: 'View technical details',
+    friendlyErrorHideDetail: 'Hide technical details',
+    friendlyErrorCopyDiagnostics: 'Copy diagnostics',
+    friendlyErrorCopiedDiagnostics: 'Diagnostics copied (sensitive data redacted)',
+    friendlyErrorErrors: {
+      'friendlyError.errors.anisetteBusy': {
+        title: 'Signing verification server is busy',
+        message: 'The signing verification server is temporarily busy or timed out. Please try again later, or choose a different Anisette server URL in Settings.',
+      },
+      'friendlyError.errors.appleLoginFailed': {
+        title: 'Incorrect Apple ID or password',
+        message: 'Unable to sign in with this Apple ID. Please check your account and password and try again.',
+      },
+      'friendlyError.errors.appleTwoFactor': {
+        title: 'Apple ID two-factor authentication required',
+        message: 'Check your trusted Apple device for the 6-digit verification code and enter it to continue.',
+      },
+      'friendlyError.errors.freeAccountLimit': {
+        title: 'Free Apple ID app or App ID limit reached',
+        message: 'A free Apple ID supports up to 3 sideloaded apps per device and 10 App IDs every 7 days. Remove an unused app or wait before trying again.',
+      },
+      'friendlyError.errors.deviceNotTrusted': {
+        title: 'Unlock iPhone and tap Trust This Computer',
+        message: 'Your computer cannot establish a trusted connection yet. Unlock your iPhone, tap Trust when prompted, and try again.',
+      },
+      'friendlyError.errors.aiKeyInvalid': {
+        title: 'Invalid or unauthorized AI API key',
+        message: 'Your API key was rejected or lacks access to this model. Please verify your key in Settings.',
+      },
+      'friendlyError.errors.aiQuotaExceeded': {
+        title: 'Insufficient AI account balance',
+        message: 'Your API account balance or quota has run out. Top up your provider account or switch to another endpoint.',
+      },
+      'friendlyError.errors.aiRateLimited': {
+        title: 'AI rate limit reached',
+        message: 'Too many requests were sent to the model endpoint. Wait a moment and retry, or reduce concurrent OCR jobs.',
+      },
+      'friendlyError.errors.aiTimeout': {
+        title: 'AI OCR request timed out',
+        message: 'The recognition request took too long and was aborted. Check your network connection and try again.',
+      },
+      'friendlyError.errors.syncConflict': {
+        title: 'Sync conflict detected',
+        message: 'Cloud data was updated on another device. Pull and merge the latest changes before syncing again.',
+      },
+      'friendlyError.errors.syncPartialImages': {
+        title: 'Some images failed to upload',
+        message: 'Your text entries synced, but some images could not be uploaded. Sync again once your connection is stable.',
+      },
+      'friendlyError.errors.storageFull': {
+        title: 'Local storage is full',
+        message: 'Device or browser storage has reached its limit. Clear cached files or free up space and try again.',
+      },
+    },
+    autoUpdateBannerNew: (ver: string) => `New setup version ${ver} available`,
+    autoUpdateSnapshotBadge: 'Snapshot',
+    autoUpdateDownload: 'Download',
+    autoUpdateIgnore: 'Skip version',
+    autoUpdateChannelLabel: 'Update channel',
+    autoUpdateChannelStable: 'Stable',
+    autoUpdateChannelSnapshot: 'Snapshot',
+    autoUpdateAutoCheck: 'Silently check for updates on launch',
+    autoUpdateCheckNow: 'Check for updates now',
+    autoUpdateChecking: 'Checking…',
+    autoUpdateUpToDate: 'You are up to date',
+    autoUpdateSetupFound: (ver: string) => `Setup ${ver} available`,
+    autoUpdateMobileFound: (ver: string) => `Mobile ${ver} available`,
+    autoUpdateCheckFailed: 'Unable to check for updates (check network or mirror)',
+    autoUpdatePromptTitle: 'Newer mobile build available',
+    autoUpdatePromptMessage: (remote: string, current: string) =>
+      `A newer mobile build ${remote} is available (current: ${current}). Install the new version instead?`,
+    autoUpdateInstallNew: 'Install new version',
+    autoUpdateKeepCurrent: 'Keep current',
   },
 } as const;

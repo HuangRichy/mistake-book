@@ -20,8 +20,14 @@ import {
   Wifi,
 } from 'lucide-react';
 import { isNativeIOSPlatform } from 'native-ios-kit';
+import { FriendlyErrorBanner } from '../../../components/FriendlyErrorBanner';
 import { LiquidSegmented } from '../../../components/LiquidSegmented';
+import { PlatformSwitch } from '../../../components/PlatformSwitch';
 import { DEFAULT_SELF_SIGNING_CONFIG } from '../../../db';
+import {
+  setAutoCheckOnLaunch,
+  useAutoUpdateState,
+} from '../../../services/update/autoUpdateChecker';
 import { t as i18nT, useI18n } from '../../../i18n';
 import type {
   InstalledThirdPartyAppRecord,
@@ -108,6 +114,7 @@ export function SigningUpdateSubpage({ onBack }: SigningUpdateSubpageProps) {
   const [checkingRelease, setCheckingRelease] = useState(false);
   const [releaseError, setReleaseError] = useState<string | null>(null);
   const releaseReqIdRef = useRef(0);
+  const autoUpdateState = useAutoUpdateState();
 
   const [notice, setNotice] = useState<StatusNotice | null>(null);
   const [appIdLimitFallback, setAppIdLimitFallback] = useState<
@@ -1211,16 +1218,27 @@ export function SigningUpdateSubpage({ onBack }: SigningUpdateSubpageProps) {
                     }
                     className="text-[13px] font-medium text-[var(--lg-accent)] active:opacity-65"
                   >
-                    {releaseError ? t('signing.checkFailedRetry') : t('signing.checkNow')}
+                  {releaseError ? t('signing.checkFailedRetry') : t('signing.checkNow')}
                   </button>
-                  {releaseError && (
-                    <div className="lg-meta mt-0.5 max-w-[200px] truncate text-[var(--lg-red)]">
-                      {releaseError.split(/[：:]/)[0] || releaseError}
-                    </div>
-                  )}
                 </div>
               )}
             </div>
+          </div>
+
+          {releaseError && (
+            <div className="px-4 py-2.5">
+              <FriendlyErrorBanner error={releaseError} context="signing" compact />
+            </div>
+          )}
+
+          {/* 启动时自动静默检查更新 */}
+          <div className="lg-list-row justify-between gap-3 py-3">
+            <span className="lg-row-title">{t('autoUpdate.settings.autoCheckOnLaunch')}</span>
+            <PlatformSwitch
+              checked={autoUpdateState.autoCheckOnLaunch}
+              onChange={(checked) => void setAutoCheckOnLaunch(checked)}
+              ariaLabel={t('autoUpdate.settings.autoCheckOnLaunch')}
+            />
           </div>
 
           {/* 运行快照版并切回正式版通道且尚无更高正式版时的明确说明（不触发降级） */}

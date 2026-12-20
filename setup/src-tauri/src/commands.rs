@@ -711,6 +711,16 @@ pub async fn latest_release() -> CmdResult<ReleaseInfo> {
 }
 
 #[tauri::command]
+pub async fn check_updates(
+    channel: Option<String>,
+    timeout_ms: Option<u64>,
+) -> CmdResult<release::DualUpdateCheckResult> {
+    release::check_dual_updates(channel, timeout_ms)
+        .await
+        .map_err(ApiError::msg)
+}
+
+#[tauri::command]
 pub fn get_settings() -> AppSettings {
     load_settings()
 }

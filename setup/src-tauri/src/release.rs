@@ -1,6 +1,6 @@
 use crate::state::{
     GITHUB_REPO, apply_file_permissions, ensure_dir, load_settings, rename_with_retry,
-    validate_https_mirror,
+    validate_https_mirror, validate_update_channel,
 };
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
@@ -32,12 +32,33 @@ pub struct ReleaseInfo {
     pub sha256sums_url: Option<String>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DualUpdateTarget {
+    pub tag: String,
+    pub is_prerelease: bool,
+    pub asset_name: String,
+    pub download_url: String,
+    pub release_url: String,
+    pub size: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DualUpdateCheckResult {
+    pub channel: String,
+    pub setup: Option<DualUpdateTarget>,
+    pub mobile: Option<DualUpdateTarget>,
+}
+
 #[derive(Deserialize)]
 struct GhRelease {
     tag_name: String,
     name: Option<String>,
     published_at: Option<String>,
     draft: Option<bool>,
+    #[serde(default)]
+    prerelease: Option<bool>,
+    #[serde(default)]
+    html_url: Option<String>,
     assets: Vec<GhAsset>,
 }
 
@@ -129,6 +150,15 @@ fn apply_mirror(url: &str, mirror: &str) -> Result<String, String> {
 }
 
 fn is_official_github_url(raw: &str) -> bool {
+    let lower_raw = raw.to_ascii_lowercase();
+    if raw.contains("..")
+        || raw.contains('\\')
+        || lower_raw.contains("%2e")
+        || lower_raw.contains("%2f")
+        || lower_raw.contains("%5c")
+    {
+        return false;
+    }
     let Ok(parsed) = url::Url::parse(raw) else {
         return false;
     };
@@ -146,16 +176,62 @@ fn is_official_github_url(raw: &str) -> bool {
     if !path.starts_with(&expected_prefix) {
         return false;
     }
+    true
+}
+
+pub fn is_official_github_release_page_url(raw: &str) -> bool {
     let lower_raw = raw.to_ascii_lowercase();
-    if path.contains("..")
-        || path.contains('\\')
+    if raw.contains("..")
+        || raw.contains('\\')
         || lower_raw.contains("%2e")
         || lower_raw.contains("%2f")
         || lower_raw.contains("%5c")
     {
         return false;
     }
+    let Ok(parsed) = url::Url::parse(raw) else {
+        return false;
+    };
+    if parsed.scheme() != "https" {
+        return false;
+    }
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return false;
+    }
+    if parsed.host_str() != Some("github.com") {
+        return false;
+    }
+    let path = parsed.path();
+    let expected_prefix = format!("/{GITHUB_REPO}/releases/");
+    if !path.starts_with(&expected_prefix) {
+        return false;
+    }
     true
+}
+
+fn is_prerelease_release(rel: &GhRelease) -> bool {
+    rel.prerelease.unwrap_or(false) || rel.tag_name.contains('-')
+}
+
+fn release_matches_channel(rel: &GhRelease, channel: &str) -> bool {
+    if rel.draft.unwrap_or(false) {
+        return false;
+    }
+    if channel == "stable" && is_prerelease_release(rel) {
+        return false;
+    }
+    true
+}
+
+fn is_setup_asset_for_current_os(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    if cfg!(target_os = "macos") {
+        lower.ends_with(".dmg")
+    } else if cfg!(target_os = "windows") {
+        lower.ends_with("-setup.exe") || lower.ends_with(".exe")
+    } else {
+        lower.ends_with(".dmg") || lower.ends_with(".exe")
+    }
 }
 
 fn is_safe_url_path_segment(raw: &str) -> bool {
@@ -462,11 +538,13 @@ fn verify_file_integrity(
 pub async fn latest() -> Result<ReleaseInfo, String> {
     let settings = load_settings();
     let mirror_key = settings.github_mirror.trim().to_string();
+    let channel = validate_update_channel(&settings.update_channel);
+    let cache_key = format!("{channel}|{mirror_key}");
 
     {
         let cache = RELEASE_CACHE.lock().await;
         if let Some(entry) = cache.as_ref() {
-            if entry.mirror_key == mirror_key && entry.fetched_at.elapsed() < RELEASE_CACHE_TTL {
+            if entry.mirror_key == cache_key && entry.fetched_at.elapsed() < RELEASE_CACHE_TTL {
                 return Ok(entry.info.clone());
             }
         }
@@ -527,12 +605,14 @@ pub async fn latest() -> Result<ReleaseInfo, String> {
     // 若 api.github.com 均不可达且开启了镜像，降级通过镜像解析 releases/latest 或 releases.atom
     if releases_opt.is_none() && !mirror_key.is_empty() {
         if let Some(fallback_info) = discover_release_via_mirror_fallback(&client, &mirror_key).await {
-            *RELEASE_CACHE.lock().await = Some(CachedRelease {
-                mirror_key,
-                fetched_at: Instant::now(),
-                info: fallback_info.clone(),
-            });
-            return Ok(fallback_info);
+            if channel != "stable" || !fallback_info.tag.contains('-') {
+                *RELEASE_CACHE.lock().await = Some(CachedRelease {
+                    mirror_key: cache_key,
+                    fetched_at: Instant::now(),
+                    info: fallback_info.clone(),
+                });
+                return Ok(fallback_info);
+            }
         }
     }
 
@@ -545,7 +625,7 @@ pub async fn latest() -> Result<ReleaseInfo, String> {
     })?;
 
     for rel in releases {
-        if rel.draft.unwrap_or(false) {
+        if !release_matches_channel(&rel, &channel) {
             continue;
         }
         let raw_sums_url = rel
@@ -618,7 +698,7 @@ pub async fn latest() -> Result<ReleaseInfo, String> {
                 sha256sums_url: sums_url,
             };
             *RELEASE_CACHE.lock().await = Some(CachedRelease {
-                mirror_key,
+                mirror_key: cache_key,
                 fetched_at: Instant::now(),
                 info: info.clone(),
             });
@@ -860,4 +940,252 @@ pub async fn download(
     Err(format!(
         "下载 IPA 失败（建议检查「设置」中的镜像配置或直接选择本地 IPA）：{last_err}"
     ))
+}
+
+fn build_dual_target(
+    rel: &GhRelease,
+    asset: &GhAsset,
+    from_official_api: bool,
+) -> Option<DualUpdateTarget> {
+    if !is_safe_url_path_segment(&rel.tag_name) || !is_safe_url_path_segment(&asset.name) {
+        return None;
+    }
+    let default_dl = format!(
+        "https://github.com/{GITHUB_REPO}/releases/download/{}/{}",
+        rel.tag_name, asset.name
+    );
+    let default_page = format!(
+        "https://github.com/{GITHUB_REPO}/releases/tag/{}",
+        rel.tag_name
+    );
+    let download_url = if from_official_api && is_official_github_url(&asset.browser_download_url) {
+        asset.browser_download_url.clone()
+    } else {
+        default_dl
+    };
+    let release_url = if from_official_api {
+        rel.html_url
+            .as_deref()
+            .filter(|u| is_official_github_release_page_url(u))
+            .map(ToString::to_string)
+            .unwrap_or(default_page)
+    } else {
+        default_page
+    };
+    Some(DualUpdateTarget {
+        tag: rel.tag_name.clone(),
+        is_prerelease: is_prerelease_release(rel),
+        asset_name: asset.name.clone(),
+        download_url,
+        release_url,
+        size: asset.size,
+    })
+}
+
+fn extract_dual_update_targets(
+    releases: &[GhRelease],
+    channel: &str,
+    from_official_api: bool,
+) -> DualUpdateCheckResult {
+    let mut setup_target: Option<DualUpdateTarget> = None;
+    let mut mobile_target: Option<DualUpdateTarget> = None;
+
+    for rel in releases {
+        if !release_matches_channel(rel, channel) {
+            continue;
+        }
+        if setup_target.is_none() {
+            if let Some(asset) = rel
+                .assets
+                .iter()
+                .find(|a| is_setup_asset_for_current_os(&a.name))
+            {
+                setup_target = build_dual_target(rel, asset, from_official_api);
+            }
+        }
+        if mobile_target.is_none() {
+            let preferred_ipa = rel
+                .assets
+                .iter()
+                .find(|a| a.name.eq_ignore_ascii_case(DEFAULT_IPA_ASSET_NAME))
+                .or_else(|| {
+                    rel.assets
+                        .iter()
+                        .find(|a| a.name.to_ascii_lowercase().ends_with(".ipa"))
+                });
+            if let Some(asset) = preferred_ipa {
+                mobile_target = build_dual_target(rel, asset, from_official_api);
+            }
+        }
+        if setup_target.is_some() && mobile_target.is_some() {
+            break;
+        }
+    }
+
+    DualUpdateCheckResult {
+        channel: channel.to_string(),
+        setup: setup_target,
+        mobile: mobile_target,
+    }
+}
+
+/// 一次轻量请求同时检测桌面安装助手（.dmg/.exe）与手机端 IPA（MistakeBook-unsigned.ipa）最新版本。
+pub async fn check_dual_updates(
+    channel_override: Option<String>,
+    timeout_ms: Option<u64>,
+) -> Result<DualUpdateCheckResult, String> {
+    let settings = load_settings();
+    let mirror_key = settings.github_mirror.trim().to_string();
+    let channel = match channel_override {
+        Some(raw) => validate_update_channel(&raw),
+        None => validate_update_channel(&settings.update_channel),
+    };
+
+    let total_timeout = Duration::from_millis(timeout_ms.unwrap_or(8000).clamp(1000, 15000));
+    let connect_timeout = total_timeout.min(Duration::from_secs(5));
+    let client = reqwest::Client::builder()
+        .user_agent(concat!("MistakeBookSetup/", env!("CARGO_PKG_VERSION")))
+        .https_only(true)
+        .connect_timeout(connect_timeout)
+        .timeout(total_timeout)
+        .build()
+        .map_err(|e| e.to_string())?;
+
+    let api_url = format!("https://api.github.com/repos/{GITHUB_REPO}/releases?per_page=30");
+    let mut candidate_urls: Vec<(String, bool)> = vec![(api_url.clone(), true)];
+    if !mirror_key.is_empty() {
+        if let Ok(mirrored) = apply_mirror(&api_url, &mirror_key) {
+            if mirrored != api_url {
+                candidate_urls.push((mirrored, false));
+            }
+        }
+    }
+
+    let mut last_err = String::new();
+    for (url, is_official) in candidate_urls {
+        match client
+            .get(&url)
+            .header("Accept", "application/vnd.github+json")
+            .send()
+            .await
+        {
+            Ok(resp) => {
+                let status = resp.status().as_u16();
+                if !resp.status().is_success() {
+                    last_err = format!("HTTP {status}");
+                    continue;
+                }
+                match resp.json::<Vec<GhRelease>>().await {
+                    Ok(list) => {
+                        return Ok(extract_dual_update_targets(&list, &channel, is_official));
+                    }
+                    Err(e) => {
+                        last_err = e.to_string();
+                    }
+                }
+            }
+            Err(e) => {
+                last_err = e.to_string();
+            }
+        }
+    }
+
+    Err(format!("检查更新失败：{last_err}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn release_page_url_guard_accepts_only_official_repo() {
+        assert!(is_official_github_release_page_url(
+            "https://github.com/HuangRichy/mistake-book/releases/tag/v0.4.0-snapshot.6"
+        ));
+        assert!(!is_official_github_release_page_url(
+            "http://github.com/HuangRichy/mistake-book/releases/tag/v0.4.0"
+        ));
+        assert!(!is_official_github_release_page_url(
+            "https://evil.example/HuangRichy/mistake-book/releases/tag/v0.4.0"
+        ));
+        assert!(!is_official_github_release_page_url(
+            "https://github.com/HuangRichy/other-repo/releases/tag/v0.4.0"
+        ));
+        assert!(!is_official_github_release_page_url(
+            "https://github.com/HuangRichy/mistake-book/releases/tag/v0.4.0/../../evil"
+        ));
+    }
+
+    #[test]
+    fn dual_update_filters_prerelease_by_channel() {
+        let releases = vec![
+            GhRelease {
+                tag_name: "v0.4.0-snapshot.6".into(),
+                name: Some("Snapshot 6".into()),
+                published_at: None,
+                draft: Some(false),
+                prerelease: Some(true),
+                html_url: Some(
+                    "https://github.com/HuangRichy/mistake-book/releases/tag/v0.4.0-snapshot.6"
+                        .into(),
+                ),
+                assets: vec![
+                    GhAsset {
+                        name: "MistakeBook-Setup-v0.4.0-snapshot.6-macOS-universal.dmg".into(),
+                        browser_download_url: "https://github.com/HuangRichy/mistake-book/releases/download/v0.4.0-snapshot.6/MistakeBook-Setup-v0.4.0-snapshot.6-macOS-universal.dmg".into(),
+                        size: 100,
+                        digest: None,
+                    },
+                    GhAsset {
+                        name: "MistakeBook-unsigned.ipa".into(),
+                        browser_download_url: "https://github.com/HuangRichy/mistake-book/releases/download/v0.4.0-snapshot.6/MistakeBook-unsigned.ipa".into(),
+                        size: 200,
+                        digest: None,
+                    },
+                ],
+            },
+            GhRelease {
+                tag_name: "v0.3.6".into(),
+                name: Some("Stable 0.3.6".into()),
+                published_at: None,
+                draft: Some(false),
+                prerelease: Some(false),
+                html_url: Some("https://evil.example/hijack".into()),
+                assets: vec![
+                    GhAsset {
+                        name: "MistakeBook-Setup-v0.3.6-macOS-universal.dmg".into(),
+                        browser_download_url: "https://evil.example/fake.dmg".into(),
+                        size: 100,
+                        digest: None,
+                    },
+                    GhAsset {
+                        name: "MistakeBook-unsigned.ipa".into(),
+                        browser_download_url: "https://github.com/HuangRichy/mistake-book/releases/download/v0.3.6/MistakeBook-unsigned.ipa".into(),
+                        size: 200,
+                        digest: None,
+                    },
+                ],
+            },
+        ];
+
+        let stable = extract_dual_update_targets(&releases, "stable", true);
+        assert_eq!(stable.channel, "stable");
+        assert_eq!(stable.mobile.as_ref().unwrap().tag, "v0.3.6");
+        assert!(stable
+            .setup
+            .as_ref()
+            .unwrap()
+            .download_url
+            .starts_with("https://github.com/HuangRichy/mistake-book/releases/download/v0.3.6/"));
+        assert!(stable
+            .setup
+            .as_ref()
+            .unwrap()
+            .release_url
+            .starts_with("https://github.com/HuangRichy/mistake-book/releases/tag/v0.3.6"));
+
+        let snap = extract_dual_update_targets(&releases, "snapshot", false);
+        assert_eq!(snap.mobile.as_ref().unwrap().tag, "v0.4.0-snapshot.6");
+        assert!(snap.mobile.as_ref().unwrap().is_prerelease);
+    }
 }

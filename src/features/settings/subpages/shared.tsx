@@ -8,6 +8,8 @@ import {
   type NativeTopBarItem,
 } from '../../../utils/nativeIOSKit';
 import { useIsAndroidM3, useIsHarmonyDesign } from '../../../utils/platform';
+import { FriendlyErrorBanner } from '../../../components/FriendlyErrorBanner';
+import { formatFriendlyError } from '../../../utils/friendlyError';
 
 export const SettingsDualPaneContext = createContext(false);
 
@@ -23,6 +25,8 @@ export type SettingsSubpageId =
 export interface StatusNotice {
   type: 'success' | 'error' | 'info';
   text: string;
+  rawError?: unknown;
+  context?: string;
 }
 
 export const DEFAULT_OPENAI_BASE_URL = 'https://api.openai.com/v1';
@@ -70,6 +74,20 @@ export function formatLogTime(ts: number): string {
 
 export function NoticeBanner({ notice }: { notice: StatusNotice | null }) {
   if (!notice) return null;
+
+  if (notice.type === 'error') {
+    const errorInput = notice.rawError ?? notice.text;
+    const classified = formatFriendlyError(errorInput, notice.context);
+    if (notice.rawError !== undefined || classified.category !== 'unknown') {
+      return (
+        <FriendlyErrorBanner
+          error={errorInput}
+          context={notice.context}
+          compact
+        />
+      );
+    }
+  }
 
   const tone =
     notice.type === 'success' ? 'success' : notice.type === 'error' ? 'error' : 'info';
