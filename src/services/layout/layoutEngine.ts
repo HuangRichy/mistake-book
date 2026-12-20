@@ -356,7 +356,11 @@ export async function detectDocumentLayoutOnDeviceDetailed(
     clearWorkerIdleTimer();
 
     const spec = ONNX_LAYOUT_MODEL_SPECS[modelId];
-    const timeoutMs = options?.timeoutMs ?? INFERENCE_HARD_TIMEOUT_MS;
+    const isLargeModel =
+      modelId === 'pp_doclayout_l_int8' || modelId === 'pp_doclayout_plus_l';
+    const defaultTimeoutMs = isLargeModel ? 25_000 : INFERENCE_HARD_TIMEOUT_MS;
+    const timeoutMs = options?.timeoutMs ?? defaultTimeoutMs;
+    const initTimeoutMs = Math.max(timeoutMs, isLargeModel ? 30_000 : 15_000);
     const totalStart = performance.now();
 
     try {
@@ -379,7 +383,7 @@ export async function detectDocumentLayoutOnDeviceDetailed(
             wasmBaseUrl: resolveOrtWasmBaseUrl(),
           },
           [storedBuf],
-          Math.max(timeoutMs, 15_000),
+          initTimeoutMs,
           options?.signal,
         );
         loadedModelId = modelId;

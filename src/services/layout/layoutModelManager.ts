@@ -369,10 +369,12 @@ export function isOnnxModelDownloading(modelId: OnnxLayoutModelId): boolean {
   return activeDownloadControllers.has(modelId);
 }
 
+const MAX_MODEL_MB = Math.round(MAX_MODEL_BYTES / (1024 * 1024));
+
 /**
  * 流式下载 ONNX 版面模型至 IndexedDB：
  * - 支持模块级状态订阅、实时字节/百分比进度回调与 AbortController 随时取消；
- * - 内置重定向安全校验、64 MB 硬上限、魔数/体积/非 LFS 校验与 Fail-Closed SHA-256 强校验；
+ * - 内置重定向安全校验、${MAX_MODEL_MB} MB 硬上限、魔数/体积/非 LFS 校验与 Fail-Closed SHA-256 强校验；
  * - 官方/镜像源返回 CORS 友好头（Access-Control-Allow-Origin: *），跨 iOS/Android/HarmonyOS/Web 统一生效。
  */
 export async function downloadOnnxLayoutModel(options: {
@@ -438,7 +440,7 @@ export async function downloadOnnxLayoutModel(options: {
     const headerLen = Number(resp.headers.get('content-length') ?? '0');
     if (Number.isFinite(headerLen) && headerLen > MAX_MODEL_BYTES) {
       throw new Error(
-        `模型响应体积超过安全上限（${(headerLen / (1024 * 1024)).toFixed(2)} MB > 64 MB）`,
+        `模型响应体积超过安全上限（${(headerLen / (1024 * 1024)).toFixed(2)} MB > ${MAX_MODEL_MB} MB）`,
       );
     }
     const totalBytes =
@@ -458,7 +460,7 @@ export async function downloadOnnxLayoutModel(options: {
             loadedBytes += value.byteLength;
             if (loadedBytes > MAX_MODEL_BYTES) {
               await reader.cancel().catch(() => undefined);
-              throw new Error('模型下载流超过 64 MB 安全上限，已中止下载');
+              throw new Error(`模型下载流超过 ${MAX_MODEL_MB} MB 安全上限，已中止下载`);
             }
             chunks.push(value);
             const percent = Math.min(
@@ -492,7 +494,7 @@ export async function downloadOnnxLayoutModel(options: {
       arrayBuffer = await resp.arrayBuffer();
       if (arrayBuffer.byteLength > MAX_MODEL_BYTES) {
         throw new Error(
-          `模型下载体积超过安全上限（${(arrayBuffer.byteLength / (1024 * 1024)).toFixed(2)} MB > 64 MB）`,
+          `模型下载体积超过安全上限（${(arrayBuffer.byteLength / (1024 * 1024)).toFixed(2)} MB > ${MAX_MODEL_MB} MB）`,
         );
       }
       reportProgress({

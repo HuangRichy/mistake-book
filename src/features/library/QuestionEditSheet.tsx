@@ -992,11 +992,11 @@ export function QuestionEditSheet({
                 <textarea
                   ref={markdownTextareaRef}
                   id="edit-markdown"
-                  rows={5}
+                  rows={9}
                   value={markdownContent}
                   onChange={(e) => setMarkdownContent(e.target.value)}
                   placeholder={t('editSheet.contentPlaceholder')}
-                  className="lg-input p-3 font-mono text-[13px] leading-relaxed"
+                  className="lg-input min-h-[220px] p-3 font-mono text-[13px] leading-relaxed"
                 />
               )}
             </div>

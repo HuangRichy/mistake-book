@@ -968,6 +968,15 @@ body {
   }
 }
 
+.library-question-card .lg-reading .mistake-fig img,
+.library-question-card .lg-reading .mistake-fig svg {
+  max-height: 112px;
+  width: auto;
+  max-width: 100%;
+  object-fit: contain;
+  border-radius: 8px;
+}
+
 /* ==========================================================================
    Apple ScrollEdgeEffectStyle.soft 风格滚动边缘柔化层（非交互，零遮挡穿透）
    正文滑入原生液态玻璃顶栏 / 底栏背后时平滑渐隐与轻柔虚化，绝不硬切撞字
@@ -980,17 +989,16 @@ body {
   left: 0;
   right: 0;
   z-index: 25;
-  height: calc(var(--safe-top) + 68px);
+  height: calc(var(--safe-top) + 46px);
   background: linear-gradient(
     to bottom,
-    rgba(242, 242, 247, 0.96) 0%,
-    rgba(242, 242, 247, 0.94) 64%,
-    rgba(242, 242, 247, 0.68) 84%,
+    rgba(242, 242, 247, 0.92) 0%,
+    rgba(242, 242, 247, 0.9) 60%,
     rgba(242, 242, 247, 0) 100%
   );
   backdrop-filter: blur(8px);
   -webkit-backdrop-filter: blur(8px);
-  transition: opacity 0.2s ease;
+  transition: opacity 150ms ease;
 }
 
 .ios-subpage-scroll-edge-top {
@@ -1000,16 +1008,16 @@ body {
   left: 0;
   right: 0;
   z-index: 30;
-  height: calc(var(--safe-top) + 68px);
+  height: calc(var(--safe-top) + 46px);
   background: linear-gradient(
     to bottom,
-    rgba(242, 242, 247, 0.96) 0%,
-    rgba(242, 242, 247, 0.94) 64%,
-    rgba(242, 242, 247, 0.68) 84%,
+    rgba(242, 242, 247, 0.92) 0%,
+    rgba(242, 242, 247, 0.9) 60%,
     rgba(242, 242, 247, 0) 100%
   );
-  backdrop-filter: blur(10px);
-  -webkit-backdrop-filter: blur(10px);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  transition: opacity 150ms ease;
 }
 
 :root[data-theme='dark'] .ios-scroll-edge-top,
@@ -1020,15 +1028,15 @@ body {
 :root.dark .ios-subpage-scroll-edge-top {
   background: linear-gradient(
     to bottom,
-    rgba(0, 0, 0, 0.96) 0%,
-    rgba(0, 0, 0, 0.94) 64%,
-    rgba(0, 0, 0, 0.68) 84%,
+    rgba(0, 0, 0, 0.92) 0%,
+    rgba(0, 0, 0, 0.9) 60%,
     rgba(0, 0, 0, 0) 100%
   );
 }
 
 .ios-scroll-edge-top[data-hidden='true'],
-.lg-fade-top[data-hidden='true'] {
+.lg-fade-top[data-hidden='true'],
+.ios-subpage-scroll-edge-top[data-hidden='true'] {
   opacity: 0;
 }
 

@@ -250,28 +250,71 @@ export const QuestionCard = memo(function QuestionCard({
           )}
         </div>
       ) : (
-        <div ref={contentContainerRef} className="relative min-w-0 w-full max-h-[4.2em] overflow-hidden">
-          {renderedHtml ? (
-            <div
-              ref={readingRef}
-              data-size="compact"
-              className="lg-reading line-clamp-2 min-w-0 w-full overflow-x-hidden text-[14.5px] leading-[1.6]"
-              dangerouslySetInnerHTML={{ __html: renderedHtml }}
-            />
-          ) : (
-            <p className="text-[13px] text-[var(--lg-text-tertiary)]">
-              {t('questionCard.emptyContent')}
-            </p>
-          )}
-          {isContentOverflowing && (
-            <div
-              aria-hidden="true"
-              className="pointer-events-none absolute inset-x-0 bottom-0 h-6"
-              style={{
-                background: 'linear-gradient(to top, var(--lg-surface) 14%, transparent 100%)',
-              }}
-            />
-          )}
+        <div className="min-w-0 w-full">
+          <div ref={contentContainerRef} className="relative min-w-0 w-full max-h-[180px] overflow-hidden">
+            {renderedHtml ? (
+              <div
+                ref={readingRef}
+                data-size="compact"
+                className="lg-reading min-w-0 w-full overflow-x-hidden text-[14.5px] leading-[1.6]"
+                dangerouslySetInnerHTML={{ __html: renderedHtml }}
+              />
+            ) : (
+              <p className="text-[13px] text-[var(--lg-text-tertiary)]">
+                {t('questionCard.emptyContent')}
+              </p>
+            )}
+            {isContentOverflowing && (
+              <div
+                aria-hidden="true"
+                className="pointer-events-none absolute inset-x-0 bottom-0 h-5"
+                style={{
+                  background: 'linear-gradient(to top, var(--lg-surface) 0%, transparent 100%)',
+                }}
+              />
+            )}
+          </div>
+          {(() => {
+            const figs = question.figures ?? [];
+            if (figs.length === 0) return null;
+            const unembedded = figs.filter(
+              (fig) => !question.markdownContent.includes(`{{${fig.id}}}`),
+            );
+            if (unembedded.length === 0) return null;
+            return (
+              <div className="mt-2.5 flex flex-wrap gap-2">
+                {unembedded.map((fig) => {
+                  const figIndex = figs.indexOf(fig);
+                  const url = blobUrlMap[fig.blobKey];
+                  const vectorSvg =
+                    fig.smiles && fig.renderMode === 'vector' ? smilesSvgMap[fig.id] : undefined;
+                  const label = formatFigureDisplayLabel(figIndex, figs.length, t);
+                  if (!url && !vectorSvg) return null;
+                  return (
+                    <figure
+                      key={fig.id}
+                      className="overflow-hidden rounded-lg border border-[var(--lg-separator)] bg-white p-1"
+                    >
+                      {vectorSvg ? (
+                        <div
+                          className="max-h-[112px] w-auto max-w-full overflow-hidden [&>svg]:max-h-[112px] [&>svg]:w-auto [&>svg]:max-w-full"
+                          aria-label={label}
+                          dangerouslySetInnerHTML={{ __html: vectorSvg }}
+                        />
+                      ) : (
+                        <img
+                          src={url}
+                          alt={label}
+                          loading="lazy"
+                          className="max-h-[112px] w-auto max-w-full rounded-lg object-contain"
+                        />
+                      )}
+                    </figure>
+                  );
+                })}
+              </div>
+            );
+          })()}
         </div>
       )}
 

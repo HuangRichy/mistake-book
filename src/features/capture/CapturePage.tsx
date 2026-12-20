@@ -156,34 +156,7 @@ export function CapturePage({
   const dialogTitleId = useId();
   const isNativeIOS = hasNativeShellChrome();
 
-  const handleOpenGallery = useCallback(async () => {
-    if (saving || galleryPickingRef.current) return;
-    galleryPickingRef.current = true;
-    try {
-      const res = await pickPhotosFromNativeGallery({ multiple: true, maxCount: 20 });
-      if (res.supported) {
-        if (!res.cancelled && res.files.length > 0) {
-          enqueueCaptureFiles(res.files);
-        }
-        return;
-      }
-      albumInputRef.current?.click();
-    } catch {
-      albumInputRef.current?.click();
-    } finally {
-      galleryPickingRef.current = false;
-    }
-  }, [saving]);
-
-  useEffect(() => {
-    return () => {
-      if (filterHintTimerRef.current !== null) {
-        window.clearTimeout(filterHintTimerRef.current);
-      }
-    };
-  }, []);
-
-  const showTempFilterHint = (text: string) => {
+  const showTempFilterHint = useCallback((text: string) => {
     setFilterHint(text);
     if (filterHintTimerRef.current !== null) {
       window.clearTimeout(filterHintTimerRef.current);
@@ -192,7 +165,36 @@ export function CapturePage({
       setFilterHint(null);
       filterHintTimerRef.current = null;
     }, 2600);
-  };
+  }, []);
+
+  const handleOpenGallery = useCallback(async () => {
+    if (saving || galleryPickingRef.current) return;
+    galleryPickingRef.current = true;
+    try {
+      const res = await pickPhotosFromNativeGallery({ multiple: true, maxCount: 20 });
+      if (res.supported) {
+        if (!res.cancelled && res.files.length > 0) {
+          enqueueCaptureFiles(res.files);
+        } else if (res.error) {
+          showTempFilterHint(res.error);
+        }
+        return;
+      }
+      albumInputRef.current?.click();
+    } catch {
+      // 原生桥未抛出 UNIMPLEMENTED 时不误弹旧三选一系统菜单
+    } finally {
+      galleryPickingRef.current = false;
+    }
+  }, [saving, showTempFilterHint]);
+
+  useEffect(() => {
+    return () => {
+      if (filterHintTimerRef.current !== null) {
+        window.clearTimeout(filterHintTimerRef.current);
+      }
+    };
+  }, []);
 
   // 响应式读取未删除来源文件夹
   const folders = useLiveQuery(

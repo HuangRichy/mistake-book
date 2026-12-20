@@ -43,6 +43,7 @@ import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 @CapacitorPlugin(name = "NativeAndroidOcr")
@@ -52,6 +53,7 @@ public class NativeAndroidOcrPlugin extends Plugin {
     private static final int MAX_BITMAP_LONG_EDGE = 3072;
 
     private final ExecutorService executor = Executors.newSingleThreadExecutor();
+    private final ExecutorService photoPickerExecutor = Executors.newSingleThreadExecutor();
     private final ConcurrentHashMap<PluginCall, PendingCallState> pendingCalls = new ConcurrentHashMap<>();
 
     private static final class PendingCallState {
@@ -283,70 +285,88 @@ public class NativeAndroidOcrPlugin extends Plugin {
             return;
         }
 
-        executor.execute(() -> {
-            JSArray images = new JSArray();
-            File outDir = new File(appContext.getCacheDir(), PICKED_PHOTOS_DIR);
-            clearDirectory(outDir);
-            if (!outDir.exists()) {
-                //noinspection ResultOfMethodCallIgnored
-                outDir.mkdirs();
-            }
+        final PendingCallState callState = new PendingCallState(System.currentTimeMillis());
+        pendingCalls.put(call, callState);
 
-            ContentResolver resolver = appContext.getContentResolver();
-            for (int i = 0; i < uris.size(); i++) {
-                Uri uri = uris.get(i);
-                if (uri == null) continue;
-                String mimeType = resolver.getType(uri);
-                if (mimeType == null || mimeType.trim().isEmpty()) {
-                    mimeType = "image/jpeg";
+        try {
+            photoPickerExecutor.execute(() -> {
+                if (callState.resolved.get()) {
+                    return;
                 }
-                String ext = resolveImageExtension(mimeType);
-                String shortId = UUID.randomUUID().toString().substring(0, 8);
-                String fileName = String.format(Locale.US, "photo_%02d_%s.%s", i + 1, shortId, ext);
-                File dest = new File(outDir, fileName);
-
-                long totalBytes = 0L;
-                boolean ok = false;
-                try (InputStream is = resolver.openInputStream(uri);
-                     FileOutputStream fos = new FileOutputStream(dest)) {
-                    if (is != null) {
-                        byte[] buf = new byte[COPY_BUFFER_BYTES];
-                        int read;
-                        while ((read = is.read(buf)) >= 0) {
-                            totalBytes += read;
-                            if (totalBytes > MAX_FILE_BYTES) {
-                                break;
-                            }
-                            fos.write(buf, 0, read);
-                        }
-                        fos.flush();
-                        ok = totalBytes > 0 && totalBytes <= MAX_FILE_BYTES;
-                    }
-                } catch (Exception ignored) {
-                    ok = false;
-                }
-
-                if (ok) {
-                    JSObject item = new JSObject();
-                    item.put("filePath", dest.getAbsolutePath());
-                    item.put("mimeType", mimeType);
-                    item.put("fileName", fileName);
-                    images.put(item);
-                } else if (dest.exists()) {
+                JSArray images = new JSArray();
+                File outDir = new File(appContext.getCacheDir(), PICKED_PHOTOS_DIR);
+                clearDirectory(outDir);
+                if (!outDir.exists()) {
                     //noinspection ResultOfMethodCallIgnored
-                    dest.delete();
+                    outDir.mkdirs();
+                }
+
+                ContentResolver resolver = appContext.getContentResolver();
+                for (int i = 0; i < uris.size(); i++) {
+                    if (callState.resolved.get()) {
+                        break;
+                    }
+                    Uri uri = uris.get(i);
+                    if (uri == null) continue;
+                    String mimeType = resolver.getType(uri);
+                    if (mimeType == null || mimeType.trim().isEmpty()) {
+                        mimeType = "image/jpeg";
+                    }
+                    String ext = resolveImageExtension(mimeType);
+                    String shortId = UUID.randomUUID().toString().substring(0, 8);
+                    String fileName = String.format(Locale.US, "photo_%02d_%s.%s", i + 1, shortId, ext);
+                    File dest = new File(outDir, fileName);
+
+                    long totalBytes = 0L;
+                    boolean ok = false;
+                    try (InputStream is = resolver.openInputStream(uri)) {
+                        if (is == null) {
+                            continue;
+                        }
+                        try (FileOutputStream fos = new FileOutputStream(dest)) {
+                            byte[] buf = new byte[COPY_BUFFER_BYTES];
+                            int read;
+                            while ((read = is.read(buf)) >= 0) {
+                                totalBytes += read;
+                                if (totalBytes > MAX_FILE_BYTES) {
+                                    break;
+                                }
+                                fos.write(buf, 0, read);
+                            }
+                            fos.flush();
+                            ok = totalBytes > 0 && totalBytes <= MAX_FILE_BYTES;
+                        }
+                    } catch (Exception ignored) {
+                        ok = false;
+                    }
+
+                    if (ok) {
+                        JSObject item = new JSObject();
+                        item.put("filePath", dest.getAbsolutePath());
+                        item.put("mimeType", mimeType);
+                        item.put("fileName", fileName);
+                        images.put(item);
+                    } else if (dest.exists()) {
+                        //noinspection ResultOfMethodCallIgnored
+                        dest.delete();
+                    }
+                }
+
+                JSObject payload = new JSObject();
+                payload.put("cancelled", images.length() == 0);
+                payload.put("images", images);
+                resolveOnce(call, callState, payload);
+            });
+        } catch (RejectedExecutionException err) {
+            if (callState.resolved.compareAndSet(false, true)) {
+                pendingCalls.remove(call);
+                try {
+                    call.reject("相册选择器已停止，请稍后重试");
+                } catch (Exception ignored) {
+                    // Ignore if bridge already torn down
                 }
             }
-
-            JSObject payload = new JSObject();
-            payload.put("cancelled", images.length() == 0);
-            payload.put("images", images);
-            try {
-                call.resolve(payload);
-            } catch (Exception ignored) {
-                // Ignore if bridge already torn down
-            }
-        });
+        }
     }
 
     private static void clearDirectory(File dir) {
@@ -380,6 +400,7 @@ public class NativeAndroidOcrPlugin extends Plugin {
     @Override
     protected void handleOnDestroy() {
         executor.shutdownNow();
+        photoPickerExecutor.shutdownNow();
         for (Map.Entry<PluginCall, PendingCallState> entry : pendingCalls.entrySet()) {
             resolveUnsupported(entry.getKey(), entry.getValue());
         }

@@ -241,10 +241,6 @@ jobs:
                 tag: "    <uses-feature android:name=\"android.hardware.camera\" android:required=\"false\" />",
               },
               {
-                check: "android.permission.READ_MEDIA_IMAGES",
-                tag: "    <uses-permission android:name=\"android.permission.READ_MEDIA_IMAGES\" />",
-              },
-              {
                 check: "android.permission.READ_EXTERNAL_STORAGE",
                 tag: "    <uses-permission android:name=\"android.permission.READ_EXTERNAL_STORAGE\" android:maxSdkVersion=\"32\" />",
               },

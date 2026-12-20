@@ -2681,6 +2681,28 @@ try {
     );
     assert.equal(unimplRes.supported, false);
     assert.equal(unimplRes.cancelled, false);
+
+    // 运行时/繁忙错误不得回退到旧三选一菜单（supported 保持 true 并附带 error）
+    const busyRes = await pickPhotosWithAdapters(
+      undefined,
+      makeAdapters({
+        pickIOS: async () => {
+          throw new Error('相册选择器已在打开中');
+        },
+      }),
+    );
+    assert.equal(busyRes.supported, true);
+    assert.equal(busyRes.cancelled, false);
+    assert.equal(busyRes.files.length, 0);
+    assert.ok(busyRes.error && busyRes.error.includes('相册选择器'));
+
+    // MIME 过滤与文件名路径清洗
+    const { sanitizePickedFileName, isValidPickedImageMime } = pickerMod;
+    assert.equal(isValidPickedImageMime('image/jpeg'), true);
+    assert.equal(isValidPickedImageMime('image/heic; charset=binary'), true);
+    assert.equal(isValidPickedImageMime('text/html'), false);
+    assert.equal(sanitizePickedFileName('../../etc/passwd.png', 0, 'image/png'), '_._etc_passwd.png');
+    assert.equal(sanitizePickedFileName('   ', 1, 'image/webp'), 'photo_02.webp');
   }
 
   console.log(

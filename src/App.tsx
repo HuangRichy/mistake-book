@@ -258,17 +258,26 @@ export function App() {
     const savedY = scrollPositionsRef.current[activeTab] ?? 0;
     window.scrollTo({ top: savedY, behavior: 'auto' });
 
-    const handleScroll = () => {
-      const y = window.scrollY;
-      scrollPositionsRef.current[activeTab] = y;
+    const handleScroll = (event?: Event) => {
+      const target = event?.target;
+      const innerScrollTop =
+        target instanceof HTMLElement && target !== document.documentElement && target !== document.body
+          ? target.scrollTop
+          : 0;
+      const y = Math.max(window.scrollY, innerScrollTop);
+      if (!event || target === document || target === window || target === document.documentElement || target === document.body) {
+        scrollPositionsRef.current[activeTab] = window.scrollY;
+      }
       setIsAtTop(y <= 8);
       setIsScrolled(y > 34);
     };
     handleScroll();
 
     window.addEventListener('scroll', handleScroll, { passive: true });
+    document.addEventListener('scroll', handleScroll, { passive: true, capture: true });
     return () => {
       window.removeEventListener('scroll', handleScroll);
+      document.removeEventListener('scroll', handleScroll, { capture: true });
     };
   }, [isPrintPreview, activeTab]);
 
@@ -695,17 +704,7 @@ export function App() {
             <>
               <div
                 aria-hidden="true"
-                data-hidden={
-                  isAtTop &&
-                  !(
-                    isNativeIOS &&
-                    (activeTab === 'library' ||
-                      activeTab === 'settings' ||
-                      (activeTab === 'capture' && hasCapturePages))
-                  )
-                    ? 'true'
-                    : 'false'
-                }
+                data-hidden={isAtTop ? 'true' : 'false'}
                 className={`${isNativeIOS ? 'ios-scroll-edge-top' : 'lg-fade-top'} no-print`}
               />
               {!isTabBarHidden && (
@@ -844,8 +843,8 @@ export function App() {
         )}
       </main>
 
-      {/* compact-wide / expanded-dual 统一左侧竖向 Side Rail 或可折叠 Sidebar（释放底部空间并避让不对称安全区） */}
-      {isWideShell && (
+      {/* compact-wide / expanded-dual 统一左侧竖向 Side Rail 或可折叠 Sidebar（释放底部空间并避让不对称安全区；打印预览自动隐藏） */}
+      {!isPrintPreview && isWideShell && (
         <nav
           aria-label={t('app.nav.ariaLabel')}
           className={`no-print workbench-side-rail ${

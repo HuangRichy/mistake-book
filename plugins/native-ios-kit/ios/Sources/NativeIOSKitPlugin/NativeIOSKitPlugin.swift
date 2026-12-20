@@ -1848,20 +1848,24 @@ public class NativeIOSKitPlugin: CAPPlugin, CAPBridgedPlugin {
                     return
                 }
 
-                // 清理上一轮临时图片目录，防止多轮选图堆积占用磁盘
-                let pickedDir = FileManager.default.temporaryDirectory
-                    .appendingPathComponent("picked-photos", isDirectory: true)
-                try? FileManager.default.removeItem(at: pickedDir)
-                try? FileManager.default.createDirectory(at: pickedDir, withIntermediateDirectories: true)
-
                 guard let rootVC = self.bridge?.viewController else {
-                    call.resolve(["cancelled": true, "images": []])
+                    call.reject("当前页面无法弹出相册选择器，请稍后重试")
                     return
                 }
                 var topVC: UIViewController = rootVC
                 while let presented = topVC.presentedViewController {
                     topVC = presented
                 }
+                guard topVC.view.window != nil && !topVC.isBeingDismissed && topVC.presentedViewController == nil else {
+                    call.reject("当前页面无法弹出相册选择器，请稍后重试")
+                    return
+                }
+
+                // 清理上一轮临时图片目录，防止多轮选图堆积占用磁盘
+                let pickedDir = FileManager.default.temporaryDirectory
+                    .appendingPathComponent("picked-photos", isDirectory: true)
+                try? FileManager.default.removeItem(at: pickedDir)
+                try? FileManager.default.createDirectory(at: pickedDir, withIntermediateDirectories: true)
 
                 var config = PHPickerConfiguration()
                 config.filter = .images
@@ -1879,7 +1883,6 @@ public class NativeIOSKitPlugin: CAPPlugin, CAPBridgedPlugin {
                     sheet.prefersEdgeAttachedInCompactHeight = true
                 }
 
-                self.pendingPhotoPickCall = call
                 let delegate = NativePhotoPickerDelegate(outputDir: pickedDir) { [weak self] payload in
                     DispatchQueue.main.async {
                         MainActor.assumeIsolated {
@@ -1891,11 +1894,22 @@ public class NativeIOSKitPlugin: CAPPlugin, CAPBridgedPlugin {
                         }
                     }
                 }
+                self.pendingPhotoPickCall = call
                 self.activePhotoPickerDelegate = delegate
                 picker.delegate = delegate
                 picker.presentationController?.delegate = delegate
 
-                topVC.present(picker, animated: true)
+                topVC.present(picker, animated: true) { [weak self, weak picker] in
+                    MainActor.assumeIsolated {
+                        guard let self = self else { return }
+                        if picker?.presentingViewController == nil {
+                            let pending = self.pendingPhotoPickCall
+                            self.pendingPhotoPickCall = nil
+                            self.activePhotoPickerDelegate = nil
+                            pending?.reject("相册选择器展示失败，请稍后重试")
+                        }
+                    }
+                }
             }
         }
     }
@@ -1904,6 +1918,9 @@ public class NativeIOSKitPlugin: CAPPlugin, CAPBridgedPlugin {
 // MARK: - 原生半屏 PHPicker 保序导出与防挂起代理
 
 private final class NativePhotoPickerDelegate: NSObject, PHPickerViewControllerDelegate, UIAdaptivePresentationControllerDelegate {
+    private static let maxFileBytes: Int64 = 20 * 1024 * 1024
+    private static let maxConcurrentExports = 2
+
     private let outputDir: URL
     private let onComplete: ([String: Any]) -> Void
     private let lock = NSLock()
@@ -1939,46 +1956,83 @@ private final class NativePhotoPickerDelegate: NSObject, PHPickerViewControllerD
         let total = results.count
         let buffer = OrderedPhotoBuffer(count: total)
         let group = DispatchGroup()
+        let semaphore = DispatchSemaphore(value: Self.maxConcurrentExports)
+        let exportQueue = DispatchQueue(label: "com.mistakebook.photopicker.export", qos: .utility, attributes: .concurrent)
 
         for (index, result) in results.enumerated() {
             let provider = result.itemProvider
             group.enter()
-
-            let storeResult: @Sendable (Data?, String, String) -> Void = { [outputDir] data, ext, mimeType in
-                autoreleasepool {
-                    guard let data = data, !data.isEmpty else { return }
-                    let shortId = String(UUID().uuidString.prefix(8))
-                    let fileName = String(format: "photo_%02d_%@.%@", index + 1, shortId, ext)
-                    let destUrl = outputDir.appendingPathComponent(fileName)
-                    do {
-                        try data.write(to: destUrl, options: .atomic)
-                        buffer.set([
-                            "filePath": destUrl.path,
-                            "mimeType": mimeType,
-                            "fileName": fileName
-                        ], at: index)
-                    } catch {
-                        // 忽略单张写入失败，避免中断其余页面
-                    }
-                }
-            }
-
-            if provider.hasItemConformingToTypeIdentifier(UTType.image.identifier) {
-                provider.loadDataRepresentation(forTypeIdentifier: UTType.image.identifier) { data, _ in
-                    if let data = data, !data.isEmpty {
-                        let (ext, mime) = Self.detectImageMeta(from: provider, data: data)
-                        storeResult(data, ext, mime)
-                        group.leave()
-                        return
-                    }
-                    // 回退：loadObject(ofClass: UIImage.self) 并转为高质量 JPEG
-                    Self.loadFallbackJpeg(provider: provider, storeResult: storeResult) {
-                        group.leave()
-                    }
-                }
-            } else {
-                Self.loadFallbackJpeg(provider: provider, storeResult: storeResult) {
+            exportQueue.async { [outputDir] in
+                semaphore.wait()
+                let doneOnce = ExportCompletionGuard {
+                    semaphore.signal()
                     group.leave()
+                }
+
+                let storeDataFallback: @Sendable (Data?, String, String) -> Void = { data, ext, mimeType in
+                    autoreleasepool {
+                        guard let data = data, !data.isEmpty, Int64(data.count) <= Self.maxFileBytes else { return }
+                        let shortId = String(UUID().uuidString.prefix(8))
+                        let fileName = String(format: "photo_%02d_%@.%@", index + 1, shortId, ext)
+                        let destUrl = outputDir.appendingPathComponent(fileName)
+                        do {
+                            try data.write(to: destUrl, options: .atomic)
+                            buffer.set([
+                                "filePath": destUrl.path,
+                                "mimeType": mimeType,
+                                "fileName": fileName
+                            ], at: index)
+                        } catch {
+                            // 忽略单张写入失败，避免中断其余页面
+                        }
+                    }
+                }
+
+                if provider.hasItemConformingToTypeIdentifier(UTType.image.identifier) {
+                    provider.loadFileRepresentation(forTypeIdentifier: UTType.image.identifier) { srcUrl, _ in
+                        var copied = false
+                        autoreleasepool {
+                            if let srcUrl = srcUrl {
+                                let fm = FileManager.default
+                                if let attrs = try? fm.attributesOfItem(atPath: srcUrl.path),
+                                   let fileSize = attrs[.size] as? NSNumber,
+                                   fileSize.int64Value > 0,
+                                   fileSize.int64Value <= Self.maxFileBytes {
+                                    let head = Self.readHeaderBytes(from: srcUrl, count: 16)
+                                    let (ext, mime) = Self.detectImageMeta(from: provider, headerBytes: head)
+                                    let shortId = String(UUID().uuidString.prefix(8))
+                                    let fileName = String(format: "photo_%02d_%@.%@", index + 1, shortId, ext)
+                                    let destUrl = outputDir.appendingPathComponent(fileName)
+                                    do {
+                                        if fm.fileExists(atPath: destUrl.path) {
+                                            try? fm.removeItem(at: destUrl)
+                                        }
+                                        try fm.copyItem(at: srcUrl, to: destUrl)
+                                        buffer.set([
+                                            "filePath": destUrl.path,
+                                            "mimeType": mime,
+                                            "fileName": fileName
+                                        ], at: index)
+                                        copied = true
+                                    } catch {
+                                        try? fm.removeItem(at: destUrl)
+                                    }
+                                }
+                            }
+                        }
+                        if copied {
+                            doneOnce.complete()
+                            return
+                        }
+                        // 回退：loadObject(ofClass: UIImage.self) 并转为高质量 JPEG（仍受 20 MB 上限约束）
+                        Self.loadFallbackJpeg(provider: provider, storeResult: storeDataFallback) {
+                            doneOnce.complete()
+                        }
+                    }
+                } else {
+                    Self.loadFallbackJpeg(provider: provider, storeResult: storeDataFallback) {
+                        doneOnce.complete()
+                    }
                 }
             }
         }
@@ -1990,6 +2044,13 @@ private final class NativePhotoPickerDelegate: NSObject, PHPickerViewControllerD
                 "images": images
             ])
         }
+    }
+
+    private static func readHeaderBytes(from url: URL, count: Int) -> [UInt8] {
+        guard let handle = try? FileHandle(forReadingFrom: url) else { return [] }
+        defer { try? handle.close() }
+        let data = (try? handle.read(upToCount: count)) ?? Data()
+        return [UInt8](data)
     }
 
     private static func loadFallbackJpeg(
@@ -2004,7 +2065,8 @@ private final class NativePhotoPickerDelegate: NSObject, PHPickerViewControllerD
         provider.loadObject(ofClass: UIImage.self) { object, _ in
             autoreleasepool {
                 if let image = object as? UIImage,
-                   let jpeg = image.jpegData(compressionQuality: 0.92) {
+                   let jpeg = image.jpegData(compressionQuality: 0.92),
+                   Int64(jpeg.count) <= Self.maxFileBytes {
                     storeResult(jpeg, "jpg", "image/jpeg")
                 }
             }
@@ -2012,7 +2074,34 @@ private final class NativePhotoPickerDelegate: NSObject, PHPickerViewControllerD
         }
     }
 
-    private static func detectImageMeta(from provider: NSItemProvider, data: Data) -> (String, String) {
+    private static func detectImageMeta(from provider: NSItemProvider, headerBytes: [UInt8]) -> (String, String) {
+        // 优先按真实文件魔数判定实际格式，避免 .compatible 将 HEIC 转码为 JPEG 后扩展名/MIME 错配
+        if headerBytes.count >= 8 {
+            if headerBytes[0] == 0x89 && headerBytes[1] == 0x50 && headerBytes[2] == 0x4E && headerBytes[3] == 0x47 {
+                return ("png", "image/png")
+            }
+            if headerBytes[0] == 0xFF && headerBytes[1] == 0xD8 && headerBytes[2] == 0xFF {
+                return ("jpg", "image/jpeg")
+            }
+            if headerBytes[0] == 0x47 && headerBytes[1] == 0x49 && headerBytes[2] == 0x46 && headerBytes[3] == 0x38 {
+                return ("gif", "image/gif")
+            }
+        }
+        if headerBytes.count >= 12 {
+            if headerBytes[0] == 0x52 && headerBytes[1] == 0x49 && headerBytes[2] == 0x46 && headerBytes[3] == 0x46
+                && headerBytes[8] == 0x57 && headerBytes[9] == 0x45 && headerBytes[10] == 0x42 && headerBytes[11] == 0x50 {
+                return ("webp", "image/webp")
+            }
+            if headerBytes[4] == 0x66 && headerBytes[5] == 0x74 && headerBytes[6] == 0x79 && headerBytes[7] == 0x70 {
+                let brand = String(bytes: headerBytes[8..<12], encoding: .ascii)?.lowercased() ?? ""
+                if brand.hasPrefix("hei") || brand == "mif1" || brand == "msf1" {
+                    return ("heic", "image/heic")
+                }
+                if brand.hasPrefix("avi") {
+                    return ("avif", "image/avif")
+                }
+            }
+        }
         if let reg = provider.registeredTypeIdentifiers.first,
            let utType = UTType(reg) {
             if utType.conforms(to: .png) { return ("png", "image/png") }
@@ -2020,16 +2109,27 @@ private final class NativePhotoPickerDelegate: NSObject, PHPickerViewControllerD
             if utType.conforms(to: .heic) || utType.conforms(to: .heif) { return ("heic", "image/heic") }
             if utType.conforms(to: .webP) { return ("webp", "image/webp") }
         }
-        if data.count >= 8 {
-            let header = [UInt8](data.prefix(12))
-            if header[0] == 0x89 && header[1] == 0x50 && header[2] == 0x4E && header[3] == 0x47 {
-                return ("png", "image/png")
-            }
-            if header[0] == 0xFF && header[1] == 0xD8 && header[2] == 0xFF {
-                return ("jpg", "image/jpeg")
-            }
-        }
         return ("jpg", "image/jpeg")
+    }
+}
+
+private final class ExportCompletionGuard: @unchecked Sendable {
+    private let lock = NSLock()
+    private var completed = false
+    private let action: () -> Void
+
+    init(action: @escaping () -> Void) {
+        self.action = action
+    }
+
+    func complete() {
+        lock.lock()
+        let run = !completed
+        completed = true
+        lock.unlock()
+        if run {
+            action()
+        }
     }
 }
 

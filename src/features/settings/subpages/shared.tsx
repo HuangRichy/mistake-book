@@ -252,10 +252,20 @@ export function SubpageShell({
       aria-label={title}
     >
       {hasNativeChrome && isNativeIOS && (
-        <div aria-hidden="true" className="ios-subpage-scroll-edge-top no-print" />
+        <div
+          aria-hidden="true"
+          data-hidden={subpageScrolled ? 'false' : 'true'}
+          className="ios-subpage-scroll-edge-top no-print"
+        />
       )}
 
-      <div className="h-full w-full overflow-y-auto overscroll-y-contain pb-[calc(44px+var(--safe-bottom))]">
+      <div
+        className="h-full w-full overflow-y-auto overscroll-y-contain pb-[calc(44px+var(--safe-bottom))]"
+        onScroll={(e) => {
+          const next = e.currentTarget.scrollTop > 8;
+          setSubpageScrolled((prev) => (prev === next ? prev : next));
+        }}
+      >
         {!hasNativeChrome && (
           <header
             className="lg-subpage-header sticky top-0 z-40 grid grid-cols-[minmax(76px,1fr)_auto_minmax(76px,1fr)] items-center px-1.5 pb-2"

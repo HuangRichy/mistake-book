@@ -163,7 +163,9 @@ export function MaskEraserModal({
   const sessionIdRef = useRef(0);
 
   // 单指绘图 / 框选状态与多指缩放/平移指针追踪
-  const activePointersRef = useRef<Map<number, { clientX: number; clientY: number }>>(new Map());
+  const activePointersRef = useRef<
+    Map<number, { clientX: number; clientY: number; pointerType: string }>
+  >(new Map());
   const gestureRef = useRef<
     | {
         kind: 'brush';
@@ -538,8 +540,19 @@ export function MaskEraserModal({
     [brushWidthPx, lockedDisplaySize],
   );
 
-  const beginPinchIfTwoPointers = useCallback(() => {
+  const getPinchTouchPointers = useCallback(() => {
     const pts = Array.from(activePointersRef.current.values());
+    if (pencilModeRef.current) {
+      if (pts.some((p) => p.pointerType === 'pen')) {
+        return [];
+      }
+      return pts.filter((p) => p.pointerType === 'touch');
+    }
+    return pts;
+  }, []);
+
+  const beginPinchIfTwoPointers = useCallback(() => {
+    const pts = getPinchTouchPointers();
     if (pts.length < 2) return;
     cancelActiveDrawGesture();
     const dx = pts[1].clientX - pts[0].clientX;
@@ -553,7 +566,7 @@ export function MaskEraserModal({
       initialPanX: panRef.current.x,
       initialPanY: panRef.current.y,
     };
-  }, [cancelActiveDrawGesture]);
+  }, [cancelActiveDrawGesture, getPinchTouchPointers]);
 
   const handleWorkspacePointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
     if (loading || applying || loadError) return;
@@ -563,7 +576,11 @@ export function MaskEraserModal({
       return;
     }
 
-    activePointersRef.current.set(e.pointerId, { clientX: e.clientX, clientY: e.clientY });
+    activePointersRef.current.set(e.pointerId, {
+      clientX: e.clientX,
+      clientY: e.clientY,
+      pointerType: e.pointerType,
+    });
     try {
       e.currentTarget.setPointerCapture(e.pointerId);
     } catch {
@@ -576,8 +593,17 @@ export function MaskEraserModal({
       setPencilModeEnabled(true);
     }
 
-    // 第二根手指按下：立即中止当前涂抹/框选并进入双指缩放平移模式
-    if (activePointersRef.current.size >= 2) {
+    // 若当前已有笔正在落笔，笔绘指移模式下忽略伴随的手掌触控，绝不触发双指缩放劫持
+    const hasActivePen = Array.from(activePointersRef.current.values()).some(
+      (p) => p.pointerType === 'pen',
+    );
+    if (pencilModeRef.current && hasActivePen && e.pointerType === 'touch') {
+      e.preventDefault();
+      return;
+    }
+
+    // 第二根手指按下（且笔绘指移模式下无活跃 pen 指针）：立即中止当前涂抹/框选并进入双指缩放平移模式
+    if (getPinchTouchPointers().length >= 2) {
       touchPanRef.current = null;
       e.preventDefault();
       beginPinchIfTwoPointers();
@@ -645,7 +671,11 @@ export function MaskEraserModal({
 
   const handleWorkspacePointerMove = (e: ReactPointerEvent<HTMLDivElement>) => {
     if (activePointersRef.current.has(e.pointerId)) {
-      activePointersRef.current.set(e.pointerId, { clientX: e.clientX, clientY: e.clientY });
+      activePointersRef.current.set(e.pointerId, {
+        clientX: e.clientX,
+        clientY: e.clientY,
+        pointerType: e.pointerType,
+      });
     }
 
     if (touchPanRef.current && touchPanRef.current.pointerId === e.pointerId) {
@@ -684,7 +714,7 @@ export function MaskEraserModal({
     }
 
     if (session.kind === 'pinch') {
-      const pts = Array.from(activePointersRef.current.values());
+      const pts = getPinchTouchPointers();
       if (pts.length < 2) return;
       e.preventDefault();
       const dist = Math.max(12, Math.hypot(pts[1].clientX - pts[0].clientX, pts[1].clientY - pts[0].clientY));

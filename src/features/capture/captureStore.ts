@@ -2935,7 +2935,8 @@ async function persistSinglePage(
   pageLabelPrefix: string,
 ): Promise<string[]> {
   const selectedQuestions = page.questions.filter((q) => q.selected);
-  if (!page.normalizedImage || selectedQuestions.length === 0) {
+  const normalizedImage = page.normalizedImage;
+  if (!normalizedImage || selectedQuestions.length === 0) {
     return [];
   }
 
@@ -2958,7 +2959,7 @@ async function persistSinglePage(
     setState({
       saveProgress: t('captureStore.savingSourceImage', { prefix: pageLabelPrefix }),
     });
-    await saveBlob(sourceBlobKey, page.normalizedImage.blob);
+    await saveBlob(sourceBlobKey, normalizedImage.blob);
     writtenBlobKeys.push(sourceBlobKey);
 
     const questionsToSave: MistakeQuestion[] = [];
@@ -2978,7 +2979,7 @@ async function persistSinglePage(
       const croppedQuestionBlob =
         draft.customCropBlob ??
         (await cropAndCleanBBox(
-          page.normalizedImage.blob,
+          normalizedImage.blob,
           draft.questionBBox,
           draft.cropCleanMode,
         ));
@@ -2988,7 +2989,7 @@ async function persistSinglePage(
 
       const savedFigures: FigureItem[] = [];
       for (const fig of draft.figures) {
-        const figSourceBlob = fig.sourceImageBlob ?? page.normalizedImage.blob;
+        const figSourceBlob = fig.sourceImageBlob ?? normalizedImage.blob;
         const figClampBBox = fig.sourceClampBBox ?? draft.questionBBox;
         const figOnnxBlocks = fig.sourceOnnxLayoutBlocks ?? page.onnxLayoutBlocks;
         const figOcrLines = fig.sourceNativeOcrLines ?? page.nativeOcrLines;
@@ -2996,8 +2997,8 @@ async function persistSinglePage(
           ? buildFigureExclusionBoxes(fig.bbox, figClampBBox, figOnnxBlocks)
           : [];
         const figImageSize =
-          !fig.sourceImageBlob && page.normalizedImage
-            ? { width: page.normalizedImage.width, height: page.normalizedImage.height }
+          !fig.sourceImageBlob
+            ? { width: normalizedImage.width, height: normalizedImage.height }
             : undefined;
         const ocrExclusions = figOcrLines?.length
           ? buildNativeOcrTextExclusionBoxes(

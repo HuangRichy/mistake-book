@@ -1,7 +1,6 @@
 import { Capacitor, registerPlugin } from '@capacitor/core';
 import {
   NativeIOSKit,
-  type PickedPhotoItem,
   type PickPhotosOptions,
   type PickPhotosResult,
 } from 'native-ios-kit';
@@ -23,6 +22,7 @@ export interface NativePhotoPickerResult {
   supported: boolean;
   cancelled: boolean;
   files: File[];
+  error?: string;
 }
 
 export interface NativePhotoPickerAdapters {
@@ -48,17 +48,33 @@ function isUnavailableBridgeError(err: unknown): boolean {
   );
 }
 
-function defaultFileName(index: number, item: PickedPhotoItem): string {
-  const trimmed = item.fileName?.trim();
-  if (trimmed) return trimmed;
-  const ext = item.mimeType?.includes('png')
+export function sanitizePickedFileName(rawName: string | undefined, index: number, mimeType: string): string {
+  const cleaned = (rawName ?? '')
+    .replace(/[\u0000-\u001f\u007f]/g, '')
+    .replace(/[\\/]+/g, '_')
+    .replace(/\.\.+/g, '.')
+    .replace(/^\.+/, '')
+    .trim();
+  if (cleaned && cleaned.length <= 128) {
+    return cleaned;
+  }
+  const lower = mimeType.toLowerCase();
+  const ext = lower.includes('png')
     ? 'png'
-    : item.mimeType?.includes('webp')
+    : lower.includes('webp')
       ? 'webp'
-      : item.mimeType?.includes('heic')
+      : lower.includes('heic')
         ? 'heic'
-        : 'jpg';
+        : lower.includes('gif')
+          ? 'gif'
+          : 'jpg';
   return `photo_${String(index + 1).padStart(2, '0')}.${ext}`;
+}
+
+export function isValidPickedImageMime(mimeType: string | undefined | null): boolean {
+  if (!mimeType) return false;
+  const normalized = mimeType.split(';')[0].trim().toLowerCase();
+  return normalized.startsWith('image/');
 }
 
 /**
@@ -95,7 +111,12 @@ export async function pickPhotosWithAdapters(
     if (isUnavailableBridgeError(err)) {
       return { supported: false, cancelled: false, files: [] };
     }
-    throw err;
+    return {
+      supported: true,
+      cancelled: false,
+      files: [],
+      error: err instanceof Error ? err.message : String(err),
+    };
   }
 
   if (rawResult.cancelled || !Array.isArray(rawResult.images) || rawResult.images.length === 0) {
@@ -107,13 +128,22 @@ export async function pickPhotosWithAdapters(
   for (let i = 0; i < rawResult.images.length; i += 1) {
     const item = rawResult.images[i];
     if (!item?.filePath) continue;
+    const rawItemMime = item.mimeType?.split(';')[0].trim().toLowerCase() ?? '';
+    if (rawItemMime && !isValidPickedImageMime(rawItemMime)) {
+      continue;
+    }
     const fileSrc = adapters.convertFileSrc(item.filePath);
     const blob = await adapters.fetchBlob(fileSrc);
     if (!blob || blob.size === 0) continue;
-    const mimeType = item.mimeType?.trim() || blob.type || 'image/jpeg';
+    const blobMime = blob.type?.split(';')[0].trim().toLowerCase() ?? '';
+    const effectiveMime = isValidPickedImageMime(rawItemMime)
+      ? rawItemMime
+      : isValidPickedImageMime(blobMime)
+        ? blobMime
+        : 'image/jpeg';
     files.push(
-      new File([blob], defaultFileName(i, item), {
-        type: mimeType,
+      new File([blob], sanitizePickedFileName(item.fileName, i, effectiveMime), {
+        type: effectiveMime,
       }),
     );
   }

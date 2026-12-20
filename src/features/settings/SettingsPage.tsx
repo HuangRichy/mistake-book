@@ -242,22 +242,34 @@ export function SettingsPage({ viewport }: SettingsPageProps = {}) {
     };
   }, []);
 
-  // 二级子页路由栈 + Android 返回键拦截 + 背景滚动锁
-  const [activeSubpage, setActiveSubpage] = useState<SettingsSubpageId | null>(null);
+  // 二级子页路由栈（拆分大屏右侧默认选中项与用户主动进入的子页，消除双栏返回死循环与缩窄误弹）
+  const [enteredSubpage, setEnteredSubpage] = useState<SettingsSubpageId | null>(null);
+  const [dualPaneSelection, setDualPaneSelection] = useState<SettingsSubpageId>('appearance');
+  const activeSubpage: SettingsSubpageId | null = isDualSettings
+    ? dualPaneSelection
+    : enteredSubpage;
+
   const handleCloseSubpage = useCallback(() => {
     void haptics.impactLight();
-    setActiveSubpage(null);
+    setEnteredSubpage(null);
   }, []);
-  const handleOpenSubpage = useCallback((id: SettingsSubpageId) => {
-    void haptics.selection();
-    setActiveSubpage(id);
-  }, []);
+  const handleOpenSubpage = useCallback(
+    (id: SettingsSubpageId) => {
+      void haptics.selection();
+      if (isDualSettings) {
+        setDualPaneSelection(id);
+      } else {
+        setEnteredSubpage(id);
+      }
+    },
+    [isDualSettings],
+  );
 
-  useBackHandler(activeSubpage !== null, () => {
+  useBackHandler(!isDualSettings && enteredSubpage !== null, () => {
     handleCloseSubpage();
     return true;
   });
-  useBodyScrollLock(activeSubpage !== null && !isDualSettings);
+  useBodyScrollLock(!isDualSettings && enteredSubpage !== null);
 
   // ---------------- 0. 外观模式与液态玻璃质感 & PDF 导出文件名模板 ----------------
   const { mode: themeMode, setMode: setThemeMode } = useThemeMode();
@@ -1356,16 +1368,15 @@ export function SettingsPage({ viewport }: SettingsPageProps = {}) {
   );
 
   useEffect(() => {
-    if (hideIosSigning && activeSubpage === 'signing_update') {
-      setActiveSubpage(null);
+    if (hideIosSigning) {
+      if (enteredSubpage === 'signing_update') {
+        setEnteredSubpage(null);
+      }
+      if (dualPaneSelection === 'signing_update') {
+        setDualPaneSelection('appearance');
+      }
     }
-  }, [hideIosSigning, activeSubpage]);
-
-  useEffect(() => {
-    if (isDualSettings && activeSubpage === null) {
-      setActiveSubpage('appearance');
-    }
-  }, [isDualSettings, activeSubpage]);
+  }, [hideIosSigning, enteredSubpage, dualPaneSelection]);
 
   return (
     <div
