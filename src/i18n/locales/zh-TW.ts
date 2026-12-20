@@ -1590,6 +1590,10 @@ const zhTW: Record<TranslationKey, string> = {
   'dataBackup.missingBlobs.proceed': '略過缺圖繼續部分還原',
   'dataBackup.missingBlobs.cancelled': '已取消匯入，本機資料未作任何變更。',
   'dataBackup.missingBlobs.partialDone': '部分還原完成：新增 {added} 題，更新 {updated} 題，略過 {skipped} 題，匯入 {blobs} 圖，仍缺 {missing} 圖。',
+  'figure.labelSingle': '題目配圖',
+  'figure.labelIndexed': '配圖 {index}',
+  'reviewCard.eraseShort': '擦筆跡',
+  'reviewCard.figActionsAria': '{label} 操作',
 };
 
 export default zhTW;

@@ -1265,7 +1265,13 @@ export function LibraryPage({
             : undefined
         }
       >
-        <div className="workbench-dual-pane space-y-3">
+        <div
+          className={`workbench-dual-pane space-y-3 ${
+            isDualLibrary && !viewport?.isFoldSquareExpanded
+              ? 'border-r border-[var(--lg-separator)] pr-4'
+              : ''
+          }`}
+        >
         {isLoading ? (
           <div className="space-y-3">
             {[1, 2, 3].map((idx) => (

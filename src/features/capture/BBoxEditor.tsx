@@ -13,6 +13,7 @@ import {
 import { useI18n, type TranslationKey } from '../../i18n';
 import type { OnnxLayoutBlock, OnnxLayoutCategory } from '../../services/layout';
 import type { BBox } from '../../types/schema';
+import { formatFigureDisplayLabel } from '../../utils/figureLabel';
 import { haptics } from '../../utils/haptics';
 import type { DraftQuestion } from './types';
 import { clampCoord1000, normalizeBBox } from './types';
@@ -1147,30 +1148,30 @@ export function BBoxEditor({
         </div>
       </div>
 
-      {/* 克制内联图例 + 手动补画入口（零多余玻璃框，让照片成为唯一主角） */}
-      <div className="flex flex-wrap items-center justify-between gap-2 px-0.5">
-        <div className="flex flex-wrap items-center gap-3 text-[12px] text-[var(--lg-text-secondary)]">
-          <span className="inline-flex items-center gap-1.5">
-            <span className="inline-block h-2.5 w-3.5 rounded-[3px] border-[1.5px] border-[#007AFF] bg-[#007AFF]/15" />
-            {t('bbox.legendSelected')}
-          </span>
-          <span className="inline-flex items-center gap-1.5">
-            <span className="inline-block h-2.5 w-3.5 rounded-[3px] border-[1.5px] border-dashed border-slate-400 bg-slate-400/10" />
-            {t('bbox.legendUnselected')}
-          </span>
-          <span className="inline-flex items-center gap-1.5">
-            <span className="inline-block h-2.5 w-3.5 rounded-[3px] border-[1.5px] border-dashed border-[#FF9500] bg-[#FF9500]/15" />
-            {t('bbox.legendFigure')}
-          </span>
-          {showOnnxLayoutOverlay && onnxLayoutBlocks && onnxLayoutBlocks.length > 0 && (
-            <span className="inline-flex items-center gap-1.5">
-              <span className="inline-block h-2.5 w-3.5 rounded-[3px] border-[1.5px] border-dotted border-emerald-500 bg-emerald-500/15" />
-              {t('bbox.legendOnnxLayout', { count: onnxLayoutBlocks.length })}
-            </span>
+      {/* 单行极简画布操作栏（去除占整行的图例文字行，把空间完全让给试卷原图） */}
+      <div className="no-scrollbar flex items-center justify-between gap-1.5 overflow-x-auto px-0.5 pb-0.5">
+        <div className="flex shrink-0 items-center gap-1.5">
+          {onAddDirectOcrQuestion && (
+            <button
+              type="button"
+              disabled={disabled || streamingLayout}
+              onClick={() => {
+                void haptics.selection();
+                setDrawMode((prev) => (prev === 'direct_ocr' ? 'none' : 'direct_ocr'));
+              }}
+              className={`inline-flex h-[30px] shrink-0 items-center gap-1 whitespace-nowrap rounded-full px-2.5 text-[11.5px] font-medium transition-all active:scale-95 disabled:opacity-40 ${
+                drawMode === 'direct_ocr'
+                  ? 'bg-emerald-600 text-white'
+                  : 'border border-[var(--lg-separator)] bg-[var(--lg-surface-secondary)] text-[var(--lg-text)]'
+              }`}
+            >
+              <Zap className="h-3 w-3 shrink-0" />
+              {drawMode === 'direct_ocr'
+                ? t('bbox.cancelDirectOcrDraw')
+                : t('bbox.directOcrDraw')}
+            </button>
           )}
-        </div>
 
-        <div className="flex w-full items-center gap-1.5 overflow-x-auto pb-0.5 [-ms-overflow-style:none] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden sm:w-auto sm:justify-end">
           {onMergeSelectedQuestions && (
             <button
               type="button"
@@ -1183,35 +1184,14 @@ export function BBoxEditor({
                 void haptics.selection();
                 onMergeSelectedQuestions();
               }}
-              className={`inline-flex h-[30px] shrink-0 items-center gap-1 whitespace-nowrap rounded-full px-2.5 text-[11.5px] font-semibold transition-all active:scale-95 disabled:opacity-40 ${
+              className={`inline-flex h-[30px] shrink-0 items-center gap-1 whitespace-nowrap rounded-full px-2.5 text-[11.5px] font-medium transition-all active:scale-95 disabled:opacity-40 ${
                 questions.filter((q) => q.selected).length >= 2
                   ? 'bg-[var(--lg-accent-fill)] text-white'
-                  : 'bg-[var(--lg-surface-secondary)] text-[var(--lg-text-secondary)]'
+                  : 'border border-[var(--lg-separator)] bg-[var(--lg-surface-secondary)] text-[var(--lg-text-secondary)]'
               }`}
             >
               <Combine className="h-3 w-3 shrink-0" />
               {t('bbox.mergeSelected')}
-            </button>
-          )}
-
-          {onAddDirectOcrQuestion && (
-            <button
-              type="button"
-              disabled={disabled || streamingLayout}
-              onClick={() => {
-                void haptics.selection();
-                setDrawMode((prev) => (prev === 'direct_ocr' ? 'none' : 'direct_ocr'));
-              }}
-              className={`inline-flex h-[30px] shrink-0 items-center gap-1 whitespace-nowrap rounded-full px-2.5 text-[11.5px] font-semibold transition-all active:scale-95 disabled:opacity-40 ${
-                drawMode === 'direct_ocr'
-                  ? 'bg-emerald-600 text-white'
-                  : 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-300'
-              }`}
-            >
-              <Zap className="h-3 w-3 shrink-0" />
-              {drawMode === 'direct_ocr'
-                ? t('bbox.cancelDirectOcrDraw')
-                : t('bbox.directOcrDraw')}
             </button>
           )}
 
@@ -1222,10 +1202,10 @@ export function BBoxEditor({
               void haptics.selection();
               setDrawMode((prev) => (prev === 'question' ? 'none' : 'question'));
             }}
-            className={`inline-flex h-[30px] shrink-0 items-center gap-1 whitespace-nowrap rounded-full px-2.5 text-[11.5px] font-semibold transition-all active:scale-95 disabled:opacity-40 ${
+            className={`inline-flex h-[30px] shrink-0 items-center gap-1 whitespace-nowrap rounded-full px-2.5 text-[11.5px] font-medium transition-all active:scale-95 disabled:opacity-40 ${
               drawMode === 'question'
                 ? 'bg-[var(--lg-accent-fill)] text-white'
-                : 'bg-[var(--lg-accent-soft)] text-[var(--lg-accent)]'
+                : 'border border-[var(--lg-separator)] bg-[var(--lg-surface-secondary)] text-[var(--lg-accent)]'
             }`}
           >
             <PlusSquare className="h-3 w-3 shrink-0" />
@@ -1239,20 +1219,17 @@ export function BBoxEditor({
               void haptics.selection();
               setDrawMode((prev) => (prev === 'figure' ? 'none' : 'figure'));
             }}
-            className={`inline-flex h-[30px] shrink-0 items-center gap-1 whitespace-nowrap rounded-full px-2.5 text-[11.5px] font-semibold transition-all active:scale-95 disabled:opacity-40 ${
+            className={`inline-flex h-[30px] shrink-0 items-center gap-1 whitespace-nowrap rounded-full px-2.5 text-[11.5px] font-medium transition-all active:scale-95 disabled:opacity-40 ${
               drawMode === 'figure'
                 ? 'bg-[var(--lg-icon-orange)] text-white'
-                : 'bg-[var(--lg-orange-soft)] text-[var(--lg-orange)]'
+                : 'border border-[var(--lg-separator)] bg-[var(--lg-surface-secondary)] text-[var(--lg-orange)]'
             }`}
           >
             <ImagePlus className="h-3 w-3 shrink-0" />
             {drawMode === 'figure' ? t('bbox.cancelDrawFigure') : t('bbox.addFigureBox')}
           </button>
         </div>
-      </div>
 
-      {/* 手动补画提示条（中性高对比正文 + 语义底色） */}
-      <div className="flex items-center justify-end">
         <button
           type="button"
           onClick={() => setPencilModeEnabled((v) => !v)}
@@ -1262,15 +1239,20 @@ export function BBoxEditor({
               ? t('responsiveWorkbench.pencilMode.enabledHint')
               : t('responsiveWorkbench.pencilMode.disabledHint')
           }
-          className={`inline-flex h-7 items-center gap-1 rounded-full px-2.5 text-[11.5px] font-medium transition ${
+          className={`inline-flex h-[30px] shrink-0 items-center gap-1 whitespace-nowrap rounded-full px-2.5 text-[11.5px] font-medium transition ${
             pencilModeEnabled
               ? 'bg-[var(--lg-accent-soft)] text-[var(--lg-accent)]'
-              : 'bg-[var(--lg-surface-secondary)] text-[var(--lg-text-secondary)]'
+              : 'text-[var(--lg-text-secondary)] hover:bg-[var(--lg-surface-secondary)]'
           }`}
         >
           <span>{t('responsiveWorkbench.pencilMode.title')}</span>
         </button>
       </div>
+      {showOnnxLayoutOverlay && onnxLayoutBlocks && onnxLayoutBlocks.length > 0 && (
+        <div className="px-0.5 text-[11px] tabular-nums text-[var(--lg-text-tertiary)]">
+          {t('bbox.legendOnnxLayout', { count: onnxLayoutBlocks.length })}
+        </div>
+      )}
       {drawMode !== 'none' && (
         <div
           className="lg-banner items-center"
@@ -1581,7 +1563,15 @@ export function BBoxEditor({
                     ? 'bottom-1 left-1 rounded-md'
                     : '-bottom-5 left-0 rounded-b-md';
               const fKey = figureBoxKey(q.tempId, fig.id);
-              const figLabelPrefix = t('bbox.figureLabel', { index: qIdx + 1, figId: fig.id });
+              const figDisplayLabel = formatFigureDisplayLabel(
+                q.figures.indexOf(fig),
+                q.figures.length,
+                t,
+              );
+              const figLabelPrefix = t('bbox.figureLabel', {
+                index: qIdx + 1,
+                figId: figDisplayLabel,
+              });
 
               return (
                 <div
@@ -1607,18 +1597,18 @@ export function BBoxEditor({
                   onPointerMove={handlePointerMove}
                   onPointerUp={handlePointerEnd}
                   onPointerCancel={handlePointerCancel}
-                  className={`bbox-no-callout absolute border-2 border-dashed border-[#FF9500] bg-[#FF9500]/15 ${
-                    isFocusedFig ? 'touch-none shadow-[0_0_0_2px_rgba(255,149,0,0.35)]' : 'touch-pan-y'
+                  className={`bbox-no-callout absolute border-[1.5px] border-dashed border-[#FF9500] bg-[#FF9500]/12 ${
+                    isFocusedFig ? 'touch-none shadow-[0_0_0_1.5px_rgba(255,149,0,0.35)]' : 'touch-pan-y'
                   } ${zIndexClass} ${drawMode !== 'none' ? 'pointer-events-none' : ''}`}
                 >
                   <div
-                    className={`bbox-no-callout absolute z-30 flex items-center gap-1 whitespace-nowrap bg-[var(--lg-icon-orange)] px-1.5 py-0.5 text-[11px] font-semibold leading-none text-white shadow-sm ${figBadgePosClass}`}
+                    className={`bbox-no-callout absolute z-30 flex items-center gap-1 whitespace-nowrap bg-[var(--lg-icon-orange)] px-1.5 py-0.5 text-[10.5px] font-medium leading-none text-white tabular-nums ${figBadgePosClass}`}
                   >
-                    <span className="pointer-events-none">{fig.id}</span>
+                    <span className="pointer-events-none">{figDisplayLabel}</span>
                     {showFigControls && (
                       <button
                         type="button"
-                        aria-label={t('bbox.deleteFigureAria', { figId: fig.id })}
+                        aria-label={t('bbox.deleteFigureAria', { figId: figDisplayLabel })}
                         onPointerDown={(e) => e.stopPropagation()}
                         onClick={(e) => {
                           e.stopPropagation();
@@ -1638,7 +1628,7 @@ export function BBoxEditor({
                         key={key}
                         type="button"
                         aria-label={t('bbox.dragFigureAria', {
-                          figId: fig.id,
+                          figId: figDisplayLabel,
                           handle: t(HANDLE_LABEL_KEYS[key]),
                         })}
                         onPointerDown={(e) =>
@@ -1657,7 +1647,7 @@ export function BBoxEditor({
                         onPointerCancel={handlePointerCancel}
                         className={`bbox-no-callout absolute ${bandClass} ${cursorClass} z-[15] flex touch-none items-center justify-center`}
                       >
-                        <span className={`${barClass} bg-[#FF9500]/85 shadow-sm`} />
+                        <span className={`${barClass} bg-[#FF9500]/85`} />
                       </button>
                     ))}
 
@@ -1667,7 +1657,7 @@ export function BBoxEditor({
                         key={key}
                         type="button"
                         aria-label={t('bbox.dragFigureAria', {
-                          figId: fig.id,
+                          figId: figDisplayLabel,
                           handle: t(HANDLE_LABEL_KEYS[key]),
                         })}
                         onPointerDown={(e) =>
@@ -1686,7 +1676,7 @@ export function BBoxEditor({
                         onPointerCancel={handlePointerCancel}
                         className={`bbox-no-callout absolute ${posClass} ${cursorClass} z-20 flex h-11 w-11 -translate-x-1/2 -translate-y-1/2 touch-none items-center justify-center`}
                       >
-                        <span className="h-3.5 w-3.5 rounded-full border-2 border-[#FF9500] bg-white shadow ring-2 ring-[#FF9500]/30" />
+                        <span className="h-3 w-3 rounded-full border-[1.5px] border-[#FF9500] bg-white shadow-sm ring-1 ring-[#FF9500]/25" />
                       </button>
                     ))}
                 </div>

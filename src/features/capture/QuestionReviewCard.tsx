@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   ArrowUpToLine,
   Check,
@@ -20,6 +21,7 @@ import { getSubjectLabel, useI18n, type TranslationKey } from '../../i18n';
 import type { CleanMode } from '../../types/schema';
 import { useBackHandler } from '../../utils/androidBack';
 import { useBodyScrollLock } from '../../utils/bodyScrollLock';
+import { formatFigureDisplayLabel } from '../../utils/figureLabel';
 import { haptics } from '../../utils/haptics';
 import { cropAndCleanBBox } from '../../utils/imageProcessor';
 import { isCompactFigureBBox } from '../../utils/inkAwareCrop';
@@ -409,33 +411,65 @@ export function QuestionReviewCard({
     [question.figures],
   );
 
+  const figureLabelMap = useMemo(() => {
+    const map: Record<string, string> = {};
+    const total = question.figures.length;
+    question.figures.forEach((fig, idx) => {
+      map[fig.id] = formatFigureDisplayLabel(idx, total, t);
+    });
+    return map;
+  }, [question.figures, t]);
+
   const figureMetaMap = useMemo(() => {
     const map: Record<string, FigureRenderMeta> = {};
     for (const fig of question.figures) {
       const compact = isCompactFigureBBox(fig.bbox);
       const vectorSvg =
         fig.smiles && fig.renderMode === 'vector' ? smilesSvgMap[fig.id] : undefined;
-      if (compact || vectorSvg) {
-        map[fig.id] = {
-          ...(compact ? { compact: true } : {}),
-          ...(vectorSvg ? { vectorSvg } : {}),
-        };
-      }
+      map[fig.id] = {
+        label: figureLabelMap[fig.id],
+        ...(compact ? { compact: true } : {}),
+        ...(vectorSvg ? { vectorSvg } : {}),
+      };
     }
     return map;
-  }, [question.figures, smilesSvgMap]);
+  }, [question.figures, smilesSvgMap, figureLabelMap]);
 
-  // 使用仓库统一的 renderMistakeHtml 渲染题干（含 KaTeX / mhchem / 内嵌插图 / 矢量 SMILES）
+  // 使用仓库统一的 renderMistakeHtml 渲染题干（核对卡启用内联插图微栏槽位）
   const renderedHtml = useMemo(() => {
     if (question.renderMode !== 'hybrid') return '';
-    return renderMistakeHtml(question.markdownContent, figureUrlMap, figureMetaMap);
+    return renderMistakeHtml(question.markdownContent, figureUrlMap, figureMetaMap, {
+      figureActionSlots: true,
+    });
   }, [question.renderMode, question.markdownContent, figureUrlMap, figureMetaMap, locale]);
 
   const readingRef = useRef<HTMLDivElement | null>(null);
+  const [inlineSlotEls, setInlineSlotEls] = useState<Record<string, HTMLElement>>({});
+
   useEffect(() => {
-    if (question.renderMode !== 'hybrid' || !renderedHtml) return;
-    return observeCardOverflowingKatex(readingRef.current);
+    if (question.renderMode !== 'hybrid' || !renderedHtml) {
+      setInlineSlotEls({});
+      return;
+    }
+    const root = readingRef.current;
+    if (root) {
+      const next: Record<string, HTMLElement> = {};
+      root.querySelectorAll<HTMLElement>('.mistake-fig-microbar-slot[data-fig-slot]').forEach((el) => {
+        const fid = el.getAttribute('data-fig-slot');
+        if (fid) next[fid] = el;
+      });
+      setInlineSlotEls(next);
+    } else {
+      setInlineSlotEls({});
+    }
+    return observeCardOverflowingKatex(root);
   }, [question.renderMode, renderedHtml]);
+
+  const nonInlineFigures = useMemo(() => {
+    if (question.renderMode !== 'hybrid') return [];
+    if (!question.markdownContent.trim()) return question.figures;
+    return question.figures.filter((fig) => !question.markdownContent.includes(`{{${fig.id}}}`));
+  }, [question.renderMode, question.markdownContent, question.figures]);
 
   const handleSetFigureCleanMode = (figureId: string, cleanMode: CleanMode) => {
     onChange((prev) => ({
@@ -547,7 +581,9 @@ export function QuestionReviewCard({
       setEraserTarget({
         kind: 'figure',
         figureId,
-        title: t('reviewCard.eraserFigureTitle', { figId: figureId }),
+        title: t('reviewCard.eraserFigureTitle', {
+          figId: figureLabelMap[figureId] ?? t('figure.labelSingle'),
+        }),
         baseBlob,
         initialBlob: fig.customBlob ?? baseBlob,
       });
@@ -621,18 +657,15 @@ export function QuestionReviewCard({
     <>
       <article
         onClick={onSelect}
+        data-selected-card={isSelected ? 'true' : 'false'}
         className={`${
           isAndroidM3 && isSelected ? 'm3-card-elevated' : 'lg-card'
-        } min-w-0 w-full overflow-hidden transition-all duration-200 ${
-          isSelected
-            ? isAndroidM3
-              ? 'ring-2 ring-[var(--md-sys-color-primary)]'
-              : 'ring-2 ring-[var(--lg-accent)]'
-            : ''
-        } ${question.selected ? '' : 'opacity-65'}`}
+        } review-card-shell min-w-0 w-full overflow-hidden transition-all duration-200 ${
+          question.selected ? '' : 'opacity-[0.76]'
+        }`}
       >
-        {/* 单层卡片头部：勾选圈 + 题号 + 学科/标星微标 + 模式切换 + 删除 */}
-        <div className="flex items-center justify-between gap-2 border-b border-[var(--lg-separator)] px-4 py-3">
+        {/* 精简单行卡片顶栏：[✓] 题 1 · 化学 ★   [图文/裁剪] [🗑] */}
+        <div className="flex items-center justify-between gap-2 border-b border-[var(--lg-separator)] px-4 py-2.5">
           <div className="flex min-w-0 items-center gap-2">
             <button
               type="button"
@@ -655,21 +688,21 @@ export function QuestionReviewCard({
               <Check className="h-3.5 w-3.5" strokeWidth={2.75} />
             </button>
 
-            <span className="shrink-0 text-[15px] font-semibold tabular-nums text-[var(--lg-text)]">
+            <span className="min-w-0 truncate text-[14.5px] font-semibold tabular-nums text-[var(--lg-text)]">
               {t('bbox.questionShort', { index: index + 1 })}
+              {question.subject ? (
+                <span className="font-normal text-[var(--lg-text-secondary)]">
+                  {' · '}
+                  {getSubjectLabel(question.subject, locale)}
+                </span>
+              ) : null}
             </span>
 
-            {question.subject && (
-              <span className="lg-tag max-w-[76px] truncate">
-                {getSubjectLabel(question.subject, locale)}
-              </span>
-            )}
-
             {question.isMarked && !question.isManual && (
-              <span className="lg-tag" data-tone="orange" aria-label={t('reviewCard.markedAria')}>
-                <Star className="h-2.5 w-2.5 fill-current" aria-hidden="true" />
-                <span>{t('reviewCard.markedBadge')}</span>
-              </span>
+              <Star
+                className="h-3.5 w-3.5 shrink-0 fill-amber-500 text-amber-500"
+                aria-label={t('reviewCard.markedAria')}
+              />
             )}
           </div>
 
@@ -903,103 +936,134 @@ export function QuestionReviewCard({
                 )}
               </div>
 
-              {/* 插图缩略图行（细分隔线承载，右上角 × 1 秒删图，轻点缩略图弹出净化/擦笔迹操作；含 SMILES 单分子支持原图/矢量切换） */}
-              {question.figures.length > 0 && (
+              {/* 内联插图边缘微栏（通过 Portal 直接嵌入正文每张插图下方，消除冗余 100px 缩略图嵌套条） */}
+              {question.figures.map((fig) => {
+                const slotEl = inlineSlotEls[fig.id];
+                if (!slotEl) return null;
+                const displayLabel = figureLabelMap[fig.id] ?? t('figure.labelSingle');
+                const isVector = Boolean(fig.smiles) && fig.renderMode === 'vector';
+                const isMulti = question.figures.length > 1;
+                return createPortal(
+                  <div
+                    role="toolbar"
+                    aria-label={t('reviewCard.figActionsAria', { label: displayLabel })}
+                    onClick={(e) => e.stopPropagation()}
+                    className="inline-flex flex-wrap items-center justify-center gap-1 rounded-full border border-[var(--lg-separator)] bg-[var(--lg-surface-secondary)] px-1.5 py-0.5 text-[11px] font-medium text-[var(--lg-text-secondary)]"
+                  >
+                    {isMulti && (
+                      <span className="px-1 text-[10.5px] text-[var(--lg-text-tertiary)] tabular-nums">
+                        {displayLabel}
+                      </span>
+                    )}
+                    <button
+                      type="button"
+                      disabled={disabled || preparingEraserKey !== null}
+                      onClick={() => void handleOpenFigureEraser(fig.id)}
+                      className="inline-flex items-center gap-1 rounded-full px-1.5 py-0.5 text-[var(--lg-text-secondary)] transition active:bg-[var(--lg-surface)] active:text-[var(--lg-text)] disabled:opacity-45"
+                    >
+                      <Eraser className="h-3 w-3" />
+                      <span>{t('reviewCard.eraseShort')}</span>
+                    </button>
+                    {fig.smiles && (
+                      <span className="inline-flex items-center rounded-full bg-[var(--lg-surface)] p-px text-[10px] leading-none">
+                        <button
+                          type="button"
+                          disabled={disabled}
+                          onClick={() => handleSetFigureRenderMode(fig.id, 'image')}
+                          className={`rounded-full px-1.5 py-0.5 transition ${
+                            !isVector
+                              ? 'bg-[var(--lg-surface-secondary)] text-[var(--lg-text)]'
+                              : 'text-[var(--lg-text-tertiary)]'
+                          }`}
+                        >
+                          {t('reviewCard.figViewOriginal')}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={disabled}
+                          onClick={() => handleSetFigureRenderMode(fig.id, 'vector')}
+                          className={`rounded-full px-1.5 py-0.5 transition ${
+                            isVector
+                              ? 'bg-[var(--lg-accent-soft)] text-[var(--lg-accent)]'
+                              : 'text-[var(--lg-text-tertiary)]'
+                          }`}
+                        >
+                          {t('reviewCard.figViewVector')}
+                        </button>
+                      </span>
+                    )}
+                    <button
+                      type="button"
+                      disabled={disabled}
+                      aria-label={t('reviewCard.deleteFigureAria', { figId: displayLabel })}
+                      onClick={() => {
+                        void haptics.impactLight();
+                        onDeleteFigure(fig.id);
+                      }}
+                      className="inline-flex h-5 w-5 items-center justify-center rounded-full text-[var(--lg-text-tertiary)] transition active:bg-[var(--lg-red-soft)] active:text-[var(--lg-red)] disabled:opacity-40"
+                    >
+                      <X className="h-3 w-3" strokeWidth={2.2} />
+                    </button>
+                  </div>,
+                  slotEl,
+                  fig.id,
+                );
+              })}
+
+              {/* 仅当存在未内联到正文中的插图时，才以单行紧凑条兜底展示 */}
+              {nonInlineFigures.length > 0 && (
                 <div
-                  className="mt-3.5 border-t border-[var(--lg-separator)] pt-3"
+                  className="mt-3 flex flex-wrap items-center gap-2 border-t border-[var(--lg-separator)] pt-2.5"
                   onClick={(e) => e.stopPropagation()}
                 >
-                  <div className="no-scrollbar flex items-start gap-2.5 overflow-x-auto py-1">
-                    {question.figures.map((fig) => {
-                      const previewUrl = figureUrlMap[fig.id];
-                      const isVector = Boolean(fig.smiles) && fig.renderMode === 'vector';
-                      return (
-                        <div key={fig.id} className="relative flex shrink-0 flex-col items-center gap-1">
-                          <div className="relative">
-                            <button
-                              type="button"
-                              disabled={disabled}
-                              onClick={() => {
-                                void haptics.impactLight();
-                                setActiveFigureId(fig.id);
-                              }}
-                              className="group relative flex h-14 w-20 items-center justify-center overflow-hidden rounded-[10px] border border-[var(--lg-card-border)] bg-white p-1 transition active:scale-95 disabled:opacity-55"
-                            >
-                              {previewUrl ? (
-                                <img
-                                  src={previewUrl}
-                                  alt={fig.id}
-                                  className="max-h-full max-w-full object-contain"
-                                />
-                              ) : (
-                                <Loader2 className="h-3.5 w-3.5 animate-spin text-slate-400" />
-                              )}
-                              <span className="absolute bottom-0.5 left-0.5 rounded bg-black/70 px-1 py-px text-[10px] font-medium leading-tight text-white">
-                                {fig.id}
-                              </span>
-                              {fig.customBlob && (
-                                <span
-                                  aria-label={t('reviewCard.erasedBadge')}
-                                  className="absolute bottom-0.5 right-0.5 h-2 w-2 rounded-full bg-[var(--lg-green)] ring-1 ring-white"
-                                />
-                              )}
-                            </button>
-                            <button
-                              type="button"
-                              disabled={disabled}
-                              aria-label={t('reviewCard.deleteFigureAria', { figId: fig.id })}
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                void haptics.impactLight();
-                                onDeleteFigure(fig.id);
-                              }}
-                              className="absolute -right-1.5 -top-1.5 z-10 flex h-5 w-5 items-center justify-center rounded-full bg-black/75 text-white shadow-sm ring-1 ring-white/80 transition active:scale-90 disabled:opacity-40"
-                            >
-                              <X className="h-3 w-3" strokeWidth={2.5} />
-                            </button>
-                          </div>
-
-                          {fig.smiles && (
-                            <div className="inline-flex items-center rounded-full bg-[var(--lg-surface-secondary)] p-0.5 text-[10px] font-medium leading-none">
-                              <button
-                                type="button"
-                                disabled={disabled}
-                                onClick={() => handleSetFigureRenderMode(fig.id, 'image')}
-                                className={`rounded-full px-1.5 py-0.5 transition ${
-                                  !isVector
-                                    ? 'bg-[var(--lg-surface)] text-[var(--lg-text)] shadow-sm'
-                                    : 'text-[var(--lg-text-secondary)]'
-                                }`}
-                              >
-                                {t('reviewCard.figViewOriginal')}
-                              </button>
-                              <button
-                                type="button"
-                                disabled={disabled}
-                                onClick={() => handleSetFigureRenderMode(fig.id, 'vector')}
-                                className={`rounded-full px-1.5 py-0.5 transition ${
-                                  isVector
-                                    ? 'bg-[var(--lg-surface)] text-[var(--lg-accent)] shadow-sm'
-                                    : 'text-[var(--lg-text-secondary)]'
-                                }`}
-                              >
-                                {t('reviewCard.figViewVector')}
-                              </button>
-                            </div>
-                          )}
-                        </div>
-                      );
-                    })}
-                    <span className="shrink-0 pl-1 pt-4 text-[12px] text-[var(--lg-text-secondary)]">
-                      {t('reviewCard.tapFigureHint')}
-                    </span>
-                  </div>
-                  {anyVectorMode && (
-                    <p className="mt-1.5 text-[11px] text-[var(--lg-text-tertiary)]">
-                      {t('reviewCard.smilesVectorDisclaimer')}
-                    </p>
-                  )}
+                  {nonInlineFigures.map((fig) => {
+                    const displayLabel = figureLabelMap[fig.id] ?? t('figure.labelSingle');
+                    const previewUrl = figureUrlMap[fig.id];
+                    return (
+                      <div
+                        key={fig.id}
+                        className="inline-flex items-center gap-1.5 rounded-full border border-[var(--lg-separator)] bg-[var(--lg-surface-secondary)] py-0.5 pl-1 pr-1.5 text-[11.5px]"
+                      >
+                        <button
+                          type="button"
+                          disabled={disabled}
+                          onClick={() => {
+                            void haptics.impactLight();
+                            setActiveFigureId(fig.id);
+                          }}
+                          className="inline-flex items-center gap-1.5 text-[var(--lg-text)] active:opacity-70"
+                        >
+                          <span className="flex h-6 w-6 items-center justify-center overflow-hidden rounded-full bg-white">
+                            {previewUrl ? (
+                              <img src={previewUrl} alt={displayLabel} className="h-full w-full object-contain" />
+                            ) : (
+                              <Loader2 className="h-3 w-3 animate-spin text-slate-400" />
+                            )}
+                          </span>
+                          <span className="font-medium">{displayLabel}</span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={disabled}
+                          aria-label={t('reviewCard.deleteFigureAria', { figId: displayLabel })}
+                          onClick={() => {
+                            void haptics.impactLight();
+                            onDeleteFigure(fig.id);
+                          }}
+                          className="inline-flex h-4 w-4 items-center justify-center rounded-full text-[var(--lg-text-tertiary)] active:text-[var(--lg-red)]"
+                        >
+                          <X className="h-3 w-3" />
+                        </button>
+                      </div>
+                    );
+                  })}
                 </div>
+              )}
+
+              {anyVectorMode && (
+                <p className="mt-2 text-[11px] text-[var(--lg-text-tertiary)]">
+                  {t('reviewCard.smilesVectorDisclaimer')}
+                </p>
               )}
             </div>
           )}
@@ -1031,8 +1095,8 @@ export function QuestionReviewCard({
             </div>
           )}
 
-          {/* 微调/编辑折叠区与「并入上一题」操作行（细分隔线分隔，零嵌套卡片盒） */}
-          <div className="mt-3.5 border-t border-[var(--lg-separator)] pt-2.5">
+          {/* 底部轻量化单行无框文字操作（0.5px 顶发丝分隔） */}
+          <div className="mt-3 border-t border-[var(--lg-separator)] pt-2">
             <div className="flex items-center justify-between gap-2">
               <button
                 type="button"
@@ -1041,15 +1105,15 @@ export function QuestionReviewCard({
                   void haptics.selection();
                   setEditorExpanded((prev) => !prev);
                 }}
-                className={`flex min-w-0 flex-1 items-center gap-1.5 text-[13px] font-medium text-[var(--lg-text-secondary)] active:text-[var(--lg-text)] ${
-                  isAndroidM3 ? 'min-h-[48px]' : 'min-h-[32px]'
+                className={`inline-flex min-w-0 items-center gap-1 text-[13px] font-medium text-[var(--lg-text-secondary)] active:text-[var(--lg-text)] ${
+                  isAndroidM3 ? 'min-h-[44px]' : 'min-h-[30px]'
                 }`}
               >
                 <span>{t('reviewCard.expandEditor')}</span>
                 {editorExpanded ? (
-                  <ChevronUp className="h-4 w-4 text-[var(--lg-text-tertiary)]" />
+                  <ChevronUp className="h-3.5 w-3.5 text-[var(--lg-text-tertiary)]" />
                 ) : (
-                  <ChevronDown className="h-4 w-4 text-[var(--lg-text-tertiary)]" />
+                  <ChevronDown className="h-3.5 w-3.5 text-[var(--lg-text-tertiary)]" />
                 )}
               </button>
 
@@ -1061,11 +1125,7 @@ export function QuestionReviewCard({
                     e.stopPropagation();
                     onMergeIntoPrev();
                   }}
-                  className={
-                    isAndroidM3
-                      ? 'm3-assist-chip shrink-0'
-                      : 'inline-flex h-8 shrink-0 items-center gap-1 rounded-full bg-[var(--lg-surface-secondary)] px-3 text-[12px] font-medium text-[var(--lg-accent)] transition active:scale-95 disabled:opacity-40'
-                  }
+                  className="inline-flex min-h-[30px] shrink-0 items-center gap-1 text-[12.5px] font-medium text-[var(--lg-accent)] transition active:opacity-65 disabled:opacity-40"
                 >
                   <ArrowUpToLine className="h-3.5 w-3.5" />
                   <span>
@@ -1228,7 +1288,9 @@ export function QuestionReviewCard({
           }`}
           role="dialog"
           aria-modal="true"
-          aria-label={t('reviewCard.editFigureAria', { figId: activeFigure.id })}
+          aria-label={t('reviewCard.editFigureAria', {
+            figId: figureLabelMap[activeFigure.id] ?? t('figure.labelSingle'),
+          })}
           onClick={(e) => {
             if (e.target === e.currentTarget) {
               void haptics.impactLight();
@@ -1245,7 +1307,9 @@ export function QuestionReviewCard({
               <span className="lg-sheet-grabber mb-2.5" aria-hidden="true" />
               <div className="flex items-center justify-between gap-2">
                 <div className="flex min-w-0 items-center gap-2">
-                  <h3 className="lg-nav-title truncate">{activeFigure.id}</h3>
+                  <h3 className="lg-nav-title truncate">
+                    {figureLabelMap[activeFigure.id] ?? t('figure.labelSingle')}
+                  </h3>
                   {activeFigure.customBlob && (
                     <span className="lg-tag" data-tone="green">
                       {t('reviewCard.erasedBadge')}
@@ -1271,7 +1335,7 @@ export function QuestionReviewCard({
                 {figureUrlMap[activeFigure.id] ? (
                   <img
                     src={figureUrlMap[activeFigure.id]}
-                    alt={activeFigure.id}
+                    alt={figureLabelMap[activeFigure.id] ?? t('figure.labelSingle')}
                     className="max-h-56 max-w-full object-contain"
                   />
                 ) : (
@@ -1284,7 +1348,9 @@ export function QuestionReviewCard({
                   {t('reviewCard.figureCleanLabel')}
                 </span>
                 <LiquidSegmented<CleanMode>
-                  ariaLabel={t('reviewCard.figureCleanAria', { figId: activeFigure.id })}
+                  ariaLabel={t('reviewCard.figureCleanAria', {
+                    figId: figureLabelMap[activeFigure.id] ?? t('figure.labelSingle'),
+                  })}
                   size="sm"
                   value={activeFigure.cleanMode}
                   onChange={(mode) => {
@@ -1302,7 +1368,7 @@ export function QuestionReviewCard({
               {activeFigure.smiles && (
                 <div className="space-y-1.5">
                   <LiquidSegmented<'image' | 'vector'>
-                    ariaLabel={activeFigure.id}
+                    ariaLabel={figureLabelMap[activeFigure.id] ?? t('figure.labelSingle')}
                     size="sm"
                     value={activeFigure.renderMode === 'vector' ? 'vector' : 'image'}
                     onChange={(mode) => {
@@ -1365,7 +1431,9 @@ export function QuestionReviewCard({
                     setActiveFigureId(null);
                     onDeleteFigure(targetId);
                   }}
-                  aria-label={t('editSheet.figureRemoveAria', { id: activeFigure.id })}
+                  aria-label={t('editSheet.figureRemoveAria', {
+                    id: figureLabelMap[activeFigure.id] ?? t('figure.labelSingle'),
+                  })}
                   className={
                     isAndroidM3
                       ? 'm3-icon-btn'

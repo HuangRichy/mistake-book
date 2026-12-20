@@ -1588,6 +1588,10 @@ const zhCN = {
   'dataBackup.missingBlobs.proceed': '忽略缺图继续部分恢复',
   'dataBackup.missingBlobs.cancelled': '已取消导入，本机数据未做任何改动。',
   'dataBackup.missingBlobs.partialDone': '部分恢复完成：新增 {added} 题，更新 {updated} 题，跳过 {skipped} 题，导入 {blobs} 图，仍缺 {missing} 图。',
+  'figure.labelSingle': '题目配图',
+  'figure.labelIndexed': '配图 {index}',
+  'reviewCard.eraseShort': '擦笔迹',
+  'reviewCard.figActionsAria': '{label} 操作',
 } as const;
 
 export type TranslationKey = keyof typeof zhCN;

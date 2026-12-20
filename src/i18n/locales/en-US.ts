@@ -1590,6 +1590,10 @@ const enUS: Record<TranslationKey, string> = {
   'dataBackup.missingBlobs.proceed': 'Continue partial restore',
   'dataBackup.missingBlobs.cancelled': 'Import cancelled. Local data was not modified.',
   'dataBackup.missingBlobs.partialDone': 'Partial restore complete: +{added} added, {updated} updated, {skipped} skipped, {blobs} imported, {missing} still missing.',
+  'figure.labelSingle': 'Figure',
+  'figure.labelIndexed': 'Figure {index}',
+  'reviewCard.eraseShort': 'Erase',
+  'reviewCard.figActionsAria': '{label} actions',
 };
 
 export default enUS;

@@ -33,6 +33,7 @@ import {
 import { useSmilesSvgMap } from '../../utils/smilesRenderer';
 import { useI18n } from '../../i18n';
 import { useHideNativeTabBar } from '../../utils/nativeTabBar';
+import { formatFigureDisplayLabel } from '../../utils/figureLabel';
 import { useIsAndroidM3 } from '../../utils/platform';
 
 export const SUBJECT_OPTIONS = ['数学', '物理', '化学', '英语', '语文', '其他'] as const;
@@ -267,15 +268,16 @@ export function QuestionEditSheet({
 
   const figureMetaMap = useMemo(() => {
     const map: Record<string, FigureRenderMeta> = {};
-    for (const fig of figures) {
+    figures.forEach((fig, idx) => {
       const vectorSvg =
         fig.smiles && fig.renderMode === 'vector' ? smilesSvgMap[fig.id] : undefined;
-      if (vectorSvg) {
-        map[fig.id] = { vectorSvg };
-      }
-    }
+      map[fig.id] = {
+        label: formatFigureDisplayLabel(idx, figures.length, t),
+        ...(vectorSvg ? { vectorSvg } : {}),
+      };
+    });
     return map;
-  }, [figures, smilesSvgMap]);
+  }, [figures, smilesSvgMap, t]);
 
   const renderedMarkdownHtml = useMemo(
     () =>
@@ -1327,10 +1329,11 @@ export function QuestionEditSheet({
                       </label>
                     </div>
                     <div className="space-y-3">
-                      {figures.map((fig) => {
+                      {figures.map((fig, figIdx) => {
                         const figUrl = resolvedBlobUrlMap[fig.blobKey];
                         const isBusyFig = processingFigId === fig.id;
                         const placeholder = `{{${fig.id}}}`;
+                        const displayLabel = formatFigureDisplayLabel(figIdx, figures.length, t);
                         const isReferencedInText = markdownContent.includes(placeholder);
                         return (
                           <div
@@ -1339,7 +1342,7 @@ export function QuestionEditSheet({
                           >
                             <div className="flex items-center justify-between gap-2">
                               <div className="flex items-center gap-1.5">
-                                <span className="lg-tag font-mono">{placeholder}</span>
+                                <span className="lg-tag tabular-nums">{displayLabel}</span>
                                 {!isReferencedInText && (
                                   <span className="lg-tag" data-tone="orange">
                                     {t('editSheet.figureUnreferenced')}
@@ -1368,7 +1371,7 @@ export function QuestionEditSheet({
                                   type="button"
                                   disabled={Boolean(processingFigId)}
                                   onClick={() => handleRemoveFigure(fig.id)}
-                                  aria-label={t('editSheet.figureRemoveAria', { id: fig.id })}
+                                  aria-label={t('editSheet.figureRemoveAria', { id: displayLabel })}
                                   className={
                                     isAndroidM3
                                       ? 'm3-btn-text min-h-[36px] px-2.5 text-[12px]'
@@ -1387,7 +1390,7 @@ export function QuestionEditSheet({
                                 {figUrl ? (
                                   <img
                                     src={figUrl}
-                                    alt={fig.id}
+                                    alt={displayLabel}
                                     className="max-h-full max-w-full object-contain"
                                   />
                                 ) : (
@@ -1404,7 +1407,7 @@ export function QuestionEditSheet({
 
                               <div className="flex-1">
                                 <LiquidSegmented<CleanMode>
-                                  ariaLabel={`${fig.id} ${t('editSheet.cropImage')}`}
+                                  ariaLabel={`${displayLabel} ${t('editSheet.cropImage')}`}
                                   size="xs"
                                   value={fig.cleanMode}
                                   onChange={(mode) => void handleChangeFigureCleanMode(fig, mode)}

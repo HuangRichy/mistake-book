@@ -695,7 +695,13 @@ export function App() {
               <div
                 aria-hidden="true"
                 data-hidden={
-                  isAtTop && !(isNativeIOS && (activeTab === 'library' || (activeTab === 'capture' && hasCapturePages)))
+                  isAtTop &&
+                  !(
+                    isNativeIOS &&
+                    (activeTab === 'library' ||
+                      activeTab === 'settings' ||
+                      (activeTab === 'capture' && hasCapturePages))
+                  )
                     ? 'true'
                     : 'false'
                 }

@@ -19,9 +19,9 @@
   --lg-bg-ambient: none;
   --lg-surface: #FFFFFF;
   --lg-surface-elevated: #FFFFFF;
-  --lg-surface-secondary: rgba(118, 118, 128, 0.12);
-  --lg-surface-tertiary: rgba(118, 118, 128, 0.18);
-  --lg-card-border: rgba(60, 60, 67, 0.12);
+  --lg-surface-secondary: #F4F5F7;
+  --lg-surface-tertiary: rgba(17, 24, 39, 0.08);
+  --lg-card-border: rgba(17, 24, 39, 0.08);
   --lg-card-shadow: none;
 
   /* 文本与系统发丝分隔线
@@ -30,7 +30,7 @@
   --lg-text-secondary: rgba(60, 60, 67, 0.80);
   --lg-text-tertiary: rgba(60, 60, 67, 0.70);
   --lg-text-quaternary: rgba(60, 60, 67, 0.30);
-  --lg-separator: rgba(60, 60, 67, 0.16);
+  --lg-separator: rgba(17, 24, 39, 0.08);
   --lg-separator-opaque: #C6C6C8;
 
   /* iOS 系统强调色与语义色（浅色端采用 Apple「增强对比度」可访问变体，文字与白字按钮均 >= 4.5:1） */
@@ -122,7 +122,7 @@
   --lg-surface-elevated: #2C2C2E;
   --lg-surface-secondary: rgba(118, 118, 128, 0.24);
   --lg-surface-tertiary: rgba(118, 118, 128, 0.34);
-  --lg-card-border: rgba(84, 84, 88, 0.45);
+  --lg-card-border: rgba(255, 255, 255, 0.10);
   --lg-card-shadow: none;
 
   /* 文本与深色发丝分隔线（tertiary 在 #1C1C1E ≈ 5.2:1、在 #2C2C2E ≈ 4.7:1） */
@@ -130,7 +130,7 @@
   --lg-text-secondary: rgba(235, 235, 245, 0.70);
   --lg-text-tertiary: rgba(235, 235, 245, 0.55);
   --lg-text-quaternary: rgba(235, 235, 245, 0.24);
-  --lg-separator: rgba(84, 84, 88, 0.60);
+  --lg-separator: rgba(255, 255, 255, 0.10);
   --lg-separator-opaque: #38383A;
 
   /* iOS 深色强调色与语义色（WCAG AA >= 4.5:1；*-fill 为白字按钮专用的加深底色） */

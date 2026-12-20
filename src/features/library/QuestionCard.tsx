@@ -4,6 +4,7 @@ import { useI18n } from '../../i18n';
 import { db } from '../../db';
 import type { FolderItem, MistakeQuestion } from '../../types/schema';
 import { useBlobUrls } from '../../utils/blobUrlPool';
+import { formatFigureDisplayLabel } from '../../utils/figureLabel';
 import { haptics } from '../../utils/haptics';
 import { isCompactFigureBBox } from '../../utils/inkAwareCrop';
 import {
@@ -92,19 +93,19 @@ export const QuestionCard = memo(function QuestionCard({
   const figureMetaMap = useMemo(() => {
     if (question.renderMode !== 'hybrid') return {};
     const map: Record<string, FigureRenderMeta> = {};
-    for (const fig of question.figures ?? []) {
+    const figs = question.figures ?? [];
+    figs.forEach((fig, idx) => {
       const compact = isCompactFigureBBox(fig.bbox);
       const vectorSvg =
         fig.smiles && fig.renderMode === 'vector' ? smilesSvgMap[fig.id] : undefined;
-      if (compact || vectorSvg) {
-        map[fig.id] = {
-          ...(compact ? { compact: true } : {}),
-          ...(vectorSvg ? { vectorSvg } : {}),
-        };
-      }
-    }
+      map[fig.id] = {
+        label: formatFigureDisplayLabel(idx, figs.length, t),
+        ...(compact ? { compact: true } : {}),
+        ...(vectorSvg ? { vectorSvg } : {}),
+      };
+    });
     return map;
-  }, [question.renderMode, question.figures, smilesSvgMap]);
+  }, [question.renderMode, question.figures, smilesSvgMap, t]);
 
   const renderedHtml = useMemo(() => {
     if (question.renderMode !== 'hybrid') return '';
@@ -176,72 +177,85 @@ export const QuestionCard = memo(function QuestionCard({
         }
       }}
       style={m3SelectedStyle}
+      data-selected-card={selected ? 'true' : 'false'}
       className={`${
         isAndroidM3
-          ? `${selected ? 'm3-card-elevated ring-2 ring-[var(--md-sys-color-primary)]' : 'lg-card'} m3-state-layer`
-          : `lg-card active:scale-[0.992] ${selected ? 'ring-[1.5px] ring-[var(--lg-accent)]' : ''}`
-      } group relative min-w-0 w-full cursor-pointer overflow-hidden p-4 transition-all duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--lg-accent)]`}
+          ? `${selected ? 'm3-card-elevated' : 'lg-card'} m3-state-layer`
+          : 'lg-card active:scale-[0.992]'
+      } review-card-shell group relative min-w-0 w-full cursor-pointer overflow-hidden px-4 py-3.5 transition-all duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--lg-accent)]`}
     >
-      {/* 极简顶行：勾选圈 + 微字学科/来源 + 日期 */}
-      <div className="mb-3 flex items-center justify-between gap-2">
-        <div className="flex min-w-0 items-center gap-2">
-          <button
-            type="button"
-            role="checkbox"
-            aria-checked={selected}
-            data-checked={selected}
-            aria-label={selected ? t('questionCard.deselectAria') : t('questionCard.selectAria')}
-            onClick={(e) => {
-              e.stopPropagation();
-              onToggleSelect(question.id);
-            }}
-            className="lg-check"
-          >
-            <Check className="h-3.5 w-3.5" strokeWidth={2.75} />
-          </button>
+      {/* 极简元数据单行：勾选圈 + 学科 · 日期 · 文件夹/标签 */}
+      <div className="mb-2 flex items-center gap-2.5">
+        <button
+          type="button"
+          role="checkbox"
+          aria-checked={selected}
+          data-checked={selected}
+          aria-label={selected ? t('questionCard.deselectAria') : t('questionCard.selectAria')}
+          onClick={(e) => {
+            e.stopPropagation();
+            onToggleSelect(question.id);
+          }}
+          className="lg-check"
+        >
+          <Check className="h-3.5 w-3.5" strokeWidth={2.75} />
+        </button>
 
-          <span className="lg-tag">{getSubjectLabel(question.subject || '其他')}</span>
-
+        <div className="flex min-w-0 flex-1 items-center gap-1.5 text-[12px] tabular-nums text-[var(--lg-text-secondary)]">
+          <span className="shrink-0 font-medium text-[var(--lg-text)]">
+            {getSubjectLabel(question.subject || '其他')}
+          </span>
+          <span aria-hidden="true" className="text-[var(--lg-text-quaternary)]">·</span>
+          <span className="shrink-0 text-[var(--lg-text-tertiary)]">
+            {formatShortDate(question.createdAt)}
+          </span>
           {folder && (
-            <span className="lg-meta inline-flex min-w-0 max-w-[140px] items-center gap-1.5">
-              <span
-                aria-hidden="true"
-                className="h-2 w-2 shrink-0 rounded-full"
-                style={{ backgroundColor: folder.color || 'var(--lg-text-tertiary)' }}
-              />
-              <span className="truncate">{folder.name}</span>
-            </span>
+            <>
+              <span aria-hidden="true" className="text-[var(--lg-text-quaternary)]">·</span>
+              <span className="inline-flex min-w-0 items-center gap-1 truncate text-[var(--lg-text-tertiary)]">
+                <span
+                  aria-hidden="true"
+                  className="h-1.5 w-1.5 shrink-0 rounded-full"
+                  style={{ backgroundColor: folder.color || 'var(--lg-text-tertiary)' }}
+                />
+                <span className="truncate">{folder.name}</span>
+              </span>
+            </>
+          )}
+          {Array.isArray(question.tags) && question.tags.length > 0 && (
+            <>
+              <span aria-hidden="true" className="hidden text-[var(--lg-text-quaternary)] sm:inline">·</span>
+              <span className="hidden truncate text-[var(--lg-text-tertiary)] sm:inline">
+                {question.tags.slice(0, 2).map((tag) => `#${tag}`).join(' ')}
+              </span>
+            </>
           )}
         </div>
-
-        <span className="lg-meta shrink-0 text-[var(--lg-text-tertiary)]">
-          {formatShortDate(question.createdAt)}
-        </span>
       </div>
 
-      {/* 题目内容主体（阅读级排版） */}
+      {/* 题目内容主体（两行摘要截断 + 阅读级公式排版） */}
       {question.renderMode === 'crop_only' ? (
-        <div className="overflow-hidden rounded-[12px] bg-white p-2">
+        <div className="overflow-hidden rounded-[10px] border border-[var(--lg-separator)] bg-white p-1.5">
           {cropUrl ? (
             <img
               src={cropUrl}
               alt={t('questionCard.cropAlt')}
               loading="lazy"
-              className="max-h-64 w-full rounded-[6px] object-contain"
+              className="max-h-36 w-full rounded-[6px] object-contain"
             />
           ) : (
-            <div className="flex h-24 items-center justify-center text-[13px] text-slate-500">
+            <div className="flex h-20 items-center justify-center text-[13px] text-slate-500">
               {t('questionCard.cropLoading')}
             </div>
           )}
         </div>
       ) : (
-        <div ref={contentContainerRef} className="relative min-w-0 w-full max-h-64 overflow-hidden">
+        <div ref={contentContainerRef} className="relative min-w-0 w-full max-h-[4.2em] overflow-hidden">
           {renderedHtml ? (
             <div
               ref={readingRef}
               data-size="compact"
-              className="lg-reading min-w-0 w-full overflow-x-hidden"
+              className="lg-reading line-clamp-2 min-w-0 w-full overflow-x-hidden text-[14.5px] leading-[1.6]"
               dangerouslySetInnerHTML={{ __html: renderedHtml }}
             />
           ) : (
@@ -252,7 +266,7 @@ export const QuestionCard = memo(function QuestionCard({
           {isContentOverflowing && (
             <div
               aria-hidden="true"
-              className="pointer-events-none absolute inset-x-0 bottom-0 h-7"
+              className="pointer-events-none absolute inset-x-0 bottom-0 h-6"
               style={{
                 background: 'linear-gradient(to top, var(--lg-surface) 14%, transparent 100%)',
               }}

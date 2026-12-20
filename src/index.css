@@ -35,6 +35,11 @@
   display: inline-block;
 }
 
+.mistake-choice-label,
+.mistake-subq-label {
+  margin-right: 0.28em;
+}
+
 @media screen {
   .mistake-fig img {
     max-height: min(46vh, 360px);
@@ -42,6 +47,150 @@
     max-width: 100%;
     object-fit: contain;
     margin-inline: auto;
+  }
+
+  /* 试卷级阅读排版（严格限定 @media screen，绝不影响 @media print 分页输出） */
+  .lg-reading {
+    font-family:
+      -apple-system,
+      BlinkMacSystemFont,
+      'SF Pro Text',
+      'PingFang SC',
+      'Hiragino Sans GB',
+      'Noto Sans SC',
+      sans-serif;
+    font-size: 15.5px;
+    line-height: 1.68;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .lg-reading p {
+    margin: 0.6em 0;
+  }
+
+  .lg-reading p:first-child {
+    margin-top: 0;
+  }
+
+  .lg-reading p:last-child {
+    margin-bottom: 0;
+  }
+
+  /* 选择题选项严格两列悬挂缩进 */
+  .lg-reading .mistake-choice-item {
+    display: grid;
+    grid-template-columns: 1.65em 1fr;
+    column-gap: 0.2em;
+    align-items: baseline;
+    margin: 0.34em 0;
+    min-width: 0;
+    max-width: 100%;
+  }
+
+  .lg-reading .mistake-choice-label {
+    font-weight: 500;
+    margin-right: 0;
+    color: var(--lg-text);
+    white-space: nowrap;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .lg-reading .mistake-choice-body {
+    min-width: 0;
+    max-width: 100%;
+  }
+
+  /* 小问 (1)/(2)/① 适度悬挂缩进与段前呼吸间距 */
+  .lg-reading .mistake-subq-item {
+    display: grid;
+    grid-template-columns: 1.9em 1fr;
+    column-gap: 0.25em;
+    align-items: baseline;
+    margin-top: 0.65em;
+    margin-bottom: 0.35em;
+    min-width: 0;
+    max-width: 100%;
+  }
+
+  .lg-reading .mistake-subq-label {
+    font-weight: 500;
+    margin-right: 0;
+    color: var(--lg-text);
+    white-space: nowrap;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .lg-reading .mistake-subq-body {
+    min-width: 0;
+    max-width: 100%;
+  }
+
+  /* 填空横线统一为克制细底边框 */
+  .lg-reading .mistake-blank {
+    display: inline-block;
+    min-width: 3.2em;
+    height: 0.9em;
+    margin-inline: 0.16em;
+    border-bottom: 1px solid currentColor;
+    vertical-align: baseline;
+    opacity: 0.72;
+  }
+
+  /* KaTeX 与中英数精细混排：比例 1.04em 与水平呼吸间距 */
+  .lg-reading .katex {
+    font-size: 1.04em;
+    line-height: 1.25;
+  }
+
+  .lg-reading .mistake-math-inline {
+    margin-inline: 0.1em;
+  }
+
+  .lg-reading .katex .mrel {
+    padding-inline: 0.08em;
+  }
+
+  /* 核对题卡内联插图微栏容器 */
+  .mistake-fig-microbar-slot {
+    margin-top: 0.35rem;
+    display: flex;
+    justify-content: center;
+  }
+
+  /* 选中题卡极简左缘强调条（取代厚重 2px 全包围蓝框） */
+  .review-card-shell {
+    position: relative;
+    border: 0.5px solid var(--lg-card-border);
+  }
+
+  .review-card-shell[data-selected-card='true'] {
+    border-color: var(--lg-accent-border);
+    background-image: linear-gradient(
+      90deg,
+      rgba(0, 104, 217, 0.028) 0%,
+      transparent 38%
+    );
+  }
+
+  :root[data-theme='dark'] .review-card-shell[data-selected-card='true'],
+  :root.dark .review-card-shell[data-selected-card='true'] {
+    background-image: linear-gradient(
+      90deg,
+      rgba(64, 156, 255, 0.06) 0%,
+      transparent 40%
+    );
+  }
+
+  .review-card-shell[data-selected-card='true']::before {
+    content: '';
+    position: absolute;
+    left: 0;
+    top: 10px;
+    bottom: 10px;
+    width: 2.5px;
+    border-radius: 9999px;
+    background: var(--lg-accent);
+    pointer-events: none;
   }
 }
 
