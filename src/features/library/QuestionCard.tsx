@@ -182,7 +182,7 @@ export const QuestionCard = memo(function QuestionCard({
         isAndroidM3
           ? `${selected ? 'm3-card-elevated' : 'lg-card'} m3-state-layer`
           : 'lg-card active:scale-[0.992]'
-      } review-card-shell group relative min-w-0 w-full cursor-pointer overflow-hidden px-4 py-3.5 transition-all duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--lg-accent)]`}
+      } library-question-card review-card-shell group relative min-w-0 w-full cursor-pointer overflow-hidden px-4 py-3.5 transition-all duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--lg-accent)]`}
     >
       {/* 极简元数据单行：勾选圈 + 学科 · 日期 · 文件夹/标签 */}
       <div className="mb-2 flex items-center gap-2.5">
@@ -202,7 +202,7 @@ export const QuestionCard = memo(function QuestionCard({
         </button>
 
         <div className="flex min-w-0 flex-1 items-center gap-1.5 text-[12px] tabular-nums text-[var(--lg-text-secondary)]">
-          <span className="shrink-0 font-medium text-[var(--lg-text)]">
+          <span className="library-subject shrink-0 font-medium text-[var(--lg-text)]">
             {getSubjectLabel(question.subject || '其他')}
           </span>
           <span aria-hidden="true" className="text-[var(--lg-text-quaternary)]">·</span>

@@ -184,7 +184,7 @@ export function SubpageShell({
   if (isDualPane) {
     return (
       <div
-        className="relative w-full overflow-hidden rounded-2xl border border-[var(--lg-separator)] bg-[var(--lg-bg)] pb-6"
+        className="settings-detail relative w-full overflow-hidden rounded-2xl border border-[var(--lg-separator)] bg-[var(--lg-bg)] pb-6"
         role="region"
         aria-label={title}
       >
@@ -202,7 +202,7 @@ export function SubpageShell({
   if (isAndroidM3) {
     return (
       <div
-        className={`fixed inset-0 ${resolvedZIndexClass} overflow-y-auto bg-[var(--md-sys-color-surface)] pb-[calc(4rem+var(--safe-bottom))]`}
+        className={`settings-detail fixed inset-0 ${resolvedZIndexClass} overflow-y-auto bg-[var(--md-sys-color-surface)] pb-[calc(4rem+var(--safe-bottom))]`}
         role="region"
         aria-label={title}
         onScroll={(e) => {
@@ -243,7 +243,7 @@ export function SubpageShell({
 
   return (
     <div
-      className={`fixed inset-x-0 bottom-0 top-0 ${resolvedZIndexClass} mx-auto w-full overflow-y-auto bg-[var(--lg-bg)] pb-[calc(6.5rem+var(--safe-bottom))] ${
+      className={`settings-detail fixed inset-x-0 bottom-0 top-0 ${resolvedZIndexClass} mx-auto w-full overflow-y-auto bg-[var(--lg-bg)] pb-[calc(6.5rem+var(--safe-bottom))] ${
         isHarmonyDesign ? 'hm-subpage-shell' : 'max-w-md'
       }`}
       role="region"

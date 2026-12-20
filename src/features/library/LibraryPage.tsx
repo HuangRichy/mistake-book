@@ -999,7 +999,7 @@ export function LibraryPage({
 
       {/* 搜索栏 + 筛选行（Android M3 采用 Docked Search Bar 与带勾选态的文件夹/学科 Filter Chip；iOS 保持原样） */}
       <div
-        className={isAndroidM3 ? 'space-y-3 px-4 pt-2' : 'space-y-2.5 px-4'}
+        className={isAndroidM3 ? 'library-filters space-y-3 px-4 pt-2' : 'library-filters space-y-2.5 px-4'}
         style={
           isNativeIOS
             ? { paddingTop: 'calc(var(--safe-top) + 60px)' }
@@ -1288,7 +1288,7 @@ export function LibraryPage({
             ))}
           </div>
         ) : allQuestions.length === 0 ? (
-          <div className="flex flex-col items-center justify-center px-6 py-20 text-center">
+          <div className="library-empty flex flex-col items-center justify-center px-6 py-20 text-center">
             <BookOpen
               className="mb-4 h-11 w-11 text-[var(--lg-text-tertiary)]"
               strokeWidth={1.3}
