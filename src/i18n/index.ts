@@ -462,18 +462,16 @@ export function getLocaleDisplayName(
  */
 export function buildNativeLocaleConfig(
   locale: ResolvedLocale = currentLocale,
-  options?: { hasCapturePages?: boolean },
+  _options?: { hasCapturePages?: boolean },
 ): NativeLocaleConfigOptions {
   const tr = (key: TranslationKey) => translateForLocale(locale, key);
-  // 仅声明明确无原生顶栏的主 Tab（设置页与空态拍题页）；
-  // 错题本（Tab 1）由常驻预热的 LibraryPage 在真实首帧后通过 cacheOnly: true 写入准确的多语言与文件夹缓存，
-  // 避免未渲染前原生提前弹出占位顶栏导致重影。
+  // 不向原生侧预置任何主 Tab 顶栏缓存，所有顶栏均由前端目标 Tab 首帧绘制合成后原子提交，
+  // 避免切 Tab 时原生抢跑弹出旧缓存压在上一页大标题上。
   const tabTopBarCaches: NativeLocaleConfigOptions['tabTopBarCaches'] = {
+    '0': null,
+    '1': null,
     '2': null,
   };
-  if (options && !options.hasCapturePages) {
-    tabTopBarCaches['0'] = null;
-  }
 
   return {
     locale,

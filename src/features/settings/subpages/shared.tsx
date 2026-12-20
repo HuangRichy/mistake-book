@@ -8,6 +8,7 @@ import {
   type NativeTopBarItem,
 } from '../../../utils/nativeIOSKit';
 import { useIsAndroidM3, useIsHarmonyDesign } from '../../../utils/platform';
+import { useHideTabBarForSubpage } from '../../../utils/nativeTabBar';
 import { FriendlyErrorBanner } from '../../../components/FriendlyErrorBanner';
 import { formatFriendlyError } from '../../../utils/friendlyError';
 
@@ -147,6 +148,7 @@ export function SubpageShell({
   const isAndroidM3 = useIsAndroidM3();
   const isHarmonyDesign = useIsHarmonyDesign();
   const isDualPane = useContext(SettingsDualPaneContext);
+  useHideTabBarForSubpage(!isDualPane);
   const resolvedZIndexClass = zIndexClass ?? (isAndroidM3 ? 'z-[35]' : 'z-[28]');
   const [subpageScrolled, setSubpageScrolled] = useState(false);
   const { t: tr } = useI18n();
@@ -202,7 +204,7 @@ export function SubpageShell({
   if (isAndroidM3) {
     return (
       <div
-        className={`settings-detail fixed inset-0 ${resolvedZIndexClass} overflow-y-auto bg-[var(--md-sys-color-surface)] pb-[calc(4rem+var(--safe-bottom))]`}
+        className={`settings-detail fixed inset-0 ${resolvedZIndexClass} overflow-y-auto bg-[var(--md-sys-color-surface)] pb-[calc(44px+var(--safe-bottom))]`}
         role="region"
         aria-label={title}
         onScroll={(e) => {
@@ -243,51 +245,53 @@ export function SubpageShell({
 
   return (
     <div
-      className={`settings-detail fixed inset-x-0 bottom-0 top-0 ${resolvedZIndexClass} mx-auto w-full overflow-y-auto bg-[var(--lg-bg)] pb-[calc(6.5rem+var(--safe-bottom))] ${
+      className={`settings-detail fixed inset-x-0 bottom-0 top-0 ${resolvedZIndexClass} mx-auto w-full overflow-hidden bg-[var(--lg-bg)] ${
         isHarmonyDesign ? 'hm-subpage-shell' : 'max-w-md'
       }`}
       role="region"
       aria-label={title}
     >
-      {hasNativeChrome ? (
-        isNativeIOS ? (
-          <div aria-hidden="true" className="ios-scroll-edge-top no-print" />
-        ) : null
-      ) : (
-        <header
-          className="lg-subpage-header sticky top-0 z-40 grid grid-cols-[minmax(76px,1fr)_auto_minmax(76px,1fr)] items-center px-1.5 pb-2"
-          style={{ paddingTop: 'calc(var(--safe-top) + 8px)' }}
-        >
-          <button
-            type="button"
-            onClick={onBack}
-            className="inline-flex min-h-[44px] items-center justify-self-start gap-0.5 rounded-full pl-1 pr-2.5 text-[16px] text-[var(--lg-accent)] active:opacity-60"
-          >
-            <ChevronLeft className="h-[22px] w-[22px]" strokeWidth={2.4} />
-            <span className="truncate">{resolvedBackLabel}</span>
-          </button>
-
-          <h2 className="lg-nav-title max-w-[56vw] truncate text-center sm:max-w-[240px]">
-            {title}
-          </h2>
-
-          <div className="flex min-h-[44px] items-center justify-end justify-self-end pr-2.5">
-            {rightAction}
-          </div>
-        </header>
+      {hasNativeChrome && isNativeIOS && (
+        <div aria-hidden="true" className="ios-subpage-scroll-edge-top no-print" />
       )}
 
-      <div
-        className={`relative z-0 space-y-6 px-4 pt-5 ${
-          isHarmonyDesign ? 'mx-auto w-full max-w-[720px]' : ''
-        }`}
-        style={
-          hasNativeChrome
-            ? { paddingTop: 'calc(var(--safe-top) + 60px)' }
-            : undefined
-        }
-      >
-        {children}
+      <div className="h-full w-full overflow-y-auto overscroll-y-contain pb-[calc(44px+var(--safe-bottom))]">
+        {!hasNativeChrome && (
+          <header
+            className="lg-subpage-header sticky top-0 z-40 grid grid-cols-[minmax(76px,1fr)_auto_minmax(76px,1fr)] items-center px-1.5 pb-2"
+            style={{ paddingTop: 'calc(var(--safe-top) + 8px)' }}
+          >
+            <button
+              type="button"
+              onClick={onBack}
+              className="inline-flex min-h-[44px] items-center justify-self-start gap-0.5 rounded-full pl-1 pr-2.5 text-[16px] text-[var(--lg-accent)] active:opacity-60"
+            >
+              <ChevronLeft className="h-[22px] w-[22px]" strokeWidth={2.4} />
+              <span className="truncate">{resolvedBackLabel}</span>
+            </button>
+
+            <h2 className="lg-nav-title max-w-[56vw] truncate text-center sm:max-w-[240px]">
+              {title}
+            </h2>
+
+            <div className="flex min-h-[44px] items-center justify-end justify-self-end pr-2.5">
+              {rightAction}
+            </div>
+          </header>
+        )}
+
+        <div
+          className={`relative z-0 space-y-6 px-4 pt-5 ${
+            isHarmonyDesign ? 'mx-auto w-full max-w-[720px]' : ''
+          }`}
+          style={
+            hasNativeChrome
+              ? { paddingTop: 'calc(var(--safe-top) + 64px)' }
+              : undefined
+          }
+        >
+          {children}
+        </div>
       </div>
     </div>
   );

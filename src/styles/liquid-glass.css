@@ -980,18 +980,51 @@ body {
   left: 0;
   right: 0;
   z-index: 25;
-  height: calc(var(--safe-top) + 60px);
+  height: calc(var(--safe-top) + 68px);
   background: linear-gradient(
     to bottom,
-    var(--lg-fade-from) 0%,
-    var(--lg-fade-mid) 56%,
-    transparent 100%
+    rgba(242, 242, 247, 0.96) 0%,
+    rgba(242, 242, 247, 0.94) 64%,
+    rgba(242, 242, 247, 0.68) 84%,
+    rgba(242, 242, 247, 0) 100%
   );
   backdrop-filter: blur(8px);
   -webkit-backdrop-filter: blur(8px);
-  -webkit-mask-image: linear-gradient(to bottom, #000 0%, #000 45%, transparent 100%);
-  mask-image: linear-gradient(to bottom, #000 0%, #000 45%, transparent 100%);
   transition: opacity 0.2s ease;
+}
+
+.ios-subpage-scroll-edge-top {
+  pointer-events: none;
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: 30;
+  height: calc(var(--safe-top) + 68px);
+  background: linear-gradient(
+    to bottom,
+    rgba(242, 242, 247, 0.96) 0%,
+    rgba(242, 242, 247, 0.94) 64%,
+    rgba(242, 242, 247, 0.68) 84%,
+    rgba(242, 242, 247, 0) 100%
+  );
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+}
+
+:root[data-theme='dark'] .ios-scroll-edge-top,
+:root.dark .ios-scroll-edge-top,
+:root[data-theme='dark'] .lg-fade-top,
+:root.dark .lg-fade-top,
+:root[data-theme='dark'] .ios-subpage-scroll-edge-top,
+:root.dark .ios-subpage-scroll-edge-top {
+  background: linear-gradient(
+    to bottom,
+    rgba(0, 0, 0, 0.96) 0%,
+    rgba(0, 0, 0, 0.94) 64%,
+    rgba(0, 0, 0, 0.68) 84%,
+    rgba(0, 0, 0, 0) 100%
+  );
 }
 
 .ios-scroll-edge-top[data-hidden='true'],
@@ -1173,6 +1206,7 @@ body {
 :root.reduce-transparency .lg-fade-top,
 :root.reduce-transparency .lg-fade-bottom,
 :root.reduce-transparency .ios-scroll-edge-top,
+:root.reduce-transparency .ios-subpage-scroll-edge-top,
 :root.reduce-transparency .ios-scroll-edge-bottom {
   backdrop-filter: none !important;
   -webkit-backdrop-filter: none !important;
@@ -1241,6 +1275,7 @@ body {
   .lg-fade-top,
   .lg-fade-bottom,
   .ios-scroll-edge-top,
+  .ios-subpage-scroll-edge-top,
   .ios-scroll-edge-bottom {
     backdrop-filter: none !important;
     -webkit-backdrop-filter: none !important;
@@ -1293,6 +1328,7 @@ body {
   .lg-fade-top,
   .lg-fade-bottom,
   .ios-scroll-edge-top,
+  .ios-subpage-scroll-edge-top,
   .ios-scroll-edge-bottom,
   .no-print {
     display: none !important;

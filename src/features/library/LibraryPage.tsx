@@ -561,7 +561,7 @@ export function LibraryPage({
 
   // iOS 原生液态玻璃顶栏：左侧原生文件夹 Menu + 右侧选择/取消/打印（传入 tabIndex: 1 供原生切 Tab 零延迟复用；后台预热时待 Dexie 首帧就绪再写入真实缓存）
   const nativeLibraryTopBar = useMemo(() => {
-    if (!isNativeIOS || (!isTabActive && isLoading)) return null;
+    if (!isNativeIOS || !isTabActive || isLoading) return null;
 
     const folderMenuOptions: NativeTopBarMenuOption[] = [
       {

@@ -2933,34 +2933,13 @@ private final class NativeTabBarCoordinator: NSObject, UITabBarControllerDelegat
 
     // MARK: - Top Bar
 
-    /// 切 Tab 瞬间在同一主线程周期内同步隐藏前一个 Tab 的顶栏或直切至目标 Tab 缓存态，
-    /// 彻底消除跨 WebKit 桥往返延迟与淡入淡出重影。
-    /// 若目标 Tab 尚未完成首次 Web 渲染，不提前展示该 Tab 顶栏，等首帧提交后再同步缓存。
+    /// 切 Tab 瞬间在同一主线程周期内立即隐藏前一个 Tab 的顶栏与悬浮操作栏，
+    /// 不提前抢跑渲染目标 Tab 缓存顶栏，等待 Web 首帧完成 DOM 切换与合成后再提交唯一最终态 TopBar，
+    /// 彻底杜绝原生按钮抢跑压在上一页大标题上叠字与二次跳变闪烁。
     private func applyCachedTopBarForTabSwitch(to targetIndex: Int) {
-        suppressTopBarAnimationUntil = ProcessInfo.processInfo.systemUptime + 0.35
+        suppressTopBarAnimationUntil = ProcessInfo.processInfo.systemUptime + 0.40
         hideFloatingActionBar(animated: false)
-
-        guard readyTabs.contains(targetIndex) else {
-            hideTopBar(clearTabIndex: nil, animated: false)
-            return
-        }
-
-        if let cached = cachedTopBarByTab[targetIndex],
-           !cached.isEmpty,
-           let parentVC = hostParentVC {
-            setTopBar(
-                in: parentVC,
-                leftItems: cached.leftItems,
-                centerTitle: cached.centerTitle,
-                centerBadge: cached.centerBadge,
-                rightItems: cached.rightItems,
-                tabIndex: nil,
-                animated: false,
-                cacheOnly: false
-            )
-        } else {
-            hideTopBar(clearTabIndex: nil, animated: false)
-        }
+        hideTopBar(clearTabIndex: nil, animated: false)
     }
 
     func setTopBar(

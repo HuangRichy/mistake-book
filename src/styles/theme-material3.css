@@ -310,6 +310,7 @@
 :where(:root[data-platform='android']) .lg-fade-top,
 :where(:root[data-platform='android']) .lg-fade-bottom,
 :where(:root[data-platform='android']) .ios-scroll-edge-top,
+:where(:root[data-platform='android']) .ios-subpage-scroll-edge-top,
 :where(:root[data-platform='android']) .ios-scroll-edge-bottom {
   display: none !important;
 }

@@ -38,7 +38,7 @@ import {
   subscribeCaptureDeepLink,
   syncNativeLocaleConfig,
 } from './utils/nativeIOSKit';
-import { useIsNativeTabBarSuppressed } from './utils/nativeTabBar';
+import { useIsNativeTabBarSuppressed, useIsTabBarHidden } from './utils/nativeTabBar';
 import { useIsAndroidM3, useIsHarmonyDesign } from './utils/platform';
 import { TabActiveProvider } from './utils/tabActive';
 import { useGlassPreferences, useThemeMode } from './utils/theme';
@@ -139,6 +139,7 @@ export function App() {
   const hasCapturePages = useHasCapturePages();
   const autoUpdateState = useAutoUpdateState();
   const isOverlayOpen = useIsNativeTabBarSuppressed();
+  const isTabBarHidden = useIsTabBarHidden();
   const isNativeIOS = isNativeIOSPlatform();
   const isNativeHarmonyShell = hasHarmonyNativeShell();
   const hasNativeChrome = hasNativeShellChrome();
@@ -221,7 +222,7 @@ export function App() {
   const foundNavIndex = navTabs.findIndex((item) => item.key === activeTab);
   const activeTabIndex = foundNavIndex >= 0 ? foundNavIndex : 1;
   const currentTabMeta = navTabs[activeTabIndex];
-  const shouldHideNativeTabBar = isPrintPreview || isOverlayOpen || isWideShell;
+  const shouldHideNativeTabBar = isPrintPreview || isTabBarHidden || isWideShell;
   const hasCapturePagesRef = useRef(hasCapturePages);
   hasCapturePagesRef.current = hasCapturePages;
 
@@ -707,10 +708,12 @@ export function App() {
                 }
                 className={`${isNativeIOS ? 'ios-scroll-edge-top' : 'lg-fade-top'} no-print`}
               />
-              <div
-                aria-hidden="true"
-                className={`${isNativeIOS ? 'ios-scroll-edge-bottom' : 'lg-fade-bottom'} no-print`}
-              />
+              {!isTabBarHidden && (
+                <div
+                  aria-hidden="true"
+                  className={`${isNativeIOS ? 'ios-scroll-edge-bottom' : 'lg-fade-bottom'} no-print`}
+                />
+              )}
             </>
           )}
 
@@ -902,7 +905,7 @@ export function App() {
       )}
 
       {/* Android Material 3 导航：仅 portrait-phone 使用底部 Navigation Bar */}
-      {!isPrintPreview && !isWideShell && isAndroidM3 && (
+      {!isPrintPreview && !isTabBarHidden && !isWideShell && isAndroidM3 && (
         <>
           <nav
             aria-label={t('app.nav.ariaLabel')}
@@ -965,7 +968,7 @@ export function App() {
       )}
 
       {/* HarmonyOS 浏览器预览底栏 */}
-      {!isPrintPreview && !isWideShell && !hasNativeChrome && isHarmonyDesign && (
+      {!isPrintPreview && !isTabBarHidden && !isWideShell && !hasNativeChrome && isHarmonyDesign && (
         <nav
           aria-label={t('app.nav.ariaLabel')}
           className="no-print hm-nav-bar"
@@ -998,7 +1001,7 @@ export function App() {
       )}
 
       {/* 悬浮液态玻璃胶囊底栏：仅 portrait-phone 使用 */}
-      {!isPrintPreview && !isWideShell && !hasNativeChrome && !isAndroidM3 && !isHarmonyDesign && (
+      {!isPrintPreview && !isTabBarHidden && !isWideShell && !hasNativeChrome && !isAndroidM3 && !isHarmonyDesign && (
         <nav
           aria-label={t('app.nav.ariaLabel')}
           className="no-print fixed left-1/2 z-30 w-[calc(100%-24px)] max-w-[424px] -translate-x-1/2"

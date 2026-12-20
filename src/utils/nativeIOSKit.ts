@@ -200,10 +200,48 @@ let globalOverlaySuppressed = false;
 
 let topBarFlushScheduled = false;
 let topBarForcePending = false;
+let tabSwitchSyncPending = false;
+let topBarRafOuter: number | null = null;
+let topBarRafInner: number | null = null;
 const pendingClearTabIndices = new Set<number>();
 let floatingBarFlushScheduled = false;
 let floatingBarForcePending = false;
+let floatingBarTabSwitchPending = false;
+let floatingBarRafOuter: number | null = null;
+let floatingBarRafInner: number | null = null;
 let isAlertPresenting = false;
+
+function cancelPendingTopBarRaf(): void {
+  if (typeof window === 'undefined' || typeof window.cancelAnimationFrame !== 'function') {
+    topBarRafOuter = null;
+    topBarRafInner = null;
+    return;
+  }
+  if (topBarRafOuter !== null) {
+    window.cancelAnimationFrame(topBarRafOuter);
+    topBarRafOuter = null;
+  }
+  if (topBarRafInner !== null) {
+    window.cancelAnimationFrame(topBarRafInner);
+    topBarRafInner = null;
+  }
+}
+
+function cancelPendingFloatingBarRaf(): void {
+  if (typeof window === 'undefined' || typeof window.cancelAnimationFrame !== 'function') {
+    floatingBarRafOuter = null;
+    floatingBarRafInner = null;
+    return;
+  }
+  if (floatingBarRafOuter !== null) {
+    window.cancelAnimationFrame(floatingBarRafOuter);
+    floatingBarRafOuter = null;
+  }
+  if (floatingBarRafInner !== null) {
+    window.cancelAnimationFrame(floatingBarRafInner);
+    floatingBarRafInner = null;
+  }
+}
 
 function isInTabSwitchWindow(): boolean {
   return Date.now() < tabSwitchInstantUntil;
@@ -211,14 +249,20 @@ function isInTabSwitchWindow(): boolean {
 
 /**
  * 切主 Tab 时调用：
- * - 使已下发签名失效，保证新 Tab 首帧同步完成对账；
- * - 短窗口内强制无动画替换/隐藏顶栏与悬浮栏，配合原生侧同帧直切，彻底消除重影与延迟弹出。
+ * - 使已下发签名失效并取消上一轮未绘制完成的 rAF 调度，避免快速连切时旧配置回写；
+ * - 短窗口内强制无动画替换/隐藏顶栏与悬浮栏，并等待双 rAF（目标 Tab DOM 提交并完成首帧绘制合成）后再下发唯一最终态。
  */
 export function notifyNativeTabSwitched(_nextTabIndex?: number): void {
   if (!hasNativeShellChrome()) return;
-  tabSwitchInstantUntil = Date.now() + 400;
+  tabSwitchInstantUntil = Date.now() + 500;
+  tabSwitchSyncPending = true;
+  floatingBarTabSwitchPending = true;
   lastPushedTopBarSig = null;
   lastPushedFloatingBarSig = null;
+  cancelPendingTopBarRaf();
+  cancelPendingFloatingBarRaf();
+  topBarFlushScheduled = false;
+  floatingBarFlushScheduled = false;
 }
 
 /**
@@ -498,8 +542,33 @@ function scheduleTopBarSync(force = false): void {
   if (force) topBarForcePending = true;
   if (topBarFlushScheduled) return;
   topBarFlushScheduled = true;
+
+  const canUseRaf =
+    tabSwitchSyncPending &&
+    typeof window !== 'undefined' &&
+    typeof window.requestAnimationFrame === 'function' &&
+    typeof document !== 'undefined' &&
+    document.visibilityState === 'visible';
+
+  if (canUseRaf) {
+    cancelPendingTopBarRaf();
+    topBarRafOuter = window.requestAnimationFrame(() => {
+      topBarRafOuter = null;
+      topBarRafInner = window.requestAnimationFrame(() => {
+        topBarRafInner = null;
+        const shouldForce = topBarForcePending;
+        tabSwitchSyncPending = false;
+        topBarFlushScheduled = false;
+        topBarForcePending = false;
+        flushTopBarNow(shouldForce);
+      });
+    });
+    return;
+  }
+
   queueMicrotask(() => {
     const shouldForce = topBarForcePending;
+    tabSwitchSyncPending = false;
     topBarFlushScheduled = false;
     topBarForcePending = false;
     flushTopBarNow(shouldForce);
@@ -511,8 +580,33 @@ function scheduleFloatingBarSync(force = false): void {
   if (force) floatingBarForcePending = true;
   if (floatingBarFlushScheduled) return;
   floatingBarFlushScheduled = true;
+
+  const canUseRaf =
+    floatingBarTabSwitchPending &&
+    typeof window !== 'undefined' &&
+    typeof window.requestAnimationFrame === 'function' &&
+    typeof document !== 'undefined' &&
+    document.visibilityState === 'visible';
+
+  if (canUseRaf) {
+    cancelPendingFloatingBarRaf();
+    floatingBarRafOuter = window.requestAnimationFrame(() => {
+      floatingBarRafOuter = null;
+      floatingBarRafInner = window.requestAnimationFrame(() => {
+        floatingBarRafInner = null;
+        const shouldForce = floatingBarForcePending;
+        floatingBarTabSwitchPending = false;
+        floatingBarFlushScheduled = false;
+        floatingBarForcePending = false;
+        flushFloatingBarNow(shouldForce);
+      });
+    });
+    return;
+  }
+
   queueMicrotask(() => {
     const shouldForce = floatingBarForcePending;
+    floatingBarTabSwitchPending = false;
     floatingBarFlushScheduled = false;
     floatingBarForcePending = false;
     flushFloatingBarNow(shouldForce);
@@ -583,46 +677,12 @@ export function useNativeTopBar(config: NativeTopBarHookConfig | null): void {
     bindGlobalTopBarListeners();
 
     if (!isTabActive) {
-      // 当前处于后台保活主 Tab：移出活跃顶栏栈（绝不清空当前屏幕上其他 Tab 的顶栏），
-      // 若自身声明了 tabIndex，则通过 cacheOnly: true 静默预热/刷新原生侧该 Tab 的顶栏缓存
+      // 后台保活主 Tab 仅移出活跃顶栏栈，不再向原生侧投机写入 cacheOnly 缓存，
+      // 彻底杜绝切 Tab 瞬间旧缓存抢跑叠字与二次跳变。
       topBarStack.delete(instanceId);
+      prevTabIndexRef.current = undefined;
+      lastCachedSigRef.current = null;
       scheduleTopBarSync();
-
-      if (serialized) {
-        const parsedOptions = JSON.parse(serialized) as SetTopBarOptions;
-        if (typeof parsedOptions.tabIndex === 'number') {
-          prevTabIndexRef.current = parsedOptions.tabIndex;
-          if (lastCachedSigRef.current !== serialized) {
-            lastCachedSigRef.current = serialized;
-            const cachePayload: SetTopBarOptions = {
-              ...parsedOptions,
-              animated: false,
-              cacheOnly: true,
-            };
-            if (isNativeIOSPlatform()) {
-              void NativeIOSKit.setTopBar(cachePayload).catch(() => undefined);
-            } else if (hasHarmonyNativeShell()) {
-              harmonySetTopBar(cachePayload);
-            }
-          }
-        }
-      } else if (prevTabIndexRef.current !== undefined) {
-        const clearIdx = prevTabIndexRef.current;
-        prevTabIndexRef.current = undefined;
-        lastCachedSigRef.current = null;
-        const emptyPayload: SetTopBarOptions = {
-          tabIndex: clearIdx,
-          leftItems: [],
-          rightItems: [],
-          animated: false,
-          cacheOnly: true,
-        };
-        if (isNativeIOSPlatform()) {
-          void NativeIOSKit.setTopBar(emptyPayload).catch(() => undefined);
-        } else if (hasHarmonyNativeShell()) {
-          harmonySetTopBar(emptyPayload);
-        }
-      }
       return;
     }
 
