@@ -10,7 +10,9 @@ import {
   type ProgressEvent,
   type ReleaseInfo,
 } from '../api';
+import FriendlyErrorBox from '../components/FriendlyErrorBox';
 import { dict, type Lang } from '../i18n';
+import { evaluateSetupDualUpdate } from '../utils/autoUpdatePolicy';
 
 import type { InstallSource } from '../App';
 
@@ -64,6 +66,10 @@ export default function SetupScreen({
   const [installedRec, setInstalledRec] = useState<DeviceRecord | null>(null);
   const [pairingActionBusy, setPairingActionBusy] = useState(false);
   const [pairingNotice, setPairingNotice] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
+  const [mobileUpdatePrompt, setMobileUpdatePrompt] = useState<{
+    currentTag: string;
+    remoteTag: string;
+  } | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -198,7 +204,7 @@ export default function SetupScreen({
     if (picked) setLocalIpa(picked);
   };
 
-  const runInstall = async () => {
+  const executeInstall = async (refreshFirst = false) => {
     if (pairingActionBusy || pairingUdid !== null) return;
     if (!onAcquireInstallSource('setup')) return;
     setInstalling(true);
@@ -207,6 +213,9 @@ export default function SetupScreen({
     setPairingNotice(null);
     setProgress({ source: 'setup', text: t.installing, pct: 8 });
     try {
+      if (refreshFirst) {
+        await loadRelease();
+      }
       const rec = await api.install(selectedUdid, localIpa, 'setup');
       setInstalledRec(rec);
       onInstallSuccess();
@@ -216,6 +225,48 @@ export default function SetupScreen({
       setInstalling(false);
       onReleaseInstallSource('setup');
     }
+  };
+
+  const runInstall = async () => {
+    if (pairingActionBusy || pairingUdid !== null || anyInstallBusy) return;
+    if (!localIpa && selectedUdid) {
+      try {
+        const timeoutPromise = new Promise<null>((resolve) => {
+          window.setTimeout(() => resolve(null), 3000);
+        });
+        const checkPromise = (async () => {
+          const [settings, records, updates] = await Promise.all([
+            api.getSettings(),
+            api.records(),
+            api.checkUpdates(undefined, 3000),
+          ]);
+          const rec = records.find((r) => r.udid === selectedUdid);
+          const currentTag = rec?.release_tag ?? release?.tag ?? null;
+          if (!currentTag || !updates.mobile?.tag) return null;
+          const evalRes = evaluateSetupDualUpdate({
+            currentSetupVersion: appInfo?.version ?? '0.0.0',
+            remoteSetupVersion: updates.setup?.tag ?? null,
+            ignoredSetupVersion: settings.ignored_setup_version ?? null,
+            deviceOrCachedMobileVersion: currentTag,
+            remoteMobileVersion: updates.mobile.tag,
+            channel: settings.update_channel,
+          });
+          if (evalRes.mobileUpdate.shouldPrompt) {
+            return { currentTag, remoteTag: updates.mobile.tag };
+          }
+          return null;
+        })().catch(() => null);
+
+        const promptInfo = await Promise.race([checkPromise, timeoutPromise]);
+        if (promptInfo) {
+          setMobileUpdatePrompt(promptInfo);
+          return;
+        }
+      } catch {
+        // 静默放行，绝不阻塞正常签名
+      }
+    }
+    await executeInstall(false);
   };
 
   const handleInjectPairing = async (udid: string) => {
@@ -317,10 +368,10 @@ export default function SetupScreen({
         )}
 
         {phoneError && phoneError.kind !== 'usbmuxd' && (
-          <div className="banner banner-err">{phoneError.message}</div>
+          <FriendlyErrorBox error={phoneError.message} lang={lang} />
         )}
 
-        {pairError && <div className="banner banner-err">{pairError}</div>}
+        {pairError && <FriendlyErrorBox error={pairError} lang={lang} />}
 
         {phones.length === 0 && !phoneError && (
           <div className="banner" style={{ background: 'rgba(20, 28, 47, 0.04)' }}>
@@ -384,7 +435,7 @@ export default function SetupScreen({
               <strong>{t.signedInAs}：</strong>
               <span>{account.apple_id}</span>
             </div>
-            {authError && <div className="banner banner-err">{authError}</div>}
+            {authError && <FriendlyErrorBox error={authError} lang={lang} />}
           </>
         ) : (
           <form onSubmit={handleSignIn} autoComplete="off">
@@ -408,7 +459,7 @@ export default function SetupScreen({
                 required
               />
             </div>
-            {authError && <div className="banner banner-err">{authError}</div>}
+            {authError && <FriendlyErrorBox error={authError} lang={lang} />}
             <div style={{ marginTop: 12 }}>
               <button className="btn btn-primary" type="submit" disabled={authBusy || anyInstallBusy}>
                 {authBusy ? t.signingIn : t.signInBtn}
@@ -493,7 +544,7 @@ export default function SetupScreen({
           </div>
         )}
 
-        {installError && <div className="banner banner-err">{installError.message}</div>}
+        {installError && <FriendlyErrorBox error={installError.message} lang={lang} />}
 
         {installedRec && (
           <div className="banner banner-ok">
@@ -542,12 +593,13 @@ export default function SetupScreen({
               </div>
             </details>
             {pairingNotice && (
-              <div
-                className={`banner ${pairingNotice.kind === 'ok' ? 'banner-ok' : 'banner-err'}`}
-                style={{ marginTop: 8 }}
-              >
-                {pairingNotice.text}
-              </div>
+              pairingNotice.kind === 'ok' ? (
+                <div className="banner banner-ok" style={{ marginTop: 8 }}>
+                  {pairingNotice.text}
+                </div>
+              ) : (
+                <FriendlyErrorBox error={pairingNotice.text} lang={lang} style={{ marginTop: 8 }} />
+              )
             )}
             <p style={{ marginTop: 10, fontWeight: 600 }}>{t.trustGuideTitle}</p>
             <ol className="trust-list">
@@ -558,6 +610,39 @@ export default function SetupScreen({
           </div>
         )}
       </section>
+
+      {mobileUpdatePrompt && (
+        <div className="modal-backdrop">
+          <div className="modal">
+            <h3>{t.autoUpdatePromptTitle}</h3>
+            <p className="muted">
+              {t.autoUpdatePromptMessage(mobileUpdatePrompt.remoteTag, mobileUpdatePrompt.currentTag)}
+            </p>
+            <div className="row" style={{ marginTop: 14, justifyContent: 'flex-end' }}>
+              <button
+                type="button"
+                className="btn"
+                onClick={() => {
+                  setMobileUpdatePrompt(null);
+                  void executeInstall(false);
+                }}
+              >
+                {t.autoUpdateKeepCurrent}
+              </button>
+              <button
+                type="button"
+                className="btn btn-primary"
+                onClick={() => {
+                  setMobileUpdatePrompt(null);
+                  void executeInstall(true);
+                }}
+              >
+                {t.autoUpdateInstallNew}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

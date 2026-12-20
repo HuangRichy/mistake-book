@@ -234,6 +234,15 @@ function extractAndRenderMath(
 
 export interface FigureRenderMeta {
   compact?: boolean;
+  /** 面向用户的自然语言标签（如「题目配图」「配图 1」），避免界面裸露 FIG_0 */
+  label?: string;
+  /** 已校验的单分子矢量 SVG（经 DOMPurify SVG profile 严格净化，不放宽 isAllowedFigureUrl） */
+  vectorSvg?: string;
+}
+
+export interface RenderMistakeOptions {
+  /** 仅在核对题卡内启用：为每张内联插图附加操作微栏挂载槽位 */
+  figureActionSlots?: boolean;
 }
 
 // 通过真实 DOM API 构建插图 <figure> 节点（零字符串拼接，彻底免疫属性注入与原型链查表崩溃）
@@ -241,31 +250,64 @@ function createFigureElement(
   figId: string,
   figureUrlMap: Record<string, string>,
   figureMetaMap?: Record<string, FigureRenderMeta>,
+  figureActionSlots = false,
 ): HTMLElement {
   const figure = document.createElement('figure');
+  const meta =
+    figureMetaMap && Object.prototype.hasOwnProperty.call(figureMetaMap, figId)
+      ? figureMetaMap[figId]
+      : undefined;
+  const displayLabel = meta?.label?.trim() || t('figure.labelSingle');
+
+  const appendMicrobarSlot = () => {
+    if (!figureActionSlots) return;
+    const slot = document.createElement('div');
+    slot.className = 'mistake-fig-microbar-slot';
+    slot.setAttribute('data-fig-slot', figId);
+    figure.appendChild(slot);
+  };
+
+  if (meta?.vectorSvg && typeof meta.vectorSvg === 'string') {
+    const safeSvg = DOMPurify.sanitize(meta.vectorSvg, {
+      USE_PROFILES: { svg: true, svgFilters: false },
+      FORBID_TAGS: ['script', 'foreignObject', 'iframe', 'object', 'embed', 'style'],
+    });
+    if (safeSvg && safeSvg.includes('<svg')) {
+      figure.className = 'mistake-fig mistake-fig-vector';
+      figure.setAttribute('data-fig-id', figId);
+      if (meta.compact) {
+        figure.setAttribute('data-fig-size', 'compact');
+      }
+      const card = document.createElement('div');
+      card.className = 'mistake-fig-vector-card';
+      card.innerHTML = safeSvg;
+      figure.appendChild(card);
+      appendMicrobarSlot();
+      return figure;
+    }
+  }
+
   const rawUrl = resolveSafeFigureUrl(figId, figureUrlMap);
 
   if (!isAllowedFigureUrl(rawUrl)) {
     figure.className = 'mistake-fig mistake-fig-missing';
     const placeholder = document.createElement('div');
     placeholder.className = 'mistake-fig-placeholder';
-    placeholder.textContent = t('markdown.figureUnavailable', { figId });
+    placeholder.textContent = t('markdown.figureUnavailable', { figId: displayLabel });
     figure.appendChild(placeholder);
     return figure;
   }
 
   figure.className = 'mistake-fig';
-  const meta =
-    figureMetaMap && Object.prototype.hasOwnProperty.call(figureMetaMap, figId)
-      ? figureMetaMap[figId]
-      : undefined;
+  figure.setAttribute('data-fig-id', figId);
   if (meta?.compact) {
     figure.setAttribute('data-fig-size', 'compact');
   }
   const img = document.createElement('img');
   img.setAttribute('src', rawUrl.trim());
-  img.setAttribute('alt', figId);
+  img.setAttribute('alt', displayLabel);
   figure.appendChild(img);
+  appendMicrobarSlot();
   return figure;
 }
 
@@ -339,6 +381,135 @@ function hoistBlockNodesOutOfParagraphs(root: DocumentFragment): void {
   }
 }
 
+const CHOICE_PREFIX_RE = /^(\s*)((?:[（(][A-H][）)])|(?:[A-H][.．、）)]))(\s*)/;
+const SUBQ_PREFIX_RE = /^(\s*)((?:[（(]\d{1,2}[）)])|[①②③④⑤⑥⑦⑧⑨⑩])(\s*)/;
+const BLANK_RUN_RE = /_{3,}/g;
+
+/**
+ * 试卷级结构语义增强（安全纯 DOM 操作，仅针对屏幕阅读排版提供悬挂缩进与细填空线，不破坏 @media print）：
+ * - 识别 A./B./C./D.（含全角标点与括号）开头的选择题行，包裹为两列 Grid 悬挂缩进结构；
+ * - 识别 (1)/(2)/①–⑩ 开头的小问行，包裹为悬挂缩进结构并保持段前呼吸间距；
+ * - 将纯文本中连续 3 个以上下划线（____）替换为克制的细底边框填空线。
+ */
+function enhanceExamTypography(root: DocumentFragment): void {
+  // 1. 拆分 <p> 中由 <br> 分隔的行，识别选项与小问
+  const paragraphs = Array.from(root.querySelectorAll('p'));
+  for (const p of paragraphs) {
+    const lines: Node[][] = [[]];
+    for (const child of Array.from(p.childNodes)) {
+      if (child.nodeType === Node.ELEMENT_NODE && (child as HTMLElement).tagName === 'BR') {
+        lines.push([]);
+      } else {
+        lines[lines.length - 1].push(child);
+      }
+    }
+
+    const classified = lines.map((nodes) => {
+      const firstText = nodes.find(
+        (n) => n.nodeType !== Node.TEXT_NODE || (n.nodeValue ?? '').trim().length > 0,
+      );
+      if (!firstText || firstText.nodeType !== Node.TEXT_NODE) {
+        return { kind: 'plain' as const, nodes, label: '' };
+      }
+      const raw = firstText.nodeValue ?? '';
+      const choiceMatch = raw.match(CHOICE_PREFIX_RE);
+      if (choiceMatch && choiceMatch[0].length <= raw.length) {
+        firstText.nodeValue = raw.slice(choiceMatch[0].length);
+        return { kind: 'choice' as const, nodes, label: choiceMatch[2] };
+      }
+      const subqMatch = raw.match(SUBQ_PREFIX_RE);
+      if (subqMatch && subqMatch[0].length <= raw.length) {
+        firstText.nodeValue = raw.slice(subqMatch[0].length);
+        return { kind: 'subq' as const, nodes, label: subqMatch[2] };
+      }
+      return { kind: 'plain' as const, nodes, label: '' };
+    });
+
+    if (!classified.some((c) => c.kind !== 'plain')) {
+      continue;
+    }
+
+    const frag = document.createDocumentFragment();
+    let plainBuffer: Node[][] = [];
+
+    const flushPlain = () => {
+      if (plainBuffer.length === 0) return;
+      const nonEmpty = plainBuffer.filter((lineNodes) =>
+        lineNodes.some(
+          (n) => n.nodeType !== Node.TEXT_NODE || (n.nodeValue ?? '').trim().length > 0,
+        ),
+      );
+      if (nonEmpty.length > 0) {
+        const plainP = document.createElement('p');
+        nonEmpty.forEach((lineNodes, idx) => {
+          if (idx > 0) plainP.appendChild(document.createElement('br'));
+          for (const n of lineNodes) plainP.appendChild(n);
+        });
+        frag.appendChild(plainP);
+      }
+      plainBuffer = [];
+    };
+
+    for (const item of classified) {
+      if (item.kind === 'plain') {
+        plainBuffer.push(item.nodes);
+        continue;
+      }
+      flushPlain();
+      const wrap = document.createElement('div');
+      wrap.className = item.kind === 'choice' ? 'mistake-choice-item' : 'mistake-subq-item';
+      const labelSpan = document.createElement('span');
+      labelSpan.className =
+        item.kind === 'choice' ? 'mistake-choice-label' : 'mistake-subq-label';
+      labelSpan.textContent = item.label;
+      const bodySpan = document.createElement('span');
+      bodySpan.className =
+        item.kind === 'choice' ? 'mistake-choice-body' : 'mistake-subq-body';
+      for (const n of item.nodes) bodySpan.appendChild(n);
+      wrap.appendChild(labelSpan);
+      wrap.appendChild(bodySpan);
+      frag.appendChild(wrap);
+    }
+    flushPlain();
+    p.replaceWith(frag);
+  }
+
+  // 2. 将纯文本中的连续下划线 ____ 替换为统一细底边框填空线（跳过 KaTeX / code / pre）
+  const blankWalker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+  const blankNodes: Text[] = [];
+  for (let node = blankWalker.nextNode(); node; node = blankWalker.nextNode()) {
+    const textNode = node as Text;
+    if (textNode.parentElement?.closest('.katex, code, pre, textarea, .mistake-blank')) {
+      continue;
+    }
+    BLANK_RUN_RE.lastIndex = 0;
+    if (textNode.nodeValue && BLANK_RUN_RE.test(textNode.nodeValue)) {
+      blankNodes.push(textNode);
+    }
+  }
+  for (const textNode of blankNodes) {
+    const text = textNode.nodeValue ?? '';
+    BLANK_RUN_RE.lastIndex = 0;
+    const frag = document.createDocumentFragment();
+    let lastIdx = 0;
+    let match: RegExpExecArray | null = null;
+    while ((match = BLANK_RUN_RE.exec(text)) !== null) {
+      if (match.index > lastIdx) {
+        frag.appendChild(document.createTextNode(text.slice(lastIdx, match.index)));
+      }
+      const blank = document.createElement('span');
+      blank.className = 'mistake-blank';
+      blank.setAttribute('aria-hidden', 'true');
+      frag.appendChild(blank);
+      lastIdx = match.index + match[0].length;
+    }
+    if (lastIdx < text.length) {
+      frag.appendChild(document.createTextNode(text.slice(lastIdx)));
+    }
+    textNode.replaceWith(frag);
+  }
+}
+
 /**
  * 将包含 LaTeX 公式（含 mhchem 化学式）与 {{FIG_X}} 占位符的 Markdown 渲染为安全 HTML：
  * 1. 先提取并渲染 KaTeX 公式为带随机 nonce 的占位符；
@@ -350,12 +521,14 @@ export function renderMistakeHtml(
   markdown: string,
   figureUrlMap: Record<string, string>,
   figureMetaMap?: Record<string, FigureRenderMeta>,
+  options?: RenderMistakeOptions,
 ): string {
   if (!markdown) {
     return '';
   }
 
   const nonce = Math.random().toString(36).slice(2, 8);
+  const figureActionSlots = Boolean(options?.figureActionSlots);
 
   // 第一步：保护并渲染公式，避免 marked 改写反斜杠与上下标
   const { protectedText, blockMathMap, inlineMathMap } = extractAndRenderMath(
@@ -420,7 +593,9 @@ export function renderMistakeHtml(
       const token = match[1];
       if (token.startsWith('{{') && token.endsWith('}}')) {
         const figId = token.slice(2, -2);
-        fragment.appendChild(createFigureElement(figId, safeFigureUrlMap, figureMetaMap));
+        fragment.appendChild(
+          createFigureElement(figId, safeFigureUrlMap, figureMetaMap, figureActionSlots),
+        );
         insertedAnyBlock = true;
       } else if (blockMathMap.has(token)) {
         const blockDiv = document.createElement('div');
@@ -455,11 +630,17 @@ export function renderMistakeHtml(
     hoistBlockNodesOutOfParagraphs(template.content);
   }
 
+  // 第六步：试卷级选择题悬挂缩进、小问缩进与填空细横线增强
+  enhanceExamTypography(template.content);
+
   return template.innerHTML;
 }
 
 function getCardBlockAvailableWidth(el: HTMLElement, fallbackRoot: HTMLElement): number {
-  const block = el.closest<HTMLElement>('li, p, td, .lg-reading') ?? fallbackRoot;
+  const block =
+    el.closest<HTMLElement>(
+      '.mistake-choice-body, .mistake-subq-body, li, p, td, .lg-reading',
+    ) ?? fallbackRoot;
   const style = typeof window !== 'undefined' ? window.getComputedStyle(block) : null;
   const padL = style ? parseFloat(style.paddingLeft) || 0 : 0;
   const padR = style ? parseFloat(style.paddingRight) || 0 : 0;

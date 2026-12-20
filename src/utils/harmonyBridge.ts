@@ -40,6 +40,7 @@ export interface HarmonyHttpResponse {
   headers: Record<string, string>;
   data: string;
   isBase64: boolean;
+  finalUrl?: string;
   error?: string;
 }
 
@@ -105,6 +106,7 @@ interface NativeHarmonyKitProxy {
   shareCacheFile?: (fileName: string, mimeType: string, title: string) => Promise<string>;
   cleanupCacheFiles?: (prefix: string, maxAgeMs: number) => Promise<string>;
   httpRequest?: (optionsJson: string) => Promise<string>;
+  recognizeTextLayout?: (payload?: string) => string;
 }
 
 declare global {
@@ -505,4 +507,46 @@ export async function harmonyHttpRequest(
     throw new Error(parsed.error || 'HarmonyOS HTTP request failed');
   }
   return parsed;
+}
+
+export async function harmonyRecognizeTextLayout(): Promise<{
+  supported: boolean;
+  engine: 'harmony-corevision' | 'none';
+  elapsedMs: number;
+  lines: Array<{
+    text: string;
+    bbox: [number, number, number, number];
+    confidence?: number;
+    tokens?: Array<{ text: string; bbox: [number, number, number, number] }>;
+  }>;
+}> {
+  const bridge = getProxy();
+  if (!bridge || typeof bridge.recognizeTextLayout !== 'function') {
+    return { supported: false, engine: 'none', elapsedMs: 0, lines: [] };
+  }
+  try {
+    const raw = bridge.recognizeTextLayout();
+    const parsed = parseBridgeJson<{
+      supported?: boolean;
+      engine?: 'harmony-corevision' | 'none';
+      elapsedMs?: number;
+      lines?: Array<{
+        text: string;
+        bbox: [number, number, number, number];
+        confidence?: number;
+        tokens?: Array<{ text: string; bbox: [number, number, number, number] }>;
+      }>;
+    }>(raw, 'Invalid HarmonyOS OCR response');
+    if (!parsed.supported || !Array.isArray(parsed.lines)) {
+      return { supported: false, engine: 'none', elapsedMs: 0, lines: [] };
+    }
+    return {
+      supported: true,
+      engine: parsed.engine ?? 'harmony-corevision',
+      elapsedMs: typeof parsed.elapsedMs === 'number' ? parsed.elapsedMs : 0,
+      lines: parsed.lines,
+    };
+  } catch {
+    return { supported: false, engine: 'none', elapsedMs: 0, lines: [] };
+  }
 }

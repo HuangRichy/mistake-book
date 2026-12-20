@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
+  ArrowUpToLine,
   Check,
   ChevronDown,
   ChevronUp,
@@ -13,15 +15,29 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
+import { FriendlyErrorBanner } from '../../components/FriendlyErrorBanner';
 import { LiquidSegmented } from '../../components/LiquidSegmented';
 import { getSubjectLabel, useI18n, type TranslationKey } from '../../i18n';
 import type { CleanMode } from '../../types/schema';
 import { useBackHandler } from '../../utils/androidBack';
 import { useBodyScrollLock } from '../../utils/bodyScrollLock';
+import { formatFigureDisplayLabel } from '../../utils/figureLabel';
 import { haptics } from '../../utils/haptics';
 import { cropAndCleanBBox } from '../../utils/imageProcessor';
 import { isCompactFigureBBox } from '../../utils/inkAwareCrop';
-import { observeCardOverflowingKatex, renderMistakeHtml } from '../../utils/markdown';
+import {
+  buildFigureExclusionBoxes,
+  buildNativeOcrTextExclusionBoxes,
+  findSubQuestionBottomHardStopNormY,
+  type NativeOcrLine,
+  type OnnxLayoutBlock,
+} from '../../services/layout';
+import {
+  observeCardOverflowingKatex,
+  renderMistakeHtml,
+  type FigureRenderMeta,
+} from '../../utils/markdown';
+import { useSmilesSvgMap } from '../../utils/smilesRenderer';
 import { useHideNativeTabBar } from '../../utils/nativeTabBar';
 import { useIsAndroidM3 } from '../../utils/platform';
 import { MaskEraserModal } from './MaskEraserModal';
@@ -49,14 +65,21 @@ export interface QuestionReviewCardProps {
   index: number;
   question: DraftQuestion;
   sourceBlob: Blob;
+  onnxLayoutBlocks?: OnnxLayoutBlock[];
+  nativeOcrLines?: NativeOcrLine[];
   isSelected: boolean;
   disabled?: boolean;
+  canMergeIntoPrev?: boolean;
+  mergePrevIsCrossPage?: boolean;
+  mergePrevPageNumber?: number;
+  showCrossPageContinuationHint?: boolean;
   onSelect: () => void;
   onToggleSelected: () => void;
   onChange: (updater: (prev: DraftQuestion) => DraftQuestion) => void;
   onDelete: () => void;
   onDeleteFigure: (figureId: string) => void;
   onReRecognize: () => void;
+  onMergeIntoPrev?: () => void;
 }
 
 // 为手擦 Blob 分配稳定标识，避免相同字节大小的不同 Blob 被误判未变更
@@ -85,14 +108,21 @@ export function QuestionReviewCard({
   index,
   question,
   sourceBlob,
+  onnxLayoutBlocks,
+  nativeOcrLines,
   isSelected,
   disabled = false,
+  canMergeIntoPrev = false,
+  mergePrevIsCrossPage = false,
+  mergePrevPageNumber,
+  showCrossPageContinuationHint = false,
   onSelect,
   onToggleSelected,
   onChange,
   onDelete,
   onDeleteFigure,
   onReRecognize,
+  onMergeIntoPrev,
 }: QuestionReviewCardProps) {
   const { t, locale } = useI18n();
   const isAndroidM3 = useIsAndroidM3();
@@ -151,6 +181,18 @@ export function QuestionReviewCard({
   cropCleanModeRef.current = question.cropCleanMode;
   const customCropBlobRef = useRef(question.customCropBlob);
   customCropBlobRef.current = question.customCropBlob;
+  const onnxLayoutBlocksRef = useRef(onnxLayoutBlocks);
+  onnxLayoutBlocksRef.current = onnxLayoutBlocks;
+  const nativeOcrLinesRef = useRef(nativeOcrLines);
+  nativeOcrLinesRef.current = nativeOcrLines;
+
+  const layoutKey = useMemo(
+    () =>
+      `${onnxLayoutBlocks?.length ? `onnx:${onnxLayoutBlocks.length}` : 'none'}:${
+        nativeOcrLines?.length ? `ocr:${nativeOcrLines.length}` : 'noocr'
+      }`,
+    [onnxLayoutBlocks, nativeOcrLines],
+  );
 
   // 生成用于触发防抖裁剪的稳定指纹（使用 Blob 引用身份，编辑文字不触发重算）
   const figuresSignature = useMemo(
@@ -158,7 +200,7 @@ export function QuestionReviewCard({
       question.figures
         .map(
           (f) =>
-            `${f.id}:${f.bbox.join(',')}:${f.cleanMode}:${getBlobIdentity(f.customBlob)}`,
+            `${f.id}:${f.bbox.join(',')}:${f.cleanMode}:${getBlobIdentity(f.customBlob)}:${getBlobIdentity(f.sourceImageBlob)}:${f.sourceClampBBox?.join(',') ?? ''}:${f.sourceOnnxLayoutBlocks?.length ?? 0}:${f.sourceNativeOcrLines?.length ?? 0}`,
         )
         .join('|'),
     [question.figures],
@@ -177,7 +219,7 @@ export function QuestionReviewCard({
     [question.questionBBox],
   );
 
-  // 实时防抖裁剪与净化本题所有插图（若已有手擦 customBlob 则优先使用）
+  // 实时防抖裁剪与净化本题所有插图（若已有手擦 customBlob 则优先使用；跨页合并插图自动从原源页裁剪）
   useEffect(() => {
     const currentFigures = figuresRef.current;
     if (currentFigures.length === 0) {
@@ -200,7 +242,16 @@ export function QuestionReviewCard({
 
         try {
           for (const fig of figuresRef.current) {
-            const sig = `${fig.bbox.join(',')}:${fig.cleanMode}:${questionBBoxKey}`;
+            const figSourceBlob = fig.sourceImageBlob ?? sourceBlob;
+            const figClampBBox = fig.sourceClampBBox ?? questionBBoxRef.current;
+            const figOnnxBlocks = fig.sourceImageBlob
+              ? fig.sourceOnnxLayoutBlocks
+              : onnxLayoutBlocksRef.current;
+            const figOcrLines = fig.sourceImageBlob
+              ? fig.sourceNativeOcrLines
+              : nativeOcrLinesRef.current;
+            const figLayoutKey = `${figOnnxBlocks?.length ? `onnx:${figOnnxBlocks.length}` : 'none'}:${figOcrLines?.length ? `ocr:${figOcrLines.length}` : 'noocr'}`;
+            const sig = `${fig.bbox.join(',')}:${fig.cleanMode}:${getBlobIdentity(figSourceBlob)}:${figClampBBox.join(',')}:${figLayoutKey}`;
             let blob: Blob;
             if (fig.customBlob) {
               blob = fig.customBlob;
@@ -209,9 +260,33 @@ export function QuestionReviewCard({
               if (cached && cached.sig === sig) {
                 blob = cached.blob;
               } else {
-                blob = await cropAndCleanBBox(sourceBlob, fig.bbox, fig.cleanMode, {
+                const onnxExclusions = buildFigureExclusionBoxes(
+                  fig.bbox,
+                  figClampBBox,
+                  figOnnxBlocks,
+                );
+                const ocrExclusions = buildNativeOcrTextExclusionBoxes(
+                  fig.bbox,
+                  figClampBBox,
+                  figOcrLines,
+                );
+                const bottomHardStopNormY = findSubQuestionBottomHardStopNormY(
+                  fig.bbox,
+                  figClampBBox,
+                  figOcrLines,
+                );
+                const exclusionBBoxes = [...onnxExclusions, ...ocrExclusions];
+                const onnxFigureBBoxes = figOnnxBlocks
+                  ?.filter((b) => b.category === 'figure')
+                  .map((b) => b.bbox);
+                blob = await cropAndCleanBBox(figSourceBlob, fig.bbox, fig.cleanMode, {
                   inkAwarePadding: true,
-                  clampBoundsBBox: questionBBoxRef.current,
+                  clampBoundsBBox: figClampBBox,
+                  exclusionBBoxes,
+                  ...(onnxFigureBBoxes && onnxFigureBBoxes.length > 0
+                    ? { onnxFigureBBoxes }
+                    : {}),
+                  ...(bottomHardStopNormY !== undefined ? { bottomHardStopNormY } : {}),
                 });
                 baseFigureBlobsRef.current[fig.id] = { sig, blob };
               }
@@ -251,7 +326,7 @@ export function QuestionReviewCard({
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [sourceBlob, figuresSignature, questionBBoxKey, t]);
+  }, [sourceBlob, figuresSignature, questionBBoxKey, layoutKey, t]);
 
   // 仅裁剪模式下实时防抖裁剪并净化整道原题（若已有手擦 customCropBlob 则优先使用）
   useEffect(() => {
@@ -327,33 +402,90 @@ export function QuestionReviewCard({
     };
   }, []);
 
+  const smilesSvgMap = useSmilesSvgMap(question.figures);
+  const anyVectorMode = useMemo(
+    () =>
+      question.figures.some(
+        (fig) => Boolean(fig.smiles?.trim()) && fig.renderMode === 'vector',
+      ),
+    [question.figures],
+  );
+
+  const figureLabelMap = useMemo(() => {
+    const map: Record<string, string> = {};
+    const total = question.figures.length;
+    question.figures.forEach((fig, idx) => {
+      map[fig.id] = formatFigureDisplayLabel(idx, total, t);
+    });
+    return map;
+  }, [question.figures, t]);
+
   const figureMetaMap = useMemo(() => {
-    const map: Record<string, { compact?: boolean }> = {};
+    const map: Record<string, FigureRenderMeta> = {};
     for (const fig of question.figures) {
-      if (isCompactFigureBBox(fig.bbox)) {
-        map[fig.id] = { compact: true };
-      }
+      const compact = isCompactFigureBBox(fig.bbox);
+      const vectorSvg =
+        fig.smiles && fig.renderMode === 'vector' ? smilesSvgMap[fig.id] : undefined;
+      map[fig.id] = {
+        label: figureLabelMap[fig.id],
+        ...(compact ? { compact: true } : {}),
+        ...(vectorSvg ? { vectorSvg } : {}),
+      };
     }
     return map;
-  }, [question.figures]);
+  }, [question.figures, smilesSvgMap, figureLabelMap]);
 
-  // 使用仓库统一的 renderMistakeHtml 渲染题干（含 KaTeX / mhchem / 内嵌插图）
+  // 使用仓库统一的 renderMistakeHtml 渲染题干（核对卡启用内联插图微栏槽位）
   const renderedHtml = useMemo(() => {
     if (question.renderMode !== 'hybrid') return '';
-    return renderMistakeHtml(question.markdownContent, figureUrlMap, figureMetaMap);
+    return renderMistakeHtml(question.markdownContent, figureUrlMap, figureMetaMap, {
+      figureActionSlots: true,
+    });
   }, [question.renderMode, question.markdownContent, figureUrlMap, figureMetaMap, locale]);
 
   const readingRef = useRef<HTMLDivElement | null>(null);
+  const [inlineSlotEls, setInlineSlotEls] = useState<Record<string, HTMLElement>>({});
+
   useEffect(() => {
-    if (question.renderMode !== 'hybrid' || !renderedHtml) return;
-    return observeCardOverflowingKatex(readingRef.current);
+    if (question.renderMode !== 'hybrid' || !renderedHtml) {
+      setInlineSlotEls({});
+      return;
+    }
+    const root = readingRef.current;
+    if (root) {
+      const next: Record<string, HTMLElement> = {};
+      root.querySelectorAll<HTMLElement>('.mistake-fig-microbar-slot[data-fig-slot]').forEach((el) => {
+        const fid = el.getAttribute('data-fig-slot');
+        if (fid) next[fid] = el;
+      });
+      setInlineSlotEls(next);
+    } else {
+      setInlineSlotEls({});
+    }
+    return observeCardOverflowingKatex(root);
   }, [question.renderMode, renderedHtml]);
+
+  const nonInlineFigures = useMemo(() => {
+    if (question.renderMode !== 'hybrid') return [];
+    if (!question.markdownContent.trim()) return question.figures;
+    return question.figures.filter((fig) => !question.markdownContent.includes(`{{${fig.id}}}`));
+  }, [question.renderMode, question.markdownContent, question.figures]);
 
   const handleSetFigureCleanMode = (figureId: string, cleanMode: CleanMode) => {
     onChange((prev) => ({
       ...prev,
       figures: prev.figures.map((fig) =>
         fig.id === figureId ? { ...fig, cleanMode, customBlob: undefined } : fig,
+      ),
+    }));
+  };
+
+  const handleSetFigureRenderMode = (figureId: string, renderMode: 'image' | 'vector') => {
+    void haptics.selection();
+    onChange((prev) => ({
+      ...prev,
+      figures: prev.figures.map((fig) =>
+        fig.id === figureId ? { ...fig, renderMode } : fig,
       ),
     }));
   };
@@ -402,15 +534,46 @@ export function QuestionReviewCard({
     setPreparingEraserKey(`fig_${figureId}`);
     setCropError(null);
     try {
-      const sig = `${fig.bbox.join(',')}:${fig.cleanMode}:${questionBBoxKey}`;
+      const figSourceBlob = fig.sourceImageBlob ?? sourceBlob;
+      const figClampBBox = fig.sourceClampBBox ?? question.questionBBox;
+      const figOnnxBlocks = fig.sourceImageBlob
+        ? fig.sourceOnnxLayoutBlocks
+        : onnxLayoutBlocksRef.current;
+      const figOcrLines = fig.sourceImageBlob
+        ? fig.sourceNativeOcrLines
+        : nativeOcrLinesRef.current;
+      const figLayoutKey = `${figOnnxBlocks?.length ? `onnx:${figOnnxBlocks.length}` : 'none'}:${figOcrLines?.length ? `ocr:${figOcrLines.length}` : 'noocr'}`;
+      const sig = `${fig.bbox.join(',')}:${fig.cleanMode}:${getBlobIdentity(figSourceBlob)}:${figClampBBox.join(',')}:${figLayoutKey}`;
       let baseBlob =
         baseFigureBlobsRef.current[figureId]?.sig === sig
           ? baseFigureBlobsRef.current[figureId].blob
           : null;
       if (!baseBlob) {
-        baseBlob = await cropAndCleanBBox(sourceBlob, fig.bbox, fig.cleanMode, {
+        const onnxExclusions = buildFigureExclusionBoxes(
+          fig.bbox,
+          figClampBBox,
+          figOnnxBlocks,
+        );
+        const ocrExclusions = buildNativeOcrTextExclusionBoxes(
+          fig.bbox,
+          figClampBBox,
+          figOcrLines,
+        );
+        const bottomHardStopNormY = findSubQuestionBottomHardStopNormY(
+          fig.bbox,
+          figClampBBox,
+          figOcrLines,
+        );
+        const exclusionBBoxes = [...onnxExclusions, ...ocrExclusions];
+        const onnxFigureBBoxes = figOnnxBlocks
+          ?.filter((b) => b.category === 'figure')
+          .map((b) => b.bbox);
+        baseBlob = await cropAndCleanBBox(figSourceBlob, fig.bbox, fig.cleanMode, {
           inkAwarePadding: true,
-          clampBoundsBBox: question.questionBBox,
+          clampBoundsBBox: figClampBBox,
+          exclusionBBoxes,
+          ...(onnxFigureBBoxes && onnxFigureBBoxes.length > 0 ? { onnxFigureBBoxes } : {}),
+          ...(bottomHardStopNormY !== undefined ? { bottomHardStopNormY } : {}),
         });
         baseFigureBlobsRef.current[figureId] = { sig, blob: baseBlob };
       }
@@ -418,7 +581,9 @@ export function QuestionReviewCard({
       setEraserTarget({
         kind: 'figure',
         figureId,
-        title: t('reviewCard.eraserFigureTitle', { figId: figureId }),
+        title: t('reviewCard.eraserFigureTitle', {
+          figId: figureLabelMap[figureId] ?? t('figure.labelSingle'),
+        }),
         baseBlob,
         initialBlob: fig.customBlob ?? baseBlob,
       });
@@ -492,18 +657,15 @@ export function QuestionReviewCard({
     <>
       <article
         onClick={onSelect}
+        data-selected-card={isSelected ? 'true' : 'false'}
         className={`${
           isAndroidM3 && isSelected ? 'm3-card-elevated' : 'lg-card'
-        } min-w-0 w-full overflow-hidden transition-all duration-200 ${
-          isSelected
-            ? isAndroidM3
-              ? 'ring-2 ring-[var(--md-sys-color-primary)]'
-              : 'ring-2 ring-[var(--lg-accent)]'
-            : ''
-        } ${question.selected ? '' : 'opacity-65'}`}
+        } review-card-shell min-w-0 w-full overflow-hidden transition-all duration-200 ${
+          question.selected ? '' : 'opacity-[0.76]'
+        }`}
       >
-        {/* 单层卡片头部：勾选圈 + 题号 + 学科/标星微标 + 模式切换 + 删除 */}
-        <div className="flex items-center justify-between gap-2 border-b border-[var(--lg-separator)] px-4 py-3">
+        {/* 精简单行卡片顶栏：[✓] 题 1 · 化学 ★   [图文/裁剪] [🗑] */}
+        <div className="flex items-center justify-between gap-2 border-b border-[var(--lg-separator)] px-4 py-2.5">
           <div className="flex min-w-0 items-center gap-2">
             <button
               type="button"
@@ -526,21 +688,21 @@ export function QuestionReviewCard({
               <Check className="h-3.5 w-3.5" strokeWidth={2.75} />
             </button>
 
-            <span className="shrink-0 text-[15px] font-semibold tabular-nums text-[var(--lg-text)]">
+            <span className="min-w-0 truncate text-[14.5px] font-semibold tabular-nums text-[var(--lg-text)]">
               {t('bbox.questionShort', { index: index + 1 })}
+              {question.subject ? (
+                <span className="font-normal text-[var(--lg-text-secondary)]">
+                  {' · '}
+                  {getSubjectLabel(question.subject, locale)}
+                </span>
+              ) : null}
             </span>
 
-            {question.subject && (
-              <span className="lg-tag max-w-[76px] truncate">
-                {getSubjectLabel(question.subject, locale)}
-              </span>
-            )}
-
             {question.isMarked && !question.isManual && (
-              <span className="lg-tag" data-tone="orange" aria-label={t('reviewCard.markedAria')}>
-                <Star className="h-2.5 w-2.5 fill-current" aria-hidden="true" />
-                <span>{t('reviewCard.markedBadge')}</span>
-              </span>
+              <Star
+                className="h-3.5 w-3.5 shrink-0 fill-amber-500 text-amber-500"
+                aria-label={t('reviewCard.markedAria')}
+              />
             )}
           </div>
 
@@ -594,6 +756,27 @@ export function QuestionReviewCard({
 
         {/* 单层卡片主体：阅读级排版与清透分隔，零卡片套卡片 */}
         <div className="min-w-0 px-4 py-3.5">
+          {showCrossPageContinuationHint && canMergeIntoPrev && onMergeIntoPrev && (
+            <button
+              type="button"
+              disabled={disabled || question.recognizing}
+              onClick={(e) => {
+                e.stopPropagation();
+                onMergeIntoPrev();
+              }}
+              className="mb-3 flex w-full items-center justify-between gap-2 rounded-[10px] border border-[var(--lg-accent)]/25 bg-[var(--lg-accent-soft)] px-3 py-2 text-left text-[12px] font-medium text-[var(--lg-accent)] transition active:scale-[0.99] disabled:opacity-45"
+            >
+              <span className="flex min-w-0 items-center gap-1.5">
+                <ArrowUpToLine className="h-3.5 w-3.5 shrink-0" />
+                <span className="truncate">
+                  {t('reviewCard.crossPageContinuationHint')}
+                </span>
+              </span>
+              <span className="shrink-0 font-semibold">
+                {t('reviewCard.crossPageMergeAction')}
+              </span>
+            </button>
+          )}
           {question.renderMode === 'crop_only' ? (
             <div className="space-y-3">
               <div className="relative min-h-[4.5rem] overflow-hidden rounded-[12px] bg-white p-2">
@@ -700,7 +883,17 @@ export function QuestionReviewCard({
                   <div
                     ref={readingRef}
                     data-size="compact"
-                    className="lg-reading min-w-0 w-full overflow-x-hidden"
+                    className="lg-reading min-w-0 w-full overflow-x-hidden [&_figure[data-fig-id]]:cursor-pointer"
+                    onClick={(e) => {
+                      const target = e.target as HTMLElement | null;
+                      const figEl = target?.closest?.('.mistake-fig[data-fig-id]');
+                      const figId = figEl?.getAttribute('data-fig-id');
+                      if (figId && question.figures.some((f) => f.id === figId)) {
+                        e.stopPropagation();
+                        void haptics.selection();
+                        setActiveFigureId(figId);
+                      }
+                    }}
                     dangerouslySetInnerHTML={{ __html: renderedHtml }}
                   />
                 ) : question.recognizing ? (
@@ -743,76 +936,147 @@ export function QuestionReviewCard({
                 )}
               </div>
 
-              {/* 插图缩略图行（细分隔线承载，轻点缩略图弹出净化/擦笔迹操作） */}
-              {question.figures.length > 0 && (
+              {/* 内联插图边缘微栏（通过 Portal 直接嵌入正文每张插图下方，消除冗余 100px 缩略图嵌套条） */}
+              {question.figures.map((fig) => {
+                const slotEl = inlineSlotEls[fig.id];
+                if (!slotEl) return null;
+                const displayLabel = figureLabelMap[fig.id] ?? t('figure.labelSingle');
+                const isVector = Boolean(fig.smiles) && fig.renderMode === 'vector';
+                const isMulti = question.figures.length > 1;
+                return createPortal(
+                  <div
+                    role="toolbar"
+                    aria-label={t('reviewCard.figActionsAria', { label: displayLabel })}
+                    onClick={(e) => e.stopPropagation()}
+                    className="inline-flex flex-wrap items-center justify-center gap-1 rounded-full border border-[var(--lg-separator)] bg-[var(--lg-surface-secondary)] px-1.5 py-0.5 text-[11px] font-medium text-[var(--lg-text-secondary)]"
+                  >
+                    {isMulti && (
+                      <span className="px-1 text-[10.5px] text-[var(--lg-text-tertiary)] tabular-nums">
+                        {displayLabel}
+                      </span>
+                    )}
+                    <button
+                      type="button"
+                      disabled={disabled || preparingEraserKey !== null}
+                      onClick={() => void handleOpenFigureEraser(fig.id)}
+                      className="inline-flex items-center gap-1 rounded-full px-1.5 py-0.5 text-[var(--lg-text-secondary)] transition active:bg-[var(--lg-surface)] active:text-[var(--lg-text)] disabled:opacity-45"
+                    >
+                      <Eraser className="h-3 w-3" />
+                      <span>{t('reviewCard.eraseShort')}</span>
+                    </button>
+                    {fig.smiles && (
+                      <span className="inline-flex items-center rounded-full bg-[var(--lg-surface)] p-px text-[10px] leading-none">
+                        <button
+                          type="button"
+                          disabled={disabled}
+                          onClick={() => handleSetFigureRenderMode(fig.id, 'image')}
+                          className={`rounded-full px-1.5 py-0.5 transition ${
+                            !isVector
+                              ? 'bg-[var(--lg-surface-secondary)] text-[var(--lg-text)]'
+                              : 'text-[var(--lg-text-tertiary)]'
+                          }`}
+                        >
+                          {t('reviewCard.figViewOriginal')}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={disabled}
+                          onClick={() => handleSetFigureRenderMode(fig.id, 'vector')}
+                          className={`rounded-full px-1.5 py-0.5 transition ${
+                            isVector
+                              ? 'bg-[var(--lg-accent-soft)] text-[var(--lg-accent)]'
+                              : 'text-[var(--lg-text-tertiary)]'
+                          }`}
+                        >
+                          {t('reviewCard.figViewVector')}
+                        </button>
+                      </span>
+                    )}
+                    <button
+                      type="button"
+                      disabled={disabled}
+                      aria-label={t('reviewCard.deleteFigureAria', { figId: displayLabel })}
+                      onClick={() => {
+                        void haptics.impactLight();
+                        onDeleteFigure(fig.id);
+                      }}
+                      className="inline-flex h-5 w-5 items-center justify-center rounded-full text-[var(--lg-text-tertiary)] transition active:bg-[var(--lg-red-soft)] active:text-[var(--lg-red)] disabled:opacity-40"
+                    >
+                      <X className="h-3 w-3" strokeWidth={2.2} />
+                    </button>
+                  </div>,
+                  slotEl,
+                  fig.id,
+                );
+              })}
+
+              {/* 仅当存在未内联到正文中的插图时，才以单行紧凑条兜底展示 */}
+              {nonInlineFigures.length > 0 && (
                 <div
-                  className="mt-3.5 border-t border-[var(--lg-separator)] pt-3"
+                  className="mt-3 flex flex-wrap items-center gap-2 border-t border-[var(--lg-separator)] pt-2.5"
                   onClick={(e) => e.stopPropagation()}
                 >
-                  <div className="no-scrollbar flex items-center gap-2 overflow-x-auto py-0.5">
-                    {question.figures.map((fig) => {
-                      const previewUrl = figureUrlMap[fig.id];
-                      return (
+                  {nonInlineFigures.map((fig) => {
+                    const displayLabel = figureLabelMap[fig.id] ?? t('figure.labelSingle');
+                    const previewUrl = figureUrlMap[fig.id];
+                    return (
+                      <div
+                        key={fig.id}
+                        className="inline-flex items-center gap-1.5 rounded-full border border-[var(--lg-separator)] bg-[var(--lg-surface-secondary)] py-0.5 pl-1 pr-1.5 text-[11.5px]"
+                      >
                         <button
-                          key={fig.id}
                           type="button"
                           disabled={disabled}
                           onClick={() => {
                             void haptics.impactLight();
                             setActiveFigureId(fig.id);
                           }}
-                          className="group relative flex h-14 w-20 shrink-0 items-center justify-center overflow-hidden rounded-[10px] border border-[var(--lg-card-border)] bg-white p-1 transition active:scale-95 disabled:opacity-55"
+                          className="inline-flex items-center gap-1.5 text-[var(--lg-text)] active:opacity-70"
                         >
-                          {previewUrl ? (
-                            <img
-                              src={previewUrl}
-                              alt={fig.id}
-                              className="max-h-full max-w-full object-contain"
-                            />
-                          ) : (
-                            <Loader2 className="h-3.5 w-3.5 animate-spin text-slate-400" />
-                          )}
-                          <span className="absolute bottom-0.5 left-0.5 rounded bg-black/70 px-1 py-px text-[10px] font-medium leading-tight text-white">
-                            {fig.id}
+                          <span className="flex h-6 w-6 items-center justify-center overflow-hidden rounded-full bg-white">
+                            {previewUrl ? (
+                              <img src={previewUrl} alt={displayLabel} className="h-full w-full object-contain" />
+                            ) : (
+                              <Loader2 className="h-3 w-3 animate-spin text-slate-400" />
+                            )}
                           </span>
-                          {fig.customBlob && (
-                            <span
-                              aria-label={t('reviewCard.erasedBadge')}
-                              className="absolute right-1 top-1 h-2 w-2 rounded-full bg-[var(--lg-green)] ring-1 ring-white"
-                            />
-                          )}
+                          <span className="font-medium">{displayLabel}</span>
                         </button>
-                      );
-                    })}
-                    <span className="shrink-0 pl-1 text-[12px] text-[var(--lg-text-secondary)]">
-                      {t('reviewCard.tapFigureHint')}
-                    </span>
-                  </div>
+                        <button
+                          type="button"
+                          disabled={disabled}
+                          aria-label={t('reviewCard.deleteFigureAria', { figId: displayLabel })}
+                          onClick={() => {
+                            void haptics.impactLight();
+                            onDeleteFigure(fig.id);
+                          }}
+                          className="inline-flex h-4 w-4 items-center justify-center rounded-full text-[var(--lg-text-tertiary)] active:text-[var(--lg-red)]"
+                        >
+                          <X className="h-3 w-3" />
+                        </button>
+                      </div>
+                    );
+                  })}
                 </div>
+              )}
+
+              {anyVectorMode && (
+                <p className="mt-2 text-[11px] text-[var(--lg-text-tertiary)]">
+                  {t('reviewCard.smilesVectorDisclaimer')}
+                </p>
               )}
             </div>
           )}
 
-          {/* 错误提示（中性高对比正文 + 语义底色） */}
+          {/* 错误提示（友好错误文案 + 可折叠脱敏诊断详情） */}
           {cropError && (
-            <div className="lg-banner mt-3 items-center" data-tone="error" role="alert">
-              <span className="min-w-0 flex-1 break-words">{cropError}</span>
-              <button
-                type="button"
-                aria-label={t('reviewCard.closeErrorAria')}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  setCropError(null);
-                }}
-                className={
-                  isAndroidM3
-                    ? 'm3-icon-btn -mr-2'
-                    : 'shrink-0 rounded-full p-1 text-[var(--lg-text-secondary)] active:opacity-65'
-                }
-              >
-                <X className={isAndroidM3 ? 'h-4 w-4' : 'h-3.5 w-3.5'} />
-              </button>
-            </div>
+            <FriendlyErrorBanner
+              error={cropError}
+              context="ocr"
+              compact
+              className="mt-3"
+              onDismiss={() => setCropError(null)}
+            />
           )}
 
           {question.recognizeError && (
@@ -831,26 +1095,47 @@ export function QuestionReviewCard({
             </div>
           )}
 
-          {/* 微调/编辑折叠区（细分隔线分隔，零嵌套卡片盒） */}
-          <div className="mt-3.5 border-t border-[var(--lg-separator)] pt-2.5">
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                void haptics.selection();
-                setEditorExpanded((prev) => !prev);
-              }}
-              className={`flex w-full items-center justify-between text-[13px] font-medium text-[var(--lg-text-secondary)] active:text-[var(--lg-text)] ${
-                isAndroidM3 ? 'min-h-[48px]' : 'min-h-[32px]'
-              }`}
-            >
-              <span>{t('reviewCard.expandEditor')}</span>
-              {editorExpanded ? (
-                <ChevronUp className="h-4 w-4 text-[var(--lg-text-tertiary)]" />
-              ) : (
-                <ChevronDown className="h-4 w-4 text-[var(--lg-text-tertiary)]" />
+          {/* 底部轻量化单行无框文字操作（0.5px 顶发丝分隔） */}
+          <div className="mt-3 border-t border-[var(--lg-separator)] pt-2">
+            <div className="flex items-center justify-between gap-2">
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  void haptics.selection();
+                  setEditorExpanded((prev) => !prev);
+                }}
+                className={`inline-flex min-w-0 items-center gap-1 text-[13px] font-medium text-[var(--lg-text-secondary)] active:text-[var(--lg-text)] ${
+                  isAndroidM3 ? 'min-h-[44px]' : 'min-h-[30px]'
+                }`}
+              >
+                <span>{t('reviewCard.expandEditor')}</span>
+                {editorExpanded ? (
+                  <ChevronUp className="h-3.5 w-3.5 text-[var(--lg-text-tertiary)]" />
+                ) : (
+                  <ChevronDown className="h-3.5 w-3.5 text-[var(--lg-text-tertiary)]" />
+                )}
+              </button>
+
+              {canMergeIntoPrev && onMergeIntoPrev && (
+                <button
+                  type="button"
+                  disabled={disabled || question.recognizing}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onMergeIntoPrev();
+                  }}
+                  className="inline-flex min-h-[30px] shrink-0 items-center gap-1 text-[12.5px] font-medium text-[var(--lg-accent)] transition active:opacity-65 disabled:opacity-40"
+                >
+                  <ArrowUpToLine className="h-3.5 w-3.5" />
+                  <span>
+                    {mergePrevIsCrossPage && mergePrevPageNumber
+                      ? t('reviewCard.mergeIntoPrevPage', { page: mergePrevPageNumber })
+                      : t('reviewCard.mergeIntoPrev')}
+                  </span>
+                </button>
               )}
-            </button>
+            </div>
 
             {editorExpanded && (
               <div
@@ -1003,7 +1288,9 @@ export function QuestionReviewCard({
           }`}
           role="dialog"
           aria-modal="true"
-          aria-label={t('reviewCard.editFigureAria', { figId: activeFigure.id })}
+          aria-label={t('reviewCard.editFigureAria', {
+            figId: figureLabelMap[activeFigure.id] ?? t('figure.labelSingle'),
+          })}
           onClick={(e) => {
             if (e.target === e.currentTarget) {
               void haptics.impactLight();
@@ -1020,7 +1307,9 @@ export function QuestionReviewCard({
               <span className="lg-sheet-grabber mb-2.5" aria-hidden="true" />
               <div className="flex items-center justify-between gap-2">
                 <div className="flex min-w-0 items-center gap-2">
-                  <h3 className="lg-nav-title truncate">{activeFigure.id}</h3>
+                  <h3 className="lg-nav-title truncate">
+                    {figureLabelMap[activeFigure.id] ?? t('figure.labelSingle')}
+                  </h3>
                   {activeFigure.customBlob && (
                     <span className="lg-tag" data-tone="green">
                       {t('reviewCard.erasedBadge')}
@@ -1046,7 +1335,7 @@ export function QuestionReviewCard({
                 {figureUrlMap[activeFigure.id] ? (
                   <img
                     src={figureUrlMap[activeFigure.id]}
-                    alt={activeFigure.id}
+                    alt={figureLabelMap[activeFigure.id] ?? t('figure.labelSingle')}
                     className="max-h-56 max-w-full object-contain"
                   />
                 ) : (
@@ -1059,7 +1348,9 @@ export function QuestionReviewCard({
                   {t('reviewCard.figureCleanLabel')}
                 </span>
                 <LiquidSegmented<CleanMode>
-                  ariaLabel={t('reviewCard.figureCleanAria', { figId: activeFigure.id })}
+                  ariaLabel={t('reviewCard.figureCleanAria', {
+                    figId: figureLabelMap[activeFigure.id] ?? t('figure.labelSingle'),
+                  })}
                   size="sm"
                   value={activeFigure.cleanMode}
                   onChange={(mode) => {
@@ -1073,6 +1364,29 @@ export function QuestionReviewCard({
                   }))}
                 />
               </div>
+
+              {activeFigure.smiles && (
+                <div className="space-y-1.5">
+                  <LiquidSegmented<'image' | 'vector'>
+                    ariaLabel={figureLabelMap[activeFigure.id] ?? t('figure.labelSingle')}
+                    size="sm"
+                    value={activeFigure.renderMode === 'vector' ? 'vector' : 'image'}
+                    onChange={(mode) => {
+                      if (disabled) return;
+                      handleSetFigureRenderMode(activeFigure.id, mode);
+                    }}
+                    options={[
+                      { value: 'image', label: t('reviewCard.figViewOriginal'), disabled },
+                      { value: 'vector', label: t('reviewCard.figViewVector'), disabled },
+                    ]}
+                  />
+                  {activeFigure.renderMode === 'vector' && (
+                    <p className="px-1 text-[11px] text-[var(--lg-text-tertiary)]">
+                      {t('reviewCard.smilesVectorDisclaimer')}
+                    </p>
+                  )}
+                </div>
+              )}
 
               <div className="flex items-center gap-2">
                 <button
@@ -1117,7 +1431,9 @@ export function QuestionReviewCard({
                     setActiveFigureId(null);
                     onDeleteFigure(targetId);
                   }}
-                  aria-label={t('editSheet.figureRemoveAria', { id: activeFigure.id })}
+                  aria-label={t('editSheet.figureRemoveAria', {
+                    id: figureLabelMap[activeFigure.id] ?? t('figure.labelSingle'),
+                  })}
                   className={
                     isAndroidM3
                       ? 'm3-icon-btn'

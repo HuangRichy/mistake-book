@@ -3,6 +3,7 @@ import type { ErrorInfo, ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import './index.css';
 import { App } from './App';
+import { FriendlyErrorBanner } from './components/FriendlyErrorBanner';
 import { t } from './i18n';
 import {
   cleanupExpiredBackupCacheFiles,
@@ -153,7 +154,6 @@ class AppErrorBoundary extends Component<{ children: ReactNode }, ErrorBoundaryS
       return this.props.children;
     }
 
-    const safeErrorMessage = redactSensitiveText(error.message || String(error));
     const safeErrorStack = error.stack ? redactSensitiveText(error.stack.trim()) : null;
     const safeComponentStack = componentStack ? redactSensitiveText(componentStack) : null;
 
@@ -167,9 +167,7 @@ class AppErrorBoundary extends Component<{ children: ReactNode }, ErrorBoundaryS
             </p>
           </div>
 
-          <pre className="max-h-32 overflow-auto whitespace-pre-wrap break-all rounded-2xl border border-[var(--lg-card-border)] bg-[var(--lg-surface-secondary)] p-3 font-mono text-[11px] text-[var(--lg-red)]">
-            {safeErrorMessage}
-          </pre>
+          <FriendlyErrorBanner error={error} compact />
 
           {safeErrorStack && (
             <details className="rounded-2xl border border-[var(--lg-card-border)] bg-[var(--lg-surface-secondary)]">

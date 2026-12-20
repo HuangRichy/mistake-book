@@ -33,17 +33,51 @@ EXT_TARGET_NAME = 'MistakeBookLiveActivity'
 EXT_DEPLOYMENT_TARGET = '16.2'
 
 def resolve_versions
-  app_version = ENV['APP_VERSION'].to_s.strip
-  if app_version.empty?
+  raw_version = ENV['IOS_SHORT_VERSION'].to_s.strip
+  full_version = ENV['APP_VERSION'].to_s.strip
+  if full_version.empty?
     pkg = JSON.parse(File.read(File.join(REPO_ROOT, 'package.json')))
-    app_version = pkg['version'].to_s.strip.sub(/\Av/i, '')
+    full_version = pkg['version'].to_s.strip.sub(/\Av/i, '')
   end
-  abort('::error::无法解析合法的 APP_VERSION') if app_version.empty?
+
+  source_ver = raw_version.empty? ? full_version : raw_version
+  m = source_ver.match(/\A(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+.*)?\z/)
+  abort("::error::无法解析合法的 iOS 版本号：#{source_ver}") unless m
+
+  major = m[1].to_i
+  minor = m[2].to_i
+  patch = m[3].to_i
+  short_version = "#{major}.#{minor}.#{patch}"
 
   build_number = ENV['BUILD_NUMBER'].to_s.strip
-  build_number = '1' unless build_number.match?(/\A[1-9]\d*\z/)
+  unless build_number.match?(/\A[1-9]\d*\z/)
+    abort("::error::次版本或修订号超出 versionCode 编码上限 (< 100)：#{source_ver}") if minor >= 100 || patch >= 100
+    full_match = full_version.match(/\A(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+.*)?\z/)
+    base_code = major * 1_000_000 + minor * 10_000 + patch * 100
+    if full_match && full_match[4]
+      pre_release = full_match[4]
+      stage = pre_release.split('.').first.to_s.downcase.sub(/\d+\z/, '')
+      num_match = pre_release.scan(/\d+/).last
+      seq = num_match ? num_match.to_i : 1
+      base_offset, max_seq = case stage
+                             when 'alpha' then [39, 20]
+                             when 'beta' then [59, 20]
+                             when 'rc' then [79, 20]
+                             else [0, 39]
+                             end
+      if seq < 1 || seq > max_seq
+        abort("::error::预发布阶段 #{stage.empty? ? 'snapshot' : stage} 序号越界（允许 1..#{max_seq}，实际 #{seq}）：#{full_version}")
+      end
+      code = base_code - 100 + base_offset + seq
+      abort("::error::生成的 build_number 非法：#{code}") if code <= 0
+      build_number = code.to_s
+    else
+      abort("::error::生成的 build_number 非法：#{base_code}") if base_code <= 0
+      build_number = base_code.to_s
+    end
+  end
 
-  [app_version, build_number]
+  [short_version, build_number]
 end
 
 def sync_shared_attributes_mirror!

@@ -12,8 +12,10 @@ import type {
   SavedModelItem,
   SelfSigningConfig,
   SyncConfig,
+  UpdateChannel,
   VlmConfig,
 } from '../types/schema';
+import { getDefaultUpdateChannel } from '../services/update/versionCompare';
 import { generateLocalId } from '../utils/id';
 
 // 元数据配置表记录结构
@@ -31,7 +33,9 @@ const META_KEY_SYNC_CONFIG = 'sync_config';
 const META_KEY_ADVANCED_CAPTURE_CONFIG = 'advanced_capture_config';
 const META_KEY_SELF_SIGNING_CONFIG = 'self_signing_config';
 const META_KEY_INSTALLED_THIRD_PARTY_APPS = 'installed_third_party_apps';
+const META_KEY_UPDATE_CHANNEL = 'update_channel';
 const ADVANCED_CONFIG_MIRROR_KEY = 'mistake_book_advanced_capture_config_v1';
+const UPDATE_CHANNEL_MIRROR_KEY = 'mistake_book_update_channel_v1';
 
 const DEFAULT_VLM_CONFIG: VlmConfig = {
   provider: 'openai',
@@ -59,6 +63,11 @@ export const DEFAULT_ADVANCED_CAPTURE_CONFIG: AdvancedCaptureConfig = {
   vlmImageQuality: 'balanced',
   dualPageSplitMode: 'auto',
   enableVerboseLog: true,
+  enableOnnxLayout: false,
+  onnxLayoutModelId: 'pp_doclayout_s',
+  onnxLayoutDownloadSource: 'huggingface',
+  onnxLayoutCustomUrl: '',
+  showOnnxLayoutOverlay: false,
 };
 
 export const DEFAULT_SELF_SIGNING_CONFIG: SelfSigningConfig = {
@@ -369,47 +378,176 @@ export async function getStorageStats(): Promise<StorageStats> {
 export interface OrphanBlobGcResult {
   deletedCount: number;
   freedBytes: number;
+  skippedBecauseBusy?: boolean;
+}
+
+export interface OrphanBlobGcOptions {
+  /** 软删除记录的本地保留保护期（默认 24 小时，避免误删待同步/待恢复题图） */
+  gracePeriodMs?: number;
+  /** 最近一次成功同步时间戳（未同步的软删除题图强制保护） */
+  lastSyncAt?: number;
+}
+
+const DEFAULT_GC_GRACE_PERIOD_MS = 24 * 60 * 60 * 1000;
+export const DEFAULT_NEW_BLOB_GRACE_MS = 10 * 60 * 1000;
+let activeGcSuspendCount = 0;
+let activeGcPromise: Promise<OrphanBlobGcResult> | null = null;
+
+/**
+ * 获取孤儿图片 GC 互斥守卫：在云同步、ZIP 备份导入/导出期间暂停 GC，杜绝并发误删
+ */
+export function acquireBlobGcGuard(): () => void {
+  activeGcSuspendCount += 1;
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    activeGcSuspendCount = Math.max(0, activeGcSuspendCount - 1);
+  };
+}
+
+export function isBlobGcSuspended(): boolean {
+  return activeGcSuspendCount > 0;
+}
+
+export async function withBlobGcSuspended<T>(fn: () => Promise<T>): Promise<T> {
+  const release = acquireBlobGcGuard();
+  try {
+    return await fn();
+  } finally {
+    release();
+  }
 }
 
 /**
- * 在单个 Dexie 读写事务中清理不再被任何有效（未软删除）题目引用的孤儿图片，防止与拍题并发落库误删新图
+ * 收集需要受 GC 保护的图片键：全部有效题目 + 尚未同步或处于保护期内的软删除题目
  */
-export async function gcOrphanBlobs(): Promise<OrphanBlobGcResult> {
-  let deletedCount = 0;
-  let freedBytes = 0;
+export function collectProtectedBlobKeysForGc(
+  questions: Array<{
+    deleted?: boolean;
+    updatedAt?: number;
+    sourceBlobKey?: string;
+    croppedQuestionBlobKey?: string;
+    figures?: Array<{ blobKey?: string }>;
+  }>,
+  options?: { now?: number; gracePeriodMs?: number; lastSyncAt?: number },
+): Set<string> {
+  const now = options?.now ?? Date.now();
+  const gracePeriodMs = options?.gracePeriodMs ?? DEFAULT_GC_GRACE_PERIOD_MS;
+  const lastSyncAt = options?.lastSyncAt ?? 0;
+  const protectedKeys = new Set<string>();
 
-  await db.transaction('rw', [db.questions, db.blobs], async () => {
-    const referenced = new Set<string>();
-    await db.questions.each((q) => {
-      if (q.deleted) return;
-      if (q.sourceBlobKey?.trim()) referenced.add(q.sourceBlobKey.trim());
-      if (q.croppedQuestionBlobKey?.trim()) referenced.add(q.croppedQuestionBlobKey.trim());
-      if (Array.isArray(q.figures)) {
-        for (const fig of q.figures) {
-          if (fig?.blobKey?.trim()) referenced.add(fig.blobKey.trim());
-        }
+  for (const q of questions) {
+    if (q.deleted) {
+      const updatedAt = typeof q.updatedAt === 'number' ? q.updatedAt : 0;
+      const isUnsyncedDeletion = lastSyncAt > 0 ? updatedAt > lastSyncAt : true;
+      const isInGracePeriod = now - updatedAt < gracePeriodMs;
+      if (!isUnsyncedDeletion && !isInGracePeriod) {
+        continue;
       }
-    });
-
-    const orphanKeys: string[] = [];
-    await db.blobs.each((record) => {
-      if (!referenced.has(record.key)) {
-        orphanKeys.push(record.key);
-        freedBytes +=
-          typeof record.size === 'number' ? record.size : (record.blob?.size ?? 0);
-      }
-    });
-
-    if (orphanKeys.length > 0) {
-      await db.blobs.bulkDelete(orphanKeys);
-      deletedCount = orphanKeys.length;
     }
-  });
+    if (q.sourceBlobKey?.trim()) protectedKeys.add(q.sourceBlobKey.trim());
+    if (q.croppedQuestionBlobKey?.trim()) protectedKeys.add(q.croppedQuestionBlobKey.trim());
+    if (Array.isArray(q.figures)) {
+      for (const fig of q.figures) {
+        if (fig?.blobKey?.trim()) protectedKeys.add(fig.blobKey.trim());
+      }
+    }
+  }
+  return protectedKeys;
+}
 
-  return {
-    deletedCount,
-    freedBytes,
+/**
+ * 判断未引用的新建 Blob 是否仍在创建保护宽限期内
+ */
+export function isBlobWithinNewGracePeriod(
+  updatedAt: number | undefined,
+  nowMs: number,
+  gracePeriodMs: number = DEFAULT_NEW_BLOB_GRACE_MS,
+): boolean {
+  if (gracePeriodMs <= 0) return false;
+  if (typeof updatedAt !== 'number' || !Number.isFinite(updatedAt) || updatedAt <= 0) {
+    return false;
+  }
+  return nowMs - updatedAt < gracePeriodMs;
+}
+
+/**
+ * 在单个 Dexie 读写事务中清理不再受保护的孤儿图片（与云同步/备份互斥，防止并发误删）
+ */
+export async function gcOrphanBlobs(
+  options?: OrphanBlobGcOptions,
+): Promise<OrphanBlobGcResult> {
+  if (isBlobGcSuspended()) {
+    return { deletedCount: 0, freedBytes: 0, skippedBecauseBusy: true };
+  }
+  if (activeGcPromise) {
+    return activeGcPromise;
+  }
+
+  const runGc = async (): Promise<OrphanBlobGcResult> => {
+    let deletedCount = 0;
+    let freedBytes = 0;
+    let skippedBecauseBusy = false;
+
+    const effectiveLastSyncAt =
+      typeof options?.lastSyncAt === 'number'
+        ? options.lastSyncAt
+        : (await getSyncConfig().catch(() => DEFAULT_SYNC_CONFIG)).lastSyncAt ?? 0;
+
+    await db.transaction('rw', [db.questions, db.blobs], async () => {
+      if (isBlobGcSuspended()) {
+        skippedBecauseBusy = true;
+        return;
+      }
+      const questions = await db.questions.toArray();
+      const nowMs = Date.now();
+      const effectiveGraceMs = options?.gracePeriodMs ?? DEFAULT_GC_GRACE_PERIOD_MS;
+      const newBlobGraceMs =
+        typeof options?.gracePeriodMs === 'number'
+          ? options.gracePeriodMs
+          : DEFAULT_NEW_BLOB_GRACE_MS;
+
+      const referenced = collectProtectedBlobKeysForGc(questions, {
+        now: nowMs,
+        gracePeriodMs: effectiveGraceMs,
+        lastSyncAt: effectiveLastSyncAt,
+      });
+
+      const orphanKeys: string[] = [];
+      await db.blobs.each((record) => {
+        if (!referenced.has(record.key)) {
+          if (isBlobWithinNewGracePeriod(record.updatedAt, nowMs, newBlobGraceMs)) {
+            return;
+          }
+          orphanKeys.push(record.key);
+          freedBytes +=
+            typeof record.size === 'number' ? record.size : (record.blob?.size ?? 0);
+        }
+      });
+
+      if (orphanKeys.length > 0 && !isBlobGcSuspended()) {
+        await db.blobs.bulkDelete(orphanKeys);
+        deletedCount = orphanKeys.length;
+      } else if (isBlobGcSuspended()) {
+        freedBytes = 0;
+        skippedBecauseBusy = true;
+      }
+    });
+
+    return {
+      deletedCount,
+      freedBytes,
+      ...(skippedBecauseBusy ? { skippedBecauseBusy: true } : {}),
+    };
   };
+
+  activeGcPromise = runGc();
+  try {
+    return await activeGcPromise;
+  } finally {
+    activeGcPromise = null;
+  }
 }
 
 /**
@@ -1001,6 +1139,29 @@ export async function getAdvancedCaptureConfig(): Promise<AdvancedCaptureConfig>
       typeof raw.enableVerboseLog === 'boolean'
         ? raw.enableVerboseLog
         : DEFAULT_ADVANCED_CAPTURE_CONFIG.enableVerboseLog,
+    enableOnnxLayout:
+      typeof raw.enableOnnxLayout === 'boolean'
+        ? raw.enableOnnxLayout
+        : DEFAULT_ADVANCED_CAPTURE_CONFIG.enableOnnxLayout,
+    onnxLayoutModelId:
+      raw.onnxLayoutModelId === 'pp_doclayout_m' ||
+      raw.onnxLayoutModelId === 'pp_doclayout_l_int8' ||
+      raw.onnxLayoutModelId === 'pp_doclayout_plus_l'
+        ? raw.onnxLayoutModelId
+        : 'pp_doclayout_s',
+    onnxLayoutDownloadSource:
+      raw.onnxLayoutDownloadSource === 'hf_mirror' ||
+      raw.onnxLayoutDownloadSource === 'custom'
+        ? raw.onnxLayoutDownloadSource
+        : 'huggingface',
+    onnxLayoutCustomUrl:
+      typeof raw.onnxLayoutCustomUrl === 'string'
+        ? raw.onnxLayoutCustomUrl.trim()
+        : '',
+    showOnnxLayoutOverlay:
+      typeof raw.showOnnxLayoutOverlay === 'boolean'
+        ? raw.showOnnxLayoutOverlay
+        : DEFAULT_ADVANCED_CAPTURE_CONFIG.showOnnxLayoutOverlay,
   };
   mirrorAdvancedCaptureConfig(resolved);
   return resolved;
@@ -1016,6 +1177,135 @@ export async function saveAdvancedCaptureConfig(cfg: AdvancedCaptureConfig): Pro
     updatedAt: Date.now(),
   });
   mirrorAdvancedCaptureConfig(cfg);
+}
+
+function mirrorUpdateChannel(channel: UpdateChannel): void {
+  try {
+    window.localStorage.setItem(UPDATE_CHANNEL_MIRROR_KEY, channel);
+  } catch {
+    // 忽略无痕模式或存储受限错误
+  }
+}
+
+/**
+ * 读取用户持久化保存的软件更新通道（`stable` | `snapshot`）。
+ * 若用户从未手动设置过，则根据当前安装版本是否为预发布/快照版自动初始化。
+ */
+export async function getUpdateChannel(): Promise<UpdateChannel> {
+  try {
+    const record = await db.meta.get(META_KEY_UPDATE_CHANNEL);
+    if (record?.value === 'stable' || record?.value === 'snapshot') {
+      mirrorUpdateChannel(record.value);
+      return record.value;
+    }
+  } catch {
+    // fallback below
+  }
+  try {
+    const mirrored = window.localStorage.getItem(UPDATE_CHANNEL_MIRROR_KEY);
+    if (mirrored === 'stable' || mirrored === 'snapshot') {
+      return mirrored;
+    }
+  } catch {
+    // ignore
+  }
+  return getDefaultUpdateChannel();
+}
+
+/**
+ * 保存用户手动选择的软件更新通道（同步写入 IndexedDB 与 localStorage 镜像）
+ */
+export async function saveUpdateChannel(channel: UpdateChannel): Promise<void> {
+  const normalized: UpdateChannel = channel === 'snapshot' ? 'snapshot' : 'stable';
+  await db.meta.put({
+    key: META_KEY_UPDATE_CHANNEL,
+    value: normalized,
+    updatedAt: Date.now(),
+  });
+  mirrorUpdateChannel(normalized);
+}
+
+const META_KEY_AUTO_UPDATE_SETTINGS = 'auto_update_settings';
+const AUTO_UPDATE_MIRROR_KEY = 'mistake_book_auto_update_settings_v1';
+
+export interface AutoUpdateSettings {
+  autoCheckOnLaunch: boolean;
+  ignoredUpdateVersion: string | null;
+  lastSuccessCheckAt: number | null;
+}
+
+const DEFAULT_AUTO_UPDATE_SETTINGS: AutoUpdateSettings = {
+  autoCheckOnLaunch: true,
+  ignoredUpdateVersion: null,
+  lastSuccessCheckAt: null,
+};
+
+function sanitizeAutoUpdateSettings(raw: unknown): AutoUpdateSettings {
+  if (!raw || typeof raw !== 'object') {
+    return { ...DEFAULT_AUTO_UPDATE_SETTINGS };
+  }
+  const obj = raw as Partial<AutoUpdateSettings>;
+  return {
+    autoCheckOnLaunch:
+      typeof obj.autoCheckOnLaunch === 'boolean'
+        ? obj.autoCheckOnLaunch
+        : DEFAULT_AUTO_UPDATE_SETTINGS.autoCheckOnLaunch,
+    ignoredUpdateVersion:
+      typeof obj.ignoredUpdateVersion === 'string' && obj.ignoredUpdateVersion.trim()
+        ? obj.ignoredUpdateVersion.trim()
+        : null,
+    lastSuccessCheckAt:
+      typeof obj.lastSuccessCheckAt === 'number' && Number.isFinite(obj.lastSuccessCheckAt)
+        ? obj.lastSuccessCheckAt
+        : null,
+  };
+}
+
+function mirrorAutoUpdateSettings(settings: AutoUpdateSettings): void {
+  try {
+    window.localStorage.setItem(AUTO_UPDATE_MIRROR_KEY, JSON.stringify(settings));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+export async function getAutoUpdateSettings(): Promise<AutoUpdateSettings> {
+  try {
+    const record = await db.meta.get(META_KEY_AUTO_UPDATE_SETTINGS);
+    if (record?.value && typeof record.value === 'object') {
+      const sanitized = sanitizeAutoUpdateSettings(record.value);
+      mirrorAutoUpdateSettings(sanitized);
+      return sanitized;
+    }
+  } catch {
+    // fallback to localStorage mirror
+  }
+  try {
+    const raw = window.localStorage.getItem(AUTO_UPDATE_MIRROR_KEY);
+    if (raw) {
+      return sanitizeAutoUpdateSettings(JSON.parse(raw));
+    }
+  } catch {
+    // ignore
+  }
+  return { ...DEFAULT_AUTO_UPDATE_SETTINGS };
+}
+
+export async function saveAutoUpdateSettings(
+  patch: Partial<AutoUpdateSettings>,
+): Promise<AutoUpdateSettings> {
+  const current = await getAutoUpdateSettings();
+  const next = sanitizeAutoUpdateSettings({
+    ...current,
+    ...patch,
+  });
+  await db.meta.put({
+    key: META_KEY_AUTO_UPDATE_SETTINGS,
+    value: next,
+    updatedAt: Date.now(),
+  });
+  mirrorAutoUpdateSettings(next);
+  return next;
 }
 
 /**

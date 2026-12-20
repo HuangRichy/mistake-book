@@ -2,10 +2,12 @@ import { useEffect, useSyncExternalStore } from 'react';
 import { useIsTabActive } from './tabActive';
 
 /**
- * 原生 iOS 底部液态玻璃 Tab 栏的模态遮罩引用计数协调器：
- * 任意全屏抽屉/画板/弹窗打开时自动通知 App 隐藏原生底栏，全部关闭后恢复显示。
+ * 原生与网页底部 Tab 栏的引用计数协调器：
+ * - modalOverlayLockCount：全屏模态抽屉/画板/弹窗（同时隐藏底栏与原生顶栏）；
+ * - subpageTabBarLockCount：设置等二级/三级子页（仅隐藏底栏，保留子页自身原生「<」顶栏）。
  */
-let hiddenLockCount = 0;
+let modalOverlayLockCount = 0;
+let subpageTabBarLockCount = 0;
 const listeners = new Set<() => void>();
 
 function emit(): void {
@@ -19,8 +21,12 @@ function subscribe(listener: () => void): () => void {
   };
 }
 
-function getSnapshot(): boolean {
-  return hiddenLockCount > 0;
+function getModalSuppressedSnapshot(): boolean {
+  return modalOverlayLockCount > 0;
+}
+
+function getTabBarHiddenSnapshot(): boolean {
+  return modalOverlayLockCount > 0 || subpageTabBarLockCount > 0;
 }
 
 function getServerSnapshot(): boolean {
@@ -28,7 +34,11 @@ function getServerSnapshot(): boolean {
 }
 
 export function useIsNativeTabBarSuppressed(): boolean {
-  return useSyncExternalStore(subscribe, getSnapshot, getServerSnapshot);
+  return useSyncExternalStore(subscribe, getModalSuppressedSnapshot, getServerSnapshot);
+}
+
+export function useIsTabBarHidden(): boolean {
+  return useSyncExternalStore(subscribe, getTabBarHiddenSnapshot, getServerSnapshot);
 }
 
 export function useHideNativeTabBar(active = true): void {
@@ -36,13 +46,31 @@ export function useHideNativeTabBar(active = true): void {
   const effectiveActive = active && isTabActive;
   useEffect(() => {
     if (!effectiveActive) return;
-    hiddenLockCount += 1;
-    if (hiddenLockCount === 1) {
+    modalOverlayLockCount += 1;
+    if (modalOverlayLockCount === 1) {
       emit();
     }
     return () => {
-      hiddenLockCount = Math.max(0, hiddenLockCount - 1);
-      if (hiddenLockCount === 0) {
+      modalOverlayLockCount = Math.max(0, modalOverlayLockCount - 1);
+      if (modalOverlayLockCount === 0) {
+        emit();
+      }
+    };
+  }, [effectiveActive]);
+}
+
+export function useHideTabBarForSubpage(active = true): void {
+  const isTabActive = useIsTabActive();
+  const effectiveActive = active && isTabActive;
+  useEffect(() => {
+    if (!effectiveActive) return;
+    subpageTabBarLockCount += 1;
+    if (subpageTabBarLockCount === 1) {
+      emit();
+    }
+    return () => {
+      subpageTabBarLockCount = Math.max(0, subpageTabBarLockCount - 1);
+      if (subpageTabBarLockCount === 0) {
         emit();
       }
     };

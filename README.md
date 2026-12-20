@@ -2,7 +2,7 @@
 
 拍一整页试卷或练习册，自动提取圈出来的错题、擦掉手写笔迹，排版成双栏 A4 / B5 练习卷或热敏错题贴。
 
-支持 **iOS / Android / Web**。数据默认存在本机，自带模型 API Key 使用，不依赖任何第三方服务器。
+支持 **iOS / Android / Web / HarmonyOS NEXT**。题库数据默认保存在本机，无需自建业务后端；启用云端模型识别时，待识别图片会直接发往你配置的模型服务商；云同步默认关闭且完全可选。
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](./LICENSE)
 [![GitHub Releases](https://img.shields.io/github/v/release/HuangRichy/mistake-book?label=Release)](https://github.com/HuangRichy/mistake-book/releases)

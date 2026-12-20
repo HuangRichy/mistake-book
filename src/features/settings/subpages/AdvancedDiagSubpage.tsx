@@ -1,19 +1,44 @@
-import { useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  Check,
+  CheckCircle2,
   ChevronDown,
   ChevronUp,
   Copy,
   Download,
   Loader2,
   Trash2,
+  X,
 } from 'lucide-react';
 import { LiquidSegmented } from '../../../components/LiquidSegmented';
 import { PlatformSwitch } from '../../../components/PlatformSwitch';
 import { useI18n } from '../../../i18n';
+import {
+  cancelOnnxModelDownload,
+  clearAllStoredOnnxModels,
+  downloadOnnxLayoutModel,
+  getOnnxDownloadRuntimeState,
+  getOnnxLayoutRuntimeStats,
+  getOnnxModelStorageStats,
+  ONNX_LAYOUT_MODEL_SPECS,
+  releaseOnnxLayoutEngine,
+  subscribeOnnxDownloadRuntimeState,
+  subscribeOnnxLayoutRuntimeStats,
+  type OnnxDownloadRuntimeState,
+  type OnnxLayoutRuntimeStats,
+  type OnnxModelStorageStats,
+} from '../../../services/layout';
+import {
+  isNarrowPhoneViewport,
+  ONNX_LAYOUT_MODEL_ORDER,
+  recommendOnnxLayoutModel,
+} from '../../../services/layout/layoutTypes';
 import type {
   AdvancedCaptureConfig,
   CapturePipelineMode,
   DualPageSplitMode,
+  OnnxLayoutDownloadSource,
+  OnnxLayoutModelId,
   ThinkingPreference,
   VlmImageQuality,
 } from '../../../types/schema';
@@ -27,6 +52,18 @@ import {
   SubpageShell,
   type StatusNotice,
 } from './shared';
+
+function formatBytesMb(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '0 MB';
+  const mb = bytes / (1024 * 1024);
+  return mb >= 10 ? `${mb.toFixed(1)} MB` : `${mb.toFixed(2)} MB`;
+}
+
+function formatConciseMb(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '0 MB';
+  const mb = bytes / (1024 * 1024);
+  return mb >= 10 ? `${Math.round(mb)} MB` : `${mb.toFixed(1)} MB`;
+}
 
 interface AdvancedDiagSubpageProps {
   configLoaded: boolean;
@@ -58,6 +95,159 @@ export function AdvancedDiagSubpage({
   const { t } = useI18n();
   const isAndroidM3 = useIsAndroidM3();
   const [logPreviewOpen, setLogPreviewOpen] = useState(false);
+
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  // 端侧 ONNX 版面模型下载、缓存与运行遥测状态（下载进度提升至模块级 store，切页返回不丢失进度与取消句柄）
+  const [onnxStorage, setOnnxStorage] = useState<OnnxModelStorageStats>({
+    totalBytes: 0,
+    models: {},
+  });
+  const [onnxRuntime, setOnnxRuntime] = useState<OnnxLayoutRuntimeStats>(() =>
+    getOnnxLayoutRuntimeStats(),
+  );
+  const [onnxDownloadState, setOnnxDownloadState] = useState<OnnxDownloadRuntimeState>(() =>
+    getOnnxDownloadRuntimeState(),
+  );
+  const onnxDownloading = onnxDownloadState.activeModelId !== null;
+  const onnxProgress = onnxDownloadState.progress;
+  const lastCompletedAtRef = useRef<number | null>(onnxDownloadState.lastCompletedAt);
+  const [onnxNotice, setOnnxNotice] = useState<StatusNotice | null>(null);
+  const [clearingOnnxCache, setClearingOnnxCache] = useState(false);
+  const [customUrlInput, setCustomUrlInput] = useState(
+    () => advancedConfig.onnxLayoutCustomUrl ?? '',
+  );
+
+  useEffect(() => {
+    setCustomUrlInput(advancedConfig.onnxLayoutCustomUrl ?? '');
+  }, [advancedConfig.onnxLayoutCustomUrl]);
+
+  const refreshOnnxStorage = useCallback(async () => {
+    const stats = await getOnnxModelStorageStats();
+    if (!mountedRef.current) return;
+    setOnnxStorage(stats);
+  }, []);
+
+  useEffect(() => {
+    void refreshOnnxStorage();
+    const unsubRuntime = subscribeOnnxLayoutRuntimeStats(() => {
+      if (!mountedRef.current) return;
+      setOnnxRuntime(getOnnxLayoutRuntimeStats());
+    });
+    const unsubDownload = subscribeOnnxDownloadRuntimeState(() => {
+      if (!mountedRef.current) return;
+      const next = getOnnxDownloadRuntimeState();
+      setOnnxDownloadState(next);
+      if (next.lastCompletedAt !== lastCompletedAtRef.current) {
+        lastCompletedAtRef.current = next.lastCompletedAt;
+        void refreshOnnxStorage();
+      }
+    });
+    return () => {
+      unsubRuntime();
+      unsubDownload();
+    };
+  }, [refreshOnnxStorage]);
+
+  const selectedModelId = advancedConfig.onnxLayoutModelId ?? 'pp_doclayout_s';
+  const selectedModelSpec = ONNX_LAYOUT_MODEL_SPECS[selectedModelId];
+  const selectedModelMeta = onnxStorage.models[selectedModelId];
+
+  const handleDownloadOnnxModel = async () => {
+    if (onnxDownloading || clearingOnnxCache) return;
+    setOnnxNotice(null);
+    const source = advancedConfig.onnxLayoutDownloadSource ?? 'huggingface';
+    const trimmedCustomUrl = customUrlInput.trim();
+    if (source === 'custom' && trimmedCustomUrl !== advancedConfig.onnxLayoutCustomUrl) {
+      onUpdateAdvancedConfig({ onnxLayoutCustomUrl: trimmedCustomUrl });
+    }
+    try {
+      const meta = await downloadOnnxLayoutModel({
+        modelId: selectedModelId,
+        source,
+        customUrl: trimmedCustomUrl,
+      });
+      if (!mountedRef.current) return;
+      await refreshOnnxStorage();
+      if (!mountedRef.current) return;
+      if (!advancedConfig.enableOnnxLayout) {
+        onUpdateAdvancedConfig({ enableOnnxLayout: true });
+      }
+      void haptics.notifySuccess();
+      setOnnxNotice({
+        type: 'success',
+        text: t('advanced.onnx.downloadSuccess', {
+          name: meta.name,
+          size: formatBytesMb(meta.sizeBytes),
+        }),
+      });
+    } catch (err) {
+      if (!mountedRef.current) return;
+      const isAbort =
+        err instanceof DOMException
+          ? err.name === 'AbortError'
+          : err instanceof Error && err.name === 'AbortError';
+      if (isAbort) {
+        setOnnxNotice({ type: 'info', text: t('advanced.onnx.downloadCancelled') });
+      } else {
+        void haptics.notifyWarning();
+        setOnnxNotice({
+          type: 'error',
+          text: err instanceof Error ? err.message : t('advanced.onnx.downloadFailed'),
+        });
+      }
+    }
+  };
+
+  const handleCancelOnnxDownload = () => {
+    cancelOnnxModelDownload(onnxDownloadState.activeModelId ?? selectedModelId);
+    void haptics.impactLight();
+  };
+
+  const handleClearOnnxCache = async () => {
+    if (clearingOnnxCache || onnxDownloading || onnxStorage.totalBytes <= 0) return;
+    if (hasNativeShellChrome()) {
+      const actionId = await presentNativeAlert({
+        title: t('advanced.onnx.clearConfirmTitle'),
+        message: t('advanced.onnx.clearConfirmMsg', {
+          size: formatBytesMb(onnxStorage.totalBytes),
+        }),
+        actions: [
+          { id: 'cancel', title: t('common.cancel'), style: 'cancel' },
+          { id: 'clear', title: t('common.clear'), style: 'destructive' },
+        ],
+      });
+      if (actionId !== 'clear' || !mountedRef.current) return;
+    }
+    setClearingOnnxCache(true);
+    setOnnxNotice(null);
+    try {
+      await clearAllStoredOnnxModels();
+      await releaseOnnxLayoutEngine();
+      if (!mountedRef.current) return;
+      await refreshOnnxStorage();
+      if (!mountedRef.current) return;
+      void haptics.notifySuccess();
+      setOnnxNotice({ type: 'info', text: t('advanced.onnx.cacheCleared') });
+    } catch (err) {
+      if (!mountedRef.current) return;
+      void haptics.notifyWarning();
+      setOnnxNotice({
+        type: 'error',
+        text: err instanceof Error ? err.message : t('advanced.onnx.clearFailed'),
+      });
+    } finally {
+      if (mountedRef.current) {
+        setClearingOnnxCache(false);
+      }
+    }
+  };
 
   const handleRequestClearLogs = async () => {
     if (hasNativeShellChrome()) {
@@ -170,6 +360,369 @@ export function AdvancedDiagSubpage({
         <p className="lg-group-footer">{t('advanced.perfFooter')}</p>
       </section>
 
+      <section className="space-y-3">
+        <h3 className="lg-group-header">{t('advanced.onnx.sectionHeader')}</h3>
+
+        {/* 1. 主开关 */}
+        <div className="lg-inset-group">
+          <div className="lg-list-row justify-between gap-3 py-3">
+            <div className="min-w-0 flex-1">
+              <div className="lg-row-title">{t('advanced.onnx.enableLabel')}</div>
+              <p className="mt-0.5 text-[13px] leading-snug text-[var(--lg-text-secondary)]">
+                {t('advanced.onnx.enableDesc')}
+              </p>
+            </div>
+            <PlatformSwitch
+              checked={Boolean(advancedConfig.enableOnnxLayout)}
+              disabled={!configLoaded}
+              ariaLabel={t('advanced.onnx.enableAria')}
+              onChange={(next) => {
+                void haptics.selection();
+                onUpdateAdvancedConfig({ enableOnnxLayout: next });
+              }}
+            />
+          </div>
+        </div>
+
+        {/* 2. 四档单选列表（标准 iOS Inset Grouped，发丝线分隔 + 右侧系统蓝 ✓，零硬边框嵌套） */}
+        {(() => {
+          const viewportW =
+            typeof window !== 'undefined' ? window.innerWidth : 1024;
+          const navWithMem =
+            typeof navigator !== 'undefined'
+              ? (navigator as Navigator & { deviceMemory?: number })
+              : undefined;
+          const recommendedId = recommendOnnxLayoutModel({
+            viewportWidth: viewportW,
+            deviceMemoryGb: navWithMem?.deviceMemory,
+            userAgent: navWithMem?.userAgent,
+            maxTouchPoints: navWithMem?.maxTouchPoints,
+          });
+          const showNarrowFlagshipWarning =
+            selectedModelId === 'pp_doclayout_plus_l' &&
+            isNarrowPhoneViewport(viewportW);
+          const tierMeta: Record<
+            OnnxLayoutModelId,
+            { label: string; desc: string }
+          > = {
+            pp_doclayout_s: {
+              label: t('advanced.onnx.tierSmall'),
+              desc: t('layoutModels.lite.desc'),
+            },
+            pp_doclayout_m: {
+              label: t('advanced.onnx.tierMedium'),
+              desc: t('layoutModels.balanced.desc'),
+            },
+            pp_doclayout_l_int8: {
+              label: t('layoutModels.advanced.name'),
+              desc: t('layoutModels.advanced.desc'),
+            },
+            pp_doclayout_plus_l: {
+              label: t('layoutModels.flagship.name'),
+              desc: t('layoutModels.flagship.desc'),
+            },
+          };
+          return (
+            <>
+              <div
+                className="lg-inset-group"
+                role="radiogroup"
+                aria-label={t('advanced.onnx.tierAria')}
+              >
+                {ONNX_LAYOUT_MODEL_ORDER.map((modelId) => {
+                  const spec = ONNX_LAYOUT_MODEL_SPECS[modelId];
+                  const active = selectedModelId === modelId;
+                  const isRecommended = recommendedId === modelId;
+                  const isCached = Boolean(onnxStorage?.models[modelId]);
+                  return (
+                    <button
+                      key={modelId}
+                      type="button"
+                      role="radio"
+                      aria-checked={active}
+                      disabled={!configLoaded || onnxDownloading}
+                      onClick={() => {
+                        void haptics.selection();
+                        onUpdateAdvancedConfig({ onnxLayoutModelId: modelId });
+                        setOnnxNotice(null);
+                      }}
+                      className="lg-list-row min-h-[60px] justify-between gap-3 py-3"
+                    >
+                      <div className="min-w-0 flex-1 text-left">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="text-[15.5px] font-medium text-[var(--lg-text)]">
+                            {tierMeta[modelId].label}
+                          </span>
+                          <span className="text-[13px] tabular-nums text-[var(--lg-text-secondary)]">
+                            · {formatConciseMb(spec.expectedBytes)}
+                          </span>
+                          {isRecommended && (
+                            <span className="rounded-full bg-[var(--lg-accent-soft)] px-2 py-0.5 text-[11px] font-medium text-[var(--lg-accent)]">
+                              {t('layoutModels.recommendedBadge')}
+                            </span>
+                          )}
+                          {isCached && (
+                            <CheckCircle2
+                              aria-hidden="true"
+                              className="h-3.5 w-3.5 shrink-0 text-[var(--lg-green)]"
+                            />
+                          )}
+                        </div>
+                        <p className="mt-0.5 text-[13px] leading-snug text-[var(--lg-text-secondary)]">
+                          {tierMeta[modelId].desc}
+                        </p>
+                      </div>
+                      {active && (
+                        <Check
+                          aria-hidden="true"
+                          className="h-[18px] w-[18px] shrink-0 text-[var(--lg-accent)]"
+                          strokeWidth={2.5}
+                        />
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+
+              {showNarrowFlagshipWarning && (
+                <div className="rounded-[var(--lg-radius-inner)] bg-[var(--lg-orange-soft)] px-3.5 py-2.5 text-[13px] leading-relaxed text-[var(--lg-orange)]">
+                  {t('layoutModels.narrowScreenHighMemoryWarning')}
+                </div>
+              )}
+            </>
+          );
+        })()}
+
+        {/* 3. 下载状态、进度与操作按钮 */}
+        <div className="lg-inset-group">
+          <div className="lg-list-row flex-col items-stretch gap-3 py-3.5">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-[13px]">
+              <span className="inline-flex items-center gap-1.5 font-medium text-[var(--lg-text)] tabular-nums">
+                {selectedModelMeta ? (
+                  <>
+                    <CheckCircle2 className="h-4 w-4 shrink-0 text-[var(--lg-green)]" />
+                    <span>
+                      {t('advanced.onnx.statusReady', {
+                        size: formatConciseMb(selectedModelMeta.sizeBytes),
+                      })}
+                    </span>
+                  </>
+                ) : (
+                  <span className="text-[var(--lg-text-secondary)]">
+                    {t('advanced.onnx.statusNotDownloaded', {
+                      size: formatConciseMb(selectedModelSpec.expectedBytes),
+                    })}
+                  </span>
+                )}
+              </span>
+              {onnxStorage.totalBytes > 0 && (
+                <span className="lg-meta tabular-nums">
+                  {t('advanced.onnx.storageUsed', {
+                    size: formatConciseMb(onnxStorage.totalBytes),
+                  })}
+                </span>
+              )}
+            </div>
+
+            {onnxProgress && (
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between text-[12px] text-[var(--lg-text-secondary)] tabular-nums">
+                  <span>
+                    {onnxProgress.phase === 'verifying'
+                      ? t('advanced.onnx.phaseVerifying')
+                      : onnxProgress.phase === 'saving'
+                        ? t('advanced.onnx.phaseSaving')
+                        : t('advanced.onnx.phaseDownloading', {
+                            loaded: formatBytesMb(onnxProgress.loadedBytes),
+                            total: formatBytesMb(onnxProgress.totalBytes),
+                          })}
+                  </span>
+                  <span className="font-semibold text-[var(--lg-accent)] tabular-nums">
+                    {onnxProgress.percent}%
+                  </span>
+                </div>
+                <div className="h-2 w-full overflow-hidden rounded-full bg-[var(--lg-surface-secondary)]">
+                  <div
+                    className="h-full rounded-full bg-[var(--lg-accent-fill)] transition-[width] duration-150"
+                    style={{ width: `${Math.max(4, onnxProgress.percent)}%` }}
+                  />
+                </div>
+              </div>
+            )}
+
+            <div className="grid w-full grid-cols-2 gap-2.5">
+              {onnxDownloading ? (
+                <button
+                  type="button"
+                  onClick={handleCancelOnnxDownload}
+                  className="lg-pill-btn col-span-2 min-h-[44px] px-3 text-[14px] font-medium text-[var(--lg-red)]"
+                >
+                  <X className="h-4 w-4" />
+                  <span>{t('advanced.onnx.cancelDownload')}</span>
+                </button>
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    disabled={!configLoaded || clearingOnnxCache}
+                    onClick={() => void handleDownloadOnnxModel()}
+                    className={`lg-primary-pill min-h-[44px] px-3 text-[14px] font-semibold ${
+                      onnxStorage.totalBytes > 0 ? '' : 'col-span-2'
+                    }`}
+                  >
+                    <Download className="h-4 w-4" />
+                    <span>
+                      {selectedModelMeta
+                        ? t('advanced.onnx.redownloadBtn')
+                        : t('advanced.onnx.downloadBtn')}
+                    </span>
+                  </button>
+
+                  {onnxStorage.totalBytes > 0 && (
+                    <button
+                      type="button"
+                      disabled={clearingOnnxCache}
+                      onClick={() => void handleClearOnnxCache()}
+                      className="lg-pill-btn min-h-[44px] px-3 text-[14px] font-medium text-[var(--lg-red)]"
+                    >
+                      {clearingOnnxCache ? (
+                        <Loader2 className="h-4 w-4 animate-spin" />
+                      ) : (
+                        <Trash2 className="h-4 w-4" />
+                      )}
+                      <span>{t('advanced.onnx.clearCacheBtn')}</span>
+                    </button>
+                  )}
+                </>
+              )}
+            </div>
+          </div>
+        </div>
+
+        {onnxNotice && (
+          <div>
+            <NoticeBanner notice={onnxNotice} />
+          </div>
+        )}
+
+        {/* 4. 默认收起：高级下载源、技术参数与调试辅助 */}
+        <details className="lg-inset-group group">
+          <summary className="lg-list-row cursor-pointer list-none justify-between gap-2 py-3 text-[14px] font-medium text-[var(--lg-text-secondary)] [&::-webkit-details-marker]:hidden">
+            <span>{t('advanced.onnx.techDetailsTitle')}</span>
+            <ChevronDown
+              aria-hidden="true"
+              className="h-4 w-4 shrink-0 text-[var(--lg-text-tertiary)] transition-transform duration-200 group-open:rotate-180"
+            />
+          </summary>
+
+          <div className="border-t border-[var(--lg-separator)]">
+            <div className="lg-list-row justify-between gap-3 py-3">
+              <span className="text-[14px] text-[var(--lg-text-secondary)]">
+                {t('advanced.onnx.techModelSpecLabel')}
+              </span>
+              <span className="text-right font-mono text-[12.5px] tabular-nums text-[var(--lg-text-secondary)]">
+                {selectedModelSpec.name} · {selectedModelSpec.license} · {selectedModelSpec.inputSize}×{selectedModelSpec.inputSize}px
+              </span>
+            </div>
+
+            <div className="lg-list-row flex-col items-stretch gap-2.5 py-3.5">
+              <span className="text-[14px] font-medium text-[var(--lg-text)]">
+                {t('advanced.onnx.sourceLabel')}
+              </span>
+              <LiquidSegmented<OnnxLayoutDownloadSource>
+                ariaLabel={t('advanced.onnx.sourceAria')}
+                size="sm"
+                value={advancedConfig.onnxLayoutDownloadSource ?? 'huggingface'}
+                onChange={(source) =>
+                  onUpdateAdvancedConfig({ onnxLayoutDownloadSource: source })
+                }
+                options={[
+                  {
+                    value: 'huggingface',
+                    label: t('advanced.onnx.sourceOfficial'),
+                    disabled: !configLoaded || onnxDownloading,
+                  },
+                  {
+                    value: 'hf_mirror',
+                    label: t('advanced.onnx.sourceMirror'),
+                    disabled: !configLoaded || onnxDownloading,
+                  },
+                  {
+                    value: 'custom',
+                    label: t('advanced.onnx.sourceCustom'),
+                    disabled: !configLoaded || onnxDownloading,
+                  },
+                ]}
+              />
+              {advancedConfig.onnxLayoutDownloadSource === 'custom' && (
+                <input
+                  type="url"
+                  value={customUrlInput}
+                  disabled={onnxDownloading}
+                  onChange={(e) => setCustomUrlInput(e.target.value)}
+                  onBlur={() =>
+                    onUpdateAdvancedConfig({ onnxLayoutCustomUrl: customUrlInput.trim() })
+                  }
+                  placeholder={t('advanced.onnx.customUrlPlaceholder')}
+                  className="lg-input mt-0.5 w-full font-mono text-[12.5px]"
+                />
+              )}
+            </div>
+
+            <div className="lg-list-row flex-col items-stretch gap-1.5 py-3">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-[12.5px] text-[var(--lg-text-secondary)] tabular-nums">
+                <span>
+                  {onnxRuntime.loadedModelId
+                    ? t('advanced.onnx.runtimeLoaded', {
+                        model: ONNX_LAYOUT_MODEL_SPECS[onnxRuntime.loadedModelId].name,
+                      })
+                    : t('advanced.onnx.runtimeIdle')}
+                </span>
+                {onnxRuntime.lastDurationMs !== null && (
+                  <span className="font-mono">
+                    {t('advanced.onnx.lastRunStats', {
+                      ms: onnxRuntime.lastDurationMs,
+                      blocks: onnxRuntime.lastBlockCount ?? 0,
+                    })}
+                  </span>
+                )}
+              </div>
+              {onnxRuntime.lastError && (
+                <p className="text-[12.5px] text-[var(--lg-orange)]">
+                  {t('advanced.onnx.lastFallbackError', { error: onnxRuntime.lastError })}
+                </p>
+              )}
+            </div>
+
+            <div className="lg-list-row justify-between gap-3 py-3">
+              <div className="min-w-0 flex-1">
+                <div className="text-[14.5px] font-medium text-[var(--lg-text)]">
+                  {t('advanced.onnx.overlayLabel')}
+                </div>
+                <p className="mt-0.5 text-[12.5px] leading-snug text-[var(--lg-text-secondary)]">
+                  {t('advanced.onnx.overlayDesc')}
+                </p>
+              </div>
+              <PlatformSwitch
+                checked={Boolean(advancedConfig.showOnnxLayoutOverlay)}
+                disabled={!configLoaded}
+                ariaLabel={t('advanced.onnx.overlayAria')}
+                onChange={(next) => {
+                  void haptics.selection();
+                  onUpdateAdvancedConfig({ showOnnxLayoutOverlay: next });
+                }}
+              />
+            </div>
+
+            <div className="lg-list-row py-3">
+              <p className="text-[12.5px] leading-relaxed text-[var(--lg-text-secondary)]">
+                {t('advanced.onnx.footer')}
+              </p>
+            </div>
+          </div>
+        </details>
+      </section>
+
       <section>
         <h3 className="lg-group-header">{t('advanced.diagSectionHeader')}</h3>
         <div className="lg-inset-group">
@@ -261,7 +814,7 @@ export function AdvancedDiagSubpage({
               </div>
 
               {logPreviewOpen && (
-                <div className="no-scrollbar max-h-56 space-y-1.5 overflow-y-auto border-t border-[var(--lg-separator)] bg-[var(--lg-surface-secondary)] px-4 py-3 font-mono text-[11px] leading-relaxed text-[var(--lg-text)]">
+                <div className="no-scrollbar max-h-56 space-y-1.5 overflow-y-auto border-t border-[var(--lg-separator)] bg-[var(--lg-surface-secondary)] px-4 py-3 font-mono text-[13px] leading-relaxed text-[var(--lg-text)]">
                   {logEntries
                     .slice(-20)
                     .reverse()

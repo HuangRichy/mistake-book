@@ -1194,6 +1194,7 @@ struct Index {
             'setTabBarVisible',
             'setActionBar',
             'showToast',
+            'recognizeTextLayout',
           ],
           asyncMethodList: [
             'exportPdf',

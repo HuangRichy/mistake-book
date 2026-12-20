@@ -2,17 +2,69 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type { PointerEvent as ReactPointerEvent } from 'react';
 import {
   Check,
+  Combine,
   ImagePlus,
   Loader2,
   PlusSquare,
   Star,
   X,
+  Zap,
 } from 'lucide-react';
 import { useI18n, type TranslationKey } from '../../i18n';
+import type { OnnxLayoutBlock, OnnxLayoutCategory } from '../../services/layout';
 import type { BBox } from '../../types/schema';
+import { formatFigureDisplayLabel } from '../../utils/figureLabel';
 import { haptics } from '../../utils/haptics';
 import type { DraftQuestion } from './types';
 import { clampCoord1000, normalizeBBox } from './types';
+
+const ONNX_OVERLAY_STYLE_BY_CATEGORY: Record<
+  OnnxLayoutCategory,
+  { border: string; bg: string; badgeBg: string; label: string }
+> = {
+  figure: {
+    border: 'border-emerald-500/85',
+    bg: 'bg-emerald-500/10',
+    badgeBg: 'bg-emerald-600/85',
+    label: 'FIG',
+  },
+  formula: {
+    border: 'border-violet-500/85',
+    bg: 'bg-violet-500/10',
+    badgeBg: 'bg-violet-600/85',
+    label: 'EQ',
+  },
+  table: {
+    border: 'border-cyan-500/85',
+    bg: 'bg-cyan-500/10',
+    badgeBg: 'bg-cyan-600/85',
+    label: 'TBL',
+  },
+  title: {
+    border: 'border-sky-500/75',
+    bg: 'bg-sky-500/5',
+    badgeBg: 'bg-sky-600/80',
+    label: 'TTL',
+  },
+  text: {
+    border: 'border-teal-500/65',
+    bg: 'bg-teal-500/5',
+    badgeBg: 'bg-teal-600/75',
+    label: 'TXT',
+  },
+  header_footer: {
+    border: 'border-rose-400/70',
+    bg: 'bg-rose-400/5',
+    badgeBg: 'bg-rose-500/80',
+    label: 'HF',
+  },
+  other: {
+    border: 'border-slate-400/65',
+    bg: 'bg-slate-400/5',
+    badgeBg: 'bg-slate-600/75',
+    label: 'OTH',
+  },
+};
 
 export interface BBoxEditorProps {
   imageUrl: string;
@@ -20,6 +72,8 @@ export interface BBoxEditorProps {
   imageHeight: number;
   questions: DraftQuestion[];
   selectedQuestionId: string | null;
+  onnxLayoutBlocks?: OnnxLayoutBlock[];
+  showOnnxLayoutOverlay?: boolean;
   streamingLayout?: boolean;
   disabled?: boolean;
   onSelectQuestion: (tempId: string) => void;
@@ -27,15 +81,17 @@ export interface BBoxEditorProps {
   onUpdateQuestionBBox: (tempId: string, bbox: BBox) => void;
   onDeleteQuestion: (tempId: string) => void;
   onAddManualQuestion: (bbox: BBox) => void;
+  onAddDirectOcrQuestion?: (bbox: BBox) => void;
   onAddFigure: (questionTempId: string, bbox: BBox) => void;
   onUpdateFigureBBox: (questionTempId: string, figureId: string, bbox: BBox) => void;
   onDeleteFigure: (questionTempId: string, figureId: string) => void;
+  onMergeSelectedQuestions?: () => void;
 }
 
 type CornerKey = 'nw' | 'ne' | 'sw' | 'se';
 type EdgeKey = 'n' | 's' | 'w' | 'e';
 type HandleKey = CornerKey | EdgeKey;
-type DrawMode = 'none' | 'question' | 'figure';
+type DrawMode = 'none' | 'question' | 'direct_ocr' | 'figure';
 
 interface ActiveTarget {
   kind: 'question' | 'figure';
@@ -58,6 +114,7 @@ interface DragSession {
   currentBBox: BBox | null;
   hasMoved: boolean;
   wasFocusedBeforeDown?: boolean;
+  isDirectOcr?: boolean;
 }
 
 interface LensFrameData {
@@ -186,6 +243,8 @@ export function BBoxEditor({
   imageHeight,
   questions,
   selectedQuestionId,
+  onnxLayoutBlocks,
+  showOnnxLayoutOverlay = false,
   streamingLayout = false,
   disabled = false,
   onSelectQuestion,
@@ -193,9 +252,11 @@ export function BBoxEditor({
   onUpdateQuestionBBox,
   onDeleteQuestion,
   onAddManualQuestion,
+  onAddDirectOcrQuestion,
   onAddFigure,
   onUpdateFigureBBox,
   onDeleteFigure,
+  onMergeSelectedQuestions,
 }: BBoxEditorProps) {
   const { t } = useI18n();
   const overlayRef = useRef<HTMLDivElement | null>(null);
@@ -217,6 +278,9 @@ export function BBoxEditor({
   const pendingFrameRef = useRef<PendingFrameUpdate | null>(null);
 
   const [drawMode, setDrawMode] = useState<DrawMode>('none');
+  const [pencilModeEnabled, setPencilModeEnabled] = useState(false);
+  const pencilModeRef = useRef(false);
+  pencilModeRef.current = pencilModeEnabled;
   const [activeTarget, setActiveTarget] = useState<ActiveTarget | null>(null);
   const [naturalSize, setNaturalSize] = useState<{ width: number; height: number } | null>(null);
 
@@ -336,9 +400,40 @@ export function BBoxEditor({
     }
   }, []);
 
-  // 组件卸载时彻底回收 rAF
+  const windowPointerEndRef = useRef<(ev: PointerEvent) => void>(() => undefined);
+  const windowPointerCancelRef = useRef<(ev: PointerEvent | Event) => void>(() => undefined);
+  const windowDragActiveRef = useRef(false);
+
+  const detachWindowDragListeners = useCallback(() => {
+    if (!windowDragActiveRef.current) return;
+    windowDragActiveRef.current = false;
+    window.removeEventListener('pointerup', onWindowPointerUp, true);
+    window.removeEventListener('pointercancel', onWindowPointerCancel, true);
+    window.removeEventListener('blur', onWindowBlur);
+  }, []);
+
+  function onWindowPointerUp(ev: PointerEvent): void {
+    windowPointerEndRef.current(ev);
+  }
+  function onWindowPointerCancel(ev: PointerEvent): void {
+    windowPointerCancelRef.current(ev);
+  }
+  function onWindowBlur(): void {
+    windowPointerCancelRef.current(new Event('blur'));
+  }
+
+  const attachWindowDragListeners = useCallback(() => {
+    if (windowDragActiveRef.current) return;
+    windowDragActiveRef.current = true;
+    window.addEventListener('pointerup', onWindowPointerUp, true);
+    window.addEventListener('pointercancel', onWindowPointerCancel, true);
+    window.addEventListener('blur', onWindowBlur);
+  }, []);
+
+  // 组件卸载时彻底回收 rAF 与 window 级拖拽兜底监听
   useEffect(() => {
     return () => {
+      detachWindowDragListeners();
       if (rafIdRef.current !== null) {
         cancelAnimationFrame(rafIdRef.current);
         rafIdRef.current = null;
@@ -346,11 +441,12 @@ export function BBoxEditor({
       dragRef.current = null;
       pendingFrameRef.current = null;
     };
-  }, []);
+  }, [detachWindowDragListeners]);
 
   // 若题目清空或进入禁用态/流式定位态，自动退出补画模式并中断未完成拖拽
   useEffect(() => {
     if (disabled || streamingLayout) {
+      detachWindowDragListeners();
       setDrawMode('none');
       const activeSession = dragRef.current;
       if (activeSession && activeSession.action !== 'draw') {
@@ -364,7 +460,7 @@ export function BBoxEditor({
     } else if (drawMode === 'figure' && questions.length === 0) {
       setDrawMode('none');
     }
-  }, [disabled, streamingLayout, drawMode, questions.length, hideOverlayVisuals]);
+  }, [disabled, streamingLayout, drawMode, questions.length, hideOverlayVisuals, detachWindowDragListeners]);
 
   // 直接绘制 2 倍局部放大镜并按手指位置自动避让到对侧安全角落（零 React 重渲染、无全屏暗化遮罩）
   const paintMagnifier = useCallback((lens: LensFrameData) => {
@@ -571,6 +667,11 @@ export function BBoxEditor({
     figureId?: string,
   ) => {
     if (disabled || streamingLayout || drawMode !== 'none' || dragRef.current !== null) return;
+    if (e.pointerType === 'pen' && !pencilModeRef.current) {
+      pencilModeRef.current = true;
+      setPencilModeEnabled(true);
+    }
+    if (pencilModeRef.current && e.pointerType === 'touch') return;
     e.stopPropagation();
     e.preventDefault();
     safeSetPointerCapture(e.currentTarget, e.pointerId);
@@ -600,6 +701,7 @@ export function BBoxEditor({
       currentBBox: null,
       hasMoved: false,
     };
+    attachWindowDragListeners();
 
     const anchorX =
       handle === 'nw' || handle === 'sw' || handle === 'w'
@@ -673,17 +775,24 @@ export function BBoxEditor({
       hasMoved: false,
       wasFocusedBeforeDown,
     };
+    attachWindowDragListeners();
   };
 
   // 手动补画新框开始（单指锁定）
   const handleOverlayPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
     if (disabled || streamingLayout || drawMode === 'none' || dragRef.current !== null) return;
+    if (e.pointerType === 'pen' && !pencilModeRef.current) {
+      pencilModeRef.current = true;
+      setPencilModeEnabled(true);
+    }
+    if (pencilModeRef.current && e.pointerType === 'touch') return;
     e.preventDefault();
     safeSetPointerCapture(e.currentTarget, e.pointerId);
 
     void haptics.impactLight();
     const { nx, ny } = clientToNorm(e.clientX, e.clientY);
     const kind = drawMode === 'figure' ? 'figure' : 'question';
+    const isDirectOcr = drawMode === 'direct_ocr';
     const initialBBox: BBox = [ny, nx, ny, nx];
     const labelPrefix =
       kind === 'question' ? t('bbox.drawQuestionPrefix') : t('bbox.drawFigurePrefix');
@@ -700,7 +809,9 @@ export function BBoxEditor({
       originBBox: initialBBox,
       currentBBox: initialBBox,
       hasMoved: false,
+      isDirectOcr,
     };
+    attachWindowDragListeners();
 
     if (drawPreviewRef.current) {
       drawPreviewRef.current.style.display = 'block';
@@ -886,7 +997,11 @@ export function BBoxEditor({
         if (y2 - y1 >= MIN_BBOX_SIZE && x2 - x1 >= MIN_BBOX_SIZE) {
           const finalBBox = normalizeBBox([y1, x1, y2, x2], MIN_BBOX_SIZE);
           if (session.kind === 'question') {
-            onAddManualQuestion(finalBBox);
+            if (session.isDirectOcr && onAddDirectOcrQuestion) {
+              onAddDirectOcrQuestion(finalBBox);
+            } else {
+              onAddManualQuestion(finalBBox);
+            }
           } else if (session.questionTempId) {
             onAddFigure(session.questionTempId, finalBBox);
           }
@@ -923,6 +1038,7 @@ export function BBoxEditor({
       }
     }
 
+    detachWindowDragListeners();
     dragRef.current = null;
   };
 
@@ -934,6 +1050,57 @@ export function BBoxEditor({
 
     safeReleasePointerCapture(e.currentTarget, e.pointerId);
 
+    if (session.action !== 'draw' && session.hasMoved) {
+      applyBBoxToElement(boxDomRefs.current.get(session.targetKey), session.originBBox);
+    }
+    hideOverlayVisuals();
+    detachWindowDragListeners();
+    dragRef.current = null;
+  };
+
+  windowPointerEndRef.current = (ev: PointerEvent) => {
+    const session = dragRef.current;
+    if (!session || session.pointerId !== ev.pointerId) return;
+    detachWindowDragListeners();
+    hideOverlayVisuals();
+    if (!disabled && !streamingLayout) {
+      if (session.action === 'draw') {
+        const { nx, ny } = clientToNorm(ev.clientX, ev.clientY);
+        const y1 = Math.min(session.startNormY, ny);
+        const x1 = Math.min(session.startNormX, nx);
+        const y2 = Math.max(session.startNormY, ny);
+        const x2 = Math.max(session.startNormX, nx);
+        if (y2 - y1 >= MIN_BBOX_SIZE && x2 - x1 >= MIN_BBOX_SIZE) {
+          const finalBBox = normalizeBBox([y1, x1, y2, x2], MIN_BBOX_SIZE);
+          if (session.kind === 'question') {
+            if (session.isDirectOcr && onAddDirectOcrQuestion) {
+              onAddDirectOcrQuestion(finalBBox);
+            } else {
+              onAddManualQuestion(finalBBox);
+            }
+          } else if (session.questionTempId) {
+            onAddFigure(session.questionTempId, finalBBox);
+          }
+          void haptics.notifySuccess();
+          setDrawMode('none');
+        }
+      } else if (session.hasMoved && session.currentBBox && session.questionTempId) {
+        applyBBoxToElement(boxDomRefs.current.get(session.targetKey), session.currentBBox);
+        if (session.kind === 'question') {
+          onUpdateQuestionBBox(session.questionTempId, session.currentBBox);
+        } else if (session.figureId) {
+          onUpdateFigureBBox(session.questionTempId, session.figureId, session.currentBBox);
+        }
+      }
+    }
+    dragRef.current = null;
+  };
+
+  windowPointerCancelRef.current = (ev: PointerEvent | Event) => {
+    const session = dragRef.current;
+    if (!session) return;
+    if ('pointerId' in ev && ev.pointerId !== session.pointerId) return;
+    detachWindowDragListeners();
     if (session.action !== 'draw' && session.hasMoved) {
       applyBBoxToElement(boxDomRefs.current.get(session.targetKey), session.originBBox);
     }
@@ -981,24 +1148,53 @@ export function BBoxEditor({
         </div>
       </div>
 
-      {/* 克制内联图例 + 手动补画入口（零多余玻璃框，让照片成为唯一主角） */}
-      <div className="flex flex-wrap items-center justify-between gap-2 px-0.5">
-        <div className="flex flex-wrap items-center gap-3 text-[12px] text-[var(--lg-text-secondary)]">
-          <span className="inline-flex items-center gap-1.5">
-            <span className="inline-block h-2.5 w-3.5 rounded-[3px] border-[1.5px] border-[#007AFF] bg-[#007AFF]/15" />
-            {t('bbox.legendSelected')}
-          </span>
-          <span className="inline-flex items-center gap-1.5">
-            <span className="inline-block h-2.5 w-3.5 rounded-[3px] border-[1.5px] border-dashed border-slate-400 bg-slate-400/10" />
-            {t('bbox.legendUnselected')}
-          </span>
-          <span className="inline-flex items-center gap-1.5">
-            <span className="inline-block h-2.5 w-3.5 rounded-[3px] border-[1.5px] border-dashed border-[#FF9500] bg-[#FF9500]/15" />
-            {t('bbox.legendFigure')}
-          </span>
-        </div>
+      {/* 单行极简画布操作栏（去除占整行的图例文字行，把空间完全让给试卷原图） */}
+      <div className="no-scrollbar flex items-center justify-between gap-1.5 overflow-x-auto px-0.5 pb-0.5">
+        <div className="flex shrink-0 items-center gap-1.5">
+          {onAddDirectOcrQuestion && (
+            <button
+              type="button"
+              disabled={disabled || streamingLayout}
+              onClick={() => {
+                void haptics.selection();
+                setDrawMode((prev) => (prev === 'direct_ocr' ? 'none' : 'direct_ocr'));
+              }}
+              className={`inline-flex h-[30px] shrink-0 items-center gap-1 whitespace-nowrap rounded-full px-2.5 text-[11.5px] font-medium transition-all active:scale-95 disabled:opacity-40 ${
+                drawMode === 'direct_ocr'
+                  ? 'bg-emerald-600 text-white'
+                  : 'border border-[var(--lg-separator)] bg-[var(--lg-surface-secondary)] text-[var(--lg-text)]'
+              }`}
+            >
+              <Zap className="h-3 w-3 shrink-0" />
+              {drawMode === 'direct_ocr'
+                ? t('bbox.cancelDirectOcrDraw')
+                : t('bbox.directOcrDraw')}
+            </button>
+          )}
 
-        <div className="flex items-center gap-1.5">
+          {onMergeSelectedQuestions && (
+            <button
+              type="button"
+              disabled={
+                disabled ||
+                streamingLayout ||
+                questions.filter((q) => q.selected).length < 2
+              }
+              onClick={() => {
+                void haptics.selection();
+                onMergeSelectedQuestions();
+              }}
+              className={`inline-flex h-[30px] shrink-0 items-center gap-1 whitespace-nowrap rounded-full px-2.5 text-[11.5px] font-medium transition-all active:scale-95 disabled:opacity-40 ${
+                questions.filter((q) => q.selected).length >= 2
+                  ? 'bg-[var(--lg-accent-fill)] text-white'
+                  : 'border border-[var(--lg-separator)] bg-[var(--lg-surface-secondary)] text-[var(--lg-text-secondary)]'
+              }`}
+            >
+              <Combine className="h-3 w-3 shrink-0" />
+              {t('bbox.mergeSelected')}
+            </button>
+          )}
+
           <button
             type="button"
             disabled={disabled || streamingLayout}
@@ -1006,13 +1202,13 @@ export function BBoxEditor({
               void haptics.selection();
               setDrawMode((prev) => (prev === 'question' ? 'none' : 'question'));
             }}
-            className={`inline-flex h-8 items-center gap-1 rounded-full px-3 text-[12px] font-semibold transition-all active:scale-95 disabled:opacity-40 ${
+            className={`inline-flex h-[30px] shrink-0 items-center gap-1 whitespace-nowrap rounded-full px-2.5 text-[11.5px] font-medium transition-all active:scale-95 disabled:opacity-40 ${
               drawMode === 'question'
                 ? 'bg-[var(--lg-accent-fill)] text-white'
-                : 'bg-[var(--lg-accent-soft)] text-[var(--lg-accent)]'
+                : 'border border-[var(--lg-separator)] bg-[var(--lg-surface-secondary)] text-[var(--lg-accent)]'
             }`}
           >
-            <PlusSquare className="h-3.5 w-3.5" />
+            <PlusSquare className="h-3 w-3 shrink-0" />
             {drawMode === 'question' ? t('bbox.cancelDrawQuestion') : t('bbox.addQuestionBox')}
           </button>
 
@@ -1023,29 +1219,58 @@ export function BBoxEditor({
               void haptics.selection();
               setDrawMode((prev) => (prev === 'figure' ? 'none' : 'figure'));
             }}
-            className={`inline-flex h-8 items-center gap-1 rounded-full px-3 text-[12px] font-semibold transition-all active:scale-95 disabled:opacity-40 ${
+            className={`inline-flex h-[30px] shrink-0 items-center gap-1 whitespace-nowrap rounded-full px-2.5 text-[11.5px] font-medium transition-all active:scale-95 disabled:opacity-40 ${
               drawMode === 'figure'
                 ? 'bg-[var(--lg-icon-orange)] text-white'
-                : 'bg-[var(--lg-orange-soft)] text-[var(--lg-orange)]'
+                : 'border border-[var(--lg-separator)] bg-[var(--lg-surface-secondary)] text-[var(--lg-orange)]'
             }`}
           >
-            <ImagePlus className="h-3.5 w-3.5" />
+            <ImagePlus className="h-3 w-3 shrink-0" />
             {drawMode === 'figure' ? t('bbox.cancelDrawFigure') : t('bbox.addFigureBox')}
           </button>
         </div>
-      </div>
 
-      {/* 手动补画提示条（中性高对比正文 + 语义底色） */}
+        <button
+          type="button"
+          onClick={() => setPencilModeEnabled((v) => !v)}
+          aria-pressed={pencilModeEnabled}
+          title={
+            pencilModeEnabled
+              ? t('responsiveWorkbench.pencilMode.enabledHint')
+              : t('responsiveWorkbench.pencilMode.disabledHint')
+          }
+          className={`inline-flex h-[30px] shrink-0 items-center gap-1 whitespace-nowrap rounded-full px-2.5 text-[11.5px] font-medium transition ${
+            pencilModeEnabled
+              ? 'bg-[var(--lg-accent-soft)] text-[var(--lg-accent)]'
+              : 'text-[var(--lg-text-secondary)] hover:bg-[var(--lg-surface-secondary)]'
+          }`}
+        >
+          <span>{t('responsiveWorkbench.pencilMode.title')}</span>
+        </button>
+      </div>
+      {showOnnxLayoutOverlay && onnxLayoutBlocks && onnxLayoutBlocks.length > 0 && (
+        <div className="px-0.5 text-[11px] tabular-nums text-[var(--lg-text-tertiary)]">
+          {t('bbox.legendOnnxLayout', { count: onnxLayoutBlocks.length })}
+        </div>
+      )}
       {drawMode !== 'none' && (
         <div
           className="lg-banner items-center"
-          data-tone={drawMode === 'question' ? 'info' : 'warning'}
+          data-tone={
+            drawMode === 'direct_ocr'
+              ? 'success'
+              : drawMode === 'question'
+                ? 'info'
+                : 'warning'
+          }
           role="status"
         >
           <span className="min-w-0 flex-1 font-medium">
-            {drawMode === 'question'
-              ? t('bbox.drawingQuestionHint')
-              : t('bbox.drawingFigureHint', { index: selectedQuestionIndex + 1 })}
+            {drawMode === 'direct_ocr'
+              ? t('bbox.drawingDirectOcrHint')
+              : drawMode === 'question'
+                ? t('bbox.drawingQuestionHint')
+                : t('bbox.drawingFigureHint', { index: selectedQuestionIndex + 1 })}
           </span>
           <button
             type="button"
@@ -1089,6 +1314,30 @@ export function BBoxEditor({
             }}
             className="bbox-no-callout pointer-events-none block h-full w-full object-fill"
           />
+
+          {/* 端侧 ONNX 版面参考框调试层（默认关闭，不拦截触摸/拖拽事件） */}
+          {showOnnxLayoutOverlay &&
+            onnxLayoutBlocks &&
+            onnxLayoutBlocks.length > 0 &&
+            onnxLayoutBlocks.map((block, bIdx) => {
+              const palette =
+                ONNX_OVERLAY_STYLE_BY_CATEGORY[block.category] ??
+                ONNX_OVERLAY_STYLE_BY_CATEGORY.other;
+              return (
+                <div
+                  key={`onnx-${bIdx}-${block.classId}`}
+                  aria-hidden="true"
+                  style={bboxToPercentStyle(block.bbox)}
+                  className={`pointer-events-none absolute z-[8] rounded-[4px] border border-dotted ${palette.border} ${palette.bg}`}
+                >
+                  <span
+                    className={`absolute left-0 top-0 inline-block max-w-full truncate rounded-br-[4px] px-1 py-[1px] font-mono text-[9px] font-semibold leading-none text-white ${palette.badgeBg}`}
+                  >
+                    {palette.label} {Math.round(block.score * 100)}%
+                  </span>
+                </div>
+              );
+            })}
 
           {/* 全页题目选框：仅当前聚焦题显示 4 角手柄、4 条可拖边与删除按钮，未聚焦框体极简清爽 */}
           {questions.map((q, qIdx) => {
@@ -1293,8 +1542,36 @@ export function BBoxEditor({
               const showFigControls = isFocusedFig && !disabled && drawMode === 'none';
               const zIndexClass = isFocusedFig ? 'z-40' : 'z-[25]';
               const figNearTop = displayBBox[0] < 65;
+              const figNearBottom = displayBBox[2] > 945;
+              const nearQuestionTopLeft =
+                displayBBox[0] - q.questionBBox[0] < 45 &&
+                displayBBox[0] - q.questionBBox[0] > -45 &&
+                displayBBox[1] - q.questionBBox[1] < 180 &&
+                displayBBox[1] - q.questionBBox[1] > -60;
+              const figRightCrowded =
+                displayBBox[3] > 900 ||
+                Math.abs(displayBBox[3] - q.questionBBox[3]) < 75;
+              const figBadgePosClass = !nearQuestionTopLeft
+                ? figNearTop
+                  ? 'left-1 top-1 rounded-md'
+                  : '-top-5 left-0 rounded-t-md'
+                : !figRightCrowded
+                  ? figNearTop
+                    ? 'right-1 top-1 rounded-md'
+                    : '-top-5 right-0 rounded-t-md'
+                  : figNearBottom
+                    ? 'bottom-1 left-1 rounded-md'
+                    : '-bottom-5 left-0 rounded-b-md';
               const fKey = figureBoxKey(q.tempId, fig.id);
-              const figLabelPrefix = t('bbox.figureLabel', { index: qIdx + 1, figId: fig.id });
+              const figDisplayLabel = formatFigureDisplayLabel(
+                q.figures.indexOf(fig),
+                q.figures.length,
+                t,
+              );
+              const figLabelPrefix = t('bbox.figureLabel', {
+                index: qIdx + 1,
+                figId: figDisplayLabel,
+              });
 
               return (
                 <div
@@ -1320,20 +1597,18 @@ export function BBoxEditor({
                   onPointerMove={handlePointerMove}
                   onPointerUp={handlePointerEnd}
                   onPointerCancel={handlePointerCancel}
-                  className={`bbox-no-callout absolute border-2 border-dashed border-[#FF9500] bg-[#FF9500]/15 ${
-                    isFocusedFig ? 'touch-none shadow-[0_0_0_2px_rgba(255,149,0,0.35)]' : 'touch-pan-y'
+                  className={`bbox-no-callout absolute border-[1.5px] border-dashed border-[#FF9500] bg-[#FF9500]/12 ${
+                    isFocusedFig ? 'touch-none shadow-[0_0_0_1.5px_rgba(255,149,0,0.35)]' : 'touch-pan-y'
                   } ${zIndexClass} ${drawMode !== 'none' ? 'pointer-events-none' : ''}`}
                 >
                   <div
-                    className={`bbox-no-callout absolute z-30 flex items-center gap-1 whitespace-nowrap bg-[var(--lg-icon-orange)] px-1.5 py-0.5 text-[11px] font-semibold leading-none text-white shadow-sm ${
-                      figNearTop ? 'left-1 top-1 rounded-md' : '-top-5 left-0 rounded-t-md'
-                    }`}
+                    className={`bbox-no-callout absolute z-30 flex items-center gap-1 whitespace-nowrap bg-[var(--lg-icon-orange)] px-1.5 py-0.5 text-[10.5px] font-medium leading-none text-white tabular-nums ${figBadgePosClass}`}
                   >
-                    <span className="pointer-events-none">{fig.id}</span>
+                    <span className="pointer-events-none">{figDisplayLabel}</span>
                     {showFigControls && (
                       <button
                         type="button"
-                        aria-label={t('bbox.deleteFigureAria', { figId: fig.id })}
+                        aria-label={t('bbox.deleteFigureAria', { figId: figDisplayLabel })}
                         onPointerDown={(e) => e.stopPropagation()}
                         onClick={(e) => {
                           e.stopPropagation();
@@ -1353,7 +1628,7 @@ export function BBoxEditor({
                         key={key}
                         type="button"
                         aria-label={t('bbox.dragFigureAria', {
-                          figId: fig.id,
+                          figId: figDisplayLabel,
                           handle: t(HANDLE_LABEL_KEYS[key]),
                         })}
                         onPointerDown={(e) =>
@@ -1372,7 +1647,7 @@ export function BBoxEditor({
                         onPointerCancel={handlePointerCancel}
                         className={`bbox-no-callout absolute ${bandClass} ${cursorClass} z-[15] flex touch-none items-center justify-center`}
                       >
-                        <span className={`${barClass} bg-[#FF9500]/85 shadow-sm`} />
+                        <span className={`${barClass} bg-[#FF9500]/85`} />
                       </button>
                     ))}
 
@@ -1382,7 +1657,7 @@ export function BBoxEditor({
                         key={key}
                         type="button"
                         aria-label={t('bbox.dragFigureAria', {
-                          figId: fig.id,
+                          figId: figDisplayLabel,
                           handle: t(HANDLE_LABEL_KEYS[key]),
                         })}
                         onPointerDown={(e) =>
@@ -1401,7 +1676,7 @@ export function BBoxEditor({
                         onPointerCancel={handlePointerCancel}
                         className={`bbox-no-callout absolute ${posClass} ${cursorClass} z-20 flex h-11 w-11 -translate-x-1/2 -translate-y-1/2 touch-none items-center justify-center`}
                       >
-                        <span className="h-3.5 w-3.5 rounded-full border-2 border-[#FF9500] bg-white shadow ring-2 ring-[#FF9500]/30" />
+                        <span className="h-3 w-3 rounded-full border-[1.5px] border-[#FF9500] bg-white shadow-sm ring-1 ring-[#FF9500]/25" />
                       </button>
                     ))}
                 </div>

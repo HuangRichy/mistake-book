@@ -52,9 +52,13 @@ jobs:
         run: |
           set -euo pipefail
 
-          # 1. 正则强校验 Tag 与 Run ID，杜绝参数注入、路径穿越或误填
-          if ! [[ "$TARGET_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$ ]] || [[ "$TARGET_TAG" == *".."* ]]; then
-            echo "::error::非法 TARGET_TAG 格式：$TARGET_TAG（期望如 v0.3.4 且不得包含连续 ..）"
+          # 1. 正则强校验 Tag 与 Run ID，杜绝参数注入、路径穿越或误填（兼容正式版与 SemVer 预发布标签）
+          if ! [[ "$TARGET_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || [[ "$TARGET_TAG" == *".."* ]]; then
+            echo "::error::非法 TARGET_TAG 格式：$TARGET_TAG（期望如 v0.4.0 或 v0.4.0-snapshot.1 且不得包含连续 ..）"
+            exit 1
+          fi
+          if [[ "$TARGET_TAG" == *-* ]] && [ "$SET_LATEST" = "true" ]; then
+            echo "::error::预发布标签 ${TARGET_TAG} 严禁设置为仓库 Latest Release（set_latest=true 已被拦截）"
             exit 1
           fi
           for ID_VAR in IOS_RUN_ID ANDROID_RUN_ID SETUP_RUN_ID; do
@@ -207,10 +211,18 @@ jobs:
 
           gh release upload "$TARGET_TAG" "${UPLOAD_FILES[@]}" --clobber
 
-          if [ "$SET_LATEST" = "true" ]; then
+          if [[ "$TARGET_TAG" == *-* ]] && [ "$SET_LATEST" = "true" ]; then
+            echo "::error::预发布标签 ${TARGET_TAG} 严禁设置为仓库 Latest Release（set_latest=true 已被拦截）"
+            exit 1
+          fi
+
+          if [[ "$TARGET_TAG" == *-* ]]; then
+            echo "检测到预发布标签 ${TARGET_TAG}，强制保持 --prerelease --latest=false"
+            gh release edit "$TARGET_TAG" --prerelease --latest=false
+          elif [ "$SET_LATEST" = "true" ]; then
             echo "已显式勾选 set_latest=true，将 ${TARGET_TAG} 标记为仓库 Latest Release"
             gh release edit "$TARGET_TAG" --latest
           else
             echo "未勾选 set_latest，保持现有仓库 Latest Release 指针不变"
           fi
-          gh release view "$TARGET_TAG" --json tagName,name,url,assets --jq '{tagName, name, url, assets: [.assets[] | {name, size}]}'
+          gh release view "$TARGET_TAG" --json tagName,name,isPrerelease,url,assets --jq '{tagName, name, isPrerelease, url, assets: [.assets[] | {name, size}]}'

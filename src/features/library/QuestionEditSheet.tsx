@@ -17,7 +17,14 @@ import {
   X,
 } from 'lucide-react';
 import { LiquidSegmented } from '../../components/LiquidSegmented';
-import { db, FOLDER_COLOR_PRESETS, getBlob, nextUpdatedAt, saveBlob } from '../../db';
+import {
+  db,
+  FOLDER_COLOR_PRESETS,
+  getBlob,
+  nextUpdatedAt,
+  saveBlob,
+  withBlobGcSuspended,
+} from '../../db';
 import type { CleanMode, FigureItem, FolderItem, MistakeQuestion } from '../../types/schema';
 import { useBlobUrls } from '../../utils/blobUrlPool';
 import { useBackHandler } from '../../utils/androidBack';
@@ -25,9 +32,15 @@ import { useBodyScrollLock } from '../../utils/bodyScrollLock';
 import { haptics } from '../../utils/haptics';
 import { createVersionedBlobKey } from '../../utils/id';
 import { cropAndCleanBBox } from '../../utils/imageProcessor';
-import { observeCardOverflowingKatex, renderMistakeHtml } from '../../utils/markdown';
+import {
+  observeCardOverflowingKatex,
+  renderMistakeHtml,
+  type FigureRenderMeta,
+} from '../../utils/markdown';
+import { useSmilesSvgMap } from '../../utils/smilesRenderer';
 import { useI18n } from '../../i18n';
 import { useHideNativeTabBar } from '../../utils/nativeTabBar';
+import { formatFigureDisplayLabel } from '../../utils/figureLabel';
 import { useIsAndroidM3 } from '../../utils/platform';
 
 export const SUBJECT_OPTIONS = ['数学', '物理', '化学', '英语', '语文', '其他'] as const;
@@ -39,12 +52,14 @@ export interface QuestionEditSheetProps {
   question: MistakeQuestion;
   onClose: () => void;
   onDeleted?: (id: string) => void;
+  embedded?: boolean;
 }
 
 export function QuestionEditSheet({
   question,
   onClose,
   onDeleted,
+  embedded = false,
 }: QuestionEditSheetProps) {
   const { t, locale, getSubjectLabel } = useI18n();
   const isAndroidM3 = useIsAndroidM3();
@@ -56,8 +71,8 @@ export function QuestionEditSheet({
     ],
     [t],
   );
-  useHideNativeTabBar(true);
-  useBodyScrollLock(true);
+  useHideNativeTabBar(!embedded);
+  useBodyScrollLock(!embedded);
   const initialAnswerSpaceMm =
     typeof question.answerSpaceMm === 'number'
       ? Math.min(100, Math.max(0, question.answerSpaceMm))
@@ -256,14 +271,35 @@ export function QuestionEditSheet({
     return map;
   }, [figures, resolvedBlobUrlMap]);
 
+  const smilesSvgMap = useSmilesSvgMap(figures);
+
+  const figureMetaMap = useMemo(() => {
+    const map: Record<string, FigureRenderMeta> = {};
+    figures.forEach((fig, idx) => {
+      const vectorSvg =
+        fig.smiles && fig.renderMode === 'vector' ? smilesSvgMap[fig.id] : undefined;
+      map[fig.id] = {
+        label: formatFigureDisplayLabel(idx, figures.length, t),
+        ...(vectorSvg ? { vectorSvg } : {}),
+      };
+    });
+    return map;
+  }, [figures, smilesSvgMap, t]);
+
   const renderedMarkdownHtml = useMemo(
-    () => (previewMarkdown ? renderMistakeHtml(markdownContent, figureUrlMap) : ''),
-    [previewMarkdown, markdownContent, figureUrlMap, locale],
+    () =>
+      previewMarkdown
+        ? renderMistakeHtml(markdownContent, figureUrlMap, figureMetaMap)
+        : '',
+    [previewMarkdown, markdownContent, figureUrlMap, figureMetaMap, locale],
   );
 
   const renderedAnalysisHtml = useMemo(
-    () => (previewAnalysis ? renderMistakeHtml(aiAnalysis, figureUrlMap) : ''),
-    [previewAnalysis, aiAnalysis, figureUrlMap, locale],
+    () =>
+      previewAnalysis
+        ? renderMistakeHtml(aiAnalysis, figureUrlMap, figureMetaMap)
+        : '',
+    [previewAnalysis, aiAnalysis, figureUrlMap, figureMetaMap, locale],
   );
 
   const markdownPreviewRef = useRef<HTMLDivElement | null>(null);
@@ -305,7 +341,13 @@ export function QuestionEditSheet({
     for (let i = 0; i < figures.length; i += 1) {
       const a = figures[i];
       const b = origFigs[i];
-      if (a.id !== b.id || a.cleanMode !== b.cleanMode || a.blobKey !== b.blobKey) {
+      if (
+        a.id !== b.id ||
+        a.cleanMode !== b.cleanMode ||
+        a.blobKey !== b.blobKey ||
+        (a.renderMode ?? 'image') !== (b.renderMode ?? 'image') ||
+        (a.smiles ?? '') !== (b.smiles ?? '')
+      ) {
         return true;
       }
     }
@@ -713,44 +755,46 @@ export function QuestionEditSheet({
       let detectedConflictTs: number | null = null;
       let missingOrDeleted = false;
 
-      await db.transaction('rw', [db.questions, db.blobs, db.folders], async () => {
-        const latest = await db.questions.get(question.id);
-        if (!latest || latest.deleted === true) {
-          missingOrDeleted = true;
-          return;
-        }
-        if (
-          latest.updatedAt > initialSnapshotRef.current.updatedAt &&
-          remoteConflictUpdatedAt !== latest.updatedAt
-        ) {
-          detectedConflictTs = latest.updatedAt;
-          return;
-        }
-
-        const trimmedFolderId = folderId.trim();
-        let resolvedFolderId: string | undefined;
-        if (trimmedFolderId) {
-          const targetFolder = await db.folders.get(trimmedFolderId);
-          if (targetFolder && targetFolder.deleted !== true) {
-            resolvedFolderId = targetFolder.id;
+      await withBlobGcSuspended(async () => {
+        await db.transaction('rw', [db.questions, db.blobs, db.folders], async () => {
+          const latest = await db.questions.get(question.id);
+          if (!latest || latest.deleted === true) {
+            missingOrDeleted = true;
+            return;
           }
-        }
-        for (const item of blobsToPersist) {
-          await saveBlob(item.key, item.blob);
-        }
-        await db.questions.update(question.id, {
-          markdownContent,
-          subject: subject.trim() || '其他',
-          folderId: resolvedFolderId,
-          tags: finalTags,
-          userNote: userNote.trim() || undefined,
-          aiAnalysis: aiAnalysis.trim() || undefined,
-          answerSpaceMm,
-          renderMode,
-          croppedQuestionBlobKey: effectiveCroppedQuestionBlobKey,
-          cropCleanMode: effectiveCropCleanMode,
-          figures,
-          updatedAt: nextUpdatedAt(latest.updatedAt),
+          if (
+            latest.updatedAt > initialSnapshotRef.current.updatedAt &&
+            remoteConflictUpdatedAt !== latest.updatedAt
+          ) {
+            detectedConflictTs = latest.updatedAt;
+            return;
+          }
+
+          const trimmedFolderId = folderId.trim();
+          let resolvedFolderId: string | undefined;
+          if (trimmedFolderId) {
+            const targetFolder = await db.folders.get(trimmedFolderId);
+            if (targetFolder && targetFolder.deleted !== true) {
+              resolvedFolderId = targetFolder.id;
+            }
+          }
+          for (const item of blobsToPersist) {
+            await saveBlob(item.key, item.blob);
+          }
+          await db.questions.update(question.id, {
+            markdownContent,
+            subject: subject.trim() || '其他',
+            folderId: resolvedFolderId,
+            tags: finalTags,
+            userNote: userNote.trim() || undefined,
+            aiAnalysis: aiAnalysis.trim() || undefined,
+            answerSpaceMm,
+            renderMode,
+            croppedQuestionBlobKey: effectiveCroppedQuestionBlobKey,
+            cropCleanMode: effectiveCropCleanMode,
+            figures,
+            updatedAt: nextUpdatedAt(latest.updatedAt),
+          });
         });
       });
 
@@ -825,38 +869,54 @@ export function QuestionEditSheet({
 
   return (
     <div
-      className={`no-print lg-animate-backdrop fixed inset-0 z-50 flex items-end justify-center ${
-        isAndroidM3
-          ? 'm3-sheet-backdrop'
-          : 'bg-black/45 p-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] backdrop-blur-[3px]'
-      }`}
-      role="dialog"
-      aria-modal="true"
+      className={
+        embedded
+          ? 'no-print flex h-full w-full flex-col'
+          : `no-print lg-animate-backdrop fixed inset-0 z-50 flex items-end justify-center ${
+              isAndroidM3
+                ? 'm3-sheet-backdrop'
+                : 'bg-black/45 p-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] backdrop-blur-[3px]'
+            }`
+      }
+      role={embedded ? 'region' : 'dialog'}
+      aria-modal={embedded ? undefined : 'true'}
       aria-label={t('editSheet.title')}
       onClick={(e) => {
-        if (e.target === e.currentTarget && !isBusy) {
+        if (!embedded && e.target === e.currentTarget && !isBusy) {
           requestClose();
         }
       }}
     >
       <div
-        className={`lg-sheet lg-animate-sheet flex max-h-[90dvh] w-full flex-col overflow-hidden ${
-          isAndroidM3 ? 'm3-sheet-container' : 'max-w-md'
-        }`}
-        style={{
-          transform: dragOffsetY > 0 ? `translateY(${dragOffsetY}px)` : undefined,
-          transition: isDraggingSheet ? 'none' : 'transform 0.34s var(--lg-spring)',
-        }}
+        className={
+          embedded
+            ? 'lg-card flex max-h-[calc(100dvh-100px)] w-full flex-col overflow-hidden'
+            : `lg-sheet lg-animate-sheet flex max-h-[90dvh] w-full flex-col overflow-hidden ${
+                isAndroidM3 ? 'm3-sheet-container' : 'max-w-md'
+              }`
+        }
+        style={
+          embedded
+            ? undefined
+            : {
+                transform: dragOffsetY > 0 ? `translateY(${dragOffsetY}px)` : undefined,
+                transition: isDraggingSheet ? 'none' : 'transform 0.34s var(--lg-spring)',
+              }
+        }
       >
         {/* 顶部拖拽关闭柄与标题栏 */}
         <div
-          onPointerDown={handleHandlePointerDown}
-          onPointerMove={handleHandlePointerMove}
-          onPointerUp={handleHandlePointerEnd}
-          onPointerCancel={handleHandlePointerEnd}
-          className="shrink-0 cursor-grab touch-none select-none border-b border-[var(--lg-separator)] px-4 pb-3 pt-2.5 active:cursor-grabbing"
+          onPointerDown={embedded ? undefined : handleHandlePointerDown}
+          onPointerMove={embedded ? undefined : handleHandlePointerMove}
+          onPointerUp={embedded ? undefined : handleHandlePointerEnd}
+          onPointerCancel={embedded ? undefined : handleHandlePointerEnd}
+          className={
+            embedded
+              ? 'shrink-0 border-b border-[var(--lg-separator)] px-4 py-3'
+              : 'shrink-0 cursor-grab touch-none select-none border-b border-[var(--lg-separator)] px-4 pb-3 pt-2.5 active:cursor-grabbing'
+          }
         >
-          <span className="lg-sheet-grabber mb-2.5" aria-hidden="true" />
+          {!embedded && <span className="lg-sheet-grabber mb-2.5" aria-hidden="true" />}
           <div className="flex items-center justify-between gap-2">
             <h3 className="lg-nav-title">{t('editSheet.title')}</h3>
             <button
@@ -932,11 +992,11 @@ export function QuestionEditSheet({
                 <textarea
                   ref={markdownTextareaRef}
                   id="edit-markdown"
-                  rows={5}
+                  rows={9}
                   value={markdownContent}
                   onChange={(e) => setMarkdownContent(e.target.value)}
                   placeholder={t('editSheet.contentPlaceholder')}
-                  className="lg-input p-3 font-mono text-[13px] leading-relaxed"
+                  className="lg-input min-h-[220px] p-3 font-mono text-[13px] leading-relaxed"
                 />
               )}
             </div>
@@ -1278,10 +1338,11 @@ export function QuestionEditSheet({
                       </label>
                     </div>
                     <div className="space-y-3">
-                      {figures.map((fig) => {
+                      {figures.map((fig, figIdx) => {
                         const figUrl = resolvedBlobUrlMap[fig.blobKey];
                         const isBusyFig = processingFigId === fig.id;
                         const placeholder = `{{${fig.id}}}`;
+                        const displayLabel = formatFigureDisplayLabel(figIdx, figures.length, t);
                         const isReferencedInText = markdownContent.includes(placeholder);
                         return (
                           <div
@@ -1290,7 +1351,7 @@ export function QuestionEditSheet({
                           >
                             <div className="flex items-center justify-between gap-2">
                               <div className="flex items-center gap-1.5">
-                                <span className="lg-tag font-mono">{placeholder}</span>
+                                <span className="lg-tag tabular-nums">{displayLabel}</span>
                                 {!isReferencedInText && (
                                   <span className="lg-tag" data-tone="orange">
                                     {t('editSheet.figureUnreferenced')}
@@ -1319,7 +1380,7 @@ export function QuestionEditSheet({
                                   type="button"
                                   disabled={Boolean(processingFigId)}
                                   onClick={() => handleRemoveFigure(fig.id)}
-                                  aria-label={t('editSheet.figureRemoveAria', { id: fig.id })}
+                                  aria-label={t('editSheet.figureRemoveAria', { id: displayLabel })}
                                   className={
                                     isAndroidM3
                                       ? 'm3-btn-text min-h-[36px] px-2.5 text-[12px]'
@@ -1338,7 +1399,7 @@ export function QuestionEditSheet({
                                 {figUrl ? (
                                   <img
                                     src={figUrl}
-                                    alt={fig.id}
+                                    alt={displayLabel}
                                     className="max-h-full max-w-full object-contain"
                                   />
                                 ) : (
@@ -1355,7 +1416,7 @@ export function QuestionEditSheet({
 
                               <div className="flex-1">
                                 <LiquidSegmented<CleanMode>
-                                  ariaLabel={`${fig.id} ${t('editSheet.cropImage')}`}
+                                  ariaLabel={`${displayLabel} ${t('editSheet.cropImage')}`}
                                   size="xs"
                                   value={fig.cleanMode}
                                   onChange={(mode) => void handleChangeFigureCleanMode(fig, mode)}
@@ -1366,6 +1427,55 @@ export function QuestionEditSheet({
                                 />
                               </div>
                             </div>
+                            {fig.smiles && (
+                              <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+                                <div className="inline-flex items-center rounded-full bg-[var(--lg-surface-secondary)] p-0.5 text-[11px] font-medium">
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setFigures((prev) =>
+                                        prev.map((item) =>
+                                          item.id === fig.id
+                                            ? { ...item, renderMode: 'image' }
+                                            : item,
+                                        ),
+                                      )
+                                    }
+                                    className={`rounded-full px-2.5 py-0.5 transition ${
+                                      fig.renderMode !== 'vector'
+                                        ? 'bg-[var(--lg-surface)] text-[var(--lg-text)] shadow-sm'
+                                        : 'text-[var(--lg-text-secondary)]'
+                                    }`}
+                                  >
+                                    {t('reviewCard.figViewOriginal')}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setFigures((prev) =>
+                                        prev.map((item) =>
+                                          item.id === fig.id
+                                            ? { ...item, renderMode: 'vector' }
+                                            : item,
+                                        ),
+                                      )
+                                    }
+                                    className={`rounded-full px-2.5 py-0.5 transition ${
+                                      fig.renderMode === 'vector'
+                                        ? 'bg-[var(--lg-surface)] text-[var(--lg-accent)] shadow-sm'
+                                        : 'text-[var(--lg-text-secondary)]'
+                                    }`}
+                                  >
+                                    {t('reviewCard.figViewVector')}
+                                  </button>
+                                </div>
+                                {fig.renderMode === 'vector' && (
+                                  <span className="text-[11px] text-[var(--lg-text-tertiary)]">
+                                    {t('reviewCard.smilesVectorDisclaimer')}
+                                  </span>
+                                )}
+                              </div>
+                            )}
                           </div>
                         );
                       })}

@@ -1,5 +1,6 @@
-import { useEffect, useId, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import type { ChangeEvent, PointerEvent as ReactPointerEvent } from 'react';
+import { pickPhotosFromNativeGallery } from '../../services/media/nativePhotoPicker';
 import { useLiveQuery } from 'dexie-react-hooks';
 import {
   AlertCircle,
@@ -11,6 +12,7 @@ import {
   Copy,
   Folder,
   FolderPlus,
+  GitMerge,
   Image as ImageIcon,
   ImagePlus,
   KeyRound,
@@ -21,8 +23,10 @@ import {
   Sparkles,
   Star,
   Trash2,
+  Undo2,
   X,
 } from 'lucide-react';
+import { FriendlyErrorBanner } from '../../components/FriendlyErrorBanner';
 import { createFolder, db, FOLDER_COLOR_PRESETS } from '../../db';
 import { useI18n } from '../../i18n';
 import type { FolderItem } from '../../types/schema';
@@ -44,6 +48,7 @@ import { BBoxEditor } from './BBoxEditor';
 import { CaptureEmptyState } from './CaptureEmptyState';
 import { CaptureSaveBar } from './CaptureSaveBar';
 import {
+  addDirectOcrQuestionToPage,
   addFigureToQuestion,
   addManualQuestionToPage,
   cancelCapturePageRecognition,
@@ -52,7 +57,10 @@ import {
   closeApiKeyDialog,
   deleteFigureFromQuestion,
   deleteQuestionFromPage,
+  dismissLastMergeUndo,
   enqueueCaptureFiles,
+  mergeQuestionIntoPrevious,
+  mergeSelectedQuestionsInPage,
   patchQuestionInPage,
   reRecognizeQuestionInPage,
   refreshCaptureVlmConfig,
@@ -66,22 +74,26 @@ import {
   setAllQuestionsSelectedInPage,
   setCaptureTargetFolderId,
   toggleQuestionSelectedInPage,
+  undoLastQuestionMerge,
   updateFigureBBoxInPage,
   updateQuestionBBoxInPage,
   useCaptureStore,
 } from './captureStore';
+import { detectCrossPageContinuation } from './questionMerge';
 import { QuestionReviewCard } from './QuestionReviewCard';
 
 const EMPTY_FOLDERS: FolderItem[] = [];
 
 export interface CapturePageProps {
   isScrolled?: boolean;
+  viewport?: import('../../hooks/useViewportMode').ViewportState;
   onSaved: (ids: string[]) => void;
   onOpenSettings: () => void;
 }
 
 export function CapturePage({
   isScrolled = false,
+  viewport,
   onSaved,
   onOpenSettings,
 }: CapturePageProps) {
@@ -93,15 +105,21 @@ export function CapturePage({
     activePageId,
     targetFolderId,
     vlmConfig,
+    advancedConfig,
     configLoaded,
     apiKeyDialog,
     saving,
     saveProgress,
     saveError,
     saveNotice,
+    lastMergeUndo,
   } = useCaptureStore();
 
   const [folderPickerOpen, setFolderPickerOpen] = useState(false);
+  const [preferSinglePane, setPreferSinglePane] = useState(false);
+  const reviewCardRefs = useRef<Map<string, HTMLDivElement>>(new Map());
+  const isDualCapture =
+    viewport?.mode === 'expanded-dual' && !preferSinglePane;
 
   useHideNativeTabBar(apiKeyDialog.open || folderPickerOpen);
   useBodyScrollLock(apiKeyDialog.open || folderPickerOpen);
@@ -132,20 +150,13 @@ export function CapturePage({
   const [folderError, setFolderError] = useState<string | null>(null);
   const cameraInputRef = useRef<HTMLInputElement | null>(null);
   const albumInputRef = useRef<HTMLInputElement | null>(null);
+  const galleryPickingRef = useRef(false);
   const apiKeyDialogRef = useRef<HTMLDialogElement | null>(null);
   const dialogBackdropDownRef = useRef(false);
   const dialogTitleId = useId();
   const isNativeIOS = hasNativeShellChrome();
 
-  useEffect(() => {
-    return () => {
-      if (filterHintTimerRef.current !== null) {
-        window.clearTimeout(filterHintTimerRef.current);
-      }
-    };
-  }, []);
-
-  const showTempFilterHint = (text: string) => {
+  const showTempFilterHint = useCallback((text: string) => {
     setFilterHint(text);
     if (filterHintTimerRef.current !== null) {
       window.clearTimeout(filterHintTimerRef.current);
@@ -154,7 +165,36 @@ export function CapturePage({
       setFilterHint(null);
       filterHintTimerRef.current = null;
     }, 2600);
-  };
+  }, []);
+
+  const handleOpenGallery = useCallback(async () => {
+    if (saving || galleryPickingRef.current) return;
+    galleryPickingRef.current = true;
+    try {
+      const res = await pickPhotosFromNativeGallery({ multiple: true, maxCount: 20 });
+      if (res.supported) {
+        if (!res.cancelled && res.files.length > 0) {
+          enqueueCaptureFiles(res.files);
+        } else if (res.error) {
+          showTempFilterHint(res.error);
+        }
+        return;
+      }
+      albumInputRef.current?.click();
+    } catch {
+      // 原生桥未抛出 UNIMPLEMENTED 时不误弹旧三选一系统菜单
+    } finally {
+      galleryPickingRef.current = false;
+    }
+  }, [saving, showTempFilterHint]);
+
+  useEffect(() => {
+    return () => {
+      if (filterHintTimerRef.current !== null) {
+        window.clearTimeout(filterHintTimerRef.current);
+      }
+    };
+  }, []);
 
   // 响应式读取未删除来源文件夹
   const folders = useLiveQuery(
@@ -458,7 +498,7 @@ export function CapturePage({
         if (itemId === 'camera') {
           cameraInputRef.current?.click();
         } else if (itemId === 'album') {
-          albumInputRef.current?.click();
+          void handleOpenGallery();
         } else if (itemId === 'reset') {
           handleRequestResetCapturePages();
         } else if (itemId === 'cancel') {
@@ -772,7 +812,7 @@ export function CapturePage({
           configLoaded={configLoaded}
           hasApiKey={hasApiKey}
           onOpenCamera={() => cameraInputRef.current?.click()}
-          onOpenAlbum={() => albumInputRef.current?.click()}
+          onOpenAlbum={() => void handleOpenGallery()}
           onOpenSettings={onOpenSettings}
         />
       ) : (
@@ -811,7 +851,7 @@ export function CapturePage({
                     disabled={saving}
                     onClick={() => {
                       void haptics.impactLight();
-                      albumInputRef.current?.click();
+                      void handleOpenGallery();
                     }}
                     aria-label={t('capture.toolbar.addImage')}
                     title={t('capture.toolbar.addImage')}
@@ -905,7 +945,7 @@ export function CapturePage({
                     disabled={saving}
                     onClick={() => {
                       void haptics.impactLight();
-                      albumInputRef.current?.click();
+                      void handleOpenGallery();
                     }}
                     className="lg-pill-btn h-8 px-2.5 text-[13px] font-medium"
                   >
@@ -1095,7 +1135,7 @@ export function CapturePage({
                     disabled={saving}
                     onClick={() => {
                       void haptics.impactLight();
-                      albumInputRef.current?.click();
+                      void handleOpenGallery();
                     }}
                     className="flex h-[5rem] w-14 shrink-0 flex-col items-center justify-center gap-1 rounded-[12px] border border-dashed border-[var(--lg-separator-opaque)] bg-[var(--lg-surface-secondary)] text-[11px] font-medium text-[var(--lg-text-secondary)] active:opacity-70 disabled:opacity-40"
                   >
@@ -1136,6 +1176,43 @@ export function CapturePage({
                   type="button"
                   onClick={clearCaptureSaveNotice}
                   aria-label={t('common.closeNotice')}
+                  className="shrink-0 rounded-full p-1 text-[var(--lg-text-secondary)] active:opacity-65"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* 合并操作可逆撤销提示条 */}
+          {lastMergeUndo && (
+            <div className="px-4 pb-2.5">
+              <div className="lg-banner items-center" data-tone="info" role="status">
+                <GitMerge className="lg-banner-icon h-4 w-4 shrink-0" />
+                <span className="min-w-0 flex-1 text-[13px] font-medium">
+                  {lastMergeUndo.kind === 'selected_boxes'
+                    ? t('capture.merge.selectedDone', {
+                        count: lastMergeUndo.summaryCount ?? 2,
+                      })
+                    : lastMergeUndo.kind === 'adjacent_cross_page'
+                      ? t('capture.merge.crossPageDone')
+                      : lastMergeUndo.kind === 'remove_figure'
+                        ? t('capture.merge.figureRemovedDone')
+                        : t('capture.merge.samePageDone')}
+                </span>
+                <button
+                  type="button"
+                  disabled={saving}
+                  onClick={() => undoLastQuestionMerge()}
+                  className="inline-flex h-7 shrink-0 items-center gap-1 rounded-full bg-[var(--lg-accent-soft)] px-2.5 text-[12px] font-semibold text-[var(--lg-accent)] active:scale-95 disabled:opacity-45"
+                >
+                  <Undo2 className="h-3 w-3" />
+                  <span>{t('capture.merge.undoBtn')}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={dismissLastMergeUndo}
+                  aria-label={t('capture.merge.dismissAria')}
                   className="shrink-0 rounded-full p-1 text-[var(--lg-text-secondary)] active:opacity-65"
                 >
                   <X className="h-3.5 w-3.5" />
@@ -1200,9 +1277,11 @@ export function CapturePage({
                     <div className="flex w-full items-start gap-2.5">
                       <AlertCircle className="lg-banner-icon h-4 w-4" />
                       <div className="min-w-0 flex-1 space-y-2.5">
-                        <p className="whitespace-pre-line break-words text-[13px] font-medium leading-relaxed">
-                          {activePage.errorMessage}
-                        </p>
+                        <FriendlyErrorBanner
+                          error={activePage.errorMessage}
+                          context="ocr"
+                          compact
+                        />
                         <div className="flex flex-wrap gap-2">
                           <button
                             type="button"
@@ -1288,19 +1367,82 @@ export function CapturePage({
                   </div>
                 )}
 
-              {/* 轻量选框计数 + 来源文件夹 + 快捷勾选行（置于原图上方，绝不抢戏） */}
+              {/* 轻量选框计数 + ONNX 透明状态标签 + 来源文件夹 + 快捷勾选行 */}
               <div className="space-y-2 px-4 pb-1 pt-0.5">
                 <div className="flex items-center justify-between gap-2">
-                  <h3 className="text-[14px] font-semibold tabular-nums text-[var(--lg-text)]">
-                    {activePageStreaming
-                      ? t('capture.status.streamingFoundHeader', {
-                          count: activePage.questions.length,
-                        })
-                      : t('capture.status.selectedHeader', {
-                          selected: activePageSelectedCount,
-                          total: activePage.questions.length,
-                        })}
-                  </h3>
+                  <div className="flex min-w-0 flex-wrap items-center gap-2">
+                    <h3 className="text-[14px] font-semibold tabular-nums text-[var(--lg-text)]">
+                      {activePageStreaming
+                        ? t('capture.status.streamingFoundHeader', {
+                            count: activePage.questions.length,
+                          })
+                        : t('capture.status.selectedHeader', {
+                            selected: activePageSelectedCount,
+                            total: activePage.questions.length,
+                          })}
+                    </h3>
+
+                    {activePage.status === 'ready' &&
+                      !activePageStreaming &&
+                      ((activePage.nativeOcrEngine && activePage.nativeOcrEngine !== 'none') ||
+                        (advancedConfig.enableOnnxLayout &&
+                          activePage.onnxLayoutStatus &&
+                          activePage.onnxLayoutStatus !== 'disabled')) && (() => {
+                        const ocrPart =
+                          activePage.nativeOcrEngine && activePage.nativeOcrEngine !== 'none'
+                            ? t(
+                                activePage.nativeOcrEngine === 'apple-vision'
+                                  ? 'capture.ocr.vision'
+                                  : activePage.nativeOcrEngine === 'android-mlkit'
+                                    ? 'capture.ocr.mlkit'
+                                    : 'capture.ocr.corevision',
+                                { ms: activePage.nativeOcrDurationMs ?? 0 },
+                              )
+                            : '';
+                        const hasOnnxBadge =
+                          advancedConfig.enableOnnxLayout &&
+                          activePage.onnxLayoutStatus &&
+                          activePage.onnxLayoutStatus !== 'disabled';
+                        const onnxPart = hasOnnxBadge
+                          ? activePage.onnxLayoutStatus === 'fused'
+                            ? t('capture.onnx.fused', {
+                                ms: activePage.onnxLayoutDurationMs ?? 0,
+                              })
+                            : t('capture.onnx.degraded', {
+                                reason: t(
+                                  activePage.onnxLayoutDegradeReason === 'model_not_downloaded'
+                                    ? 'capture.onnx.reasonNotDownloaded'
+                                    : activePage.onnxLayoutDegradeReason === 'timeout'
+                                      ? 'capture.onnx.reasonTimeout'
+                                      : activePage.onnxLayoutDegradeReason === 'unsupported'
+                                        ? 'capture.onnx.reasonUnsupported'
+                                        : activePage.onnxLayoutDegradeReason === 'empty'
+                                          ? 'capture.onnx.reasonEmpty'
+                                          : 'capture.onnx.reasonError',
+                                ),
+                              })
+                          : '';
+                        const isHealthy =
+                          !hasOnnxBadge || activePage.onnxLayoutStatus === 'fused';
+                        const label = [ocrPart, onnxPart].filter(Boolean).join(' · ');
+                        return (
+                          <span
+                            className={`inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium tabular-nums ${
+                              isHealthy
+                                ? 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-300'
+                                : 'bg-amber-500/12 text-amber-700 dark:text-amber-300'
+                            }`}
+                          >
+                            <span
+                              className={`h-1.5 w-1.5 rounded-full ${
+                                isHealthy ? 'bg-emerald-500' : 'bg-amber-500'
+                              }`}
+                            />
+                            {label}
+                          </span>
+                        );
+                      })()}
+                  </div>
 
                   <button
                     type="button"
@@ -1399,80 +1541,190 @@ export function CapturePage({
                 )}
               </div>
 
-              <BBoxEditor
-                key={activePage.id}
-                imageUrl={activePage.thumbnailUrl}
-                imageWidth={activePage.normalizedImage.width}
-                imageHeight={activePage.normalizedImage.height}
-                questions={activePage.questions}
-                selectedQuestionId={activePage.selectedQuestionId}
-                streamingLayout={activePageStreaming}
-                disabled={saving || activePage.saved || activePageStreaming}
-                onSelectQuestion={(tempId) => selectQuestionInPage(activePage.id, tempId)}
-                onToggleQuestionSelected={(tempId) =>
-                  toggleQuestionSelectedInPage(activePage.id, tempId)
-                }
-                onUpdateQuestionBBox={(tempId, bbox) =>
-                  updateQuestionBBoxInPage(activePage.id, tempId, bbox)
-                }
-                onDeleteQuestion={(tempId) => deleteQuestionFromPage(activePage.id, tempId)}
-                onAddManualQuestion={(bbox) => addManualQuestionToPage(activePage.id, bbox)}
-                onAddFigure={(qId, bbox) => addFigureToQuestion(activePage.id, qId, bbox)}
-                onUpdateFigureBBox={(qId, figId, bbox) =>
-                  updateFigureBBoxInPage(activePage.id, qId, figId, bbox)
-                }
-                onDeleteFigure={(qId, figId) =>
-                  deleteFigureFromQuestion(activePage.id, qId, figId)
-                }
-              />
+              {viewport?.mode === 'expanded-dual' && (
+                <div className="mb-2 flex justify-end px-4">
+                  <button
+                    type="button"
+                    onClick={() => setPreferSinglePane((v) => !v)}
+                    className="lg-pill-btn h-8 px-3 text-[12px] font-medium text-[var(--lg-accent)]"
+                  >
+                    {preferSinglePane
+                      ? t('responsiveWorkbench.layout.switchToDual')
+                      : t('responsiveWorkbench.layout.switchToSingle')}
+                  </button>
+                </div>
+              )}
 
-              <section aria-label={t('capture.list.ariaLabel')} className="space-y-3 px-4 pt-4">
-                {activePage.questions.length === 0 ? (
-                  <div className="lg-card px-4 py-8 text-center">
-                    <p className="text-[15px] font-medium text-[var(--lg-text)]">
-                      {activePage.status === 'recognizing' ||
-                      activePage.status === 'queued' ||
-                      activePageStreaming
-                        ? t('capture.saveBar.locating')
-                        : t('capture.list.emptyTitle')}
-                    </p>
-                    {activePage.status !== 'recognizing' &&
-                      activePage.status !== 'queued' &&
-                      !activePageStreaming && (
-                        <p className="mt-1 text-[13px] text-[var(--lg-text-secondary)]">
-                          {t('capture.list.emptyManualHint')}
-                        </p>
-                      )}
-                  </div>
-                ) : (
-                  <div className="space-y-3">
-                    {activePage.questions.map((q, idx) => (
-                      <QuestionReviewCard
-                        key={q.tempId}
-                        index={idx}
-                        question={q}
-                        sourceBlob={activePage.normalizedImage!.blob}
-                        isSelected={q.tempId === activePage.selectedQuestionId}
-                        disabled={saving || activePage.saved || activePageStreaming}
-                        onSelect={() => selectQuestionInPage(activePage.id, q.tempId)}
-                        onToggleSelected={() =>
-                          toggleQuestionSelectedInPage(activePage.id, q.tempId)
+              <div
+                className={isDualCapture ? 'workbench-dual-grid px-4' : ''}
+                style={
+                  isDualCapture
+                    ? {
+                        gridTemplateColumns: viewport?.isFoldSquareExpanded
+                          ? 'minmax(0, 1fr) minmax(0, 1fr)'
+                          : 'minmax(0, 42fr) minmax(0, 58fr)',
+                        gap: `${viewport?.creaseGapPx ?? 16}px`,
+                      }
+                    : undefined
+                }
+              >
+                <div className={isDualCapture ? 'workbench-dual-pane workbench-dual-pane-sticky' : ''}>
+                  <BBoxEditor
+                    key={activePage.id}
+                    imageUrl={activePage.thumbnailUrl}
+                    imageWidth={activePage.normalizedImage.width}
+                    imageHeight={activePage.normalizedImage.height}
+                    questions={activePage.questions}
+                    selectedQuestionId={activePage.selectedQuestionId}
+                    onnxLayoutBlocks={activePage.onnxLayoutBlocks}
+                    showOnnxLayoutOverlay={advancedConfig.showOnnxLayoutOverlay}
+                    streamingLayout={activePageStreaming}
+                    disabled={saving || activePage.saved || activePageStreaming}
+                    onSelectQuestion={(tempId) => {
+                      selectQuestionInPage(activePage.id, tempId);
+                      if (tempId) {
+                        const targetEl = reviewCardRefs.current.get(tempId);
+                        targetEl?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+                      }
+                    }}
+                    onToggleQuestionSelected={(tempId) =>
+                      toggleQuestionSelectedInPage(activePage.id, tempId)
+                    }
+                    onUpdateQuestionBBox={(tempId, bbox) =>
+                      updateQuestionBBoxInPage(activePage.id, tempId, bbox)
+                    }
+                    onDeleteQuestion={(tempId) => deleteQuestionFromPage(activePage.id, tempId)}
+                    onAddManualQuestion={(bbox) => addManualQuestionToPage(activePage.id, bbox)}
+                    onAddDirectOcrQuestion={(bbox) =>
+                      addDirectOcrQuestionToPage(activePage.id, bbox)
+                    }
+                    onAddFigure={(qId, bbox) => addFigureToQuestion(activePage.id, qId, bbox)}
+                    onUpdateFigureBBox={(qId, figId, bbox) =>
+                      updateFigureBBoxInPage(activePage.id, qId, figId, bbox)
+                    }
+                    onDeleteFigure={(qId, figId) =>
+                      deleteFigureFromQuestion(activePage.id, qId, figId)
+                    }
+                    onMergeSelectedQuestions={() => {
+                      mergeSelectedQuestionsInPage(activePage.id);
+                    }}
+                  />
+                </div>
+
+                <section
+                  aria-label={t('capture.list.ariaLabel')}
+                  className={isDualCapture ? 'workbench-dual-pane space-y-3 pt-1' : 'space-y-3 px-4 pt-4'}
+                >
+                  {activePage.questions.length === 0 ? (
+                    <div className="lg-card px-4 py-8 text-center">
+                      <p className="text-[15px] font-medium text-[var(--lg-text)]">
+                        {activePage.status === 'recognizing' ||
+                        activePage.status === 'queued' ||
+                        activePageStreaming
+                          ? t('capture.saveBar.locating')
+                          : t('capture.list.emptyTitle')}
+                      </p>
+                      {activePage.status !== 'recognizing' &&
+                        activePage.status !== 'queued' &&
+                        !activePageStreaming && (
+                          <p className="mt-1 text-[13px] text-[var(--lg-text-secondary)]">
+                            {t('capture.list.emptyManualHint')}
+                          </p>
+                        )}
+                    </div>
+                  ) : (
+                    <div className="space-y-3">
+                      {(() => {
+                        const activePageIndex = pages.findIndex((p) => p.id === activePage.id);
+                        let crossPagePrev: {
+                          pageNumber: number;
+                          question: (typeof activePage.questions)[number];
+                        } | null = null;
+                        for (let i = activePageIndex - 1; i >= 0; i -= 1) {
+                          const cand = pages[i];
+                          if (
+                            cand.status === 'ready' &&
+                            !cand.saved &&
+                            !cand.streamingLayout &&
+                            cand.questions.length > 0
+                          ) {
+                            crossPagePrev = {
+                              pageNumber: i + 1,
+                              question: cand.questions[cand.questions.length - 1],
+                            };
+                            break;
+                          }
                         }
-                        onChange={(updater) =>
-                          patchQuestionInPage(activePage.id, q.tempId, updater)
-                        }
-                        onDelete={() => deleteQuestionFromPage(activePage.id, q.tempId)}
-                        onDeleteFigure={(figId) =>
-                          deleteFigureFromQuestion(activePage.id, q.tempId, figId)
-                        }
-                        onReRecognize={() =>
-                          void reRecognizeQuestionInPage(activePage.id, q.tempId)
-                        }
-                      />
-                    ))}
-                  </div>
-                )}
-              </section>
+
+                        return activePage.questions.map((q, idx) => {
+                          const isFirstOnPage = idx === 0;
+                          const prevQuestion = isFirstOnPage
+                            ? crossPagePrev?.question ?? null
+                            : activePage.questions[idx - 1];
+                          const isCrossPage = Boolean(isFirstOnPage && crossPagePrev);
+                          const canMergeIntoPrev = Boolean(
+                            prevQuestion &&
+                              !activePage.saved &&
+                              !q.recognizing &&
+                              !prevQuestion.recognizing,
+                          );
+                          const showCrossPageContinuationHint = Boolean(
+                            isCrossPage &&
+                              prevQuestion &&
+                              canMergeIntoPrev &&
+                              queueStats.processingCount === 0 &&
+                              detectCrossPageContinuation(prevQuestion, q),
+                          );
+
+                          return (
+                            <div
+                              key={q.tempId}
+                              ref={(el) => {
+                                if (el) {
+                                  reviewCardRefs.current.set(q.tempId, el);
+                                } else {
+                                  reviewCardRefs.current.delete(q.tempId);
+                                }
+                              }}
+                            >
+                              <QuestionReviewCard
+                                index={idx}
+                                question={q}
+                                sourceBlob={activePage.normalizedImage!.blob}
+                                onnxLayoutBlocks={activePage.onnxLayoutBlocks}
+                                nativeOcrLines={activePage.nativeOcrLines}
+                                isSelected={q.tempId === activePage.selectedQuestionId}
+                                disabled={saving || activePage.saved || activePageStreaming}
+                                canMergeIntoPrev={canMergeIntoPrev}
+                                mergePrevIsCrossPage={isCrossPage}
+                                mergePrevPageNumber={isCrossPage ? crossPagePrev?.pageNumber : undefined}
+                                showCrossPageContinuationHint={showCrossPageContinuationHint}
+                                onSelect={() => selectQuestionInPage(activePage.id, q.tempId)}
+                                onToggleSelected={() =>
+                                  toggleQuestionSelectedInPage(activePage.id, q.tempId)
+                                }
+                                onChange={(updater) =>
+                                  patchQuestionInPage(activePage.id, q.tempId, updater)
+                                }
+                                onDelete={() => deleteQuestionFromPage(activePage.id, q.tempId)}
+                                onDeleteFigure={(figId) =>
+                                  deleteFigureFromQuestion(activePage.id, q.tempId, figId)
+                                }
+                                onReRecognize={() =>
+                                  void reRecognizeQuestionInPage(activePage.id, q.tempId)
+                                }
+                                onMergeIntoPrev={() => {
+                                  mergeQuestionIntoPrevious(activePage.id, q.tempId);
+                                }}
+                              />
+                            </div>
+                          );
+                        });
+                      })()}
+                    </div>
+                  )}
+                </section>
+              </div>
             </>
           )}
 

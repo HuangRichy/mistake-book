@@ -22,11 +22,15 @@ import type {
   NativeIOSKitPlugin,
   NativeLocaleConfigOptions,
   PickLocalIpaResult,
+  PickPhotosOptions,
+  PickPhotosResult,
   PreparedPackageInfo,
   PrepareRenewalOrUpdateOptions,
   PresentAlertOptions,
   PresentAlertResult,
   PrintPdfResult,
+  RecognizeTextLayoutOptions,
+  RecognizeTextLayoutResult,
   RenewCachedThirdPartyAppOptions,
   ScheduleExpiryReminderOptions,
   ScheduleExpiryReminderResult,
@@ -236,6 +240,16 @@ class NativeIOSKitWeb extends WebPlugin implements NativeIOSKitPlugin {
     _options?: EndCaptureLiveActivityOptions,
   ): Promise<EndCaptureLiveActivityResult> {
     return { ended: true, mode: 'none', alertTriggered: false };
+  }
+
+  async recognizeTextLayout(
+    _options: RecognizeTextLayoutOptions,
+  ): Promise<RecognizeTextLayoutResult> {
+    return { supported: false, engine: 'none', elapsedMs: 0, lines: [] };
+  }
+
+  async pickPhotos(_options?: PickPhotosOptions): Promise<PickPhotosResult> {
+    throw this.unavailable('原生半屏相册选择器仅在 iOS App 内可用');
   }
 }
 

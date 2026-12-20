@@ -6,7 +6,9 @@ import {
   type DeviceRecord,
   type ProgressEvent,
 } from '../api';
+import FriendlyErrorBox from '../components/FriendlyErrorBox';
 import { dict, type Lang } from '../i18n';
+import { evaluateSetupDualUpdate } from '../utils/autoUpdatePolicy';
 
 import type { InstallSource } from '../App';
 
@@ -36,6 +38,11 @@ export default function DevicesScreen({
   const [progress, setProgress] = useState<ProgressEvent | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [mobileUpdatePrompt, setMobileUpdatePrompt] = useState<{
+    udid: string;
+    currentTag: string;
+    remoteTag: string;
+  } | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -93,19 +100,27 @@ export default function DevicesScreen({
 
   const anyInstallBusy = activeInstallSource !== null || busyUdid !== null;
 
-  const handleRenew = async (udid: string) => {
+  const executeRenew = async (
+    udid: string,
+    mode: 'keep_current' | 'install_new' = 'install_new',
+  ) => {
     if (anyInstallBusy || pairingBusyUdid !== null) return;
     if (!account?.signed_in) {
       setError(t.renewSignInFirst);
       return;
     }
     if (!onAcquireInstallSource('devices')) return;
+    const rec = records.find((r) => r.udid === udid);
+    const targetTag =
+      mode === 'keep_current' && rec?.release_tag && rec.release_tag !== 'local'
+        ? rec.release_tag
+        : null;
     setBusyUdid(udid);
     setProgress({ source: 'devices', text: t.renewing, pct: 8 });
     setError(null);
     setNotice(null);
     try {
-      await api.install(udid, null, 'devices');
+      await api.install(udid, null, 'devices', targetTag);
       await load();
     } catch (err) {
       setError(parseError(err).message);
@@ -113,6 +128,50 @@ export default function DevicesScreen({
       setBusyUdid(null);
       onReleaseInstallSource('devices');
     }
+  };
+
+  const handleRenew = async (udid: string) => {
+    if (anyInstallBusy || pairingBusyUdid !== null) return;
+    if (!account?.signed_in) {
+      setError(t.renewSignInFirst);
+      return;
+    }
+    const rec = records.find((r) => r.udid === udid);
+    if (rec?.release_tag) {
+      try {
+        const timeoutPromise = new Promise<null>((resolve) => {
+          window.setTimeout(() => resolve(null), 3000);
+        });
+        const checkPromise = (async () => {
+          const [settings, updates] = await Promise.all([
+            api.getSettings(),
+            api.checkUpdates(undefined, 3000),
+          ]);
+          if (!updates.mobile?.tag) return null;
+          const evalRes = evaluateSetupDualUpdate({
+            currentSetupVersion: '0.0.0',
+            remoteSetupVersion: null,
+            ignoredSetupVersion: null,
+            deviceOrCachedMobileVersion: rec.release_tag,
+            remoteMobileVersion: updates.mobile.tag,
+            channel: settings.update_channel,
+          });
+          if (evalRes.mobileUpdate.shouldPrompt) {
+            return { udid, currentTag: rec.release_tag, remoteTag: updates.mobile.tag };
+          }
+          return null;
+        })().catch(() => null);
+
+        const promptInfo = await Promise.race([checkPromise, timeoutPromise]);
+        if (promptInfo) {
+          setMobileUpdatePrompt(promptInfo);
+          return;
+        }
+      } catch {
+        // 静默放行，绝不阻塞续签
+      }
+    }
+    await executeRenew(udid);
   };
 
   const handleInjectPairing = async (udid: string) => {
@@ -186,7 +245,7 @@ export default function DevicesScreen({
         </button>
       </div>
 
-      {error && <div className="banner banner-err">{error}</div>}
+      {error && <FriendlyErrorBox error={error} lang={lang} />}
       {notice && <div className="banner banner-ok">{notice}</div>}
 
       {records.length === 0 ? (
@@ -299,6 +358,41 @@ export default function DevicesScreen({
             </div>
           );
         })
+      )}
+
+      {mobileUpdatePrompt && (
+        <div className="modal-backdrop">
+          <div className="modal">
+            <h3>{t.autoUpdatePromptTitle}</h3>
+            <p className="muted">
+              {t.autoUpdatePromptMessage(mobileUpdatePrompt.remoteTag, mobileUpdatePrompt.currentTag)}
+            </p>
+            <div className="row" style={{ marginTop: 14, justifyContent: 'flex-end' }}>
+              <button
+                type="button"
+                className="btn"
+                onClick={() => {
+                  const target = mobileUpdatePrompt.udid;
+                  setMobileUpdatePrompt(null);
+                  void executeRenew(target, 'keep_current');
+                }}
+              >
+                {t.autoUpdateKeepCurrent}
+              </button>
+              <button
+                type="button"
+                className="btn btn-primary"
+                onClick={() => {
+                  const target = mobileUpdatePrompt.udid;
+                  setMobileUpdatePrompt(null);
+                  void executeRenew(target, 'install_new');
+                }}
+              >
+                {t.autoUpdateInstallNew}
+              </button>
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );

@@ -1,4 +1,4 @@
-import { useMemo, useState, type ReactNode } from 'react';
+import { createContext, useContext, useMemo, useRef, useState, type ReactNode } from 'react';
 import { AlertCircle, ArrowLeft, CheckCircle2, ChevronLeft, Info } from 'lucide-react';
 import { isNativeIOSPlatform } from 'native-ios-kit';
 import { t, useI18n } from '../../../i18n';
@@ -8,6 +8,11 @@ import {
   type NativeTopBarItem,
 } from '../../../utils/nativeIOSKit';
 import { useIsAndroidM3, useIsHarmonyDesign } from '../../../utils/platform';
+import { useHideTabBarForSubpage } from '../../../utils/nativeTabBar';
+import { FriendlyErrorBanner } from '../../../components/FriendlyErrorBanner';
+import { formatFriendlyError } from '../../../utils/friendlyError';
+
+export const SettingsDualPaneContext = createContext(false);
 
 export type SettingsSubpageId =
   | 'appearance'
@@ -21,6 +26,8 @@ export type SettingsSubpageId =
 export interface StatusNotice {
   type: 'success' | 'error' | 'info';
   text: string;
+  rawError?: unknown;
+  context?: string;
 }
 
 export const DEFAULT_OPENAI_BASE_URL = 'https://api.openai.com/v1';
@@ -68,6 +75,20 @@ export function formatLogTime(ts: number): string {
 
 export function NoticeBanner({ notice }: { notice: StatusNotice | null }) {
   if (!notice) return null;
+
+  if (notice.type === 'error') {
+    const errorInput = notice.rawError ?? notice.text;
+    const classified = formatFriendlyError(errorInput, notice.context);
+    if (notice.rawError !== undefined || classified.category !== 'unknown') {
+      return (
+        <FriendlyErrorBanner
+          error={errorInput}
+          context={notice.context}
+          compact
+        />
+      );
+    }
+  }
 
   const tone =
     notice.type === 'success' ? 'success' : notice.type === 'error' ? 'error' : 'info';
@@ -126,13 +147,16 @@ export function SubpageShell({
   const hasNativeChrome = hasNativeShellChrome();
   const isAndroidM3 = useIsAndroidM3();
   const isHarmonyDesign = useIsHarmonyDesign();
+  const isDualPane = useContext(SettingsDualPaneContext);
+  useHideTabBarForSubpage(!isDualPane);
   const resolvedZIndexClass = zIndexClass ?? (isAndroidM3 ? 'z-[35]' : 'z-[28]');
   const [subpageScrolled, setSubpageScrolled] = useState(false);
+  const subpageTopEdgeRef = useRef<HTMLDivElement | null>(null);
   const { t: tr } = useI18n();
   const resolvedBackLabel = backLabel ?? tr('settings.title');
 
   const nativeTopBarConfig = useMemo(() => {
-    if (!hasNativeChrome) return null;
+    if (!hasNativeChrome || isDualPane) return null;
     return {
       priority: nativeTopBarPriority,
       allowWhileTabBarHidden: allowNativeTopBarWhileTabBarHidden,
@@ -149,6 +173,7 @@ export function SubpageShell({
     };
   }, [
     hasNativeChrome,
+    isDualPane,
     nativeTopBarPriority,
     allowNativeTopBarWhileTabBarHidden,
     title,
@@ -159,10 +184,28 @@ export function SubpageShell({
 
   useNativeTopBar(nativeTopBarConfig);
 
+  if (isDualPane) {
+    return (
+      <div
+        className="settings-detail relative w-full overflow-hidden rounded-2xl border border-[var(--lg-separator)] bg-[var(--lg-bg)] pb-6"
+        role="region"
+        aria-label={title}
+      >
+        <div className="flex items-center justify-between gap-2 border-b border-[var(--lg-separator)] px-4 py-3">
+          <h2 className="text-[17px] font-semibold tracking-[-0.015em] text-[var(--lg-text)]">
+            {title}
+          </h2>
+          {rightAction && <div className="flex shrink-0 items-center">{rightAction}</div>}
+        </div>
+        <div className="space-y-6 px-4 pt-4">{children}</div>
+      </div>
+    );
+  }
+
   if (isAndroidM3) {
     return (
       <div
-        className={`fixed inset-0 ${resolvedZIndexClass} overflow-y-auto bg-[var(--md-sys-color-surface)] pb-[calc(4rem+var(--safe-bottom))]`}
+        className={`settings-detail fixed inset-0 ${resolvedZIndexClass} overflow-y-auto bg-[var(--md-sys-color-surface)] pb-[calc(44px+var(--safe-bottom))]`}
         role="region"
         aria-label={title}
         onScroll={(e) => {
@@ -203,51 +246,68 @@ export function SubpageShell({
 
   return (
     <div
-      className={`fixed inset-x-0 bottom-0 top-0 ${resolvedZIndexClass} mx-auto w-full overflow-y-auto bg-[var(--lg-bg)] pb-[calc(6.5rem+var(--safe-bottom))] ${
+      className={`settings-detail fixed inset-x-0 bottom-0 top-0 ${resolvedZIndexClass} mx-auto w-full overflow-hidden bg-[var(--lg-bg)] ${
         isHarmonyDesign ? 'hm-subpage-shell' : 'max-w-md'
       }`}
       role="region"
       aria-label={title}
     >
-      {hasNativeChrome ? (
-        isNativeIOS ? (
-          <div aria-hidden="true" className="ios-scroll-edge-top no-print" />
-        ) : null
-      ) : (
-        <header
-          className="lg-subpage-header sticky top-0 z-40 grid grid-cols-[minmax(76px,1fr)_auto_minmax(76px,1fr)] items-center px-1.5 pb-2"
-          style={{ paddingTop: 'calc(var(--safe-top) + 8px)' }}
-        >
-          <button
-            type="button"
-            onClick={onBack}
-            className="inline-flex min-h-[44px] items-center justify-self-start gap-0.5 rounded-full pl-1 pr-2.5 text-[16px] text-[var(--lg-accent)] active:opacity-60"
-          >
-            <ChevronLeft className="h-[22px] w-[22px]" strokeWidth={2.4} />
-            <span className="truncate">{resolvedBackLabel}</span>
-          </button>
-
-          <h2 className="lg-nav-title max-w-[56vw] truncate text-center sm:max-w-[240px]">
-            {title}
-          </h2>
-
-          <div className="flex min-h-[44px] items-center justify-end justify-self-end pr-2.5">
-            {rightAction}
-          </div>
-        </header>
+      {hasNativeChrome && isNativeIOS && (
+        <div
+          aria-hidden="true"
+          ref={subpageTopEdgeRef}
+          style={{ opacity: 0 }}
+          className="ios-subpage-scroll-edge-top no-print"
+        />
       )}
 
       <div
-        className={`relative z-0 space-y-6 px-4 pt-5 ${
-          isHarmonyDesign ? 'mx-auto w-full max-w-[720px]' : ''
-        }`}
-        style={
-          hasNativeChrome
-            ? { paddingTop: 'calc(var(--safe-top) + 60px)' }
-            : undefined
-        }
+        className="h-full w-full overflow-y-auto overscroll-y-contain pb-[calc(44px+var(--safe-bottom))]"
+        onScroll={(e) => {
+          const st = e.currentTarget.scrollTop;
+          if (subpageTopEdgeRef.current) {
+            subpageTopEdgeRef.current.style.opacity = String(Math.min(1, Math.max(0, st / 28)));
+          }
+          const next = st > 8;
+          setSubpageScrolled((prev) => (prev === next ? prev : next));
+        }}
       >
-        {children}
+        {!hasNativeChrome && (
+          <header
+            className="lg-subpage-header sticky top-0 z-40 grid grid-cols-[minmax(76px,1fr)_auto_minmax(76px,1fr)] items-center px-1.5 pb-2"
+            style={{ paddingTop: 'calc(var(--safe-top) + 8px)' }}
+          >
+            <button
+              type="button"
+              onClick={onBack}
+              className="inline-flex min-h-[44px] items-center justify-self-start gap-0.5 rounded-full pl-1 pr-2.5 text-[16px] text-[var(--lg-accent)] active:opacity-60"
+            >
+              <ChevronLeft className="h-[22px] w-[22px]" strokeWidth={2.4} />
+              <span className="truncate">{resolvedBackLabel}</span>
+            </button>
+
+            <h2 className="lg-nav-title max-w-[56vw] truncate text-center sm:max-w-[240px]">
+              {title}
+            </h2>
+
+            <div className="flex min-h-[44px] items-center justify-end justify-self-end pr-2.5">
+              {rightAction}
+            </div>
+          </header>
+        )}
+
+        <div
+          className={`relative z-0 space-y-6 px-4 pt-5 ${
+            isHarmonyDesign ? 'mx-auto w-full max-w-[720px]' : ''
+          }`}
+          style={
+            hasNativeChrome
+              ? { paddingTop: 'calc(var(--safe-top) + 64px)' }
+              : undefined
+          }
+        >
+          {children}
+        </div>
       </div>
     </div>
   );

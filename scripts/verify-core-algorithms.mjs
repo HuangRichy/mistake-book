@@ -80,8 +80,14 @@ function transpileGraph(absEntryPath) {
   // 移除纯样式副作用导入（如 katex.min.css），Node ESM 环境下不加载 CSS
   code = code.replace(/^\s*import\s+['"][^'"]+\.css['"];?\s*$/gm, '');
 
-  // 递归转译本地相对路径导入并重写为 .mjs
+  // 递归转译本地相对路径导入与本地 workspace 插件 native-ios-kit 并重写为 .mjs
   const rewriteSpecifier = (spec) => {
+    if (spec === 'native-ios-kit') {
+      const targetOut = transpileGraph(path.join(rootDir, 'plugins/native-ios-kit/src/index.ts'));
+      let rel = path.relative(path.dirname(outPath), targetOut).replace(/\\/g, '/');
+      if (!rel.startsWith('.')) rel = `./${rel}`;
+      return rel;
+    }
     if (!spec.startsWith('.')) return spec;
     const resolved = resolveLocalTsFile(absEntryPath, spec);
     if (!resolved) return spec;
@@ -94,7 +100,7 @@ function transpileGraph(absEntryPath) {
   };
 
   code = code.replace(
-    /((?:import|export)\s+(?:[\s\S]*?\s+from\s+)?)(['"])(\.[^'"]+)\2/g,
+    /((?:import|export)\s+(?:[\s\S]*?\s+from\s+)?)(['"])(\.[^'"]+|native-ios-kit)\2/g,
     (_m, prefix, quote, spec) => `${prefix}${quote}${rewriteSpecifier(spec)}${quote}`,
   );
   code = code.replace(
@@ -1129,6 +1135,203 @@ try {
     );
   }
 
+  // 12. SemVer 2.0 预发布版本排序、真相源对齐与正式版/快照版更新通道筛选测试
+  {
+    const verMod = await loadTsModule('src/services/update/versionCompare.ts');
+    const {
+      compareSemVer,
+      isPrereleaseVersion,
+      isNewerVersion,
+      resolveEffectiveInstalledVersion,
+      getDefaultUpdateChannel,
+      selectBestReleaseForChannel,
+    } = verMod;
+
+    const ordered = [
+      '0.3.5',
+      '0.4.0-snapshot.1',
+      '0.4.0-snapshot.2',
+      '0.4.0-snapshot.10',
+      '0.4.0',
+      '0.4.1-snapshot.1',
+    ];
+    for (let i = 0; i < ordered.length - 1; i += 1) {
+      assert.ok(
+        compareSemVer(ordered[i], ordered[i + 1]) < 0,
+        `SemVer 排序断言失败：期望 ${ordered[i]} < ${ordered[i + 1]}`,
+      );
+      assert.equal(isNewerVersion(ordered[i], ordered[i + 1]), true);
+      assert.equal(isNewerVersion(ordered[i + 1], ordered[i]), false);
+    }
+    assert.equal(compareSemVer('v0.4.0-snapshot.1', '0.4.0-snapshot.1'), 0);
+    assert.equal(isPrereleaseVersion('v0.4.0-snapshot.1'), true);
+    assert.equal(isPrereleaseVersion('0.4.0-beta.2'), true);
+    assert.equal(isPrereleaseVersion('0.3.5'), false);
+    assert.equal(isPrereleaseVersion('v0.4.0'), false);
+
+    // 本机版本真相源对齐：iOS 原生 CFBundleShortVersionString='0.4.0' 不得掩盖 '__APP_VERSION__'='0.4.0-snapshot.1'
+    assert.equal(
+      resolveEffectiveInstalledVersion('0.4.0', '0.4.0-snapshot.1'),
+      '0.4.0-snapshot.1',
+      '必须优先采信 Vite 注入的完整快照版本号，防止漏掉 snapshot.2 或正式版 0.4.0',
+    );
+    assert.equal(getDefaultUpdateChannel('0.4.0-snapshot.1'), 'snapshot');
+    assert.equal(getDefaultUpdateChannel('0.3.5'), 'stable');
+
+    const mockReleases = [
+      { tag_name: 'v0.4.0-snapshot.3', draft: true, prerelease: true, assets: ['MistakeBook-unsigned.ipa'] },
+      { tag_name: 'v0.4.0-snapshot.2', draft: false, prerelease: true, assets: ['MistakeBook-unsigned.ipa'] },
+      { tag_name: 'v0.4.0-snapshot.1', draft: false, prerelease: true, assets: ['MistakeBook-unsigned.ipa'] },
+      { tag_name: 'v0.3.5', draft: false, prerelease: false, assets: ['MistakeBook-unsigned.ipa'] },
+      { tag_name: 'v0.5.0-snapshot.1', draft: false, prerelease: true, assets: ['only-android.apk'] },
+    ];
+    const hasIpa = (r) => r.assets.some((a) => a.endsWith('.ipa'));
+
+    const pickedStable = selectBestReleaseForChannel(mockReleases, 'stable', hasIpa);
+    assert.equal(pickedStable?.tag_name, 'v0.3.5', '正式版通道必须跳过全部快照版与草稿');
+
+    const pickedSnapshot = selectBestReleaseForChannel(mockReleases, 'snapshot', hasIpa);
+    assert.equal(
+      pickedSnapshot?.tag_name,
+      'v0.4.0-snapshot.2',
+      '快照版通道必须过滤缺失当前平台资产的 release 并选出最高版本号',
+    );
+
+    // 正式版 v0.4.0 发布后，快照通道设备应自动选出更高的正式版 v0.4.0
+    const withStable040 = [
+      ...mockReleases,
+      { tag_name: 'v0.4.0', draft: false, prerelease: false, assets: ['MistakeBook-unsigned.ipa'] },
+    ];
+    const pickedAfterStable = selectBestReleaseForChannel(withStable040, 'snapshot', hasIpa);
+    assert.equal(
+      pickedAfterStable?.tag_name,
+      'v0.4.0',
+      '更高正式版发布后，快照通道必须平滑升级至正式版 v0.4.0',
+    );
+  }
+
+  // 13. 端侧 PP-DocLayout ONNX 输出解码、类内 NMS、跨类去重与端云题框融合测试
+  {
+    const layoutMod = await loadTsModule('src/services/layout/layoutPostprocess.ts');
+    const {
+      decodePPDocLayoutOutput,
+      fuseQuestionsWithOnnxLayout,
+      buildFigureExclusionBoxes,
+    } = layoutMod;
+
+    // 构造第 0 步实测格式 [N, 6] Float32Array: [class_id, score, x1, y1, x2, y2]（原图 1000×1000）
+    const rawDetections = new Float32Array([
+      // image (1) 与 chart (18) 在同一位置重叠 -> 跨类去重保留更高分 image
+      1, 0.89, 200, 300, 500, 460,
+      18, 0.72, 202, 302, 498, 458,
+      // 两个高重叠 text (2) -> 类内 NMS 保留 0.92
+      2, 0.92, 100, 120, 900, 260,
+      2, 0.65, 104, 122, 896, 258,
+      // formula (7)
+      7, 0.84, 120, 480, 880, 560,
+      // header (13) -> header_footer
+      13, 0.91, 100, 10, 900, 48,
+      // 低分尾部噪声 -> 过滤
+      2, 0.14, 100, 600, 400, 650,
+    ]);
+    const decoded = decodePPDocLayoutOutput(rawDetections, 7, 1000, 1000);
+    assert.equal(decoded.length, 4, `解码+NMS+跨类去重后应剩 4 个有效版面块，实际 ${decoded.length}`);
+    assert.equal(decoded.filter((b) => b.category === 'figure').length, 1, '重叠 image/chart 应去重为 1 个 figure');
+    assert.equal(decoded.filter((b) => b.category === 'header_footer').length, 1, 'header 应归类为 header_footer');
+
+    // 端云题框融合：应补全被切半的底行 formula，但绝不吞入上方 header_footer，且能对齐高重合 figure
+    const vlmQuestions = [
+      {
+        label: '1',
+        bbox: [120, 100, 520, 900], // 底部切掉了 y=520..560 的 formula
+        figureBBoxes: [[305, 208, 455, 492]], // 略窄于端侧 figure [300, 200, 460, 500]
+      },
+    ];
+    const fused = fuseQuestionsWithOnnxLayout(vlmQuestions, decoded);
+    assert.ok(
+      fused[0].bbox[2] >= 556,
+      `融合后题框底边应包全被切半的 formula (ymax=560)，实际 ymax=${fused[0].bbox[2]}`,
+    );
+    assert.ok(
+      fused[0].bbox[0] >= 100,
+      `融合后题框顶边绝不得吞入 y=10..48 的 header_footer，实际 ymin=${fused[0].bbox[0]}`,
+    );
+    assert.equal(fused[0].figureBBoxes[0][0], 300, '插图应与高重合端侧 figure 像素对齐');
+
+    // 无感降级：当 onnxBlocks 为空或 undefined 时保持 VLM 结果原样返回
+    const fallbackSame = fuseQuestionsWithOnnxLayout(vlmQuestions, null);
+    assert.deepEqual(fallbackSame, vlmQuestions, '端侧无输出时必须原样无感降级回纯 VLM');
+
+    // 14. 硬禁区防吞行 + 防自我抹白守卫 + 残留墨迹定点抹白双重测试
+    const figBBox = [400, 300, 470, 440]; // 行内小结构式（环氧乙烷）
+    const qBBox = [250, 80, 620, 920];
+    const layoutForExclusion = [
+      // 上方相邻反应条件行 `OH(aq) → Ag`（重心在 FIG_0 外部）-> 必须纳入硬禁区
+      { category: 'formula', rawLabel: 'formula', classId: 7, bbox: [350, 260, 396, 480], score: 0.88 },
+      // 下方相邻选项 A 正文行（重心在 FIG_0 外部）-> 必须纳入硬禁区
+      { category: 'text', rawLabel: 'text', classId: 2, bbox: [476, 100, 520, 860], score: 0.91 },
+      // 覆盖整条选项 D（含行内 FIG_0 核心中心）的大 formula 块 -> 防自我抹白守卫必须豁免！
+      { category: 'formula', rawLabel: 'formula', classId: 7, bbox: [392, 110, 482, 840], score: 0.85 },
+    ];
+    const exclusions = buildFigureExclusionBoxes(figBBox, qBBox, layoutForExclusion);
+    assert.equal(
+      exclusions.length,
+      2,
+      `硬禁区必须纳入上下相邻行并豁免覆盖 FIG_0 中心的大 formula 块，实际数量=${exclusions.length}`,
+    );
+    assert.ok(
+      exclusions.every((b) => !(b[0] <= 435 && b[2] >= 435 && b[1] <= 370 && b[3] >= 370)),
+      '任何硬禁区都绝不得覆盖 FIG_0 核心中心点',
+    );
+
+    // 验证 inkAwareCrop.ts 硬禁区防吞行 + eraseResidualInkInExclusionBoxes 定点洗白（保护主体骨架）
+    const { eraseResidualInkInExclusionBoxes } = await loadTsModule('src/utils/inkAwareCrop.ts');
+    const exW = 200;
+    const exH = 140;
+    const exRgba = new Uint8ClampedArray(exW * exH * 4).fill(255);
+    // 初始框：{ x: 50, y: 50, width: 100, height: 40 } -> top=50, bottom=90
+    // 上方紧邻 2px 处（y=34..48）有反应条件 `OH(aq) → Ag`，无禁区时极易被上扩吞入
+    drawRectRgba(exRgba, exW, exH, 62, 34, 136, 47, 24, 24, 24);
+    // 主体结构式骨架（y=56..84）
+    drawRectRgba(exRgba, exW, exH, 68, 56, 132, 60, 22, 22, 22);
+    drawRectRgba(exRgba, exW, exH, 68, 56, 72, 84, 22, 22, 22);
+    drawRectRgba(exRgba, exW, exH, 128, 56, 132, 84, 22, 22, 22);
+
+    const topExclusionPx = [{ x: 40, y: 30, width: 120, height: 19 }]; // 覆盖 y=30..49
+    const guardedCrop = computeInkAwareExpandedCropRect(
+      exRgba,
+      exW,
+      exH,
+      { x: 50, y: 50, width: 100, height: 40 },
+      { width: 1000, height: 1000 },
+      {
+        maxExpandRatio: 0.06,
+        breathingPx: 3,
+        idleWhiteMarginPx: 2,
+        exclusionBoxes: topExclusionPx,
+      },
+    );
+    assert.ok(
+      guardedCrop.y >= 47,
+      `存在上方硬禁区时，聚类绝不得向上吞入 y=34..47 的反应条件，实际 y=${guardedCrop.y}`,
+    );
+
+    // 验证裁剪后残留墨迹定点洗白：仅抹白禁区内独立残留，绝不洗白主体骨架
+    const postRgba = new Uint8ClampedArray(exW * exH * 4).fill(255);
+    drawRectRgba(postRgba, exW, exH, 70, 8, 120, 18, 22, 22, 22); // 顶边残留孤立墨迹（落入外部禁区）
+    drawRectRgba(postRgba, exW, exH, 70, 54, 130, 60, 22, 22, 22); // 主体骨架（位于主体核心区）
+    const erasedCount = eraseResidualInkInExclusionBoxes(
+      { width: exW, height: exH, data: postRgba },
+      [{ x: 50, y: 0, width: 100, height: 24 }],
+      { x: 50, y: 40, width: 100, height: 50 },
+    );
+    assert.ok(erasedCount > 0, '必须擦除落入外部禁区内的孤立残留墨迹');
+    const residualIdx = (12 * exW + 90) * 4;
+    assert.equal(postRgba[residualIdx], 255, '外部禁区内的孤立残留墨迹应被洗白为纯白');
+    const skeletonIdx = (57 * exW + 90) * 4;
+    assert.ok(postRgba[skeletonIdx] < 50, '主体结构式骨架像素绝不得被误洗白');
+  }
+
   // 19. P1-05 回归：bw_enhance 模式完整保留彩色配图与几何辅助线（绝不触发彩笔擦除），同时保留防洗白守卫
   {
     const imgProcMod = await loadTsModule('src/utils/imageProcessor.ts');
@@ -1229,8 +1432,1281 @@ try {
     assert.equal(thermalUnsliced.length, 1, '热敏连续卷纸不得被横向/纵向分页切片');
   }
 
+  // 22. 行内紧凑环氧乙烷防二跳蔓延与反应箭头硬停回归测试（`H` 左侧 6px 细长箭头 `→` + 箭头正上方 3px `Ca(OH)₂`）
+  {
+    const rxW = 300;
+    const rxH = 150;
+    const rxRgba = new Uint8ClampedArray(rxW * rxH * 4).fill(255);
+    // 初始框：{ x: 96, y: 54, width: 118, height: 46 } -> left=96, right=214, top=54, bottom=100
+    // 左侧反应箭头 `→`（x=68..88, y=77..81，距 H 左边界 x=95 仅 6px 窄缝）
+    drawRectRgba(rxRgba, rxW, rxH, 68, 78, 86, 80, 25, 25, 25); // 箭杆 w=19, h=3 (aspect 6.33)
+    drawRectRgba(rxRgba, rxW, rxH, 84, 77, 88, 81, 25, 25, 25); // 箭头尖
+    // 箭头正上方 3px 处的 `Ca(OH)₂` 文字块（y=59..73, x=48..88）
+    const condGlyphs = [
+      [48, 59, 55, 73], // C
+      [57, 63, 62, 73], // a
+      [64, 59, 67, 73], // (
+      [69, 59, 76, 73], // O
+      [78, 59, 84, 73], // H
+      [85, 65, 88, 73], // 2
+    ];
+    for (const [gx0, gy0, gx1, gy1] of condGlyphs) {
+      drawRectRgba(rxRgba, rxW, rxH, gx0, gy0, gx1, gy1, 25, 25, 25);
+    }
+
+    // 环氧乙烷主体 `H₂C—CH₂`（H 左边界 x=95 略被左框 x=96 擦切）
+    drawRectRgba(rxRgba, rxW, rxH, 95, 70, 97, 90, 22, 22, 22); // H 左竖
+    drawRectRgba(rxRgba, rxW, rxH, 102, 70, 104, 90, 22, 22, 22); // H 右竖
+    drawRectRgba(rxRgba, rxW, rxH, 97, 79, 102, 81, 22, 22, 22); // H 横杠
+    drawRectRgba(rxRgba, rxW, rxH, 107, 78, 113, 91, 22, 22, 22); // 2
+    drawRectRgba(rxRgba, rxW, rxH, 116, 72, 126, 88, 22, 22, 22); // C
+    drawRectRgba(rxRgba, rxW, rxH, 129, 80, 180, 82, 22, 22, 22); // —
+    drawRectRgba(rxRgba, rxW, rxH, 183, 72, 206, 88, 22, 22, 22); // CH₂
+    for (let s = 0; s <= 18; s += 1) {
+      drawRectRgba(rxRgba, rxW, rxH, 132 + s, 72 - s, 133 + s, 73 - s, 22, 22, 22);
+      drawRectRgba(rxRgba, rxW, rxH, 176 - s, 72 - s, 177 - s, 73 - s, 22, 22, 22);
+    }
+    // 顶部隔 3px 白隙的杂原子 `O`（y=40..50, x=149..161）
+    drawRectRgba(rxRgba, rxW, rxH, 149, 40, 161, 42, 22, 22, 22);
+    drawRectRgba(rxRgba, rxW, rxH, 149, 48, 161, 50, 22, 22, 22);
+    drawRectRgba(rxRgba, rxW, rxH, 149, 40, 151, 50, 22, 22, 22);
+    drawRectRgba(rxRgba, rxW, rxH, 159, 40, 161, 50, 22, 22, 22);
+
+    const rxRes = computeInkAwareExpandedCropRect(
+      rxRgba,
+      rxW,
+      rxH,
+      { x: 96, y: 54, width: 118, height: 46 },
+      { width: 1400, height: 1800 },
+      { maxExpandRatio: 0.04, breathingPx: 5, idleWhiteMarginPx: 3 },
+    );
+
+    assert.ok(rxRes.x <= 95, `输出框必须完整保留被擦切的 H（x=95），实际 x=${rxRes.x}`);
+    assert.ok(rxRes.y <= 40, `输出框必须完整保留顶部隔 3px 的 O（y=40），实际 y=${rxRes.y}`);
+    assert.ok(rxRes.x > 88, `输出框左边界必须硬停在反应箭头（止于 x=88）右侧，实际 x=${rxRes.x}`);
+
+    // 校验箭头及正上方 Ca(OH)₂ 区域 0 像素落入输出裁剪矩形
+    let bleedDarkPixels = 0;
+    const outX0 = rxRes.x;
+    const outX1 = rxRes.x + rxRes.width;
+    const outY0 = rxRes.y;
+    const outY1 = rxRes.y + rxRes.height;
+    for (let y = Math.max(59, outY0); y < Math.min(82, outY1); y += 1) {
+      for (let x = Math.max(48, outX0); x < Math.min(89, outX1); x += 1) {
+        const p = (y * rxW + x) * 4;
+        if (rxRgba[p] < 180) bleedDarkPixels += 1;
+      }
+    }
+    assert.equal(bleedDarkPixels, 0, `输出框绝不得吸入左侧反应箭头或上方 Ca(OH)₂，实际渗入像素=${bleedDarkPixels}`);
+  }
+
+  // 23. P1-07 回归：mergeRefinedStage1Figures 采纳 ONNX 精修坐标、保护 customBlob、并按需保留 Stage-2 额外非重叠插图
+  {
+    const reconcileMod = await loadTsModule('src/features/capture/streamReconcile.ts');
+    const { mergeRefinedStage1Figures } = reconcileMod;
+
+    const customBlob = new Blob(['custom'], { type: 'image/png' });
+    const existing = [
+      { id: 'FIG_0', bbox: [100, 100, 220, 260], cleanMode: 'remove_red_blue' },
+      { id: 'FIG_1', bbox: [300, 100, 420, 280], cleanMode: 'remove_red_blue', customBlob },
+      { id: 'FIG_2', bbox: [520, 120, 640, 320], cleanMode: 'remove_red_blue' },
+    ];
+    const refinedStage1 = [
+      { id: 'FIG_0', bbox: [96, 98, 226, 268], cleanMode: 'remove_red_blue' },
+      { id: 'FIG_1', bbox: [292, 94, 428, 290], cleanMode: 'remove_red_blue' },
+    ];
+
+    const mergedDone = mergeRefinedStage1Figures(existing, refinedStage1, true);
+    assert.equal(mergedDone.length, 3, '已完成识字融合应保留额外非重叠 Stage-2 插图 FIG_2');
+    assert.deepEqual(mergedDone[0].bbox, [96, 98, 226, 268], '未自定义 FIG_0 必须采纳 ONNX 精修坐标');
+    assert.deepEqual(mergedDone[1].bbox, [300, 100, 420, 280], '含 customBlob 的 FIG_1 必须原样保留');
+    assert.equal(mergedDone[2].id, 'FIG_2', '额外非重叠 Stage-2 插图 FIG_2 必须保留');
+
+    const mergedActive = mergeRefinedStage1Figures(existing, refinedStage1, false);
+    assert.equal(mergedActive.length, 2, '在途识字融合不得产生重复 ID 且应收敛至 stage1Figures');
+    assert.deepEqual(mergedActive[0].bbox, [96, 98, 226, 268]);
+    assert.deepEqual(mergedActive[1].bbox, [300, 100, 420, 280]);
+  }
+
+  // 24. P0-2 & P1-08 回归：ONNX 模型 SHA-256 Fail-Closed 校验与重定向落地 URL/私网拦截守卫
+  {
+    const modelMgrMod = await loadTsModule('src/services/layout/layoutModelManager.ts');
+    const { verifyModelSha256OrThrow, validateResolvedModelResponseUrl, MAX_MODEL_BYTES } =
+      modelMgrMod;
+
+    assert.equal(MAX_MODEL_BYTES, 180 * 1024 * 1024);
+    assert.throws(
+      () => verifyModelSha256OrThrow('huggingface', 'abcdef123456', ''),
+      '官方/镜像源在 WebCrypto 不可用（actualSha256 为空）时必须 Fail-Closed 抛错',
+    );
+    assert.throws(
+      () => verifyModelSha256OrThrow('hf_mirror', 'abcdef123456', '000000111111'),
+      '官方/镜像源 SHA-256 不匹配时必须抛错',
+    );
+    assert.doesNotThrow(() => verifyModelSha256OrThrow('huggingface', 'abcdef123456', 'abcdef123456'));
+    assert.doesNotThrow(() => verifyModelSha256OrThrow('custom', '', ''));
+
+    assert.doesNotThrow(() =>
+      validateResolvedModelResponseUrl('https://huggingface.co/repo/resolve/main/model.onnx', 'huggingface'),
+    );
+    for (const badUrl of [
+      'http://cdn.example.com/model.onnx',
+      'https://127.0.0.1/model.onnx',
+      'https://192.168.1.2/model.onnx',
+      'https://10.0.0.1/model.onnx',
+      'https://localhost/model.onnx',
+      'https://internal.service.internal/model.onnx',
+      'https://user:pass@huggingface.co/model.onnx',
+    ]) {
+      assert.throws(
+        () => validateResolvedModelResponseUrl(badUrl, 'huggingface'),
+        `官方/镜像源重定向必须拒绝非法地址: ${badUrl}`,
+      );
+      assert.throws(
+        () => validateResolvedModelResponseUrl(badUrl, 'hf_mirror'),
+        `镜像源重定向必须拒绝非法地址: ${badUrl}`,
+      );
+    }
+  }
+
+  // 25. P1-12 回归：GitHub 官方下载与 Release 页面 URL/端口/查询参数守卫
+  {
+    const signingMod = await loadTsModule('src/services/update/githubUrlGuards.ts');
+    const { isOfficialGitHubUrl, isOfficialGitHubReleasePageUrl } = signingMod;
+
+    assert.equal(
+      isOfficialGitHubUrl(
+        'https://github.com/HuangRichy/mistake-book/releases/download/v0.4.0-snapshot.2/MistakeBook-unsigned.ipa',
+      ),
+      true,
+    );
+    assert.equal(
+      isOfficialGitHubUrl(
+        'https://github.com:8443/HuangRichy/mistake-book/releases/download/v0.4.0-snapshot.2/MistakeBook-unsigned.ipa',
+      ),
+      false,
+      'isOfficialGitHubUrl 必须拒绝非默认端口',
+    );
+    assert.equal(
+      isOfficialGitHubReleasePageUrl(
+        'https://github.com/HuangRichy/mistake-book/releases/tag/v0.4.0-snapshot.2',
+      ),
+      true,
+    );
+    for (const badPage of [
+      'https://github.com:8443/HuangRichy/mistake-book/releases/tag/v0.4.0-snapshot.2',
+      'https://evil.github.com/HuangRichy/mistake-book/releases/tag/v0.4.0-snapshot.2',
+      'https://github.com/HuangRichy/mistake-book/releases/tag/v0.4.0-snapshot.2?foo=1',
+      'https://github.com/HuangRichy/mistake-book/releases/tag/v0.4.0-snapshot.2#frag',
+      'https://github.com/HuangRichy/mistake-book/releases/tag/..%2Fadmin',
+    ]) {
+      assert.equal(
+        isOfficialGitHubReleasePageUrl(badPage),
+        false,
+        `isOfficialGitHubReleasePageUrl 必须拒绝非法链接: ${badPage}`,
+      );
+    }
+  }
+
+  // 26. P1-17 回归：跨端分阶段单调 versionCode 槽位与越界抛错
+  {
+    const { computePlatformVersionCode } = await import('./sync-harmony-web.mjs');
+    const cases = [
+      ['0.3.6', 30600],
+      ['0.4.0-snapshot.1', 39901],
+      ['0.4.0-snapshot.2', 39902],
+      ['0.4.0-snapshot.39', 39939],
+      ['0.4.0-alpha.1', 39940],
+      ['0.4.0-beta.1', 39960],
+      ['0.4.0-rc.1', 39980],
+      ['0.4.0-rc.20', 39999],
+      ['0.4.0', 40000],
+    ];
+    let prev = 0;
+    for (const [ver, expected] of cases) {
+      const actual = computePlatformVersionCode(ver).versionCode;
+      assert.equal(actual, expected, `${ver} 的 versionCode 应为 ${expected}，实际 ${actual}`);
+      assert.ok(actual > prev, `versionCode 必须严格递增：${ver} (${actual}) <= ${prev}`);
+      prev = actual;
+    }
+    for (const badVer of ['0.4.0-snapshot.40', '0.4.0-rc.21', '0.4.0-snapshot.0', '0.100.0']) {
+      assert.throws(
+        () => computePlatformVersionCode(badVer),
+        `越界版本号必须抛错拒绝构建: ${badVer}`,
+      );
+    }
+  }
+
+  // 27. v0.4.0-snapshot.3 回归：同栏纵向重叠大题碎框自动归并 + 独立选择题防误合并
+  {
+    const { postProcessLayoutQuestions } = await loadTsModule(
+      'src/features/capture/vlmService.ts',
+    );
+    const organicFragments = [
+      {
+        label: '例3',
+        bbox: [80, 60, 320, 920],
+        figureBBoxes: [[130, 100, 260, 860]],
+        isMarked: true,
+        markReason: '黑圈',
+      },
+      {
+        label: '(1)',
+        bbox: [260, 65, 500, 915],
+        figureBBoxes: [[132, 102, 258, 858]], // 重复路线图，应 IoU 去重
+        isMarked: false,
+      },
+      {
+        label: '(2)',
+        bbox: [440, 62, 680, 918],
+        figureBBoxes: [[520, 120, 620, 320]], // 独立新结构式，应保留
+        isMarked: false,
+      },
+    ];
+    const fused = postProcessLayoutQuestions(organicFragments);
+    assert.equal(fused.length, 1, '同栏头尾重叠的有机大题碎框应收敛为唯一大题框');
+    assert.deepEqual(fused[0].bbox, [80, 60, 680, 920]);
+    assert.equal(fused[0].label, '例3', '合并后应优先保留父级大题号');
+    assert.equal(fused[0].isMarked, true, '合并后应保留 isMarked 并集');
+    assert.equal(fused[0].figureBBoxes.length, 2, '重复插图应去重且独立插图应保留');
+
+    const independentMcqs = [
+      { label: '1.', bbox: [50, 60, 180, 480], figureBBoxes: [], isMarked: false },
+      { label: '2.', bbox: [200, 60, 340, 480], figureBBoxes: [], isMarked: true },
+      { label: '3.', bbox: [360, 60, 500, 480], figureBBoxes: [], isMarked: false },
+      { label: '4.', bbox: [520, 60, 680, 480], figureBBoxes: [], isMarked: false },
+    ];
+    const keptMcqs = postProcessLayoutQuestions(independentMcqs);
+    assert.equal(keptMcqs.length, 4, '同栏纵向无重叠的 4 道常规选择题绝不可误合并');
+  }
+
+  // 28. v0.4.0-snapshot.3 回归：受控 dropFigureIds 剔除填空手写假图 + 环氧乙烷真图保护 + 面积/ONNX 拒删守卫
+  {
+    const { mergeStage2OcrFiguresAndMarkdown } = await loadTsModule(
+      'src/features/capture/vlmService.ts',
+    );
+    const questionBBox = [100, 100, 700, 900]; // 600 x 800 = 480,000
+    const stage1 = [
+      { id: 'FIG_0', bbox: [400, 200, 460, 360] }, // 60x160 = 9,600 (2% < 12%) -> 可受控剔除
+      { id: 'FIG_1', bbox: [180, 200, 260, 380] }, // 环氧乙烷真图（未列入 dropFigureIds）
+      { id: 'FIG_2', bbox: [520, 200, 600, 380] }, // 被高置信 ONNX figure 块保护 -> 拒删
+      { id: 'FIG_3', bbox: [260, 200, 500, 700] }, // 面积占比 > 25% -> 拒删
+    ];
+    const merged = mergeStage2OcrFiguresAndMarkdown(
+      stage1,
+      [],
+      '写出产物 {{FIG_0}}，反应物为环氧乙烷，图见 {{FIG_2}} 与 {{FIG_3}}。',
+      (f) => f,
+      {
+        dropFigureIds: ['FIG_0', 'FIG_2', 'FIG_3'],
+        questionBBox,
+        onnxFigureBlocks: [{ bbox: [518, 198, 602, 382], score: 0.88, category: 'figure' }],
+      },
+    );
+    assert.deepEqual(merged.droppedFigureIds, ['FIG_0'], '仅符合双重守卫的填空假图 FIG_0 允许剔除');
+    assert.deepEqual(
+      merged.figures.map((f) => f.id),
+      ['FIG_1', 'FIG_2', 'FIG_3'],
+      '未列出的 FIG_1、ONNX 高置信保护的 FIG_2 与大面积 FIG_3 均须严格保留',
+    );
+    assert.ok(!merged.markdownContent.includes('{{FIG_0}}'), '被剔除假图的占位符应从正文中清理');
+    assert.ok(merged.markdownContent.includes('{{FIG_1}}'), '阶段二漏写但未列入 dropFigureIds 的 FIG_1 占位符必须自动补回');
+  }
+
+  // 29. v0.4.0-snapshot.3 回归：跨页大题合并零冲突重编号、源页 Blob 保留、撤销合并与碎框合并
+  {
+    const {
+      mergeAdjacentQuestions,
+      mergeSelectedQuestionsOnPagePure,
+      restoreMergeUndoSnapshot,
+    } = await loadTsModule('src/features/capture/questionMerge.ts');
+    const p1Blob = new Blob(['page1'], { type: 'image/png' });
+    const p2Blob = new Blob(['page2'], { type: 'image/png' });
+    const prevQ = {
+      tempId: 'q_p1',
+      label: '例4',
+      questionBBox: [500, 60, 960, 920],
+      renderMode: 'hybrid',
+      cropCleanMode: 'remove_red_blue',
+      subject: '化学',
+      tags: ['有机合成', '酯化'],
+      markdownContent: '例4 某合成路线如下：\n{{FIG_0}}\n{{FIG_1}}',
+      figures: [
+        { id: 'FIG_0', bbox: [560, 100, 740, 880], cleanMode: 'remove_red_blue' },
+        { id: 'FIG_1', bbox: [760, 120, 880, 420], cleanMode: 'remove_red_blue' },
+      ],
+      answerSpaceMm: 40,
+      isMarked: true,
+      selected: true,
+    };
+    const nextQ = {
+      tempId: 'q_p2',
+      label: '(1)',
+      questionBBox: [40, 60, 480, 920],
+      renderMode: 'hybrid',
+      cropCleanMode: 'remove_red_blue',
+      subject: '未分类',
+      tags: ['有机合成', '消去'],
+      markdownContent: '已知：I. {{FIG_0}}\n(1) 写出 {{FIG_1}} 的名称。',
+      figures: [
+        { id: 'FIG_0', bbox: [80, 100, 200, 400], cleanMode: 'remove_red_blue' },
+        { id: 'FIG_1', bbox: [240, 120, 380, 420], cleanMode: 'remove_red_blue' },
+      ],
+      answerSpaceMm: 40,
+      isMarked: false,
+      selected: true,
+    };
+    const merged = mergeAdjacentQuestions(prevQ, nextQ, { nextSourceImageBlob: p2Blob });
+    assert.deepEqual(
+      merged.figures.map((f) => f.id),
+      ['FIG_0', 'FIG_1', 'FIG_2', 'FIG_3'],
+      '跨页合并后应生成 FIG_0..FIG_3 零冲突编号',
+    );
+    assert.ok(merged.markdownContent.includes('{{FIG_0}}\n{{FIG_1}}'), 'prev 占位符保持不变');
+    assert.ok(
+      merged.markdownContent.includes('已知：I. {{FIG_2}}\n(1) 写出 {{FIG_3}} 的名称。'),
+      'next 占位符必须无链式覆盖地重映射为 FIG_2 / FIG_3',
+    );
+    assert.equal(merged.figures[0].sourceImageBlob, undefined, 'P1 插图继续使用主页面源图');
+    assert.equal(merged.figures[2].sourceImageBlob, p2Blob, 'P2 插图必须独立保留 P2 源图 Blob');
+    assert.equal(merged.figures[3].sourceImageBlob, p2Blob);
+    assert.equal(merged.subject, '化学');
+    assert.deepEqual(merged.tags, ['有机合成', '酯化', '消去']);
+    assert.equal(merged.isMarked, true);
+
+    const pagesBefore = [
+      { id: 'p1', normalizedImage: { blob: p1Blob, width: 1000, height: 1000 }, questions: [prevQ], selectedQuestionId: 'q_p1', recognizedEmptyHint: false },
+      { id: 'p2', normalizedImage: { blob: p2Blob, width: 1000, height: 1000 }, questions: [nextQ], selectedQuestionId: 'q_p2', recognizedEmptyHint: false },
+    ];
+    const pagesAfter = [
+      { ...pagesBefore[0], questions: [merged], selectedQuestionId: merged.tempId },
+      { ...pagesBefore[1], questions: [], selectedQuestionId: null },
+    ];
+    const restored = restoreMergeUndoSnapshot(pagesAfter, {
+      kind: 'adjacent_cross_page',
+      mergedTargetPageId: 'p1',
+      mergedTargetTempId: 'q_p1',
+      previousActivePageId: 'p2',
+      affectedPages: [
+        { pageId: 'p1', questions: [prevQ], selectedQuestionId: 'q_p1', recognizedEmptyHint: false },
+        { pageId: 'p2', questions: [nextQ], selectedQuestionId: 'q_p2', recognizedEmptyHint: false },
+      ],
+    });
+    assert.equal(restored[0].questions[0].figures.length, 2, '撤销合并应无损恢复 P1 原题');
+    assert.equal(restored[1].questions[0].tempId, 'q_p2', '撤销合并应无损恢复 P2 原题');
+
+    const fragMerge = mergeSelectedQuestionsOnPagePure([
+      { ...prevQ, tempId: 'f1', questionBBox: [100, 60, 260, 900], selected: true },
+      { ...nextQ, tempId: 'f2', questionBBox: [240, 60, 440, 900], selected: true, figures: [{ id: 'FIG_0', bbox: [562, 102, 738, 878], cleanMode: 'remove_red_blue' }] },
+      { ...nextQ, tempId: 'f3', questionBBox: [420, 60, 680, 900], selected: false, figures: [] },
+    ]);
+    assert.ok(fragMerge, '勾选 >= 2 题应返回合并结果');
+    assert.equal(fragMerge.nextQuestions.length, 2, '仅合并已勾选的 2 题，未勾选第 3 题保留');
+    assert.deepEqual(fragMerge.mergedQuestion.questionBBox, [100, 60, 440, 900]);
+    assert.equal(fragMerge.mergedQuestion.figures.length, 2, '重叠插图应自动去重');
+  }
+
+  // 30. v0.4.0-snapshot.3 回归：跨页续接智能提示启发式检测
+  {
+    const { detectCrossPageContinuation } = await loadTsModule(
+      'src/features/capture/questionMerge.ts',
+    );
+    assert.equal(
+      detectCrossPageContinuation(
+        { markdownContent: '某药物合成路线', figures: [{ id: 'FIG_0' }] },
+        { markdownContent: '已知：I. R—CHO + ...', label: '' },
+      ),
+      true,
+      '上页尾含图 + 下页首为「已知：I.」应触发续接提示',
+    );
+    assert.equal(
+      detectCrossPageContinuation(
+        { markdownContent: '转化关系如下图所示：', figures: [] },
+        { markdownContent: '(1) 写出 A 的结构简式。', label: '(1)' },
+      ),
+      true,
+      '上页尾以引导语收尾 + 下页首为 (1) 应触发续接提示',
+    );
+    assert.equal(
+      detectCrossPageContinuation(
+        { markdownContent: '某药物合成路线', figures: [{ id: 'FIG_0' }] },
+        { markdownContent: '14. 下列关于烃的说法正确的是', label: '14.' },
+      ),
+      false,
+      '下页首含独立父级大题号时不得误触发',
+    );
+    assert.equal(
+      detectCrossPageContinuation(
+        { markdownContent: '3. 选出正确选项。A. 1 B. 2 C. 3 D. 4', figures: [] },
+        { markdownContent: '(1) 回答下列问题', label: '(1)' },
+      ),
+      false,
+      '上页尾为无图无引导语的完整选择题时不得误触发',
+    );
+  }
+
+  // 31. v0.4.0-snapshot.3 回归：宽幅多行合成路线图保护分支（忽略侧边草稿 + 严守底部正文墙 + 对齐 ONNX figure）
+  {
+    const { computeInkAwareExpandedCropRect } = await loadTsModule('src/utils/inkAwareCrop.ts');
+    const w = 520;
+    const h = 320;
+    const rgba = new Uint8ClampedArray(w * h * 4).fill(255);
+    const drawRect = (x0, y0, x1, y1, val = 20) => {
+      for (let y = Math.max(0, y0); y <= Math.min(h - 1, y1); y += 1) {
+        for (let x = Math.max(0, x0); x <= Math.min(w - 1, x1); x += 1) {
+          const p = (y * w + x) * 4;
+          rgba[p] = val;
+          rgba[p + 1] = val;
+          rgba[p + 2] = val;
+          rgba[p + 3] = 255;
+        }
+      }
+    };
+    // 宽幅合成路线图主体：x=90..410, y=50..210 (320x160)
+    drawRect(100, 65, 160, 105);
+    drawRect(160, 84, 240, 86);
+    drawRect(240, 65, 310, 105);
+    drawRect(100, 155, 220, 195);
+    drawRect(260, 155, 400, 195);
+    // 左侧 4px 外放置大片黑笔草稿干扰（宽幅分支必须跳过激进左吸收）
+    drawRect(60, 80, 84, 150);
+    // 下方隔 8px 放置 (1) 多字符正文行墙
+    for (let cx = 90; cx <= 360; cx += 18) {
+      drawRect(cx, 220, cx + 10, 232);
+    }
+
+    const wideRes = computeInkAwareExpandedCropRect(
+      rgba,
+      w,
+      h,
+      { x: 92, y: 55, width: 320, height: 158 },
+      { width: 1200, height: 1600 },
+      {
+        onnxFigureBoxes: [{ x: 94, y: 58, width: 314, height: 150 }],
+        questionWidthPx: 500,
+      },
+    );
+    assert.equal(wideRes.isWideDiagram, true, '320x160 路线图应命中宽幅保护分支');
+    assert.ok(wideRes.x > 84, `宽幅路线图不应吸收左侧黑笔草稿（x=${wideRes.x} 应 > 84）`);
+    assert.ok(
+      wideRes.y + wideRes.height <= 220,
+      `宽幅路线图底边不得穿透下方 (1) 正文行墙（bottom=${wideRes.y + wideRes.height} 应 <= 220）`,
+    );
+  }
+
+  // 32. v0.4.0-snapshot.4 回归：Apple Vision 左下角 → 左上角 [0, 1000] 归一化坐标换算
+  {
+    const { convertVisionRectToTopLeft1000 } = await loadTsModule(
+      'src/services/layout/nativeOcrUtils.ts',
+    );
+    assert.deepEqual(
+      convertVisionRectToTopLeft1000({ x: 0.1, y: 0.7, width: 0.3, height: 0.2 }),
+      [100, 100, 300, 400],
+      'Vision 左下角 (0.1,0.7,0.3,0.2) 应准确换算为左上角 [100,100,300,400]',
+    );
+    assert.deepEqual(
+      convertVisionRectToTopLeft1000({ x: 0, y: 0, width: 1, height: 1 }),
+      [0, 0, 1000, 1000],
+    );
+    assert.deepEqual(
+      convertVisionRectToTopLeft1000({ x: 0.5, y: 0.9, width: 0.25, height: 0.1 }),
+      [0, 500, 100, 750],
+    );
+  }
+
+  // 33. v0.4.0-snapshot.4 回归：悬挂两位题号左扩吸附（10./11./12./13. 不丢首位 1 且不跨双栏中缝）+ Web 端孤立细窄 1 兜底
+  {
+    const { snapQuestionNumbersWithNativeOcr } = await loadTsModule(
+      'src/services/layout/nativeOcrUtils.ts',
+    );
+    const { snapQuestionBBoxesToInk } = await loadTsModule(
+      'src/utils/questionBoxRefiner.ts',
+    );
+
+    const ocrLines = [
+      {
+        text: '10. 已知函数 f(x) 的定义域为 R',
+        bbox: [100, 52, 130, 450],
+        tokens: [{ text: '10.', bbox: [100, 52, 130, 82] }],
+      },
+      {
+        text: '11. 若向量 a, b 满足...',
+        bbox: [300, 52, 330, 450],
+        tokens: [{ text: '11.', bbox: [300, 52, 330, 82] }],
+      },
+      {
+        text: '12. 计算右栏题号',
+        bbox: [100, 535, 130, 920],
+        tokens: [{ text: '12.', bbox: [100, 535, 130, 565] }],
+      },
+      // 故意在左栏末尾靠近中缝放置伪题号，右栏绝不可跨越左栏 x=480 中缝
+      {
+        text: '13.',
+        bbox: [300, 470, 330, 498],
+        tokens: [{ text: '13.', bbox: [300, 470, 330, 498] }],
+      },
+    ];
+    const snapped = snapQuestionNumbersWithNativeOcr(
+      [
+        { bbox: [100, 68, 220, 480] }, // 丢了 10. 的首位 '1'
+        { bbox: [300, 68, 420, 480] }, // 丢了 11. 的首位 '1'
+        { bbox: [100, 550, 220, 940] }, // 右栏丢了 12. 的首位 '1'
+        { bbox: [300, 515, 420, 940] }, // 右栏不得侵入左栏 x=480
+      ],
+      ocrLines,
+    );
+    assert.ok(snapped[0].bbox[1] <= 52, `10. 左边界应吸附回 <= 52，实际 ${snapped[0].bbox[1]}`);
+    assert.ok(snapped[1].bbox[1] <= 52, `11. 左边界应吸附回 <= 52，实际 ${snapped[1].bbox[1]}`);
+    assert.ok(snapped[2].bbox[1] <= 535, `右栏 12. 左边界应吸附回 <= 535，实际 ${snapped[2].bbox[1]}`);
+    assert.ok(snapped[3].bbox[1] >= 484, `右栏不得跨中缝侵入左栏（xmin=${snapped[3].bbox[1]} 应 >= 484）`);
+
+    // Web 端无原生 OCR 兜底：窄缝外孤立细窄数字 '1'
+    const mw = 400;
+    const mh = 200;
+    const ink = new Uint8Array(mw * mh);
+    for (let y = 40; y <= 58; y += 1) {
+      ink[y * mw + 44] = 1; // 孤立 '1'（宽 2px，高 19px）
+      ink[y * mw + 45] = 1;
+    }
+    for (let y = 42; y <= 56; y += 1) {
+      ink[y * mw + 51] = 1; // 题框左缘内的 '0'
+      ink[y * mw + 56] = 1;
+    }
+    const webSnapped = snapQuestionBBoxesToInk(
+      [{ bbox: [200, 125, 500, 600] }],
+      { width: mw, height: mh, ink, sourceWidth: mw, sourceHeight: mh },
+    );
+    assert.ok(
+      webSnapped[0].bbox[1] <= 112,
+      `Web 兜底应救回窄缝外悬挂数字 1（xmin=${webSnapped[0].bbox[1]} 应 <= 112）`,
+    );
+  }
+
+  // 34. v0.4.0-snapshot.4 回归：原生 OCR 中文 `)属` 硬禁区精确裁边 + 宽扁行内分子式保留左侧 Cl 与顶部 N
+  {
+    const { buildNativeOcrTextExclusionBoxes } = await loadTsModule(
+      'src/services/layout/nativeOcrUtils.ts',
+    );
+    const { computeInkAwareExpandedCropRect } = await loadTsModule('src/utils/inkAwareCrop.ts');
+
+    const excl = buildNativeOcrTextExclusionBoxes(
+      [200, 100, 290, 420],
+      [150, 50, 400, 900],
+      [
+        {
+          text: 'Cl 精喹禾灵 )属于',
+          bbox: [215, 70, 270, 510],
+          tokens: [
+            { text: 'Cl', bbox: [220, 72, 260, 98] },
+            { text: ')', bbox: [220, 412, 262, 420] },
+            { text: '属于', bbox: [218, 422, 266, 480] },
+          ],
+        },
+      ],
+    );
+    assert.equal(excl.length, 1, '仅应生成 `)属于` 中文禁区，绝不得排除纯 ASCII 化学符号 `Cl`');
+    assert.equal(excl[0][1], 412, '紧邻中文 token 的独立右括号 `)` 应合并进禁区左边界');
+
+    // 合成宽扁行内长分子式：w=260, h=64 (w/h=4.06 >= 2.2)
+    const cw = 400;
+    const ch = 160;
+    const rgba = new Uint8ClampedArray(cw * ch * 4).fill(255);
+    const fill = (x0, y0, x1, y1, val = 18) => {
+      for (let y = Math.max(0, y0); y <= Math.min(ch - 1, y1); y += 1) {
+        for (let x = Math.max(0, x0); x <= Math.min(cw - 1, x1); x += 1) {
+          const p = (y * cw + x) * 4;
+          rgba[p] = val; rgba[p + 1] = val; rgba[p + 2] = val; rgba[p + 3] = 255;
+        }
+      }
+    };
+    // 分子主体 x=78..310, y=58..112
+    fill(80, 75, 130, 95);
+    fill(130, 84, 210, 86);
+    fill(210, 75, 310, 95);
+    // 左侧 9px 外被切掉的 Cl
+    fill(56, 76, 68, 94);
+    // 顶部 10px 外被切掉的 N
+    fill(180, 42, 192, 54);
+    // 右侧紧粘的 `)属`（位于禁区 x=316..360）
+    fill(318, 70, 355, 100);
+
+    const cropRes = computeInkAwareExpandedCropRect(
+      rgba,
+      cw,
+      ch,
+      { x: 76, y: 60, width: 248, height: 60 },
+      { width: 1000, height: 1000 },
+      {
+        exclusionBoxes: [{ x: 316, y: 65, width: 45, height: 40 }],
+      },
+    );
+    assert.ok(cropRes.x <= 56, `宽扁行内分子式应向左救回 Cl（x=${cropRes.x} 应 <= 56）`);
+    assert.ok(cropRes.y <= 42, `宽扁行内分子式应向上救回顶部 N（y=${cropRes.y} 应 <= 42）`);
+    assert.ok(
+      cropRes.x + cropRes.width <= 316,
+      `右侧 ')属' 必须被精确切齐在硬禁区左缘之外（right=${cropRes.x + cropRes.width} 应 <= 316）`,
+    );
+  }
+
+  // 35. v0.4.0-snapshot.4 回归：纯路线图+无题头(1)-(6)小问自动粘合 + 二阶段边沿薄残片/正文重合假 FIG 拦截
+  {
+    const { mergePureDiagramWithSubQuestions, isSuspiciousStage2NewFigure } = await loadTsModule(
+      'src/services/layout/nativeOcrUtils.ts',
+    );
+    const { mergeStage2OcrFiguresAndMarkdown } = await loadTsModule(
+      'src/features/capture/vlmService.ts',
+    );
+
+    const fused = mergePureDiagramWithSubQuestions(
+      [
+        { bbox: [100, 80, 320, 900], figureBBoxes: [[120, 100, 300, 880]], isMarked: true, label: '' },
+        { bbox: [340, 80, 620, 900], figureBBoxes: [], isMarked: false, label: '(1)' },
+        { bbox: [680, 80, 820, 900], figureBBoxes: [], isMarked: false, label: '15.' },
+      ],
+      [
+        { text: '(1) A 中含氧官能团的名称是______。', bbox: [350, 90, 385, 760] },
+        { text: '15. 下列叙述正确的是', bbox: [690, 90, 725, 620] },
+      ],
+    );
+    assert.equal(fused.length, 2, '纯路线图框 + 无父题头 (1) 小问框应自动合并，独立题 15. 绝不误并');
+    assert.deepEqual(fused[0].bbox, [100, 80, 620, 900]);
+    assert.equal(fused[1].label, '15.');
+
+    // 顶/底边薄残片假图（例如半截 "重排"）
+    assert.equal(
+      isSuspiciousStage2NewFigure([102, 200, 130, 320], [100, 100, 500, 900], []),
+      true,
+      '紧贴顶边且高度 < 16% 的薄残片假图应被拦截',
+    );
+    // 与原生 OCR 常规中文小问行高度重合
+    assert.equal(
+      isSuspiciousStage2NewFigure([400, 120, 445, 700], [100, 100, 800, 900], [
+        { text: '(1) A 中含氧官能团的名称是什么', bbox: [402, 115, 444, 710] },
+      ]),
+      true,
+      '与原生 OCR 中文小问行重合度 >= 0.40 的新造 FIG 应被拦截',
+    );
+
+    const mergeGuard = mergeStage2OcrFiguresAndMarkdown(
+      [],
+      [
+        { id: 'FIG_0', bbox: [102, 200, 130, 320] }, // 顶边薄残片假图
+        { id: 'FIG_1', bbox: [240, 180, 420, 620] }, // 正常印刷结构图
+      ],
+      '{{FIG_0}}\n(1) 如图所示 {{FIG_1}}',
+      (f) => ({ id: f.id, bbox: f.bbox }),
+      { questionBBox: [100, 100, 700, 900], nativeOcrLines: [] },
+    );
+    assert.equal(mergeGuard.figures.length, 1, '仅应保留正常 FIG_1，顶边薄残片假 FIG_0 必须被拦截');
+    assert.equal(mergeGuard.figures[0].id, 'FIG_1');
+    assert.ok(!mergeGuard.markdownContent.includes('{{FIG_0}}'), '被拦截假图占位符应被剥离');
+    assert.ok(mergeGuard.markdownContent.includes('{{FIG_1}}'));
+  }
+
+  // 36. v0.4.0-snapshot.4 回归：一键删图 `removeFigureFromQuestion` 与占位符无冲突重排 + 撤销
+  {
+    const { removeFigureFromQuestion, restoreMergeUndoSnapshot } = await loadTsModule(
+      'src/features/capture/questionMerge.ts',
+    );
+    const orig = {
+      tempId: 'q_del',
+      questionBBox: [0, 0, 500, 500],
+      renderMode: 'hybrid',
+      cropCleanMode: 'remove_red_blue',
+      subject: '化学',
+      tags: [],
+      markdownContent: '草图 {{FIG_0}}\n\n真实图1 {{FIG_1}}\n\n真实图2 {{FIG_2}}',
+      figures: [
+        { id: 'FIG_0', bbox: [10, 10, 50, 50], cleanMode: 'remove_red_blue' },
+        { id: 'FIG_1', bbox: [100, 100, 200, 200], cleanMode: 'remove_red_blue' },
+        { id: 'FIG_2', bbox: [250, 100, 350, 200], cleanMode: 'remove_red_blue' },
+      ],
+      answerSpaceMm: 40,
+      isMarked: true,
+      selected: true,
+    };
+    const res = removeFigureFromQuestion(orig, 0);
+    assert.ok(res);
+    assert.equal(res.nextQuestion.figures.length, 2);
+    assert.deepEqual(res.nextQuestion.figures.map((f) => f.id), ['FIG_0', 'FIG_1']);
+    assert.ok(
+      res.nextQuestion.markdownContent.includes('真实图1 {{FIG_0}}') &&
+        res.nextQuestion.markdownContent.includes('真实图2 {{FIG_1}}') &&
+        !res.nextQuestion.markdownContent.includes('{{FIG_2}}'),
+      `删除 FIG_0 后应无链式覆盖顺延重编号，实际: ${res.nextQuestion.markdownContent}`,
+    );
+    const restored = restoreMergeUndoSnapshot(
+      [{ id: 'p1', questions: [res.nextQuestion], selectedQuestionId: 'q_del', recognizedEmptyHint: false }],
+      {
+        kind: 'remove_figure',
+        mergedTargetPageId: 'p1',
+        mergedTargetTempId: 'q_del',
+        previousActivePageId: 'p1',
+        affectedPages: [{ pageId: 'p1', questions: [orig], selectedQuestionId: 'q_del', recognizedEmptyHint: false }],
+      },
+    );
+    assert.equal(restored[0].questions[0].figures.length, 3, '撤销删图应无损还原全部 3 张图');
+  }
+
+  // 37. v0.4.0-snapshot.4 回归：smiles-drawer 单分子 C1CO1 生成有效 <svg>，畸形/反应 SMILES 回退 null
+  {
+    const { validateAndRenderSmilesSvg } = await loadTsModule('src/utils/smilesRenderer.ts');
+    const validSvg = await validateAndRenderSmilesSvg('C1CO1');
+    assert.ok(
+      typeof validSvg === 'string' && validSvg.includes('<svg') && /<(?:path|line|polygon)\b/i.test(validSvg),
+      `C1CO1 环氧乙烷应渲染出有效矢量 SVG，实际: ${String(validSvg).slice(0, 120)}`,
+    );
+    assert.equal(await validateAndRenderSmilesSvg(''), null, '空 SMILES 必须返回 null');
+    assert.equal(await validateAndRenderSmilesSvg('C1((('), null, '畸形 SMILES 必须安全回退 null');
+    assert.equal(await validateAndRenderSmilesSvg('C>O>C'), null, '反应 SMILES 必须被拒绝返回 null');
+  }
+
+  // 38. v0.4.0-snapshot.5 回归：宽幅多步有机合成路线图防腰斩（内部中文 token 跳过 + 窄 ONNX 拒锚 + (1) 底部硬停 + 10%/78% 安全锁）
+  {
+    const {
+      buildNativeOcrTextExclusionBoxes,
+      findSubQuestionBottomHardStopNormY,
+      isWideOrLargeFigureBBox,
+    } = await loadTsModule('src/services/layout/nativeOcrUtils.ts');
+    const { buildFigureExclusionBoxes } = await loadTsModule('src/services/layout/layoutPostprocess.ts');
+    const { computeInkAwareExpandedCropRect } = await loadTsModule('src/utils/inkAwareCrop.ts');
+
+    const qBBox = [80, 50, 700, 950]; // w = 900
+    const figBBox = [120, 100, 380, 775]; // w = 675 (占题框 75%)
+    assert.equal(isWideOrLargeFigureBBox(figBBox, qBBox), true);
+
+    const routeOcrLines = [
+      {
+        text: '催化剂 一定条件 已知：i.',
+        bbox: [190, 220, 225, 360],
+        tokens: [
+          { text: '催化剂', bbox: [190, 220, 215, 295] },
+          { text: '一定条件', bbox: [200, 300, 225, 360] },
+        ],
+      },
+      {
+        text: '去保护 一定条件',
+        bbox: [240, 610, 270, 740],
+        tokens: [
+          { text: '去保护', bbox: [240, 610, 265, 680] },
+          { text: '一定条件', bbox: [245, 685, 270, 740] },
+        ],
+      },
+      { text: '(1) A 中含氧官能团的名称是______。', bbox: [392, 80, 420, 760] },
+    ];
+
+    const routeExcl = buildNativeOcrTextExclusionBoxes(figBBox, qBBox, routeOcrLines, {
+      imageSize: { width: 1000, height: 1000 },
+    });
+    assert.equal(routeExcl.length, 0, '宽幅合成路线图内部中文条件 token 绝不得生成硬禁区');
+
+    // ONNX 内部碎片块也不得进入宽幅路线图禁区
+    const onnxRouteExcl = buildFigureExclusionBoxes(figBBox, qBBox, [
+      { classId: 1, category: 'text', score: 0.9, bbox: [185, 160, 230, 310] },
+      { classId: 1, category: 'text', score: 0.9, bbox: [220, 580, 265, 760] },
+      { classId: 1, category: 'text', score: 0.9, bbox: [395, 80, 425, 760] }, // 外部下方小问
+    ]);
+    assert.equal(onnxRouteExcl.length, 1, '宽幅路线图应忽略内部碎片块，仅保留外部下方 (1) 小问块');
+    assert.deepEqual(onnxRouteExcl[0], [395, 80, 425, 760]);
+
+    const bottomStopNormY = findSubQuestionBottomHardStopNormY(figBBox, qBBox, routeOcrLines);
+    assert.equal(bottomStopNormY, 389, '应在下方 `(1)` 小问顶缘 392 处留 3‰ 白边返回 389');
+
+    // 合成 1000×520 宽幅多步有机合成路线图画布
+    const cw = 1000;
+    const ch = 520;
+    const rgba = new Uint8ClampedArray(cw * ch * 4).fill(255);
+    const fill = (x0, y0, x1, y1, val = 18) => {
+      for (let y = Math.max(0, y0); y <= Math.min(ch - 1, y1); y += 1) {
+        for (let x = Math.max(0, x0); x <= Math.min(cw - 1, x1); x += 1) {
+          const p = (y * cw + x) * 4;
+          rgba[p] = val; rgba[p + 1] = val; rgba[p + 2] = val; rgba[p + 3] = 255;
+        }
+      }
+    };
+    // 完整左右跨度路线图 x=110..765, y=130..360
+    fill(115, 160, 200, 240); // 左侧起始苯环
+    fill(200, 198, 430, 202); // 中间反应箭杆
+    fill(430, 155, 535, 245); // 中间产物
+    fill(535, 198, 660, 202); // 右侧反应箭杆
+    fill(660, 160, 760, 240); // 右侧最终产物
+    fill(150, 285, 720, 345); // 图内下方已知 i./ii.
+    // 下方 (1) 小问行与手写笔迹 y=392..420
+    fill(100, 392, 740, 418);
+
+    const cropRes = computeInkAwareExpandedCropRect(
+      rgba,
+      cw,
+      ch,
+      { x: 100, y: 120, width: 675, height: 260 },
+      { width: cw, height: ch },
+      {
+        questionWidthPx: 900,
+        // 故意传入局部窄 ONNX figure 框（宽度仅 55%）与内部恶意禁区，验证绝不腰斩
+        onnxFigureBoxes: [{ x: 250, y: 125, width: 370, height: 250 }],
+        exclusionBoxes: [
+          { x: 220, y: 160, width: 90, height: 70 },
+          { x: 580, y: 160, width: 90, height: 70 },
+        ],
+        bottomHardStopY: 389,
+      },
+    );
+    const widthRetention = cropRes.width / 675;
+    assert.ok(
+      widthRetention >= 0.92,
+      `宽幅合成路线图严禁腰斩，宽度保留率应 >= 92%，实际 ${(widthRetention * 100).toFixed(1)}% (x=${cropRes.x}, w=${cropRes.width})`,
+    );
+    assert.ok(
+      cropRes.y + cropRes.height <= 390,
+      `宽幅路线图底边不得渗入下方 (1) 小问行（bottom=${cropRes.y + cropRes.height} 应 <= 390）`,
+    );
+  }
+
+  // 39. P1-07 回归：Stage-2 新增非重叠插图与 Stage-1 ID 冲突重命名时同步改写正文占位符
+  {
+    const { mergeStage2OcrFiguresAndMarkdown } = await loadTsModule(
+      'src/features/capture/vlmService.ts',
+    );
+    const stage1 = [{ id: 'FIG_0', bbox: [100, 100, 260, 400] }];
+    const stage2 = [
+      { id: 'FIG_0', bbox: [420, 100, 620, 450] }, // 非重叠新图但与 Stage-1 同名 FIG_0
+      { id: 'FIG_0', bbox: [660, 100, 820, 450] }, // 第二个冲突新图 -> FIG_2
+    ];
+    const res = mergeStage2OcrFiguresAndMarkdown(
+      stage1,
+      stage2,
+      '题图一 {{FIG_0}}，题图二 {{FIG_0}}，题图三 {{FIG_0}}。',
+      (f) => f,
+      { questionBBox: [50, 50, 900, 900] },
+    );
+    assert.deepEqual(
+      res.figures.map((f) => f.id),
+      ['FIG_0', 'FIG_1', 'FIG_2'],
+      'Stage-1 FIG_0 应保留，两个冲突 Stage-2 新图应重命名为 FIG_1 / FIG_2',
+    );
+    assert.equal(
+      res.markdownContent,
+      '题图一 {{FIG_0}}，题图二 {{FIG_1}}，题图三 {{FIG_2}}。',
+      '两阶段哨兵替换应将冲突占位符逐一同步改写且不覆盖 Stage-1 占位符',
+    );
+  }
+
+  // 40. Phase 2 回归：PP-DocLayout-L INT8 与 PP-DocLayout_plus-L 四档模型规格、归一化、20 类标签解码与硬件推荐
+  {
+    const layoutTypes = await loadTsModule('src/services/layout/layoutTypes.ts');
+    const layoutPost = await loadTsModule('src/services/layout/layoutPostprocess.ts');
+    const {
+      ONNX_LAYOUT_MODEL_SPECS,
+      PP_DOCLAYOUT_PLUS_L_LABELS,
+      PP_DOCLAYOUT_ZERO_MEAN,
+      PP_DOCLAYOUT_UNIT_STD,
+      mapRawLabelToCategory,
+      recommendOnnxLayoutModel,
+      isNarrowPhoneViewport,
+    } = layoutTypes;
+    assert.equal(ONNX_LAYOUT_MODEL_SPECS.pp_doclayout_l_int8.inputSize, 640);
+    assert.equal(ONNX_LAYOUT_MODEL_SPECS.pp_doclayout_l_int8.license, 'Apache-2.0');
+    assert.equal(ONNX_LAYOUT_MODEL_SPECS.pp_doclayout_plus_l.inputSize, 800);
+    assert.equal(ONNX_LAYOUT_MODEL_SPECS.pp_doclayout_plus_l.license, 'Apache-2.0');
+    assert.equal(PP_DOCLAYOUT_PLUS_L_LABELS.length, 20);
+    assert.equal(mapRawLabelToCategory('reference_content'), 'text');
+    assert.equal(mapRawLabelToCategory('display_formula'), 'formula');
+    assert.equal(mapRawLabelToCategory('inline_formula'), 'formula');
+    assert.equal(mapRawLabelToCategory('vision_footnote'), 'header_footer');
+
+    // 验证 mean=0, std=1 仅执行 [0, 1] 归一化
+    const rgba = new Uint8Array([255, 127, 0, 255]);
+    const chw = layoutPost.preprocessRgbaToChwTensor(
+      rgba,
+      1,
+      1,
+      PP_DOCLAYOUT_ZERO_MEAN,
+      PP_DOCLAYOUT_UNIT_STD,
+    );
+    assert.ok(Math.abs(chw[0] - 1) < 1e-5);
+    assert.ok(Math.abs(chw[1] - 127 / 255) < 1e-5);
+    assert.ok(Math.abs(chw[2] - 0) < 1e-5);
+
+    // 验证 PP-DocLayout_plus-L 第 16 类 chart 与第 19 类 reference_content 解码
+    const dets = new Float32Array([
+      16, 0.92, 100, 100, 500, 400, // chart -> figure
+      19, 0.85, 100, 450, 700, 550, // reference_content -> text
+    ]);
+    const blocks = layoutPost.decodePPDocLayoutOutput(dets, 2, 1000, 1000, {
+      labels: PP_DOCLAYOUT_PLUS_L_LABELS,
+    });
+    assert.equal(blocks.length, 2);
+    assert.equal(blocks[0].rawLabel, 'chart');
+    assert.equal(blocks[0].category, 'figure');
+    assert.equal(blocks[1].rawLabel, 'reference_content');
+    assert.equal(blocks[1].category, 'text');
+
+    assert.equal(recommendOnnxLayoutModel({ viewportWidth: 390, userAgent: 'iPhone' }), 'pp_doclayout_l_int8');
+    assert.equal(recommendOnnxLayoutModel({ viewportWidth: 820, userAgent: 'Mozilla/5.0 (iPad)' }), 'pp_doclayout_plus_l');
+    assert.equal(recommendOnnxLayoutModel({ viewportWidth: 1280 }), 'pp_doclayout_plus_l');
+    assert.equal(recommendOnnxLayoutModel({ viewportWidth: 390, deviceMemoryGb: 2 }), 'pp_doclayout_s');
+    assert.equal(isNarrowPhoneViewport(390), true);
+    assert.equal(isNarrowPhoneViewport(1024), false);
+  }
+
+  // 41. Phase 3 回归：useViewportMode 三态自适应与折叠屏折痕保护判定
+  {
+    const { computeViewportState } = await loadTsModule('src/hooks/useViewportMode.ts');
+    const phone = computeViewportState(390, 844);
+    assert.equal(phone.mode, 'portrait-phone');
+    assert.equal(phone.navLayout, 'bottom-tab');
+    assert.equal(phone.dualPaneRatio, null);
+    assert.equal(phone.creaseGapPx, 0);
+
+    const duoOuter = computeViewportState(560, 720);
+    assert.equal(duoOuter.mode, 'compact-wide');
+    assert.equal(duoOuter.navLayout, 'side-rail');
+    assert.equal(duoOuter.dualPaneRatio, null);
+
+    const duoExpanded = computeViewportState(880, 860);
+    assert.equal(duoExpanded.mode, 'expanded-dual');
+    assert.equal(duoExpanded.isFoldSquareExpanded, true);
+    assert.deepEqual(duoExpanded.dualPaneRatio, [50, 50]);
+    assert.equal(duoExpanded.creaseGapPx, 28);
+
+    const ipadSplit = computeViewportState(820, 1180);
+    assert.equal(ipadSplit.mode, 'expanded-dual');
+    assert.equal(ipadSplit.isFoldSquareExpanded, false);
+    assert.equal(ipadSplit.navLayout, 'side-rail');
+    assert.deepEqual(ipadSplit.dualPaneRatio, [42, 58]);
+    assert.equal(ipadSplit.creaseGapPx, 16);
+
+    const ipadFull = computeViewportState(1194, 834);
+    assert.equal(ipadFull.mode, 'expanded-dual');
+    assert.equal(ipadFull.navLayout, 'collapsible-sidebar');
+    assert.deepEqual(ipadFull.dualPaneRatio, [42, 58]);
+    assert.equal(ipadFull.creaseGapPx, 16);
+
+    const fallback = computeViewportState(0, NaN);
+    assert.equal(fallback.mode, 'portrait-phone');
+    assert.equal(fallback.navLayout, 'bottom-tab');
+  }
+
+  // 42. Phase 4 回归：src/utils/friendlyError.ts 脱敏与跨上下文防串台
+  {
+    const { formatFriendlyError, redactSensitiveErrorText } = await loadTsModule(
+      'src/utils/friendlyError.ts',
+    );
+    const secretSample = [
+      'Authorization: Bearer abcdef123456.jwt.token',
+      'Basic dXNlcjpwYXNz',
+      'key=sk-test1234567890abcdef',
+      '{"api_key":"my-super-secret","password":"pw123","token":"tok999"}',
+      'data:image/png;base64,AAAA1111BBBB2222',
+      'https://alice:s3cr3tpass@example.com/dav',
+      'X-Apple-GS-Token: super-gs-token-123',
+      'Set-Cookie: myacinfo=abc123; HttpOnly',
+      'dsid=1234567890',
+      'secret="top-secret-val"',
+      'password=my pass with spaces',
+      'user@example.org',
+      '/Users/alice/Documents/file.txt',
+      'C:\\Users\\Bob\\AppData\\Local\\app.log',
+      '/Users/runner/work/mistake-book/mistake-book/src/index.ts:10:2',
+      'A'.repeat(140),
+    ].join('\n');
+    const redacted = redactSensitiveErrorText(secretSample);
+    assert.ok(!redacted.includes('sk-test1234567890abcdef'), 'sk key must be redacted');
+    assert.ok(!redacted.includes('abcdef123456.jwt.token'), 'Bearer token must be redacted');
+    assert.ok(!redacted.includes('dXNlcjpwYXNz'), 'Basic auth must be redacted');
+    assert.ok(!redacted.includes('my-super-secret'), 'JSON api_key must be redacted');
+    assert.ok(!redacted.includes('pw123'), 'JSON password must be redacted');
+    assert.ok(!redacted.includes('tok999'), 'JSON token must be redacted');
+    assert.ok(!redacted.includes('AAAA1111BBBB2222'), 'data URL base64 must be redacted');
+    assert.ok(!redacted.includes('s3cr3tpass'), 'URL password must be redacted');
+    assert.ok(!redacted.includes('super-gs-token-123'), 'x-apple header must be redacted');
+    assert.ok(!redacted.includes('myacinfo=abc123'), 'cookie must be redacted');
+    assert.ok(!redacted.includes('1234567890'), 'dsid must be redacted');
+    assert.ok(!redacted.includes('top-secret-val'), 'secret must be redacted');
+    assert.ok(!redacted.includes('my pass with spaces'), 'password with spaces must be redacted');
+    assert.ok(!redacted.includes('user@example.org'), 'email must be redacted');
+    assert.ok(!redacted.includes('/Users/alice/'), 'macOS home dir must be redacted');
+    assert.ok(!redacted.includes('C:\\Users\\Bob\\'), 'Windows home dir must be redacted');
+    assert.ok(!redacted.includes('/Users/runner/work'), 'CI build path must be folded');
+    assert.ok(redacted.includes('[BUILD_PATH]/index.ts:10:2'));
+    assert.ok(redacted.includes('[REDACTED_BASE64]'));
+
+    const sync401 = formatFriendlyError('HTTP 401 Unauthorized', 'sync');
+    assert.equal(sync401.category, 'sync');
+    assert.notEqual(sync401.i18nKey, 'friendlyError.errors.aiKeyInvalid');
+
+    const anisette502 = formatFriendlyError('HTTP 502 Bad Gateway', 'anisette');
+    assert.equal(anisette502.category, 'anisette');
+    assert.equal(anisette502.i18nKey, 'friendlyError.errors.anisetteBusy');
+
+    const ocr401 = formatFriendlyError('HTTP 401 invalid_api_key', 'ocr');
+    assert.equal(ocr401.category, 'auth');
+    assert.equal(ocr401.i18nKey, 'friendlyError.errors.aiKeyInvalid');
+
+    const sync412 = formatFriendlyError('412 Precondition Failed', 'sync');
+    assert.equal(sync412.i18nKey, 'friendlyError.errors.syncConflict');
+  }
+
+  // 43. Phase 4 回归：setup/src/utils/friendlyError.ts 规则与脱敏
+  {
+    const { formatSetupFriendlyError } = await loadTsModule(
+      'setup/src/utils/friendlyError.ts',
+    );
+    const ani524 = formatSetupFriendlyError('Anisette HTTP 524 C:\\Users\\runneradmin\\repo\\src\\main.rs:42');
+    assert.equal(ani524.category, 'anisette');
+    assert.equal(ani524.i18nKey, 'friendlyError.errors.anisetteBusy');
+    assert.ok(ani524.technicalDetail.includes('[BUILD_PATH]/main.rs:42'));
+
+    const badPass = formatSetupFriendlyError('Apple login failed code -20101');
+    assert.equal(badPass.i18nKey, 'friendlyError.errors.appleLoginFailed');
+
+    const untrusted = formatSetupFriendlyError('Pairing rejected: trust this computer');
+    assert.equal(untrusted.i18nKey, 'friendlyError.errors.deviceNotTrusted');
+
+    const driver = formatSetupFriendlyError('usbmuxd not running');
+    assert.equal(driver.category, 'signing');
+
+    const usb = formatSetupFriendlyError('USB disconnect broken pipe');
+    assert.equal(usb.category, 'signing');
+  }
+
+  // 44. Phase 4 回归：autoUpdatePolicy.ts SemVer、冷却与 channel 透传
+  {
+    const {
+      compareSemver,
+      shouldRunSilentCheck,
+      evaluateUpdateNotification,
+      evaluateSetupDualUpdate,
+    } = await loadTsModule('src/services/update/autoUpdatePolicy.ts');
+
+    assert.equal(compareSemver('0.4.0-snapshot.5', '0.4.0-snapshot.6'), -1);
+    assert.equal(compareSemver('0.4.0-snapshot.6', '0.4.0-alpha.1'), -1);
+    assert.equal(compareSemver('0.4.0-alpha.1', '0.4.0-beta.1'), -1);
+    assert.equal(compareSemver('0.4.0-beta.1', '0.4.0-rc.1'), -1);
+    assert.equal(compareSemver('0.4.0-rc.1', '0.4.0'), -1);
+    assert.equal(compareSemver('0.4.0-snapshot.6', '0.4.0'), -1);
+    assert.equal(compareSemver('v0.3.6', '0.3.6'), 0);
+
+    const { compareSemVer: compareSemVerCore } = await loadTsModule(
+      'src/services/update/versionCompare.ts',
+    );
+    assert.ok(compareSemVerCore('0.4.0-snapshot.6', '0.4.0-rc.1') < 0);
+    assert.ok(compareSemVerCore('0.4.0-rc.1', '0.4.0') < 0);
+
+    assert.equal(
+      shouldRunSilentCheck({ enabled: false, trigger: 'launch', lastSuccessCheckAt: null, now: 1000 }),
+      false,
+    );
+    assert.equal(
+      shouldRunSilentCheck({ enabled: true, trigger: 'launch', lastSuccessCheckAt: null, now: 1000 }),
+      true,
+    );
+    assert.equal(
+      shouldRunSilentCheck({ enabled: true, trigger: 'launch', lastSuccessCheckAt: 1000, now: 1000 + 60_000 }),
+      false,
+    );
+    assert.equal(
+      shouldRunSilentCheck({
+        enabled: true,
+        trigger: 'launch',
+        lastSuccessCheckAt: 1000,
+        now: 1000 + 6 * 60 * 60 * 1000,
+      }),
+      true,
+    );
+    assert.equal(
+      shouldRunSilentCheck({ enabled: false, trigger: 'manual', lastSuccessCheckAt: 1000, now: 1001 }),
+      true,
+    );
+    assert.equal(
+      shouldRunSilentCheck({ enabled: true, trigger: 'resume', lastSuccessCheckAt: 1000, now: 1000 + 60_000 }),
+      false,
+    );
+    assert.equal(
+      shouldRunSilentCheck({
+        enabled: true,
+        trigger: 'resume',
+        lastSuccessCheckAt: 1000,
+        now: 1000 + 6 * 60 * 60 * 1000,
+      }),
+      true,
+    );
+
+    const stableRejectPre = evaluateUpdateNotification({
+      currentVersion: '0.3.6',
+      remoteVersion: '0.4.0-snapshot.6',
+      ignoredVersion: null,
+      channel: 'stable',
+    });
+    assert.equal(stableRejectPre.hasUpdate, false);
+    assert.equal(stableRejectPre.shouldPrompt, false);
+
+    const snapAcceptPre = evaluateUpdateNotification({
+      currentVersion: '0.4.0-snapshot.5',
+      remoteVersion: '0.4.0-snapshot.6',
+      ignoredVersion: null,
+      channel: 'snapshot',
+    });
+    assert.equal(snapAcceptPre.hasUpdate, true);
+    assert.equal(snapAcceptPre.shouldPrompt, true);
+
+    const ignored = evaluateUpdateNotification({
+      currentVersion: '0.4.0-snapshot.5',
+      remoteVersion: '0.4.0-snapshot.6',
+      ignoredVersion: '0.4.0-snapshot.6',
+      channel: 'snapshot',
+    });
+    assert.equal(ignored.shouldPrompt, false);
+    assert.equal(ignored.reason, 'ignored');
+
+    const manualOverridesIgnore = evaluateUpdateNotification({
+      currentVersion: '0.4.0-snapshot.5',
+      remoteVersion: '0.4.0-snapshot.6',
+      ignoredVersion: '0.4.0-snapshot.6',
+      isManual: true,
+      channel: 'snapshot',
+    });
+    assert.equal(manualOverridesIgnore.shouldPrompt, true);
+
+    const dualStable = evaluateSetupDualUpdate({
+      currentSetupVersion: '0.3.6',
+      remoteSetupVersion: '0.4.0-snapshot.6',
+      ignoredSetupVersion: null,
+      deviceOrCachedMobileVersion: '0.3.6',
+      remoteMobileVersion: '0.4.0-snapshot.6',
+      channel: 'stable',
+    });
+    assert.equal(dualStable.setupUpdate.hasUpdate, false);
+    assert.equal(dualStable.mobileUpdate.hasUpdate, false);
+
+    const dualSnap = evaluateSetupDualUpdate({
+      currentSetupVersion: '0.4.0-snapshot.5',
+      remoteSetupVersion: '0.4.0-snapshot.6',
+      ignoredSetupVersion: null,
+      deviceOrCachedMobileVersion: '0.4.0-snapshot.5',
+      remoteMobileVersion: '0.4.0-snapshot.6',
+      channel: 'snapshot',
+    });
+    assert.equal(dualSnap.setupUpdate.shouldPrompt, true);
+    assert.equal(dualSnap.mobileUpdate.shouldPrompt, true);
+  }
+
+  // 36. nativePhotoPicker 状态分流、多图保序、取消静默与 Web/HarmonyOS/UNIMPLEMENTED 自动回退
+  {
+    const pickerMod = await loadTsModule('src/services/media/nativePhotoPicker.ts');
+    const { pickPhotosWithAdapters } = pickerMod;
+
+    const makeAdapters = (overrides = {}) => ({
+      isNativePlatform: () => true,
+      getPlatform: () => 'ios',
+      pickIOS: async () => ({
+        cancelled: false,
+        images: [
+          { filePath: '/tmp/p1.jpg', mimeType: 'image/jpeg', fileName: 'photo_01.jpg' },
+          { filePath: '/tmp/p2.png', mimeType: 'image/png', fileName: 'photo_02.png' },
+          { filePath: '/tmp/p3.jpg', mimeType: 'image/jpeg', fileName: 'photo_03.jpg' },
+        ],
+      }),
+      pickAndroid: async () => ({
+        cancelled: false,
+        images: [
+          { filePath: '/cache/a1.jpg', mimeType: 'image/jpeg', fileName: 'a1.jpg' },
+          { filePath: '/cache/a2.png', mimeType: 'image/png', fileName: 'a2.png' },
+        ],
+      }),
+      convertFileSrc: (p) => `capacitor://localhost/_capacitor_file_${p}`,
+      fetchBlob: async (url) => new Blob([url], { type: url.endsWith('.png') ? 'image/png' : 'image/jpeg' }),
+      ...overrides,
+    });
+
+    // iOS 保序 P1 -> P2 -> P3
+    const iosRes = await pickPhotosWithAdapters({ multiple: true, maxCount: 20 }, makeAdapters());
+    assert.equal(iosRes.supported, true);
+    assert.equal(iosRes.cancelled, false);
+    assert.deepEqual(
+      iosRes.files.map((f) => f.name),
+      ['photo_01.jpg', 'photo_02.png', 'photo_03.jpg'],
+      'iOS 原生选图必须严格保持用户点选顺序',
+    );
+
+    // Android 保序
+    const andRes = await pickPhotosWithAdapters(
+      { multiple: true, maxCount: 10 },
+      makeAdapters({ getPlatform: () => 'android' }),
+    );
+    assert.equal(andRes.supported, true);
+    assert.equal(andRes.cancelled, false);
+    assert.deepEqual(
+      andRes.files.map((f) => f.name),
+      ['a1.jpg', 'a2.png'],
+      'Android 原生选图必须严格保持用户点选顺序',
+    );
+
+    // 取消静默
+    const cancelRes = await pickPhotosWithAdapters(
+      undefined,
+      makeAdapters({ pickIOS: async () => ({ cancelled: true, images: [] }) }),
+    );
+    assert.equal(cancelRes.supported, true);
+    assert.equal(cancelRes.cancelled, true);
+    assert.equal(cancelRes.files.length, 0);
+
+    // Web 回退
+    const webRes = await pickPhotosWithAdapters(
+      undefined,
+      makeAdapters({ isNativePlatform: () => false, getPlatform: () => 'web' }),
+    );
+    assert.equal(webRes.supported, false);
+    assert.equal(webRes.cancelled, false);
+    assert.equal(webRes.files.length, 0);
+
+    // HarmonyOS 回退
+    const hmRes = await pickPhotosWithAdapters(
+      undefined,
+      makeAdapters({ isNativePlatform: () => true, getPlatform: () => 'harmonyos' }),
+    );
+    assert.equal(hmRes.supported, false);
+    assert.equal(hmRes.files.length, 0);
+
+    // 原生 UNIMPLEMENTED 自动回退
+    const unimplRes = await pickPhotosWithAdapters(
+      undefined,
+      makeAdapters({
+        pickIOS: async () => {
+          const e = new Error('not implemented');
+          e.code = 'UNIMPLEMENTED';
+          throw e;
+        },
+      }),
+    );
+    assert.equal(unimplRes.supported, false);
+    assert.equal(unimplRes.cancelled, false);
+
+    // 运行时/繁忙错误不得回退到旧三选一菜单（supported 保持 true 并附带 error）
+    const busyRes = await pickPhotosWithAdapters(
+      undefined,
+      makeAdapters({
+        pickIOS: async () => {
+          throw new Error('相册选择器已在打开中');
+        },
+      }),
+    );
+    assert.equal(busyRes.supported, true);
+    assert.equal(busyRes.cancelled, false);
+    assert.equal(busyRes.files.length, 0);
+    assert.ok(busyRes.error && busyRes.error.includes('相册选择器'));
+
+    // MIME 过滤与文件名路径清洗
+    const { sanitizePickedFileName, isValidPickedImageMime } = pickerMod;
+    assert.equal(isValidPickedImageMime('image/jpeg'), true);
+    assert.equal(isValidPickedImageMime('image/heic; charset=binary'), true);
+    assert.equal(isValidPickedImageMime('text/html'), false);
+    assert.equal(sanitizePickedFileName('../../etc/passwd.png', 0, 'image/png'), '_._etc_passwd.png');
+    assert.equal(sanitizePickedFileName('   ', 1, 'image/webp'), 'photo_02.webp');
+  }
+
   console.log(
-    '✅ Core algorithm verification passed (filename template/UTF-8/Windows, Markdown prototype guard, Seeded CC Grouping ROI-whitened crop/Otsu/bridge/ruled-line/white-gap wall/inward option trim/heteroatom & reaction-arrow guard, local background division white-paper cleaner & bw_enhance color diagram guard, print layout anti-collapse & oversized page vertical slicing, Stage-1/2 non-overlapping figures merge protection, choice anti-split, i18n ICU plural, question bbox ink snap, XY-Cut sort & edge-stub filter, dual-page seam split & merge).',
+    '✅ Core algorithm verification passed (filename template/UTF-8/Windows, Markdown prototype guard, Seeded CC Grouping ROI-whitened crop/Otsu/bridge/ruled-line/white-gap wall/inward option trim/heteroatom & reaction-arrow hard-stop/2-hop cap, local background division white-paper cleaner & bw_enhance color diagram guard, print layout anti-collapse & oversized page vertical slicing, Stage-1/2 non-overlapping figures merge protection, choice anti-split, i18n ICU plural, question bbox ink snap & dangling digit 1 rescue, XY-Cut sort & edge-stub filter, dual-page seam split & merge, SemVer 2.0 prerelease & channel selection, ONNX PP-DocLayout decode/NMS/fusion, hard exclusion zone & anti-self-whitening guardrail, stream reconcile ONNX preserve, SHA-256 Fail-Closed & redirect guard, official GitHub URL/port guard, staged prerelease versionCode slots, same-col overlap capstone fusion, guarded dropFigureIds, cross-page question merge & undo, continuation heuristic, wide synthesis-route diagram protection, Vision coord convert, native OCR snap/CJK edge trim, pure diagram+subquestion fusion, Stage-2 thin edge-stub fake FIG rejection, removeFigureFromQuestion renumber/undo, smiles-drawer SVG validation, wide diagram anti-truncation & (1) bottom hard-stop, Stage-2 ID collision sentinel rename, 4-tier ONNX plus-L/L-INT8 decode & hardware recommend, tri-state viewport & fold crease protection, nativePhotoPicker routing/ordering/cancel/fallback).',
   );
 } finally {
   fs.rmSync(tmpDir, { recursive: true, force: true });

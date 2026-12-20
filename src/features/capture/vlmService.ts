@@ -10,6 +10,10 @@ import {
   type VlmUsageSummary,
 } from '../../services/ai/thinkingDialect';
 import { appLogger } from '../../utils/appLogger';
+import {
+  isSuspiciousStage2NewFigure,
+  type NativeOcrLine,
+} from '../../services/layout/nativeOcrUtils';
 import { clampCoord1000, generateLocalId, normalizeBBox } from './types';
 
 /**
@@ -32,6 +36,10 @@ export interface VlmRecognizedQuestion {
   tags: string[];
   markdown_content: string;
   figures: VlmRecognizedFigure[];
+  /** 可选：阶段二识别确认实质上是学生手写在填空横线上的假图 ID（仅受控校验通过时允许剔除） */
+  drop_figure_ids?: string[];
+  /** 可选：仅限单个独立有机分子结构式的规范 SMILES 映射（键为 FIG_i） */
+  figure_smiles?: Record<string, string>;
 }
 
 /**
@@ -95,11 +103,14 @@ const PAGE_LAYOUT_SYSTEM_PROMPT = `你是试卷版面定位专家。按阅读顺
 
 规则：
 1. 绝不转写题干、公式或答案；严禁把纯手写草稿/答案区当题；忽略翻页左右边缘露出的邻页半截文字残片。
-2. 【选择题完整合框防拆题】单选/多选题的题干与其全部选项（A. B. C. D. 无论横排两列还是纵排四行，即使夹杂大量手写演算、划掉或圈画）必须合并为**同一个完整题框**，严禁在选项 A 提前截断，严禁把每个选项或小段拆成多道碎片题！
+2. 【选择题与多小问综合大题完整合框防拆题】
+   - 单选/多选题的题干与其全部选项（A. B. C. D. 无论横排两列还是纵排四行，即使夹杂大量手写演算、划掉或圈画）必须合并为**同一个完整题框**，严禁在选项 A 提前截断，严禁把每个选项或小段拆成多道碎片题！
+   - 多小问综合大题（含 例 X、【变式训练 X】、大题号、已知：I./II.、回答下列问题： 及其下属连续 (1)(2)(3)(4) / ①②）必须合并框选为**唯一一个完整大题框**，严禁将 (1)(2)(3)(4) 或 已知 单独拆分成多道独立题目，也严禁输出头尾重叠的滑窗重复框！
+   - 位于页顶、无大题头但承接上一页的连续小问群（例如直接从 已知：I. 或 (1) 开始直到下一道大题头之前），也应合并为一个整体续接大题框。
 3. 【严禁误框教辅总结框】彻底排除教辅知识点总结框、方法框与提示栏（如【感悟进阶】【判断途径】【方法点拨】【解题模板】【规律方法】【思维方法】【知识梳理】【考点】【名师点睛】【易错警示】【注意】等），严禁将其输出为题目或 f 插图框。
 4. 逐题细查标记（高召回）：仔细检查每题题号/标签（如 例1/例2/变式/训练/1./(1)）周围及题干，识别任意颜色（黑/蓝/铅/红/荧光笔）的小圆圈、椭圆、打勾、打叉×、星号★、三角△、括号、下划线或手写演算——有则填2–4字极简短语（如"黑圈"/"蓝圈"/"红叉"/"星号"/"演算"），宁可略保守也勿漏黑笔圈题号；完全干净无标记填""。
 5. 坐标必须为0–1000整数[xmin,ymin,xmax,ymax]（左、上、右、下），严禁像素坐标。
-6. f为真实插图框数组（几何图/坐标系/函数图/化学有机结构式/反应机理图/电路力学实验图/图表）；位于题干与选项 A. 之间的化学结构式 f，底边必须严格停在结构式最下方化学键/原子与选项 A. 之间的空白处，绝不能框进 A. 选项文字；左右两端必须完整包全末端的 H₂、HO、CH₃、-COOH、H2C—CH2 等原子符号、下标与电荷，宁留少量白边绝不紧贴骨架裁切；无插图可省略或填[]。
+6. f为真实印刷插图框数组（几何图/坐标系/函数图/化学有机结构式/反应机理图/电路力学实验图/图表）；位于题干与选项 A. 之间的化学结构式 f，底边必须严格停在结构式最下方化学键/原子与选项 A. 之间的空白处，绝不能框进 A. 选项文字；左右两端必须完整包全末端的 H₂、HO、CH₃、-COOH、H2C—CH2 等原子符号、下标与电荷，宁留少量白边绝不紧贴骨架裁切；**严禁将学生手写在填空横线（______）上的化学结构简式/反应式标注为 f；若题目为纯文字无配图，严禁将学生在空白处用黑/蓝/红笔手绘的歪斜几何草图（如手画平行四边形、辅助三角形及手写字母）标注为印刷插图 f**；无插图可省略或填[]。
 
 仅输出单行紧凑JSON：
 {"q":[{"l":"例2","b":[xmin,ymin,xmax,ymax],"f":[[xmin,ymin,xmax,ymax]],"m":"黑圈"}]}`;
@@ -109,9 +120,12 @@ const PAGE_LAYOUT_SYSTEM_PROMPT = `你是试卷版面定位专家。按阅读顺
  */
 const PAGE_RECOGNITION_SYSTEM_PROMPT = `你是一位极其严谨的中小学理科与全科试卷 OCR 与版面分析专家。你的任务是从用户拍摄的试卷、作业或练习册图片中，**按阅读顺序识别并框出页面上所有完整的印刷体题目**（不要跳过未画圈的题），同时准确判断每道题是否存在人工错题/重点标记。
 
-【一、全页识别与边界规则（严禁误抓手写区、总结框与拆碎选择题）】
+【一、全页识别与边界规则（严禁误抓手写区、总结框与拆碎选择题/综合大题）】
 1. **识别页面上所有完整印刷体题目**：按从上到下、从左到右（双栏先左栏后右栏）的阅读顺序，提取每一道完整的印刷体题目（题号、题干、全部选项、各小问及印刷配图），不要遗漏未标记的干净题目。
-2. **选择题完整合框（硬规则）**：单选题与多选题的题干及全部选项（\`A.\` \`B.\` \`C.\` \`D.\` 无论横排两列还是纵排四行，即使选项间夹杂大量手写演算、圈画或划掉）必须合并为**同一道完整题目与同一个 question_bbox**，严禁在选项 A 提前截断，严禁将各个选项拆分成多道独立题目。
+2. **选择题与多小问综合大题完整合框（硬规则）**：
+   - 单选题与多选题的题干及全部选项（\`A.\` \`B.\` \`C.\` \`D.\` 无论横排两列还是纵排四行，即使选项间夹杂大量手写演算、圈画或划掉）必须合并为**同一道完整题目与同一个 question_bbox**，严禁在选项 A 提前截断，严禁将各个选项拆分成多道独立题目。
+   - 多小问综合大题（含 \`例 X\`、\`【变式训练 X】\`、大题号、\`已知：I./II.\`、\`回答下列问题：\` 及其下属连续 \`(1)(2)(3)(4)\` / \`①②\`）必须合并框选为**唯一一个完整大题框**，严禁将 \`(1)(2)(3)(4)\` 或 \`已知\` 单独拆分成多道独立题目，也严禁输出头尾重叠的滑窗重复框。
+   - 位于页顶、无大题头但承接上一页的连续小问群（例如直接从 \`已知：I.\` 或 \`(1)\` 开始直到下一道大题头之前），也应合并为一个整体续接大题框。
 3. **彻底排除教辅知识点总结框与手写区**：绝对禁止将教辅总结框/提示栏（如 \`【感悟进阶】\`、\`判断途径\`、\`方法点拨\`、\`解题模板\`、\`【规律方法】\`、\`【思维方法】\`、\`【知识梳理】\`、\`【考点】\`、\`【名师点睛】\`、\`注意\`、\`易错警示\` 等）或学生手写草稿/答案区/老师评语栏识别为题目或 \`figures\`。
 4. **忽略翻页边缘残片**：翻开书页或练习册时，图像最左或最右边缘露出的相邻页/下层纸张残缺文字碎片一律忽略，仅提取当前主页面上完整可见的印刷题目。
 5. 若整张图中没有任何印刷体题目，返回 {"questions": []}。
@@ -136,7 +150,7 @@ const PAGE_RECOGNITION_SYSTEM_PROMPT = `你是一位极其严谨的中小学理�
    - \`ymin\` 与 \`ymax\` 为垂直方向（纵向）坐标，满足 \`0 <= ymin < ymax <= 1000\`；
    - **禁止**输出绝对像素坐标，**禁止**颠倒 X/Y 顺序。
 2. \`question_bbox\` 应紧贴并完整包住该题的印刷体题号、题干、全部选项/小问及配套印刷图，尽量不要包进下方大段手写草稿，也不要切掉题号与边缘文字。
-3. **印刷配图与化学结构式包全规则**：\`figures\` 仅框选真正的印刷几何图形、函数图像/坐标系、化学有机结构式/键线式/反应机理图、电路/力学/实验装置图或数据图表，并在 \`markdown_content\` 对应位置插入 \`{{FIG_0}}\`（多图依次 \`{{FIG_1}}\`）；**位于题干与选项 \`A.\` 之间的化学结构式 \`figures[].bbox\`，底边必须严格停在结构式最下方化学键/原子与选项 \`A.\` 之间的空白处，绝不能框进 \`A.\` 选项文字；左右两端必须完整包含末端的 \`H₂\`、\`HO\`、\`CH₃\`、\`H2C—CH2\`、\`-COOH\` 等原子符号及下标，宁留少量白边也不紧贴骨架裁切**；**严禁将纯文字总结框或纯手写草图识别为 \`figures\`**；无真实配图时返回 \`[]\`。
+3. **印刷配图与化学结构式包全规则**：\`figures\` 仅框选真正的印刷几何图形、函数图像/坐标系、化学有机结构式/键线式/反应机理图、电路/力学/实验装置图或数据图表，并在 \`markdown_content\` 对应位置插入 \`{{FIG_0}}\`（多图依次 \`{{FIG_1}}\`）；**位于题干与选项 \`A.\` 之间的化学结构式 \`figures[].bbox\`，底边必须严格停在结构式最下方化学键/原子与选项 \`A.\` 之间的空白处，绝不能框进 \`A.\` 选项文字；左右两端必须完整包含末端的 \`H₂\`、\`HO\`、\`CH₃\`、\`H2C—CH2\`、\`-COOH\` 等原子符号及下标，宁留少量白边也不紧贴骨架裁切**；**严禁将纯文字总结框、学生手写在填空横线 \`______\` 上的化学结构简式/反应式标注为 \`figures\`；若题目本身为纯文字无配图，严禁将学生在空白处用黑/蓝/红笔手绘的歪斜几何草图（手画平行四边形、辅助三角形、手写字母）标注为印刷 \`figures\`**；无真实配图时返回 \`[]\`。
 
 【输出 JSON 协议（仅输出纯 JSON，禁止输出 JSON 以外的解释文字）】
 {
@@ -178,7 +192,9 @@ const SINGLE_QUESTION_SYSTEM_PROMPT = `你是一位严谨的错题 OCR 专家。
           "id": "FIG_0",
           "bbox": [xmin, ymin, xmax, ymax]
         }
-      ]
+      ],
+      "drop_figure_ids": [],
+      "figure_smiles": {}
     }
   ]
 }
@@ -186,8 +202,11 @@ const SINGLE_QUESTION_SYSTEM_PROMPT = `你是一位严谨的错题 OCR 专家。
 要求：
 1. 仅转写印刷体原题，彻底去除学生手写答案、圈画与解题步骤，还原为空白未做过的题目，不要编造解析；选择题务必完整输出题干与全部选项（A/B/C/D）。
 2. 【化学方程式与有机结构式硬规则】化学方程式每个反应箭头上下条件（如 催化剂、Δ、通电、试剂）以及**箭头右侧的全部最终产物**（哪怕只有 1–2 个字母如 Ag、H2、O2、CO2）必须完整输出，严禁省略；复杂环状/支链有机结构式在对应位置准确插入 {{FIG_0}} / {{FIG_1}} 占位符，绝不覆盖相邻文字。
-3. figures[].bbox 为相对于当前单题裁剪图的 0–1000 整数归一化坐标，严格按 [xmin, ymin, xmax, ymax]（左、上、右、下）顺序，禁止使用绝对像素坐标；位于题干与选项 A. 之间的化学结构式，底边必须严格停在结构式最下方化学键/原子与选项 A. 之间的空白处，绝不能框进 A. 选项文字；结构式左右两端必须完整包含末端的 H₂、HO、CH₃、H2C—CH2、-COOH 等原子符号及下标，宁留少量白边绝不紧贴骨架裁切；严禁将知识点总结框或纯手写草图识别为 figures，无印刷配图时 figures 为 []。
-4. JSON 字符串中的 LaTeX 反斜杠请双写转义（如 \\\\frac、\\\\sqrt、\\\\times、\\\\ce）。`;
+3. figures[].bbox 为相对于当前单题裁剪图的 0–1000 整数归一化坐标，严格按 [xmin, ymin, xmax, ymax]（左、上、右、下）顺序，禁止使用绝对像素坐标；位于题干与选项 A. 之间的化学结构式，底边必须严格停在结构式最下方化学键/原子与选项 A. 之间的空白处，绝不能框进 A. 选项文字；结构式左右两端必须完整包含末端的 H₂、HO、CH₃、H2C—CH2、-COOH 等原子符号及下标，宁留少量白边绝不紧贴骨架裁切；**严禁将知识点总结框、学生手写在填空横线 ______ 上的答案，以及纯文字题空白处手绘的歪斜几何草图（手画平行四边形、辅助三角形及手写字母）标注为 figures**，无印刷配图时 figures 为 []。
+4. 【drop_figure_ids 严格受限】仅当一阶段预定位的某个 FIG_i 实质上是**学生手写在空白填空横线 ______ 上的答案或手绘几何草图**（而非印刷题图或印刷结构式）时，才将其 ID 填入 drop_figure_ids（例如 ["FIG_2"]）；凡印刷有机结构式（如环氧乙烷、青蒿琥酯、苯环键线式、合成路线图）或印刷几何/物理图**绝不可**放入 drop_figure_ids，无误标则保持 []。
+5. 【figure_smiles 严格受限】**仅当**某个 FIG_i 是**单个独立的有机分子结构式**（如环氧乙烷、青蒿琥酯、题干括号内单分子）时，才在 figure_smiles 中输出对应标准规范 SMILES（例如 {"FIG_0": "C1CO1"}）；对于多步合成路线图、反应方程式、几何图形、物理电路图或图表，**严禁**输出 SMILES，保持 {}。
+6. 【图文型“已知 i./ii.”防重复】当 {{FIG_i}} 截图区域内已经完整包含了「合成路线图 + 紧邻的图文型 已知：i./ii. 反应机理图」时，**不要**把图里的苯环/重排结构式强行翻译改写成冗长的文字描述，也不要在 {{FIG_i}} 下方重复照抄图内已完整呈现的“已知”反应式；仅保留图外未包含的纯文字已知条件与 (1)(2)(3)... 小问列表。
+7. JSON 字符串中的 LaTeX 反斜杠请双写转义（如 \\\\frac、\\\\sqrt、\\\\times、\\\\ce）。`;
 
 /**
  * 常见以 \n 开头的 LaTeX 命令后缀（防止将 \neq、\nabla、\notin 等误判为 JSON 换行符 \n）
@@ -905,6 +924,35 @@ function normalizeRecognizedQuestion(
     figures.push({ id: figId, bbox: figBBox });
   });
 
+  const rawDropIds = obj.drop_figure_ids ?? obj.dropFigureIds;
+  const dropFigureIds: string[] = [];
+  if (Array.isArray(rawDropIds)) {
+    const seenDrop = new Set<string>();
+    for (const rawId of rawDropIds) {
+      if (typeof rawId !== 'string') continue;
+      const cleanId = rawId.trim().replace(/[^A-Za-z0-9_-]/g, '');
+      if (cleanId && !seenDrop.has(cleanId)) {
+        seenDrop.add(cleanId);
+        dropFigureIds.push(cleanId);
+      }
+    }
+  }
+
+  const rawFigureSmiles = obj.figure_smiles ?? obj.figureSmiles;
+  let figureSmiles: Record<string, string> | undefined;
+  if (rawFigureSmiles && typeof rawFigureSmiles === 'object' && !Array.isArray(rawFigureSmiles)) {
+    const parsedMap: Record<string, string> = {};
+    for (const [k, v] of Object.entries(rawFigureSmiles as Record<string, unknown>)) {
+      const cleanKey = k.trim().replace(/[^A-Za-z0-9_-]/g, '');
+      if (cleanKey && typeof v === 'string' && v.trim()) {
+        parsedMap[cleanKey] = v.trim();
+      }
+    }
+    if (Object.keys(parsedMap).length > 0) {
+      figureSmiles = parsedMap;
+    }
+  }
+
   // 过滤明显无效的空题干（除非包含明确插图，且在整页模式下题干本身也必须非空）
   const meaningfulText = hasMeaningfulMarkdownContent(markdownContent);
   if (!meaningfulText && figures.length === 0) {
@@ -922,6 +970,8 @@ function normalizeRecognizedQuestion(
     tags,
     markdown_content: markdownContent,
     figures,
+    ...(dropFigureIds.length > 0 ? { drop_figure_ids: dropFigureIds } : {}),
+    ...(figureSmiles ? { figure_smiles: figureSmiles } : {}),
   };
 }
 
@@ -1208,6 +1258,7 @@ function computeBoxIoUAndContainment(a: BBox, b: BBox): {
   iou: number;
   containment: number;
   horizOverlapRatio: number;
+  vertOverlapRatio: number;
 } {
   const y1 = Math.max(a[0], b[0]);
   const x1 = Math.max(a[1], b[1]);
@@ -1222,8 +1273,10 @@ function computeBoxIoUAndContainment(a: BBox, b: BBox): {
   const iou = inter > 0 ? inter / (areaA + areaB - inter) : 0;
   const containment = inter > 0 ? inter / minArea : 0;
   const minW = Math.max(1, Math.min(a[3] - a[1], b[3] - b[1]));
+  const minH = Math.max(1, Math.min(a[2] - a[0], b[2] - b[0]));
   const horizOverlapRatio = interW / minW;
-  return { iou, containment, horizOverlapRatio };
+  const vertOverlapRatio = interH / minH;
+  return { iou, containment, horizOverlapRatio, vertOverlapRatio };
 }
 
 function unionBBox(a: BBox, b: BBox): BBox {
@@ -1249,37 +1302,68 @@ function mergeFigureBBoxes(a: BBox[], b: BBox[]): BBox[] {
   return merged;
 }
 
+const SUB_QUESTION_LABEL_RE = /^[（(]?\s*\d+\s*[)）]|[①②③④⑤⑥⑦⑧⑨⑩]/;
+
+function pickPreferredMergedLabel(a: VlmLayoutQuestion, b: VlmLayoutQuestion): string | undefined {
+  const la = (a.label ?? '').trim();
+  const lb = (b.label ?? '').trim();
+  if (!la) return lb || undefined;
+  if (!lb) return la;
+  const aIsSub = SUB_QUESTION_LABEL_RE.test(la);
+  const bIsSub = SUB_QUESTION_LABEL_RE.test(lb);
+  if (!aIsSub && bIsSub) return la;
+  if (aIsSub && !bIsSub) return lb;
+  return la;
+}
+
 function dedupeOverlappingQuestions(list: VlmLayoutQuestion[]): VlmLayoutQuestion[] {
-  const deduped: VlmLayoutQuestion[] = [];
-  for (const item of list) {
-    let mergedIntoIdx = -1;
-    for (let i = 0; i < deduped.length; i += 1) {
-      const { iou, containment } = computeBoxIoUAndContainment(deduped[i].bbox, item.bbox);
-      if (iou >= 0.60 || containment >= 0.82) {
-        mergedIntoIdx = i;
-        break;
+  let working: VlmLayoutQuestion[] = list
+    .map((item) => ({ ...item, figureBBoxes: [...item.figureBBoxes] }))
+    .sort((a, b) => a.bbox[0] - b.bbox[0] || a.bbox[1] - b.bbox[1]);
+
+  // 迭代不动点归并：确保多段头尾重叠的滑窗碎框（如有机大题被拆为 3–4 个重叠小问框）一次融合为唯一联合框，
+  // 同时严格保证同栏内纵向无重叠（vertOverlapRatio < 0.22）的常规选择题绝不被误合并。
+  let changed = true;
+  while (changed) {
+    changed = false;
+    working.sort((a, b) => a.bbox[0] - b.bbox[0] || a.bbox[1] - b.bbox[1]);
+    const next: VlmLayoutQuestion[] = [];
+
+    for (const item of working) {
+      let mergedIntoIdx = -1;
+      for (let i = 0; i < next.length; i += 1) {
+        const { iou, containment, horizOverlapRatio, vertOverlapRatio } =
+          computeBoxIoUAndContainment(next[i].bbox, item.bbox);
+        const isHighOverlapOrContained = iou >= 0.60 || containment >= 0.82;
+        const isSameColVerticalOverlapFragment =
+          horizOverlapRatio >= 0.65 && vertOverlapRatio >= 0.22;
+        if (isHighOverlapOrContained || isSameColVerticalOverlapFragment) {
+          mergedIntoIdx = i;
+          break;
+        }
+      }
+
+      if (mergedIntoIdx !== -1) {
+        const target = next[mergedIntoIdx];
+        const preferredLabel = pickPreferredMergedLabel(target, item);
+        next[mergedIntoIdx] = {
+          ...target,
+          tempId: target.tempId ?? item.tempId,
+          ...(preferredLabel ? { label: preferredLabel } : {}),
+          bbox: unionBBox(target.bbox, item.bbox),
+          figureBBoxes: mergeFigureBBoxes(target.figureBBoxes, item.figureBBoxes),
+          isMarked: target.isMarked || item.isMarked,
+          markReason: target.markReason || item.markReason,
+        };
+        changed = true;
+      } else {
+        next.push(item);
       }
     }
-    if (mergedIntoIdx !== -1) {
-      const target = deduped[mergedIntoIdx];
-      const targetArea = (target.bbox[2] - target.bbox[0]) * (target.bbox[3] - target.bbox[1]);
-      const itemArea = (item.bbox[2] - item.bbox[0]) * (item.bbox[3] - item.bbox[1]);
-      deduped[mergedIntoIdx] = {
-        ...target,
-        label:
-          targetArea >= itemArea
-            ? target.label || item.label
-            : item.label || target.label,
-        bbox: unionBBox(target.bbox, item.bbox),
-        figureBBoxes: mergeFigureBBoxes(target.figureBBoxes, item.figureBBoxes),
-        isMarked: target.isMarked || item.isMarked,
-        markReason: target.markReason || item.markReason,
-      };
-    } else {
-      deduped.push({ ...item, figureBBoxes: [...item.figureBBoxes] });
-    }
+    working = next;
   }
-  return deduped;
+
+  return working;
 }
 
 /**
@@ -3410,13 +3494,35 @@ export function ensureFigurePlaceholdersInMarkdown(
   return { markdownContent: text, restoredPlaceholders };
 }
 
+export interface Stage2MergeGuardOptions {
+  /** 阶段二显式标记为学生填空横线手写假图的 FIG ID 列表 */
+  dropFigureIds?: readonly string[];
+  /** 所属题框（0–1000 归一化坐标），用于计算假图面积占比与边沿薄残片判定 */
+  questionBBox?: BBox | null;
+  /** 端侧 ONNX 版面 figure 块列表（高置信 figure 块受硬保护禁止剔除） */
+  onnxFigureBlocks?: readonly { bbox: BBox; score: number; category?: string }[] | null;
+  /** 原生高分 OCR 文本行（用于拦截与常规中文小问行重合 >= 0.40 的二阶段新造假图） */
+  nativeOcrLines?: readonly NativeOcrLine[] | null;
+  /** 是否对二阶段新造的插图启用边沿薄残片与正文重合拦截（提供 questionBBox 时默认 true） */
+  filterSuspiciousStage2NewFigures?: boolean;
+  /** 允许剔除的最大面积占比（相对 questionBBox，默认 0.12） */
+  maxDropAreaRatio?: number;
+  /** 触发 ONNX 保护的最低置信度（默认 0.55） */
+  onnxProtectMinScore?: number;
+}
+
 export interface Stage2MergeResult<T extends { id: string; bbox: BBox }> {
   figures: T[];
   markdownContent: string;
   restoredPlaceholders: string[];
+  droppedFigureIds: string[];
 }
 
-function areFiguresOverlapping(a: BBox, b: BBox): boolean {
+function computeFigureOverlapStats(a: BBox, b: BBox): {
+  interArea: number;
+  iou: number;
+  minOverlapRatio: number;
+} {
   const ay1 = Math.min(a[0], a[2]);
   const ax1 = Math.min(a[1], a[3]);
   const ay2 = Math.max(a[0], a[2]);
@@ -3429,28 +3535,47 @@ function areFiguresOverlapping(a: BBox, b: BBox): boolean {
   const interW = Math.max(0, Math.min(ax2, bx2) - Math.max(ax1, bx1));
   const interH = Math.max(0, Math.min(ay2, by2) - Math.max(ay1, by1));
   const interArea = interW * interH;
-  if (interArea <= 0) return false;
+  if (interArea <= 0) return { interArea: 0, iou: 0, minOverlapRatio: 0 };
 
   const areaA = Math.max(1, (ay2 - ay1) * (ax2 - ax1));
   const areaB = Math.max(1, (by2 - by1) * (bx2 - bx1));
   const iou = interArea / (areaA + areaB - interArea);
   const minOverlapRatio = interArea / Math.min(areaA, areaB);
+  return { interArea, iou, minOverlapRatio };
+}
+
+function areFiguresOverlapping(a: BBox, b: BBox): boolean {
+  const { iou, minOverlapRatio } = computeFigureOverlapStats(a, b);
   return iou >= 0.2 || minOverlapRatio >= 0.45;
+}
+
+function stripDroppedFigurePlaceholders(markdown: string, droppedIds: readonly string[]): string {
+  if (!markdown || droppedIds.length === 0) return markdown;
+  let next = markdown;
+  for (const rawId of droppedIds) {
+    const cleanId = rawId.trim();
+    if (!cleanId) continue;
+    const escaped = cleanId.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    next = next.replace(new RegExp(`\\{\\{\\s*${escaped}\\s*\\}\\}`, 'g'), '');
+  }
+  return next.replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
 }
 
 /**
  * 阶段一与阶段二 `figures` 与 Markdown 占位符安全合并规则：
  * 1. 将阶段一已有合法 `figures` 作为坐标主真相源：
  *    - 阶段二返回空数组或遗漏 `{{FIG_X}}` 时绝不删除阶段一插图，并自动补回缺失占位符；
+ *    - 仅当某张 `FIG_i` 被阶段二显式列入 `dropFigureIds`，且满足双重守卫（面积占比 < 12% 且无高置信 ONNX figure 块覆盖）时才允许受控剔除；
  *    - 阶段二返回与阶段一重叠的拉宽/漂移新框时继续复用阶段一紧致坐标，绝不允许把紧致框拉歪或放大；
- *    - 若阶段二额外新检出与阶段一不重叠的插图（如阶段一漏检的 `FIG_1`），追加纳入最终插图列表防止正文 `{{FIG_1}}` 悬空；
- * 2. 仅当阶段一完全未检出 `figures`（或手动重识别传空数组）时，采纳阶段二全部合法插图坐标。
+ *    - 若阶段二额外新检出与阶段一不重叠的插图（如阶段一漏检的 `FIG_1`），先过滤顶/底边薄残片与正文小问重合假图，再纳入最终插图列表防止正文 `{{FIG_1}}` 悬空；
+ * 2. 仅当阶段一完全未检出 `figures`（或手动重识别传空数组）时，采纳阶段二全部通过假图过滤的合法插图坐标。
  */
 export function mergeStage2OcrFiguresAndMarkdown<T extends { id: string; bbox: BBox }>(
   stage1Figures: readonly T[],
   stage2Figures: readonly VlmRecognizedFigure[],
   stage2Markdown: string,
   createStage2Figure: (fig: VlmRecognizedFigure) => T,
+  guardOptions?: Stage2MergeGuardOptions,
 ): Stage2MergeResult<T> {
   const validStage1 = stage1Figures.filter((fig) => isValidNonDegenerateBBox(fig.bbox));
   const validStage2 = stage2Figures
@@ -3460,59 +3585,196 @@ export function mergeStage2OcrFiguresAndMarkdown<T extends { id: string; bbox: B
       bbox: normalizeBBox(fig.bbox),
     }));
 
+  const dropSet = new Set(
+    (guardOptions?.dropFigureIds ?? [])
+      .map((id) => (typeof id === 'string' ? id.trim() : ''))
+      .filter(Boolean),
+  );
+  const maxDropAreaRatio = guardOptions?.maxDropAreaRatio ?? 0.12;
+  const onnxProtectMinScore = guardOptions?.onnxProtectMinScore ?? 0.55;
+  const qBox =
+    guardOptions?.questionBBox && isValidNonDegenerateBBox(guardOptions.questionBBox)
+      ? normalizeBBox(guardOptions.questionBBox)
+      : null;
+  const filterNewFakes =
+    qBox !== null && guardOptions?.filterSuspiciousStage2NewFigures !== false;
+  const refArea = qBox ? Math.max(1, (qBox[2] - qBox[0]) * (qBox[3] - qBox[1])) : 1_000_000;
+  const protectedOnnxFigures = (guardOptions?.onnxFigureBlocks ?? []).filter(
+    (blk) =>
+      blk &&
+      isValidNonDegenerateBBox(blk.bbox) &&
+      (blk.category === undefined || blk.category === 'figure') &&
+      blk.score >= onnxProtectMinScore,
+  );
+
+  const canDropStage1Figure = (figId: string, figBBox: BBox): boolean => {
+    if (!dropSet.has(figId)) return false;
+    const norm = normalizeBBox(figBBox);
+    const figArea = Math.max(1, (norm[2] - norm[0]) * (norm[3] - norm[1]));
+    if (figArea / refArea >= maxDropAreaRatio) {
+      return false;
+    }
+    const backedByOnnxFigure = protectedOnnxFigures.some((blk) => {
+      const { iou, minOverlapRatio } = computeFigureOverlapStats(norm, blk.bbox);
+      return iou >= 0.35 || minOverlapRatio >= 0.6;
+    });
+    return !backedByOnnxFigure;
+  };
+
+  const isRejectedNewStage2Fake = (figBBox: BBox): boolean => {
+    if (!filterNewFakes || !qBox) return false;
+    // 若该框与高置信 ONNX figure 块高度吻合，则信任为真实印刷配图
+    const backedByOnnxFigure = protectedOnnxFigures.some((blk) => {
+      const { iou, minOverlapRatio } = computeFigureOverlapStats(figBBox, blk.bbox);
+      return iou >= 0.35 || minOverlapRatio >= 0.6;
+    });
+    if (backedByOnnxFigure) return false;
+    return isSuspiciousStage2NewFigure(figBBox, qBox, guardOptions?.nativeOcrLines);
+  };
+
+  const droppedFigureIds: string[] = [];
+  const droppedRawBBoxes: BBox[] = [];
+  const rejectedNewIds: string[] = [];
+  const renamedStage2Ids: Array<{ oldId: string; newId: string }> = [];
+  const keptStage1Ids = new Set<string>();
   let finalFigures: T[];
+
   if (validStage1.length > 0) {
-    // 阶段一已有合法插图：保留阶段一紧致坐标，同时追加阶段二新发现的非重叠插图
+    // 阶段一已有合法插图：先执行受控 dropFigureIds 剔除，再保留其余紧致坐标并追加非重叠新图
     const usedIds = new Set<string>();
-    finalFigures = validStage1.map((fig, idx) => {
-      let id = fig.id.trim() || `FIG_${idx}`;
+    finalFigures = [];
+    validStage1.forEach((fig, idx) => {
+      const rawId = fig.id.trim() || `FIG_${idx}`;
+      const normBBox = normalizeBBox(fig.bbox);
+      if (canDropStage1Figure(rawId, normBBox)) {
+        droppedFigureIds.push(rawId);
+        droppedRawBBoxes.push(normBBox);
+        return;
+      }
+      let id = rawId;
       if (usedIds.has(id)) {
         let suffix = idx;
         while (usedIds.has(`FIG_${suffix}`)) suffix += 1;
         id = `FIG_${suffix}`;
       }
       usedIds.add(id);
-      return {
+      keptStage1Ids.add(id);
+      finalFigures.push({
         ...fig,
         id,
-        bbox: normalizeBBox(fig.bbox),
-      };
+        bbox: normBBox,
+      });
     });
 
     for (const s2 of validStage2) {
-      const overlapsExisting = finalFigures.some((kept) =>
+      const overlapsKept = finalFigures.some((kept) =>
         areFiguresOverlapping(kept.bbox, s2.bbox),
       );
-      if (overlapsExisting) continue;
+      if (overlapsKept) continue;
+      // 防止已被受控剔除的同一处手写填空假图又被 stage2Figures 放回
+      const overlapsDropped = droppedRawBBoxes.some((dropped) =>
+        areFiguresOverlapping(dropped, s2.bbox),
+      );
+      if (overlapsDropped) continue;
+      // 拦截二阶段新造的顶/底边薄残片假图或常规中文小问行重合假图
+      if (isRejectedNewStage2Fake(s2.bbox)) {
+        rejectedNewIds.push(s2.id.trim());
+        continue;
+      }
 
-      let id = s2.id.trim();
+      const rawId = s2.id.trim();
+      let id = rawId;
       if (!id || usedIds.has(id)) {
         let suffix = finalFigures.length;
         while (usedIds.has(`FIG_${suffix}`)) suffix += 1;
         id = `FIG_${suffix}`;
+        if (rawId && rawId !== id) {
+          renamedStage2Ids.push({ oldId: rawId, newId: id });
+        }
       }
       usedIds.add(id);
       finalFigures.push(createStage2Figure({ id, bbox: s2.bbox }));
     }
   } else if (validStage2.length > 0) {
-    // 阶段一未检出插图：采纳阶段二新发现的合法插图（并保证 ID 唯一）
+    // 阶段一未检出插图：采纳阶段二新发现的合法插图（过滤边沿薄残片与正文重合假图，并保证 ID 唯一）
     const usedIds = new Set<string>();
-    finalFigures = validStage2.map((fig, idx) => {
-      let id = fig.id.trim() || `FIG_${idx}`;
+    finalFigures = [];
+    validStage2.forEach((fig, idx) => {
+      if (isRejectedNewStage2Fake(fig.bbox)) {
+        rejectedNewIds.push(fig.id.trim());
+        return;
+      }
+      const rawId = fig.id.trim();
+      let id = rawId || `FIG_${idx}`;
       if (usedIds.has(id)) {
         let suffix = idx;
         while (usedIds.has(`FIG_${suffix}`)) suffix += 1;
         id = `FIG_${suffix}`;
+        if (rawId && rawId !== id) {
+          renamedStage2Ids.push({ oldId: rawId, newId: id });
+        }
       }
       usedIds.add(id);
-      return createStage2Figure({ id, bbox: fig.bbox });
+      finalFigures.push(createStage2Figure({ id, bbox: fig.bbox }));
     });
   } else {
     finalFigures = [];
   }
 
+  const allStrippedIds = [...droppedFigureIds, ...rejectedNewIds.filter(Boolean)];
+  let sanitizedMarkdown =
+    allStrippedIds.length > 0
+      ? stripDroppedFigurePlaceholders(stage2Markdown, allStrippedIds)
+      : stage2Markdown;
+
+  // 若 Stage-2 新增非重叠插图与 Stage-1 发生 ID 冲突而重命名，用两阶段哨兵同步改写正文占位符
+  if (renamedStage2Ids.length > 0 && sanitizedMarkdown) {
+    const sentinelEntries: Array<{ sentinel: string; newId: string }> = [];
+    // Phase 1: 将需要改写的 {{oldId}} 替换为唯一哨兵
+    renamedStage2Ids.forEach((entry, idx) => {
+      const sentinel = `__MB_STAGE2_FIG_RENAME_${idx}__`;
+      const escaped = entry.oldId.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const placeholderRe = new RegExp(`\\{\\{\\s*${escaped}\\s*\\}\\}`, 'g');
+      if (keptStage1Ids.has(entry.oldId)) {
+        let matchIndex = 0;
+        let replaced = false;
+        sanitizedMarkdown = sanitizedMarkdown.replace(placeholderRe, (match) => {
+          matchIndex += 1;
+          // 保留首次出现的占位符归属 Stage-1，后续冲突占位符改写为重命名后的 Stage-2 ID
+          if (matchIndex === 1) {
+            return match;
+          }
+          if (!replaced) {
+            replaced = true;
+            return sentinel;
+          }
+          return match;
+        });
+        if (replaced) {
+          sentinelEntries.push({ sentinel, newId: entry.newId });
+        }
+      } else {
+        let replaced = false;
+        sanitizedMarkdown = sanitizedMarkdown.replace(placeholderRe, (match) => {
+          if (!replaced) {
+            replaced = true;
+            return sentinel;
+          }
+          return match;
+        });
+        if (replaced) {
+          sentinelEntries.push({ sentinel, newId: entry.newId });
+        }
+      }
+    });
+    // Phase 2: 将唯一哨兵替换为最终无冲突 {{newId}}
+    for (const item of sentinelEntries) {
+      sanitizedMarkdown = sanitizedMarkdown.split(item.sentinel).join(`{{${item.newId}}}`);
+    }
+  }
+
   const { markdownContent, restoredPlaceholders } = ensureFigurePlaceholdersInMarkdown(
-    stage2Markdown,
+    sanitizedMarkdown,
     finalFigures.map((fig) => fig.id),
   );
 
@@ -3520,6 +3782,7 @@ export function mergeStage2OcrFiguresAndMarkdown<T extends { id: string; bbox: B
     figures: finalFigures,
     markdownContent,
     restoredPlaceholders,
+    droppedFigureIds: allStrippedIds,
   };
 }
 
@@ -3539,14 +3802,14 @@ export async function recognizeSingleQuestionCrop(
   );
   const existingFiguresHint =
     existingFigures.length > 0
-      ? `\n\n【已预定位插图（严禁遗漏或删除）】本题已在一阶段预先定位 ${existingFigures.length} 张印刷插图：${existingFigures
+      ? `\n\n【已预定位插图（严禁随意遗漏或删除）】本题已在一阶段预先定位 ${existingFigures.length} 张候选插图：${existingFigures
           .map((fig) => {
             const [lx1, ly1, lx2, ly2] = mapPageBBoxToLocal(fig.bbox, questionBBox);
             return `{{${fig.id}}}（相对当前单题图位置 [${lx1}, ${ly1}, ${lx2}, ${ly2}]）`;
           })
           .join('、')}。请务必在 markdown_content 正文对应位置准确写入这些占位符（${existingFigures
           .map((fig) => `{{${fig.id}}}`)
-          .join('、')}），不要遗漏、不要自行删除或改名。`
+          .join('、')}），不要遗漏、不要自行改名。仅当其中某个 FIG_i 实质上是学生手写在空白填空横线 ______ 上的答案（而非印刷题图、印刷有机结构式或合成路线图）时，才可将其 ID 填入 drop_figure_ids。`
       : '';
 
   const userPrompt =

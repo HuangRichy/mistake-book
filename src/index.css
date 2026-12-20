@@ -35,11 +35,192 @@
   display: inline-block;
 }
 
+.mistake-choice-label,
+.mistake-subq-label {
+  margin-right: 0.28em;
+}
+
+@media screen {
+  .mistake-fig img {
+    max-height: min(46vh, 360px);
+    width: auto;
+    max-width: 100%;
+    object-fit: contain;
+    margin-inline: auto;
+  }
+
+  /* 试卷级阅读排版（严格限定 @media screen，绝不影响 @media print 分页输出） */
+  .lg-reading {
+    font-family:
+      -apple-system,
+      BlinkMacSystemFont,
+      'SF Pro Text',
+      'PingFang SC',
+      'Hiragino Sans GB',
+      'Noto Sans SC',
+      sans-serif;
+    font-size: 15.5px;
+    line-height: 1.68;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .lg-reading p {
+    margin: 0.6em 0;
+  }
+
+  .lg-reading p:first-child {
+    margin-top: 0;
+  }
+
+  .lg-reading p:last-child {
+    margin-bottom: 0;
+  }
+
+  /* 选择题选项严格两列悬挂缩进 */
+  .lg-reading .mistake-choice-item {
+    display: grid;
+    grid-template-columns: 1.65em 1fr;
+    column-gap: 0.2em;
+    align-items: baseline;
+    margin: 0.34em 0;
+    min-width: 0;
+    max-width: 100%;
+  }
+
+  .lg-reading .mistake-choice-label {
+    font-weight: 500;
+    margin-right: 0;
+    color: var(--lg-text);
+    white-space: nowrap;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .lg-reading .mistake-choice-body {
+    min-width: 0;
+    max-width: 100%;
+  }
+
+  /* 小问 (1)/(2)/① 适度悬挂缩进与段前呼吸间距 */
+  .lg-reading .mistake-subq-item {
+    display: grid;
+    grid-template-columns: 1.9em 1fr;
+    column-gap: 0.25em;
+    align-items: baseline;
+    margin-top: 0.65em;
+    margin-bottom: 0.35em;
+    min-width: 0;
+    max-width: 100%;
+  }
+
+  .lg-reading .mistake-subq-label {
+    font-weight: 500;
+    margin-right: 0;
+    color: var(--lg-text);
+    white-space: nowrap;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .lg-reading .mistake-subq-body {
+    min-width: 0;
+    max-width: 100%;
+  }
+
+  /* 填空横线统一为克制细底边框 */
+  .lg-reading .mistake-blank {
+    display: inline-block;
+    min-width: 3.2em;
+    height: 0.9em;
+    margin-inline: 0.16em;
+    border-bottom: 1px solid currentColor;
+    vertical-align: baseline;
+    opacity: 0.72;
+  }
+
+  /* KaTeX 与中英数精细混排：比例 1.04em 与水平呼吸间距 */
+  .lg-reading .katex {
+    font-size: 1.04em;
+    line-height: 1.25;
+  }
+
+  .lg-reading .mistake-math-inline {
+    margin-inline: 0.1em;
+  }
+
+  .lg-reading .katex .mrel {
+    padding-inline: 0.08em;
+  }
+
+  /* 核对题卡内联插图微栏容器 */
+  .mistake-fig-microbar-slot {
+    margin-top: 0.35rem;
+    display: flex;
+    justify-content: center;
+  }
+
+  /* 选中题卡极简左缘强调条（取代厚重 2px 全包围蓝框） */
+  .review-card-shell {
+    position: relative;
+    border: 0.5px solid var(--lg-card-border);
+  }
+
+  .review-card-shell[data-selected-card='true'] {
+    border-color: var(--lg-accent-border);
+    background-image: linear-gradient(
+      90deg,
+      rgba(0, 104, 217, 0.028) 0%,
+      transparent 38%
+    );
+  }
+
+  :root[data-theme='dark'] .review-card-shell[data-selected-card='true'],
+  :root.dark .review-card-shell[data-selected-card='true'] {
+    background-image: linear-gradient(
+      90deg,
+      rgba(64, 156, 255, 0.06) 0%,
+      transparent 40%
+    );
+  }
+
+  .review-card-shell[data-selected-card='true']::before {
+    content: '';
+    position: absolute;
+    left: 0;
+    top: 10px;
+    bottom: 10px;
+    width: 2.5px;
+    border-radius: 9999px;
+    background: var(--lg-accent);
+    pointer-events: none;
+  }
+}
+
 /* 矮小紧凑型化学结构式（如环氧乙烷等小分子环）限高，防止被拉伸占满整行 */
 .mistake-fig[data-fig-size='compact'] img {
   max-height: 92px;
   max-width: min(100%, 260px);
   width: auto;
+}
+
+.mistake-fig-vector-card {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  max-width: 100%;
+  padding: 0.5rem 0.75rem;
+  border-radius: 0.625rem;
+  background: #ffffff;
+}
+
+.mistake-fig-vector svg {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  max-height: 180px;
+}
+
+.mistake-fig-vector[data-fig-size='compact'] svg {
+  max-height: 112px;
+  max-width: min(100%, 260px);
 }
 
 .mistake-fig-placeholder {
@@ -149,5 +330,408 @@
   /* 打印模式下隐藏非打印 UI 控件 */
   .no-print {
     display: none !important;
+  }
+}
+
+/* SMILES 矢量重绘 SVG 字体（DOMPurify 安全过滤会移除内联 <style> 标签） */
+.mistake-smiles-svg .element {
+  font: 11pt Arial, Helvetica, sans-serif;
+}
+
+.mistake-smiles-svg .sub {
+  font: 5pt Arial, Helvetica, sans-serif;
+}
+
+/* 三态自适应工作台（iPhone 竖屏 / iPhone Duo 外屏 compact-wide / iPad M2 & Duo 展开双栏） */
+.workbench-side-rail {
+  position: fixed;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  z-index: 32;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  width: calc(56px + env(safe-area-inset-left, 0px));
+  padding-top: calc(16px + env(safe-area-inset-top, 0px));
+  padding-bottom: calc(16px + env(safe-area-inset-bottom, 0px));
+  padding-left: env(safe-area-inset-left, 0px);
+  background: var(--lg-surface, rgba(255, 255, 255, 0.86));
+  backdrop-filter: blur(22px) saturate(160%);
+  -webkit-backdrop-filter: blur(22px) saturate(160%);
+  border-right: 0.5px solid var(--lg-separator-opaque, rgba(15, 23, 42, 0.12));
+  transition: width 200ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.workbench-side-rail.is-expanded-sidebar {
+  width: calc(196px + env(safe-area-inset-left, 0px));
+  align-items: stretch;
+  padding-right: 12px;
+  padding-left: calc(12px + env(safe-area-inset-left, 0px));
+}
+
+.workbench-main-with-rail {
+  padding-left: calc(56px + env(safe-area-inset-left, 0px));
+  padding-right: env(safe-area-inset-right, 0px);
+  padding-bottom: calc(24px + env(safe-area-inset-bottom, 0px));
+}
+
+.workbench-main-with-sidebar {
+  padding-left: calc(196px + env(safe-area-inset-left, 0px));
+  padding-right: env(safe-area-inset-right, 0px);
+  padding-bottom: calc(24px + env(safe-area-inset-bottom, 0px));
+}
+
+.workbench-dual-grid {
+  display: grid;
+  align-items: start;
+  width: 100%;
+  min-width: 0;
+}
+
+.workbench-dual-pane {
+  min-width: 0;
+}
+
+@media (min-width: 740px) {
+  .workbench-dual-pane-sticky {
+    position: sticky;
+    top: calc(var(--safe-top, env(safe-area-inset-top, 0px)) + 12px);
+    max-height: calc(100dvh - var(--safe-top, env(safe-area-inset-top, 0px)) - var(--safe-bottom, env(safe-area-inset-bottom, 0px)) - 24px);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+}
+
+/* @media print 严格隔离：彻底隐藏侧栏与双栏工作台分栏外壳 */
+@media print {
+  .workbench-side-rail {
+    display: none !important;
+  }
+  .workbench-main-with-rail,
+  .workbench-main-with-sidebar {
+    padding-left: 0 !important;
+    padding-right: 0 !important;
+    padding-bottom: 0 !important;
+  }
+  .workbench-dual-grid {
+    display: block !important;
+  }
+  .workbench-dual-pane-sticky {
+    position: static !important;
+    max-height: none !important;
+    overflow: visible !important;
+  }
+}
+
+
+/* Minimal workspace refinements. Scoped to screen so exported/printed papers stay unchanged. */
+@media screen {
+  .capture-welcome {
+    width: 100%;
+    max-width: 620px;
+    margin-inline: auto;
+    gap: 16px;
+  }
+
+  .capture-welcome-notice {
+    line-height: 1.45;
+  }
+
+  .capture-welcome-hero {
+    display: flex;
+    min-height: clamp(270px, 42dvh, 390px);
+    flex: 1 0 auto;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    padding: 32px 24px;
+    overflow: hidden;
+    border: 0.5px solid var(--lg-card-border);
+    border-radius: var(--lg-radius-outer);
+    background: var(--lg-surface);
+    text-align: center;
+  }
+
+  .capture-welcome-art {
+    position: relative;
+    display: grid;
+    width: 148px;
+    height: 148px;
+    margin-bottom: 25px;
+    place-items: center;
+    border-radius: 46px;
+    background: var(--lg-accent-soft);
+    color: var(--lg-accent);
+  }
+
+  .capture-welcome-paper {
+    display: flex;
+    width: 80px;
+    height: 103px;
+    flex-direction: column;
+    gap: 7px;
+    padding: 15px 13px;
+    transform: rotate(-5deg);
+    border: 0.5px solid var(--lg-card-border);
+    border-radius: 11px;
+    background: var(--lg-surface-elevated);
+    box-shadow: 0 8px 20px rgba(20, 35, 60, 0.10);
+  }
+
+  .capture-welcome-paper-heading,
+  .capture-welcome-paper-line,
+  .capture-welcome-paper-question span {
+    display: block;
+    height: 4px;
+    flex: none;
+    border-radius: 999px;
+    background: var(--lg-text-quaternary);
+  }
+
+  .capture-welcome-paper-heading {
+    width: 55%;
+    height: 5px;
+    margin-bottom: 3px;
+    background: var(--lg-accent);
+    opacity: 0.8;
+  }
+
+  .capture-welcome-paper-line.is-short { width: 57%; }
+  .capture-welcome-paper-line.is-medium { width: 72%; }
+
+  .capture-welcome-paper-question {
+    display: flex;
+    height: 23px;
+    flex: none;
+    flex-direction: column;
+    justify-content: center;
+    gap: 5px;
+    margin: -1px -5px;
+    padding: 0 5px;
+    border: 1.5px solid var(--lg-accent);
+    border-radius: 5px;
+  }
+
+  .capture-welcome-paper-question span:last-child { width: 65%; }
+
+  .capture-welcome-scan {
+    position: absolute;
+    right: 12px;
+    bottom: 13px;
+    display: grid;
+    width: 42px;
+    height: 42px;
+    place-items: center;
+    border: 3px solid var(--lg-surface);
+    border-radius: 15px;
+    background: var(--lg-accent-fill);
+    color: #fff;
+  }
+
+  .capture-welcome-title {
+    margin: 0;
+    color: var(--lg-text);
+    font-size: 23px;
+    font-weight: 700;
+    letter-spacing: -0.025em;
+    line-height: 1.3;
+  }
+
+  .capture-welcome-description {
+    max-width: 280px;
+    margin: 9px 0 0;
+    color: var(--lg-text-secondary);
+    font-size: 14px;
+    line-height: 1.6;
+  }
+
+  .capture-welcome-actions {
+    display: grid;
+    gap: 10px;
+  }
+
+  .library-filters .lg-search {
+    height: 46px;
+    gap: 10px;
+    padding-inline: 14px;
+    border: 0.5px solid var(--lg-card-border);
+    border-radius: 15px;
+    background: var(--lg-surface);
+  }
+
+  .library-question-card {
+    padding: 16px;
+    border-radius: var(--lg-radius-card);
+  }
+
+  .library-question-card .library-subject {
+    padding: 3px 8px;
+    border-radius: 7px;
+    background: var(--lg-accent-soft);
+    color: var(--lg-accent);
+    line-height: 1.35;
+  }
+
+  .library-empty {
+    min-height: 260px;
+    border: 0.5px solid var(--lg-card-border);
+    border-radius: var(--lg-radius-outer);
+    background: var(--lg-surface);
+  }
+
+  .library-empty > svg {
+    box-sizing: content-box;
+    padding: 16px;
+    border-radius: 22px;
+    background: var(--lg-accent-soft);
+    color: var(--lg-accent);
+  }
+
+  .settings-overview > .workbench-dual-pane > section > .lg-group-header,
+  .settings-overview > div:first-child > section > .lg-group-header {
+    padding: 0 4px 9px;
+    font-size: 13px;
+    font-weight: 600;
+    letter-spacing: 0.01em;
+  }
+
+  .settings-overview .lg-inset-group {
+    border-radius: var(--lg-radius-card);
+  }
+
+  .settings-overview .lg-settings-index-row {
+    min-height: 62px;
+  }
+
+  .settings-overview .lg-settings-index-row .lg-row-icon {
+    width: 34px;
+    height: 34px;
+    border-radius: 10px;
+  }
+
+  .app-tab-bar {
+    box-shadow: 0 8px 28px rgba(20, 35, 60, 0.10);
+  }
+
+  @media (hover: hover) {
+    .library-question-card:hover {
+      border-color: var(--lg-accent-border);
+    }
+
+    .settings-overview button.lg-list-row:hover:not(:disabled) {
+      background-color: var(--lg-surface-secondary);
+    }
+  }
+
+  @media (min-width: 600px) {
+    .capture-welcome-actions {
+      grid-template-columns: 1fr 1fr;
+    }
+  }
+
+  @media (max-height: 650px) {
+    .capture-welcome-hero {
+      min-height: 220px;
+      padding-block: 22px;
+    }
+    .capture-welcome-art {
+      width: 112px;
+      height: 112px;
+      margin-bottom: 16px;
+      border-radius: 34px;
+    }
+    .capture-welcome-paper {
+      transform: scale(0.8) rotate(-5deg);
+    }
+  }
+}
+
+/* Settings: readable summaries and a consistent type scale in every subpage. */
+@media screen {
+  .settings-overview .settings-index-row {
+    --lg-row-inset: 66px;
+    min-height: 76px;
+    gap: 14px;
+    padding: 14px 16px;
+  }
+
+  .settings-overview .settings-index-row .settings-index-icon {
+    width: 36px;
+    height: 36px;
+    border-radius: 11px;
+  }
+
+  .settings-index-copy {
+    display: flex;
+    min-width: 0;
+    flex: 1 1 auto;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 3px;
+  }
+
+  .settings-index-title {
+    color: var(--lg-text);
+    font-size: 16px;
+    font-weight: 600;
+    line-height: 1.4;
+    overflow-wrap: anywhere;
+  }
+
+  .settings-index-summary {
+    display: -webkit-box;
+    width: 100%;
+    overflow: hidden;
+    color: var(--lg-text-secondary);
+    font-size: 14px;
+    line-height: 1.45;
+    overflow-wrap: anywhere;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+  }
+
+  .settings-overview > div:first-child > section > .lg-group-header,
+  .settings-detail .lg-group-header {
+    padding: 0 4px 10px;
+    font-size: 14px;
+    font-weight: 600;
+    line-height: 1.4;
+  }
+
+  .settings-detail .lg-group-footer {
+    padding: 10px 4px 0;
+    font-size: 14px;
+    line-height: 1.6;
+    overflow-wrap: anywhere;
+  }
+
+  .settings-detail .lg-meta {
+    font-size: 14px;
+    line-height: 1.5;
+  }
+
+  .settings-detail :is(p, label)[class~='text-[12px]'],
+  .settings-detail :is(p, label)[class~='text-[12.5px]'],
+  .settings-detail :is(p, label)[class~='text-[13px]'] {
+    font-size: 14px;
+    line-height: 1.55;
+  }
+
+  .settings-detail .lg-inset-group {
+    border-radius: var(--lg-radius-card);
+  }
+
+  /* 16px avoids automatic form zoom on iPhone; controls keep a comfortable touch target. */
+  .settings-detail input.lg-input,
+  .settings-detail textarea.lg-input {
+    min-height: 44px;
+    font-size: 16px;
+  }
+
+  .settings-detail .lg-banner {
+    font-size: 14px;
+    line-height: 1.5;
   }
 }

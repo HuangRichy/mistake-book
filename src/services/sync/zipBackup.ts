@@ -2,7 +2,7 @@ import { Capacitor } from '@capacitor/core';
 import { Directory, Filesystem } from '@capacitor/filesystem';
 import { Share } from '@capacitor/share';
 import JSZip from 'jszip';
-import { db, getBlob, saveBlob } from '../../db';
+import { db, getBlob, saveBlob, withBlobGcSuspended } from '../../db';
 import type {
   CleanMode,
   FigureItem,
@@ -17,11 +17,33 @@ import {
   isNativeHarmonyPlatform,
 } from '../../utils/harmonyBridge';
 import { isValidBlobKey } from '../../utils/id';
+import { isPlausibleSingleMoleculeSmiles } from '../../utils/smilesRenderer';
 import {
   collectReferencedBlobKeys,
   mergeFolderLists,
   mergeQuestionLists,
 } from './syncEngine';
+import { withSyncOperationLock } from './syncMutex';
+
+export const MAX_ZIP_ENTRIES = 5000;
+export const MAX_MANIFEST_BYTES = 20 * 1024 * 1024;
+export const MAX_SINGLE_BLOB_BYTES = 25 * 1024 * 1024;
+export const MAX_TOTAL_UNCOMPRESSED_BYTES = 512 * 1024 * 1024;
+
+export class ZipMissingBlobsAbortError extends Error {
+  readonly missingKeys: string[];
+  constructor(missingKeys: string[]) {
+    super(`恢复事务检测到 ${missingKeys.length} 张图片缺失，已原子回滚`);
+    this.name = 'ZipMissingBlobsAbortError';
+    this.missingKeys = missingKeys;
+  }
+}
+
+function getZipEntryUncompressedSizeHint(entry: JSZip.JSZipObject): number | null {
+  const raw = entry as unknown as { _data?: { uncompressedSize?: unknown } };
+  const hint = raw?._data?.uncompressedSize;
+  return typeof hint === 'number' && Number.isFinite(hint) && hint >= 0 ? hint : null;
+}
 
 const BACKUP_CACHE_PREFIX = 'mistake-book-backup-';
 
@@ -41,16 +63,58 @@ export interface ExportBackupResult {
   missingLocalBlobs: string[];
 }
 
+export interface ZipBackupMissingBlobIssue {
+  questionId: string;
+  questionIndex: number;
+  missingKeys: string[];
+  zeroByteKeys: string[];
+}
+
+export interface ZipBackupPreflightReport {
+  totalInBackup: number;
+  affectedQuestions: ZipBackupMissingBlobIssue[];
+  missingBlobKeys: string[];
+  zeroByteBlobKeys: string[];
+  totalMissingBlobCount: number;
+  hasMissingBlobs: boolean;
+}
+
+export interface ImportBackupOptions {
+  allowPartialMissingBlobs?: boolean;
+  onProgress?: (message: string) => void;
+}
+
 export interface ImportBackupResult {
+  status: 'completed' | 'needs_confirmation';
+  preflight?: ZipBackupPreflightReport;
   totalInBackup: number;
   addedQuestions: number;
   updatedQuestions: number;
   skippedQuestions: number;
   importedBlobs: number;
   skippedBlobs: number;
+  missingReferencedBlobs: string[];
+}
+
+export interface ZipBackupLocalStore {
+  getQuestions(): Promise<MistakeQuestion[]>;
+  getFolders(): Promise<FolderItem[]>;
+  getBlob(key: string): Promise<Blob | undefined>;
+  runRestoreTransaction<T>(
+    fn: (tx: {
+      getQuestions(): Promise<MistakeQuestion[]>;
+      getFolders(): Promise<FolderItem[]>;
+      getBlob(key: string): Promise<Blob | undefined>;
+      saveBlob(key: string, blob: Blob): Promise<void>;
+      putFolders(folders: FolderItem[]): Promise<void>;
+      putQuestions(questions: MistakeQuestion[]): Promise<void>;
+    }) => Promise<T>,
+  ): Promise<T>;
+  withGcSuspended?<T>(fn: () => Promise<T>): Promise<T>;
 }
 
 const VALID_CLEAN_MODES = new Set<CleanMode>(['original', 'remove_red_blue', 'bw_enhance']);
+const MAX_SMILES_LENGTH = 512;
 
 /**
  * 校验 BBox 是否为合法的 4 元有限数字数组
@@ -64,7 +128,7 @@ function isValidBBox(value: unknown): value is [number, number, number, number] 
 }
 
 /**
- * 校验单条插图记录的必填字段与 blobKey 安全性
+ * 校验单条插图记录的必填字段、SMILES 单分子合法性与 blobKey 安全性
  */
 function isValidFigureItem(raw: unknown): raw is FigureItem {
   if (!raw || typeof raw !== 'object') return false;
@@ -75,6 +139,22 @@ function isValidFigureItem(raw: unknown): raw is FigureItem {
     return false;
   }
   if (!isValidBlobKey(fig.blobKey)) return false;
+  if (fig.smiles !== undefined) {
+    if (
+      typeof fig.smiles !== 'string' ||
+      fig.smiles.length > MAX_SMILES_LENGTH ||
+      !isPlausibleSingleMoleculeSmiles(fig.smiles)
+    ) {
+      return false;
+    }
+  }
+  if (
+    fig.renderMode !== undefined &&
+    fig.renderMode !== 'image' &&
+    fig.renderMode !== 'vector'
+  ) {
+    return false;
+  }
   return true;
 }
 
@@ -118,7 +198,7 @@ function validateBackupFolder(raw: unknown, index: number): FolderItem {
 /**
  * 导入前严格校验题目必填字段与所有引用的 blobKey，防止畸形数据写库或残留孤儿图片
  */
-function validateBackupQuestion(raw: unknown, index: number): MistakeQuestion {
+export function validateBackupQuestion(raw: unknown, index: number): MistakeQuestion {
   if (!raw || typeof raw !== 'object') {
     throw new Error(`备份包第 ${index + 1} 条题目数据不是有效对象`);
   }
@@ -189,33 +269,58 @@ function validateBackupQuestion(raw: unknown, index: number): MistakeQuestion {
     throw new Error(`备份包题目 ${q.id} 的 updatedAt 时间戳无效`);
   }
 
+  const whitelistedFigures: FigureItem[] = q.figures.map((rawFig) => {
+    const f = rawFig as unknown as Record<string, unknown>;
+    const fig: FigureItem = {
+      id: (f.id as string).trim(),
+      bbox: [...(f.bbox as [number, number, number, number])],
+      cleanMode: f.cleanMode as CleanMode,
+      blobKey: (f.blobKey as string).trim(),
+    };
+    if (typeof f.smiles === 'string' && f.smiles.trim()) {
+      fig.smiles = f.smiles.trim();
+    }
+    if (f.renderMode === 'image' || f.renderMode === 'vector') {
+      fig.renderMode = f.renderMode;
+    }
+    return fig;
+  });
+
   const normalized: MistakeQuestion = {
-    ...(raw as MistakeQuestion),
     id: q.id.trim(),
+    sourceBlobKey: (q.sourceBlobKey as string).trim(),
+    renderMode: q.renderMode as MistakeQuestion['renderMode'],
+    questionBBox: [...(q.questionBBox as [number, number, number, number])],
+    markdownContent: q.markdownContent,
+    figures: whitelistedFigures,
+    subject: q.subject,
+    tags: [...(q.tags as string[])],
+    answerSpaceMm: q.answerSpaceMm,
+    createdAt: q.createdAt,
+    updatedAt: q.updatedAt,
   };
+
+  if (typeof q.croppedQuestionBlobKey === 'string' && q.croppedQuestionBlobKey.trim()) {
+    normalized.croppedQuestionBlobKey = q.croppedQuestionBlobKey.trim();
+  }
+  if (typeof q.cropCleanMode === 'string') {
+    normalized.cropCleanMode = q.cropCleanMode as CleanMode;
+  }
 
   if (typeof q.folderId === 'string' && q.folderId.trim()) {
     normalized.folderId = q.folderId.trim();
-  } else {
-    delete normalized.folderId;
   }
 
   if (typeof q.userNote === 'string' && q.userNote.trim()) {
     normalized.userNote = q.userNote;
-  } else {
-    delete normalized.userNote;
   }
 
   if (typeof q.aiAnalysis === 'string' && q.aiAnalysis.trim()) {
     normalized.aiAnalysis = q.aiAnalysis;
-  } else {
-    delete normalized.aiAnalysis;
   }
 
   if (q.deleted === true) {
     normalized.deleted = true;
-  } else {
-    delete normalized.deleted;
   }
 
   return normalized;
@@ -335,17 +440,19 @@ function triggerWebBlobDownload(blob: Blob, fileName: string): void {
 export async function exportBackupZip(
   onProgress?: (message: string) => void,
 ): Promise<ExportBackupResult> {
-  onProgress?.('正在读取本地错题与文件夹数据...');
-  const [questions, folders] = await Promise.all([
-    db.questions.toArray(),
-    db.folders.toArray(),
-  ]);
-  const manifest: SyncManifest = {
-    version: 1,
-    updatedAt: Date.now(),
-    questions,
-    folders,
-  };
+  return withBlobGcSuspended(async () => {
+    onProgress?.('正在读取本地错题与文件夹数据...');
+    const [questions, folders] = await Promise.all([
+      db.questions.toArray(),
+      db.folders.toArray(),
+    ]);
+    // 明确仅导出题目、文件夹与对应图片，绝不导出 API Key / WebDAV 密码 / Supabase 密钥
+    const manifest: SyncManifest = {
+      version: 1,
+      updatedAt: Date.now(),
+      questions,
+      folders,
+    };
 
   const zip = new JSZip();
   zip.file('manifest.json', JSON.stringify(manifest, null, 2), {
@@ -487,150 +594,405 @@ export async function exportBackupZip(
     blobCount,
     missingLocalBlobs,
   };
+  });
+}
+
+function createDexieZipBackupStore(): ZipBackupLocalStore {
+  return {
+    getQuestions: () => db.questions.toArray(),
+    getFolders: () => db.folders.toArray(),
+    getBlob: (key) => getBlob(key),
+    runRestoreTransaction: (fn) =>
+      db.transaction('rw', [db.questions, db.folders, db.blobs], async () =>
+        fn({
+          getQuestions: () => db.questions.toArray(),
+          getFolders: () => db.folders.toArray(),
+          getBlob: (key) => getBlob(key),
+          saveBlob: (key, blob) => saveBlob(key, blob),
+          putFolders: async (folders) => {
+            if (folders.length > 0) {
+              await db.folders.bulkPut(folders);
+            }
+          },
+          putQuestions: async (questions) => {
+            if (questions.length > 0) {
+              await db.questions.bulkPut(questions);
+            }
+          },
+        }),
+      ),
+    withGcSuspended: withBlobGcSuspended,
+  };
+}
+
+/**
+ * 收集单道未软删除题目引用的全部合法 blobKey（去重）
+ */
+function collectQuestionBlobKeys(question: MistakeQuestion): string[] {
+  if (question.deleted) return [];
+  const keys = new Set<string>();
+  const sourceKey = question.sourceBlobKey?.trim();
+  if (sourceKey && isValidBlobKey(sourceKey)) {
+    keys.add(sourceKey);
+  }
+  const cropKey = question.croppedQuestionBlobKey?.trim();
+  if (cropKey && isValidBlobKey(cropKey)) {
+    keys.add(cropKey);
+  }
+  if (Array.isArray(question.figures)) {
+    for (const fig of question.figures) {
+      const figKey = fig?.blobKey?.trim();
+      if (figKey && isValidBlobKey(figKey)) {
+        keys.add(figKey);
+      }
+    }
+  }
+  return Array.from(keys);
+}
+
+/**
+ * 可注入存储实现的 ZIP 备份导入核心流程（支撑纯内存 Node 回归测试）
+ * 1. 先全量校验 manifest.json 与候选新增/更新题目引用的全部图片（排除本地已存在的有效 blob）；
+ * 2. 若 ZIP 中存在缺失或 0 字节图片且未明确允许部分恢复，立即阻断写入并返回结构化 preflight 报告；
+ * 3. 在写入事务内部重新读取本地题目与文件夹并重算合并决策，防止解压期间本地新修改被旧快照覆盖。
+ */
+export async function importBackupZipWithStore(
+  zipInput: File | Blob | ArrayBuffer | Uint8Array,
+  store: ZipBackupLocalStore,
+  options?: ImportBackupOptions,
+): Promise<ImportBackupResult> {
+  const onProgress = options?.onProgress;
+  const allowPartialMissingBlobs = Boolean(options?.allowPartialMissingBlobs);
+  const inputName =
+    typeof File !== 'undefined' && zipInput instanceof File ? zipInput.name : 'backup.zip';
+
+  const execute = async (): Promise<ImportBackupResult> => {
+    onProgress?.(`正在解压备份包 ${inputName}...`);
+    let zip: JSZip;
+    try {
+      zip = await JSZip.loadAsync(zipInput);
+    } catch {
+      throw new Error('无法解析该文件，请确认选择的是有效的 .zip 错题备份包');
+    }
+
+    const zipEntries = Object.keys(zip.files);
+    if (zipEntries.length > MAX_ZIP_ENTRIES) {
+      throw new Error(`备份包包含文件过多（${zipEntries.length} > ${MAX_ZIP_ENTRIES}），已拒绝导入以防压缩炸弹攻击`);
+    }
+
+    // 查找 manifest.json（兼容位于根目录或单层父目录下的情况）
+    let manifestEntry = zip.file('manifest.json');
+    let basePrefix = '';
+
+    if (!manifestEntry) {
+      const candidates = zip.file(/(^|\/)manifest\.json$/);
+      if (candidates.length > 0) {
+        manifestEntry = candidates[0];
+        const idx = manifestEntry.name.lastIndexOf('manifest.json');
+        basePrefix = manifestEntry.name.slice(0, idx);
+      }
+    }
+
+    if (!manifestEntry) {
+      throw new Error('备份包中缺少 manifest.json，无法恢复');
+    }
+
+    const manifestSizeHint = getZipEntryUncompressedSizeHint(manifestEntry);
+    if (manifestSizeHint !== null && manifestSizeHint > MAX_MANIFEST_BYTES) {
+      throw new Error(`备份包 manifest.json 超过大小上限（20 MB），已拒绝导入`);
+    }
+    const manifestBytes = await manifestEntry.async('uint8array');
+    if (manifestBytes.byteLength > MAX_MANIFEST_BYTES) {
+      throw new Error(`备份包 manifest.json 超过大小上限（20 MB），已拒绝导入`);
+    }
+    let totalUncompressedBytes = manifestBytes.byteLength;
+    const manifestText = new TextDecoder('utf-8').decode(manifestBytes);
+    let parsed: Partial<SyncManifest>;
+    try {
+      parsed = JSON.parse(manifestText) as Partial<SyncManifest>;
+    } catch {
+      throw new Error('备份包中的 manifest.json 不是合法的 JSON 格式');
+    }
+
+    if (!parsed || !Array.isArray(parsed.questions)) {
+      throw new Error('备份包 manifest.json 缺少有效的题目列表');
+    }
+    if (parsed.folders !== undefined && !Array.isArray(parsed.folders)) {
+      throw new Error('备份包 manifest.json 中的 folders 字段格式无效');
+    }
+
+    // 在写库前全量校验每道题与每个文件夹的必填字段及 blobKey 安全性
+    onProgress?.(`正在校验 ${parsed.questions.length} 条题目数据...`);
+    const backupQuestions: MistakeQuestion[] = parsed.questions.map((item, idx) =>
+      validateBackupQuestion(item, idx),
+    );
+    const backupFolders: FolderItem[] = Array.isArray(parsed.folders)
+      ? parsed.folders.map((item, idx) => validateBackupFolder(item, idx))
+      : [];
+
+    const backupIndexMap = new Map<string, number>();
+    backupQuestions.forEach((q, idx) => {
+      if (!backupIndexMap.has(q.id)) {
+        backupIndexMap.set(q.id, idx + 1);
+      }
+    });
+
+    const localQuestionsSnapshot = await store.getQuestions();
+    onProgress?.('正在核验备份包引用的全部图片完整性...');
+
+    const previewMerge = mergeQuestionLists(localQuestionsSnapshot, backupQuestions);
+    const candidateActiveQuestions = previewMerge.toUpdateLocal.filter((q) => !q.deleted);
+
+    const candidateNeededKeys = Array.from(collectReferencedBlobKeys(candidateActiveQuestions));
+    const localValidBlobKeys = new Set<string>();
+    const missingBlobKeySet = new Set<string>();
+    const zeroByteBlobKeySet = new Set<string>();
+    const readyBlobMap = new Map<string, Blob>();
+    let preflightSkippedBlobs = 0;
+
+    for (const key of candidateNeededKeys) {
+      if (!isValidBlobKey(key)) continue;
+      const existing = await store.getBlob(key);
+      if (existing && existing.size > 0) {
+        localValidBlobKeys.add(key);
+        preflightSkippedBlobs += 1;
+        continue;
+      }
+
+      const blobEntry =
+        zip.file(`${basePrefix}blobs/${key}`) ?? zip.file(`blobs/${key}`);
+      if (!blobEntry) {
+        missingBlobKeySet.add(key);
+        continue;
+      }
+
+      const blobSizeHint = getZipEntryUncompressedSizeHint(blobEntry);
+      if (blobSizeHint !== null && blobSizeHint > MAX_SINGLE_BLOB_BYTES) {
+        throw new Error(`备份包图片 ${key} 解压体积超过单文件上限（25 MB），已拒绝导入`);
+      }
+      if (blobSizeHint !== null && totalUncompressedBytes + blobSizeHint > MAX_TOTAL_UNCOMPRESSED_BYTES) {
+        throw new Error('备份包累计解压体积超过安全上限（512 MB），已拒绝导入');
+      }
+
+      const arrayBuffer = await blobEntry.async('arraybuffer');
+      if (arrayBuffer.byteLength > MAX_SINGLE_BLOB_BYTES) {
+        throw new Error(`备份包图片 ${key} 解压体积超过单文件上限（25 MB），已拒绝导入`);
+      }
+      totalUncompressedBytes += arrayBuffer.byteLength;
+      if (totalUncompressedBytes > MAX_TOTAL_UNCOMPRESSED_BYTES) {
+        throw new Error('备份包累计解压体积超过安全上限（512 MB），已拒绝导入');
+      }
+      if (arrayBuffer.byteLength === 0) {
+        zeroByteBlobKeySet.add(key);
+        continue;
+      }
+
+      const bytes = new Uint8Array(arrayBuffer);
+      const mimeType = detectBlobMimeType(key, bytes);
+      readyBlobMap.set(key, new Blob([arrayBuffer], { type: mimeType }));
+    }
+
+    const affectedQuestions: ZipBackupMissingBlobIssue[] = [];
+    for (const q of candidateActiveQuestions) {
+      const qKeys = collectQuestionBlobKeys(q);
+      const missingKeys = qKeys.filter((k) => missingBlobKeySet.has(k));
+      const zeroByteKeys = qKeys.filter((k) => zeroByteBlobKeySet.has(k));
+      if (missingKeys.length > 0 || zeroByteKeys.length > 0) {
+        affectedQuestions.push({
+          questionId: q.id,
+          questionIndex:
+            backupIndexMap.get(q.id) ??
+            backupIndexMap.get(q.id.split('__conflict_')[0]) ??
+            0,
+          missingKeys,
+          zeroByteKeys,
+        });
+      }
+    }
+
+    const missingBlobKeys = Array.from(missingBlobKeySet).sort();
+    const zeroByteBlobKeys = Array.from(zeroByteBlobKeySet).sort();
+    const allBadKeys = Array.from(new Set([...missingBlobKeys, ...zeroByteBlobKeys])).sort();
+    const preflight: ZipBackupPreflightReport = {
+      totalInBackup: backupQuestions.length,
+      affectedQuestions,
+      missingBlobKeys,
+      zeroByteBlobKeys,
+      totalMissingBlobCount: allBadKeys.length,
+      hasMissingBlobs: affectedQuestions.length > 0,
+    };
+
+    if (preflight.hasMissingBlobs && !allowPartialMissingBlobs) {
+      onProgress?.(
+        `检测到 ${affectedQuestions.length} 道题目缺少或损坏了 ${allBadKeys.length} 张图片，已暂停等待确认。`,
+      );
+      return {
+        status: 'needs_confirmation',
+        preflight,
+        totalInBackup: backupQuestions.length,
+        addedQuestions: 0,
+        updatedQuestions: 0,
+        skippedQuestions: backupQuestions.length,
+        importedBlobs: 0,
+        skippedBlobs: preflightSkippedBlobs,
+        missingReferencedBlobs: allBadKeys,
+      };
+    }
+
+    onProgress?.('正在安全事务中重新核对本地版本并合并写入...');
+
+    // 在单个写入事务内重读最新本地记录并重新执行合并决策，杜绝解压期间并发编辑被旧快照覆盖
+    let txOutcome: {
+      addedQuestions: number;
+      updatedQuestions: number;
+      syncedFolders: number;
+      importedBlobs: number;
+      skippedBlobs: number;
+      missingReferencedBlobs: string[];
+    };
+    try {
+      txOutcome = await store.runRestoreTransaction(async (tx) => {
+        const [latestLocalQuestions, latestLocalFolders] = await Promise.all([
+          tx.getQuestions(),
+          tx.getFolders(),
+        ]);
+
+        const txQuestionMerge = mergeQuestionLists(latestLocalQuestions, backupQuestions);
+        const txFolderMerge = mergeFolderLists(latestLocalFolders, backupFolders);
+        const txActiveNeededKeys = Array.from(
+          collectReferencedBlobKeys(txQuestionMerge.toUpdateLocal.filter((q) => !q.deleted)),
+        );
+
+        let importedBlobs = 0;
+        let skippedBlobs = 0;
+        const missingInTx: string[] = [];
+
+        for (const key of txActiveNeededKeys) {
+          if (!isValidBlobKey(key)) continue;
+          const curBlob = await tx.getBlob(key);
+          if (curBlob && curBlob.size > 0) {
+            skippedBlobs += 1;
+            continue;
+          }
+          const ready = readyBlobMap.get(key);
+          if (ready && ready.size > 0) {
+            await tx.saveBlob(key, ready);
+            importedBlobs += 1;
+          } else {
+            missingInTx.push(key);
+          }
+        }
+
+        // 若未授权忽略缺图且事务内发现图片缺失，立即抛错中止整个事务实现原子回滚
+        if (missingInTx.length > 0 && !allowPartialMissingBlobs) {
+          throw new ZipMissingBlobsAbortError(missingInTx);
+        }
+
+        if (txFolderMerge.toUpdateLocal.length > 0) {
+          await tx.putFolders(txFolderMerge.toUpdateLocal);
+        }
+        if (txQuestionMerge.toUpdateLocal.length > 0) {
+          await tx.putQuestions(txQuestionMerge.toUpdateLocal);
+        }
+
+        const addedIds = new Set(latestLocalQuestions.map((q) => q.id));
+        let actualAdded = 0;
+        let actualUpdated = 0;
+        for (const item of txQuestionMerge.toUpdateLocal) {
+          if (addedIds.has(item.id)) {
+            actualUpdated += 1;
+          } else {
+            actualAdded += 1;
+          }
+        }
+
+        return {
+          addedQuestions: actualAdded,
+          updatedQuestions: actualUpdated,
+          syncedFolders: txFolderMerge.toUpdateLocal.length,
+          importedBlobs,
+          skippedBlobs,
+          missingReferencedBlobs: missingInTx,
+        };
+      });
+    } catch (err) {
+      if (err instanceof ZipMissingBlobsAbortError) {
+        const mergedBadKeys = Array.from(new Set([...allBadKeys, ...err.missingKeys])).sort();
+        const txPreflight: ZipBackupPreflightReport = {
+          ...preflight,
+          missingBlobKeys: Array.from(new Set([...preflight.missingBlobKeys, ...err.missingKeys])).sort(),
+          totalMissingBlobCount: mergedBadKeys.length,
+          hasMissingBlobs: true,
+        };
+        return {
+          status: 'needs_confirmation',
+          preflight: txPreflight,
+          totalInBackup: backupQuestions.length,
+          addedQuestions: 0,
+          updatedQuestions: 0,
+          skippedQuestions: backupQuestions.length,
+          importedBlobs: 0,
+          skippedBlobs: preflightSkippedBlobs,
+          missingReferencedBlobs: mergedBadKeys,
+        };
+      }
+      throw err;
+    }
+
+    const skippedQuestions = Math.max(
+      0,
+      backupQuestions.length - txOutcome.addedQuestions - txOutcome.updatedQuestions,
+    );
+
+    onProgress?.(
+      txOutcome.missingReferencedBlobs.length > 0
+        ? `部分恢复完成（忽略缺失/损坏 ${txOutcome.missingReferencedBlobs.length} 张图片）：新增 ${txOutcome.addedQuestions} 题、更新 ${txOutcome.updatedQuestions} 题、导入 ${txOutcome.importedBlobs} 张图片。`
+        : `恢复完成：新增 ${txOutcome.addedQuestions} 题、更新 ${txOutcome.updatedQuestions} 题、同步 ${txOutcome.syncedFolders} 个文件夹、导入 ${txOutcome.importedBlobs} 张缺失图片。`,
+    );
+    appLogger.info(
+      'sync',
+      'ZIP 备份导入完成',
+      {
+        totalInBackup: backupQuestions.length,
+        addedQuestions: txOutcome.addedQuestions,
+        updatedQuestions: txOutcome.updatedQuestions,
+        importedBlobs: txOutcome.importedBlobs,
+        skippedBlobs: txOutcome.skippedBlobs,
+        missingReferencedBlobs: txOutcome.missingReferencedBlobs.length,
+        partialConfirmed: allowPartialMissingBlobs,
+      },
+      { alwaysRecord: true },
+    );
+
+    return {
+      status: 'completed',
+      ...(preflight.hasMissingBlobs ? { preflight } : {}),
+      totalInBackup: backupQuestions.length,
+      addedQuestions: txOutcome.addedQuestions,
+      updatedQuestions: txOutcome.updatedQuestions,
+      skippedQuestions,
+      importedBlobs: txOutcome.importedBlobs,
+      skippedBlobs: txOutcome.skippedBlobs,
+      missingReferencedBlobs: txOutcome.missingReferencedBlobs,
+    };
+  };
+
+  return withSyncOperationLock(() =>
+    store.withGcSuspended ? store.withGcSuspended(execute) : execute(),
+  );
 }
 
 /**
  * 从备份包（.zip）按每题与文件夹 updatedAt 执行 Last-Write-Wins 增量合并导入
- * 先完成全部必填字段、文件夹结构与 blobKey 安全校验，再通过同一个 Dexie 事务原子落盘
+ * 先完成全部必填字段、文件夹结构、缺失/零字节图片核验，再在同一个 Dexie 事务内重读本地版本并原子落盘
  */
 export async function importBackupZip(
   file: File,
-  onProgress?: (message: string) => void,
+  onProgressOrOptions?: ((message: string) => void) | ImportBackupOptions,
 ): Promise<ImportBackupResult> {
-  onProgress?.(`正在解压备份包 ${file.name}...`);
-  let zip: JSZip;
-  try {
-    zip = await JSZip.loadAsync(file);
-  } catch {
-    throw new Error('无法解析该文件，请确认选择的是有效的 .zip 错题备份包');
-  }
-
-  // 查找 manifest.json（兼容位于根目录或单层父目录下的情况）
-  let manifestEntry = zip.file('manifest.json');
-  let basePrefix = '';
-
-  if (!manifestEntry) {
-    const candidates = zip.file(/(^|\/)manifest\.json$/);
-    if (candidates.length > 0) {
-      manifestEntry = candidates[0];
-      const idx = manifestEntry.name.lastIndexOf('manifest.json');
-      basePrefix = manifestEntry.name.slice(0, idx);
-    }
-  }
-
-  if (!manifestEntry) {
-    throw new Error('备份包中缺少 manifest.json，无法恢复');
-  }
-
-  const manifestText = await manifestEntry.async('string');
-  let parsed: Partial<SyncManifest>;
-  try {
-    parsed = JSON.parse(manifestText) as Partial<SyncManifest>;
-  } catch {
-    throw new Error('备份包中的 manifest.json 不是合法的 JSON 格式');
-  }
-
-  if (!parsed || !Array.isArray(parsed.questions)) {
-    throw new Error('备份包 manifest.json 缺少有效的题目列表');
-  }
-  if (parsed.folders !== undefined && !Array.isArray(parsed.folders)) {
-    throw new Error('备份包 manifest.json 中的 folders 字段格式无效');
-  }
-
-  // 在写库前全量校验每道题与每个文件夹的必填字段及 blobKey 安全性
-  onProgress?.(`正在校验 ${parsed.questions.length} 条题目数据...`);
-  const backupQuestions: MistakeQuestion[] = parsed.questions.map((item, idx) =>
-    validateBackupQuestion(item, idx),
-  );
-  const backupFolders: FolderItem[] = Array.isArray(parsed.folders)
-    ? parsed.folders.map((item, idx) => validateBackupFolder(item, idx))
-    : [];
-
-  const [localQuestions, localFolders, localBlobPrimaryKeys] = await Promise.all([
-    db.questions.toArray(),
-    db.folders.toArray(),
-    db.blobs.toCollection().primaryKeys(),
-  ]);
-  const localBlobKeys = new Set<string>(localBlobPrimaryKeys);
-
-  onProgress?.('校验通过，正在按更新时间执行增量合并...');
-
-  const mergeResult = mergeQuestionLists(localQuestions, backupQuestions);
-  const folderMergeResult = mergeFolderLists(localFolders, backupFolders);
-  const { merged, toUpdateLocal, addedFromRemote, updatedFromRemote } =
-    mergeResult;
-
-  // 预先解压合并后未删除题目引用、且本地缺失的有效图片（未校验通过前绝不写库）
-  const neededKeys = Array.from(collectReferencedBlobKeys(merged));
-  const pendingBlobs: Array<{ key: string; blob: Blob }> = [];
-  let skippedBlobs = 0;
-
-  for (const key of neededKeys) {
-    if (!isValidBlobKey(key)) {
-      continue;
-    }
-    if (localBlobKeys.has(key)) {
-      skippedBlobs += 1;
-      continue;
-    }
-
-    const blobEntry =
-      zip.file(`${basePrefix}blobs/${key}`) ?? zip.file(`blobs/${key}`);
-    if (!blobEntry) {
-      continue;
-    }
-
-    const arrayBuffer = await blobEntry.async('arraybuffer');
-    if (arrayBuffer.byteLength === 0) {
-      continue;
-    }
-    const bytes = new Uint8Array(arrayBuffer);
-    const mimeType = detectBlobMimeType(key, bytes);
-    const blob = new Blob([arrayBuffer], { type: mimeType });
-    pendingBlobs.push({ key, blob });
-  }
-
-  // 在单个 Dexie 事务中原子写入图片、文件夹与题目，任一步失败自动回滚，杜绝孤儿图
-  await db.transaction('rw', [db.questions, db.folders, db.blobs], async () => {
-    for (const item of pendingBlobs) {
-      await saveBlob(item.key, item.blob);
-    }
-    if (folderMergeResult.toUpdateLocal.length > 0) {
-      await db.folders.bulkPut(folderMergeResult.toUpdateLocal);
-    }
-    if (toUpdateLocal.length > 0) {
-      await db.questions.bulkPut(toUpdateLocal);
-    }
-  });
-
-  const importedBlobs = pendingBlobs.length;
-  const skippedQuestions = Math.max(
-    0,
-    backupQuestions.length - addedFromRemote - updatedFromRemote,
-  );
-
-  onProgress?.(
-    `恢复完成：新增 ${addedFromRemote} 题、更新 ${updatedFromRemote} 题、同步 ${folderMergeResult.toUpdateLocal.length} 个文件夹、导入 ${importedBlobs} 张缺失图片。`,
-  );
-  appLogger.info(
-    'sync',
-    'ZIP 备份导入完成',
-    {
-      totalInBackup: backupQuestions.length,
-      addedQuestions: addedFromRemote,
-      updatedQuestions: updatedFromRemote,
-      importedBlobs,
-      skippedBlobs,
-    },
-    { alwaysRecord: true },
-  );
-
-  return {
-    totalInBackup: backupQuestions.length,
-    addedQuestions: addedFromRemote,
-    updatedQuestions: updatedFromRemote,
-    skippedQuestions,
-    importedBlobs,
-    skippedBlobs,
-  };
+  const options: ImportBackupOptions =
+    typeof onProgressOrOptions === 'function'
+      ? { onProgress: onProgressOrOptions }
+      : onProgressOrOptions ?? {};
+  return importBackupZipWithStore(file, createDexieZipBackupStore(), options);
 }

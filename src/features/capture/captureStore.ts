@@ -5,6 +5,7 @@ import {
   getAdvancedCaptureConfig,
   getVlmConfig,
   saveBlob,
+  withBlobGcSuspended,
 } from '../../db';
 import { t } from '../../i18n';
 import type {
@@ -16,6 +17,7 @@ import type {
 } from '../../types/schema';
 import { appLogger } from '../../utils/appLogger';
 import { haptics } from '../../utils/haptics';
+import { validateAndRenderSmilesSvg } from '../../utils/smilesRenderer';
 import {
   clearNativeTabTopBarCache,
   endNativeCaptureLiveActivity,
@@ -44,12 +46,33 @@ import {
   type PageInkMask,
 } from '../../utils/questionBoxRefiner';
 import {
+  buildFigureExclusionBoxes,
+  buildNativeOcrTextExclusionBoxes,
+  detectDocumentLayoutOnDeviceDetailed,
+  findSubQuestionBottomHardStopNormY,
+  fuseQuestionsWithOnnxLayout,
+  mergePureDiagramWithSubQuestions,
+  recognizeTextLayoutOnDevice,
+  snapQuestionNumbersWithNativeOcr,
+  type NativeOcrResult,
+  type OnnxLayoutDegradeReason,
+  type OnnxLayoutDetailedOutcome,
+} from '../../services/layout';
+import {
   DEFAULT_ANSWER_SPACE_MM,
   generateLocalId,
   getNextFigureId,
   type DraftQuestion,
   type PageTask,
 } from './types';
+import { mergeRefinedStage1Figures } from './streamReconcile';
+import {
+  mergeAdjacentQuestions,
+  mergeSelectedQuestionsOnPagePure,
+  removeFigureFromQuestion,
+  restoreMergeUndoSnapshot,
+  type CaptureMergeUndoSnapshot,
+} from './questionMerge';
 import {
   detectPageLayoutFastStream,
   ensureFigurePlaceholdersInMarkdown,
@@ -99,6 +122,7 @@ export interface CaptureStoreSnapshot {
   saveProgress: string;
   saveError: string | null;
   saveNotice: string | null;
+  lastMergeUndo: CaptureMergeUndoSnapshot | null;
 }
 
 let state: CaptureStoreSnapshot = {
@@ -113,6 +137,7 @@ let state: CaptureStoreSnapshot = {
   saveProgress: '',
   saveError: null,
   saveNotice: null,
+  lastMergeUndo: null,
 };
 
 function applyTargetFolderId(folderId: string | undefined): void {
@@ -688,7 +713,7 @@ function reconcileStreamedDraftsWithOcrState(
       cleanMode: 'remove_red_blue' as const,
     }));
 
-    // 1) 已完成识字：若校对后题框显著偏移（IoU < 0.92，如流尾升级像素坐标系），替换为准确新框并重置为 idle 交由阶段二补齐重识；否则完整保留题干与插图
+    // 1) 已完成识字：若校对后题框显著偏移（IoU < 0.92），替换为准确新框并重置为 idle 交由阶段二补齐重识；否则采纳精修题框与未自定义插图框并保留额外阶段二插图
     if (hasDoneText) {
       if (bboxShifted) {
         return {
@@ -696,7 +721,11 @@ function reconcileStreamedDraftsWithOcrState(
           renderMode: existing.renderMode,
         };
       }
-      const mergedFigures = existing.figures.length > 0 ? existing.figures : stage1Figures;
+      const mergedFigures = mergeRefinedStage1Figures(
+        existing.figures,
+        stage1Figures,
+        true,
+      );
       const mergedMarkdown =
         existing.figures.length === 0 && stage1Figures.length > 0
           ? ensureFigurePlaceholdersInMarkdown(
@@ -719,8 +748,8 @@ function reconcileStreamedDraftsWithOcrState(
       };
     }
 
-    // 2) 仍在途/排队识字：若校对后变为未选中、或题框显著偏移（IoU < 0.92），立即中止旧在途 OCR 并替换为准确新框（仍选中时将由阶段二补齐自动重入队）；
-    //    若仍选中且题框基本一致（IoU >= 0.92），保留稳定 tempId 与原 questionBBox 保障 sameBBox 校验通过
+    // 2) 仍在途/排队识字：若校对后变为未选中、或题框显著偏移（IoU < 0.92），立即中止旧在途 OCR 并替换为准确新框；
+    //    若仍选中且 IoU >= 0.92，采纳 ONNX 精修后的 questionBBox 与未自定义 stage1Figures（runSingleQuestionOcr 已放宽 IoU >= 0.92 校验）
     if (isOcrActive) {
       if (!shouldSelect || bboxShifted) {
         cancelTempIds.push(existing.tempId);
@@ -730,14 +759,20 @@ function reconcileStreamedDraftsWithOcrState(
           renderMode: existing.renderMode,
         };
       }
+      const mergedFigures = mergeRefinedStage1Figures(
+        existing.figures,
+        stage1Figures,
+        false,
+      );
       return {
         ...existing,
+        questionBBox: item.bbox,
         label: item.label ?? existing.label,
         isMarked: Boolean(item.isMarked),
         markReason: item.markReason ?? existing.markReason,
         markEvidence: item.markReason ?? existing.markEvidence,
         selected: true,
-        figures: existing.figures.length > 0 ? existing.figures : stage1Figures,
+        figures: mergedFigures,
         ocrStatus: 'recognizing',
         recognizing: true,
       };
@@ -919,6 +954,10 @@ function pumpOcrQueue(): void {
 
 async function executePageTask(pageId: string): Promise<void> {
   const controller = new AbortController();
+  const onnxController = new AbortController();
+  const nativeOcrController = new AbortController();
+  const onParentAbortForOnnx = () => onnxController.abort();
+  const onParentAbortForNativeOcr = () => nativeOcrController.abort();
   pageAbortControllers.set(pageId, controller);
 
   const pageStillExists = () =>
@@ -1016,11 +1055,139 @@ async function executePageTask(pageId: string): Promise<void> {
       selectedQuestionId: isTwoStage ? null : page.selectedQuestionId,
       layoutDurationMs: undefined,
       ocrDurationMs: undefined,
+      onnxLayoutBlocks: undefined,
+      onnxLayoutDurationMs: undefined,
+      onnxLayoutStatus: latestAdv.enableOnnxLayout ? undefined : 'disabled',
+      onnxLayoutDegradeReason: undefined,
       errorStage: null,
       errorMessage: null,
       rawVlmOutput: '',
       recognizedEmptyHint: false,
     }));
+
+    // 并行预热：独立 onnxController 与 nativeOcrController 关联主任务取消信号；
+    // VLM 返回后分别仅给予 1500ms / 1200ms 宽限竞速（VLM 失败则 0ms 立即放弃并中止）
+    if (controller.signal.aborted) {
+      onnxController.abort();
+      nativeOcrController.abort();
+    } else {
+      controller.signal.addEventListener('abort', onParentAbortForOnnx, { once: true });
+      controller.signal.addEventListener('abort', onParentAbortForNativeOcr, { once: true });
+    }
+    const onnxLayoutPromise: Promise<OnnxLayoutDetailedOutcome> =
+      latestAdv.enableOnnxLayout
+        ? detectDocumentLayoutOnDeviceDetailed(normalized.blob, latestAdv.onnxLayoutModelId, {
+            signal: onnxController.signal,
+          }).catch((): OnnxLayoutDetailedOutcome => ({ status: 'degraded', reason: 'error' }))
+        : Promise.resolve<OnnxLayoutDetailedOutcome>({ status: 'disabled' });
+
+    const nativeOcrPromise: Promise<NativeOcrResult> = recognizeTextLayoutOnDevice(
+      normalized.blob,
+      { timeoutMs: 2500, signal: nativeOcrController.signal },
+    ).catch((): NativeOcrResult => ({
+      supported: false,
+      engine: 'none',
+      elapsedMs: 0,
+      lines: [],
+    }));
+
+    const resolveNativeOcrWithGrace = async (
+      graceMs: number,
+    ): Promise<NativeOcrResult> => {
+      const emptyOcr: NativeOcrResult = {
+        supported: false,
+        engine: 'none',
+        elapsedMs: 0,
+        lines: [],
+      };
+      if (graceMs <= 0) {
+        nativeOcrController.abort();
+        return emptyOcr;
+      }
+      let timer: ReturnType<typeof setTimeout> | null = null;
+      try {
+        return await Promise.race([
+          nativeOcrPromise,
+          new Promise<NativeOcrResult>((resolve) => {
+            timer = setTimeout(() => {
+              nativeOcrController.abort();
+              resolve(emptyOcr);
+            }, graceMs);
+          }),
+        ]);
+      } finally {
+        if (timer !== null) clearTimeout(timer);
+      }
+    };
+
+    const toNativeOcrPageFields = (ocr: NativeOcrResult) =>
+      ocr.supported
+        ? {
+            nativeOcrLines: ocr.lines,
+            nativeOcrEngine: ocr.engine,
+            nativeOcrDurationMs: ocr.elapsedMs,
+          }
+        : {
+            nativeOcrLines: undefined,
+            nativeOcrEngine: undefined,
+            nativeOcrDurationMs: undefined,
+          };
+
+    const resolveOnnxWithGrace = async (
+      graceMs: number,
+    ): Promise<OnnxLayoutDetailedOutcome> => {
+      if (!latestAdv.enableOnnxLayout) return { status: 'disabled' };
+      if (graceMs <= 0) {
+        onnxController.abort();
+        return { status: 'degraded', reason: 'timeout' };
+      }
+      let timer: ReturnType<typeof setTimeout> | null = null;
+      try {
+        return await Promise.race([
+          onnxLayoutPromise,
+          new Promise<OnnxLayoutDetailedOutcome>((resolve) => {
+            timer = setTimeout(() => {
+              onnxController.abort();
+              resolve({ status: 'degraded', reason: 'timeout' });
+            }, graceMs);
+          }),
+        ]);
+      } finally {
+        if (timer !== null) clearTimeout(timer);
+      }
+    };
+
+    const toOnnxPageFields = (
+      outcome: OnnxLayoutDetailedOutcome,
+    ): {
+      onnxLayoutBlocks: PageTask['onnxLayoutBlocks'];
+      onnxLayoutDurationMs: number | undefined;
+      onnxLayoutStatus: PageTask['onnxLayoutStatus'];
+      onnxLayoutDegradeReason: OnnxLayoutDegradeReason | undefined;
+    } => {
+      if (outcome.status === 'fused') {
+        return {
+          onnxLayoutBlocks: outcome.result.blocks,
+          onnxLayoutDurationMs: outcome.result.durationMs,
+          onnxLayoutStatus: 'fused',
+          onnxLayoutDegradeReason: undefined,
+        };
+      }
+      if (outcome.status === 'degraded') {
+        return {
+          onnxLayoutBlocks: undefined,
+          onnxLayoutDurationMs: undefined,
+          onnxLayoutStatus: 'degraded',
+          onnxLayoutDegradeReason: outcome.reason,
+        };
+      }
+      return {
+        onnxLayoutBlocks: undefined,
+        onnxLayoutDurationMs: undefined,
+        onnxLayoutStatus: 'disabled',
+        onnxLayoutDegradeReason: undefined,
+      };
+    };
 
     // 单次降采样构建整页共享印刷墨迹掩码（读取 ImageData 后立即释放临时 Canvas GPU 纹理），
     // 同时复用给双页中缝自动检测与题框四边印刷墨迹吸附
@@ -1035,13 +1202,23 @@ async function executePageTask(pageId: string): Promise<void> {
     if (!pageStillExists() || pageAbortControllers.get(pageId) !== controller) return;
 
     if (isTwoStage) {
-      // ===== 模式一（默认）：两段极速流水线（支持双页自动切分并发定位 + 墨迹吸附 + XY-Cut 确定性分栏排序） =====
+      // ===== 模式一（默认）：两段极速流水线（支持双页自动切分并发定位 + 端侧 ONNX 融合 + 墨迹吸附 + XY-Cut 确定性分栏排序） =====
       let layoutRes: VlmLayoutParseResult | null = null;
+      let onnxOutcome: OnnxLayoutDetailedOutcome = latestAdv.enableOnnxLayout
+        ? { status: 'degraded', reason: 'error' }
+        : { status: 'disabled' };
 
       const seamDecision =
         latestAdv.dualPageSplitMode !== 'off' && pageInkMask
           ? detectDualPageSeam(pageInkMask)
           : null;
+
+      let nativeOcrOutcome: NativeOcrResult = {
+        supported: false,
+        engine: 'none',
+        elapsedMs: 0,
+        lines: [],
+      };
 
       if (seamDecision?.shouldSplit) {
         const windows = computeDualPageCropWindows(
@@ -1094,16 +1271,32 @@ async function executePageTask(pageId: string): Promise<void> {
           if (pageAbortControllers.get(pageId) !== controller || !pageStillExists()) return;
 
           if (leftRes.ok && rightRes.ok) {
+            [onnxOutcome, nativeOcrOutcome] = await Promise.all([
+              resolveOnnxWithGrace(1500),
+              resolveNativeOcrWithGrace(1200),
+            ]);
+            if (pageAbortControllers.get(pageId) !== controller || !pageStillExists()) return;
             const mergedAcrossSeam = mergeDualPageLayoutQuestions(
               leftRes.items,
               rightRes.items,
               windows,
             );
             const postProcessed = postProcessLayoutQuestions(mergedAcrossSeam);
-            const refinedItems = refineDetectedQuestions(postProcessed, pageInkMask);
+            const fusedItems =
+              onnxOutcome.status === 'fused' && onnxOutcome.result.blocks.length
+                ? fuseQuestionsWithOnnxLayout(postProcessed, onnxOutcome.result.blocks)
+                : postProcessed;
+            const ocrMerged = mergePureDiagramWithSubQuestions(
+              fusedItems,
+              nativeOcrOutcome.supported ? nativeOcrOutcome.lines : undefined,
+            );
+            const refinedItems = refineDetectedQuestions(ocrMerged, pageInkMask);
+            const snappedItems = nativeOcrOutcome.supported
+              ? snapQuestionNumbersWithNativeOcr(refinedItems, nativeOcrOutcome.lines)
+              : refinedItems;
             layoutRes = {
               ok: true,
-              items: refinedItems,
+              items: snappedItems,
               rawText: `--- LEFT HALF ---\n${leftRes.rawText}\n--- RIGHT HALF ---\n${rightRes.rawText}`,
               durationMs: Math.max(leftRes.durationMs, rightRes.durationMs),
             };
@@ -1133,62 +1326,78 @@ async function executePageTask(pageId: string): Promise<void> {
         if (!pageStillExists() || pageAbortControllers.get(pageId) !== controller) return;
 
         const singleLayoutRes = await detectPageLayoutFastStream(
-          prepared.dataUrl,
-          latestCfg,
-          controller.signal,
-          { width: prepared.width, height: prepared.height },
-          {
-            thinkingMode: latestAdv.vlmThinkingMode,
-            imageSizeKb: prepared.sizeKb,
-          },
-          (streamItem) => {
-            // 严格校验任务所有权，杜绝重识别或删页后旧流向画布注入幽灵框或误启阶段二 OCR
-            if (pageAbortControllers.get(pageId) !== controller || controller.signal.aborted) {
-              return;
-            }
-            // 轻量前置门控：拦截明显属于教辅总结框/提示栏的流式误检，避免无谓派发阶段二 OCR
-            if (isSummaryBoxLabel(streamItem.label)) {
-              return;
-            }
-            const isMarked = Boolean(streamItem.isMarked);
-            const draft = toLayoutDraftQuestion(streamItem, isMarked);
-            let inserted = false;
-            updatePageById(pageId, (curr) => {
-              if (curr.questions.some((q) => q.tempId === draft.tempId)) {
-                return curr;
+            prepared.dataUrl,
+            latestCfg,
+            controller.signal,
+            { width: prepared.width, height: prepared.height },
+            {
+              thinkingMode: latestAdv.vlmThinkingMode,
+              imageSizeKb: prepared.sizeKb,
+            },
+            (streamItem) => {
+              // 严格校验任务所有权，杜绝重识别或删页后旧流向画布注入幽灵框或误启阶段二 OCR
+              if (pageAbortControllers.get(pageId) !== controller || controller.signal.aborted) {
+                return;
               }
-              inserted = true;
-              const nextQuestions = [...curr.questions, draft];
-              return {
-                ...curr,
-                status: 'ready',
-                pipelineMode: 'two_stage',
-                streamingLayout: true,
-                streamedCount: nextQuestions.length,
-                questions: nextQuestions,
-                // 流式定位期间暂不自动聚焦弹角点，避免闪烁干扰
-                selectedQuestionId: null,
-                recognizedEmptyHint: false,
-              };
-            });
+              // 轻量前置门控：拦截明显属于教辅总结框/提示栏的流式误检，避免无谓派发阶段二 OCR
+              if (isSummaryBoxLabel(streamItem.label)) {
+                return;
+              }
+              const isMarked = Boolean(streamItem.isMarked);
+              const draft = toLayoutDraftQuestion(streamItem, isMarked);
+              let inserted = false;
+              updatePageById(pageId, (curr) => {
+                if (curr.questions.some((q) => q.tempId === draft.tempId)) {
+                  return curr;
+                }
+                inserted = true;
+                const nextQuestions = [...curr.questions, draft];
+                return {
+                  ...curr,
+                  status: 'ready',
+                  pipelineMode: 'two_stage',
+                  streamingLayout: true,
+                  streamedCount: nextQuestions.length,
+                  questions: nextQuestions,
+                  // 流式定位期间暂不自动聚焦弹角点，避免闪烁干扰
+                  selectedQuestionId: null,
+                  recognizedEmptyHint: false,
+                };
+              });
 
-            // 流水线重叠：命中标记的图文题立刻投入 3 并发阶段二 OCR 队列；未标记题暂保持 idle 不浪费算力
-            if (
-              inserted &&
-              isMarked &&
-              draft.renderMode !== 'crop_only' &&
-              pageAbortControllers.get(pageId) === controller &&
-              !controller.signal.aborted
-            ) {
-              enqueueOcrTasksForPage(pageId, [draft.tempId]);
-            }
-          },
-        );
+              // 流水线重叠：命中标记的图文题立刻投入 3 并发阶段二 OCR 队列；未标记题暂保持 idle 不浪费算力
+              if (
+                inserted &&
+                isMarked &&
+                draft.renderMode !== 'crop_only' &&
+                pageAbortControllers.get(pageId) === controller &&
+                !controller.signal.aborted
+              ) {
+                enqueueOcrTasksForPage(pageId, [draft.tempId]);
+              }
+            },
+          );
+        [onnxOutcome, nativeOcrOutcome] = await Promise.all([
+          resolveOnnxWithGrace(singleLayoutRes.ok ? 1500 : 0),
+          resolveNativeOcrWithGrace(singleLayoutRes.ok ? 1200 : 0),
+        ]);
 
         if (singleLayoutRes.ok) {
+          const fusedItems =
+            onnxOutcome.status === 'fused' && onnxOutcome.result.blocks.length
+              ? fuseQuestionsWithOnnxLayout(singleLayoutRes.items, onnxOutcome.result.blocks)
+              : singleLayoutRes.items;
+          const ocrMerged = mergePureDiagramWithSubQuestions(
+            fusedItems,
+            nativeOcrOutcome.supported ? nativeOcrOutcome.lines : undefined,
+          );
+          const refinedItems = refineDetectedQuestions(ocrMerged, pageInkMask);
+          const snappedItems = nativeOcrOutcome.supported
+            ? snapQuestionNumbersWithNativeOcr(refinedItems, nativeOcrOutcome.lines)
+            : refinedItems;
           layoutRes = {
             ...singleLayoutRes,
-            items: refineDetectedQuestions(singleLayoutRes.items, pageInkMask),
+            items: snappedItems,
           };
         } else {
           layoutRes = singleLayoutRes;
@@ -1197,6 +1406,9 @@ async function executePageTask(pageId: string): Promise<void> {
 
       if (pageAbortControllers.get(pageId) !== controller || !pageStillExists()) return;
 
+      const onnxFields = toOnnxPageFields(onnxOutcome);
+      const nativeOcrFields = toNativeOcrPageFields(nativeOcrOutcome);
+
       if (!layoutRes.ok) {
         abortSingleRecForPage(pageId);
         updatePageById(pageId, (page) => ({
@@ -1204,6 +1416,8 @@ async function executePageTask(pageId: string): Promise<void> {
           status: 'error',
           streamingLayout: false,
           streamedCount: 0,
+          ...onnxFields,
+          ...nativeOcrFields,
           errorStage: 'recognize',
           errorMessage: layoutRes.error,
           rawVlmOutput: layoutRes.rawText,
@@ -1248,6 +1462,8 @@ async function executePageTask(pageId: string): Promise<void> {
           streamedCount: reconciledDrafts.length,
           layoutDurationMs: layoutRes.durationMs,
           ocrDurationMs: page.ocrDurationMs,
+          ...onnxFields,
+          ...nativeOcrFields,
           questions: reconciledDrafts,
           selectedQuestionId: firstSelected?.tempId ?? null,
           errorStage: null,
@@ -1285,7 +1501,7 @@ async function executePageTask(pageId: string): Promise<void> {
       return;
     }
 
-    // ===== 模式二（可切换）：单次整页直出（同样接入残页过滤、墨迹吸附与 XY-Cut 分栏排序） =====
+    // ===== 模式二（可切换）：单次整页直出（同样接入端侧 ONNX 融合、原生 OCR、残页过滤、墨迹吸附与 XY-Cut 分栏排序） =====
     const prepared = await prepareVlmImageDataUrl(normalized.blob, latestAdv.vlmImageQuality, {
       enhanceMarks: false,
     });
@@ -1301,6 +1517,12 @@ async function executePageTask(pageId: string): Promise<void> {
         imageSizeKb: prepared.sizeKb,
       },
     );
+    const [singlePassOnnxOutcome, singlePassNativeOcrOutcome] = await Promise.all([
+      resolveOnnxWithGrace(result.ok ? 1500 : 0),
+      resolveNativeOcrWithGrace(result.ok ? 1200 : 0),
+    ]);
+    const singlePassOnnxFields = toOnnxPageFields(singlePassOnnxOutcome);
+    const singlePassNativeOcrFields = toNativeOcrPageFields(singlePassNativeOcrOutcome);
 
     if (!pageStillExists()) return;
 
@@ -1309,6 +1531,8 @@ async function executePageTask(pageId: string): Promise<void> {
         ...page,
         status: 'error',
         streamingLayout: false,
+        ...singlePassOnnxFields,
+        ...singlePassNativeOcrFields,
         errorStage: 'recognize',
         errorMessage: result.error,
         rawVlmOutput: result.rawText,
@@ -1316,17 +1540,31 @@ async function executePageTask(pageId: string): Promise<void> {
       return;
     }
 
-    const refinedSinglePass = refineDetectedQuestions(
-      result.questions.map((q) => ({
-        raw: q,
-        bbox: q.question_bbox,
-        figureBBoxes: q.figures.map((f) => f.bbox),
-        isMarked: Boolean(q.is_marked),
-      })),
-      pageInkMask,
-    ).map((wrapped) => ({
+    const wrappedSinglePass = result.questions.map((q) => ({
+      raw: q,
+      bbox: q.question_bbox,
+      figureBBoxes: q.figures.map((f) => f.bbox),
+      isMarked: Boolean(q.is_marked),
+    }));
+    const fusedSinglePass =
+      singlePassOnnxOutcome.status === 'fused' && singlePassOnnxOutcome.result.blocks.length
+        ? fuseQuestionsWithOnnxLayout(wrappedSinglePass, singlePassOnnxOutcome.result.blocks)
+        : wrappedSinglePass;
+    const ocrMergedSinglePass = mergePureDiagramWithSubQuestions(
+      fusedSinglePass,
+      singlePassNativeOcrOutcome.supported ? singlePassNativeOcrOutcome.lines : undefined,
+    );
+    const refinedSinglePassRaw = refineDetectedQuestions(ocrMergedSinglePass, pageInkMask);
+    const snappedSinglePass = singlePassNativeOcrOutcome.supported
+      ? snapQuestionNumbersWithNativeOcr(refinedSinglePassRaw, singlePassNativeOcrOutcome.lines)
+      : refinedSinglePassRaw;
+    const refinedSinglePass = snappedSinglePass.map((wrapped) => ({
       ...wrapped.raw,
       question_bbox: wrapped.bbox,
+      figures: wrapped.raw.figures.map((fig, figIdx) => ({
+        ...fig,
+        bbox: wrapped.figureBBoxes?.[figIdx] ?? fig.bbox,
+      })),
     }));
 
     const hasAnyMarked = refinedSinglePass.some((q) => Boolean(q.is_marked));
@@ -1343,6 +1581,8 @@ async function executePageTask(pageId: string): Promise<void> {
       streamedCount: drafts.length,
       layoutDurationMs: result.durationMs,
       ocrDurationMs: undefined,
+      ...singlePassOnnxFields,
+      ...singlePassNativeOcrFields,
       questions: drafts,
       selectedQuestionId: firstSelected?.tempId ?? null,
       errorStage: null,
@@ -1380,6 +1620,10 @@ async function executePageTask(pageId: string): Promise<void> {
       ),
     }));
   } finally {
+    controller.signal.removeEventListener('abort', onParentAbortForOnnx);
+    controller.signal.removeEventListener('abort', onParentAbortForNativeOcr);
+    onnxController.abort();
+    nativeOcrController.abort();
     const isOwner = pageAbortControllers.get(pageId) === controller;
     if (isOwner) {
       pageAbortControllers.delete(pageId);
@@ -1466,6 +1710,9 @@ export async function retryCapturePage(
     savedIds: [],
     layoutDurationMs: undefined,
     ocrDurationMs: undefined,
+    nativeOcrLines: undefined,
+    nativeOcrEngine: undefined,
+    nativeOcrDurationMs: undefined,
     errorStage: null,
     errorMessage: null,
     rawVlmOutput: '',
@@ -1564,9 +1811,16 @@ export function removeCapturePage(pageId: string): void {
     clearNativeTabTopBarCache(0);
   }
 
+  const nextUndo =
+    state.lastMergeUndo &&
+    state.lastMergeUndo.affectedPages.some((p) => p.pageId === pageId)
+      ? null
+      : state.lastMergeUndo;
+
   setState({
     pages: nextPages,
     activePageId: nextActiveId,
+    lastMergeUndo: nextUndo,
     ...(nextPages.length === 0 ? { saveError: null, saveNotice: null } : {}),
   });
 
@@ -1595,6 +1849,7 @@ export function resetAllCapturePages(): void {
     activePageId: null,
     saveError: null,
     saveNotice: null,
+    lastMergeUndo: null,
   });
   syncCaptureNativeSession({ suppressAlertIfEnded: true });
 }
@@ -1663,6 +1918,46 @@ export function addManualQuestionToPage(pageId: string, bbox: BBox): void {
     selectedQuestionId: nextDraft.tempId,
     recognizedEmptyHint: false,
   }));
+}
+
+/**
+ * 定位页「手拉直出」快捷模式：拖出新题框松手即只选中该框并立即触发二阶段单题 OCR。
+ */
+export function addDirectOcrQuestionToPage(pageId: string, bbox: BBox): void {
+  if (isPageEditLocked(pageId)) return;
+  const page = state.pages.find((p) => p.id === pageId);
+  if (!page) return;
+  const nextDraft: DraftQuestion = {
+    tempId: generateLocalId('direct'),
+    questionBBox: bbox,
+    renderMode: 'hybrid',
+    cropCleanMode: 'remove_red_blue',
+    subject: '未分类',
+    tags: [],
+    markdownContent: '',
+    figures: [],
+    answerSpaceMm: DEFAULT_ANSWER_SPACE_MM,
+    isMarked: true,
+    markReason: t('captureStore.manualSelection'),
+    selected: true,
+    isManual: false,
+    ocrStatus: 'idle',
+    recognizing: false,
+    recognizeError: null,
+  };
+  void haptics.impactLight();
+  updatePageQuestions(pageId, (prev) => ({
+    questions: [...prev, nextDraft],
+    selectedQuestionId: nextDraft.tempId,
+    recognizedEmptyHint: false,
+  }));
+  if (page.normalizedImage) {
+    if (page.pipelineMode === 'two_stage') {
+      enqueueOcrTasksForPage(pageId, [nextDraft.tempId]);
+    } else {
+      void reRecognizeQuestionInPage(pageId, nextDraft.tempId);
+    }
+  }
 }
 
 function isFigureInsideQuestionBBox(figBBox: BBox, qBBox: BBox): boolean {
@@ -1801,6 +2096,218 @@ export function deleteQuestionFromPage(pageId: string, tempId: string): void {
   });
 }
 
+/**
+ * 定位页一键合并同页已勾选的碎框（>= 2 道题），合并后自动对联合大框发起一次干净的阶段二单题 OCR，并记录可逆快照。
+ */
+export function mergeSelectedQuestionsInPage(pageId: string): boolean {
+  if (isPageEditLocked(pageId)) return false;
+  const page = state.pages.find((p) => p.id === pageId);
+  if (!page) return false;
+
+  const result = mergeSelectedQuestionsOnPagePure(page.questions);
+  if (!result) return false;
+
+  const undoSnapshot: CaptureMergeUndoSnapshot = {
+    kind: 'selected_boxes',
+    summaryCount: result.removedTempIds.length,
+    mergedTargetPageId: pageId,
+    mergedTargetTempId: result.mergedQuestion.tempId,
+    previousActivePageId: state.activePageId,
+    affectedPages: [
+      {
+        pageId: page.id,
+        questions: page.questions,
+        selectedQuestionId: page.selectedQuestionId,
+        recognizedEmptyHint: page.recognizedEmptyHint,
+      },
+    ],
+  };
+
+  for (const tempId of result.removedTempIds) {
+    cancelQuestionOcr(pageId, tempId, { deferSessionSync: true });
+  }
+
+  void haptics.notifySuccess();
+  setState({
+    lastMergeUndo: undoSnapshot,
+    pages: state.pages.map((p) =>
+      p.id === pageId
+        ? {
+            ...p,
+            questions: result.nextQuestions,
+            selectedQuestionId: result.mergedQuestion.tempId,
+            recognizedEmptyHint: false,
+          }
+        : p,
+    ),
+  });
+
+  if (page.normalizedImage) {
+    if (page.pipelineMode === 'two_stage') {
+      enqueueOcrTasksForPage(pageId, [result.mergedQuestion.tempId]);
+    } else {
+      void reRecognizeQuestionInPage(pageId, result.mergedQuestion.tempId);
+    }
+  } else {
+    syncCaptureNativeSession();
+  }
+  return true;
+}
+
+/**
+ * 将当前题并入上一题（同页上一题；若为当前页首题，则跨页并入前一个未保存就绪页的最后一题），并记录可逆快照。
+ */
+export function mergeQuestionIntoPrevious(pageId: string, tempId: string): boolean {
+  if (isPageEditLocked(pageId)) return false;
+  const pageIdx = state.pages.findIndex((p) => p.id === pageId);
+  if (pageIdx === -1) return false;
+  const sourcePage = state.pages[pageIdx];
+  const qIdx = sourcePage.questions.findIndex((q) => q.tempId === tempId);
+  if (qIdx === -1) return false;
+
+  const nextQ = sourcePage.questions[qIdx];
+  if (nextQ.recognizing) return false;
+
+  let targetPageIdx = pageIdx;
+  let targetQIdx = qIdx - 1;
+  let isCrossPage = false;
+
+  if (qIdx === 0) {
+    targetPageIdx = -1;
+    for (let i = pageIdx - 1; i >= 0; i -= 1) {
+      const candidate = state.pages[i];
+      if (
+        candidate.status === 'ready' &&
+        !candidate.saved &&
+        !candidate.streamingLayout &&
+        candidate.questions.length > 0
+      ) {
+        targetPageIdx = i;
+        targetQIdx = candidate.questions.length - 1;
+        isCrossPage = true;
+        break;
+      }
+    }
+  }
+
+  if (targetPageIdx === -1 || targetQIdx < 0) return false;
+  const targetPage = state.pages[targetPageIdx];
+  if (isCrossPage && isPageEditLocked(targetPage.id)) return false;
+  const prevQ = targetPage.questions[targetQIdx];
+  if (!prevQ || prevQ.recognizing) return false;
+
+  cancelQuestionOcr(sourcePage.id, nextQ.tempId, { deferSessionSync: true });
+
+  const undoSnapshot: CaptureMergeUndoSnapshot = {
+    kind: isCrossPage ? 'adjacent_cross_page' : 'adjacent_same_page',
+    mergedTargetPageId: targetPage.id,
+    mergedTargetTempId: prevQ.tempId,
+    previousActivePageId: state.activePageId,
+    affectedPages: isCrossPage
+      ? [
+          {
+            pageId: targetPage.id,
+            questions: targetPage.questions,
+            selectedQuestionId: targetPage.selectedQuestionId,
+            recognizedEmptyHint: targetPage.recognizedEmptyHint,
+          },
+          {
+            pageId: sourcePage.id,
+            questions: sourcePage.questions,
+            selectedQuestionId: sourcePage.selectedQuestionId,
+            recognizedEmptyHint: sourcePage.recognizedEmptyHint,
+          },
+        ]
+      : [
+          {
+            pageId: sourcePage.id,
+            questions: sourcePage.questions,
+            selectedQuestionId: sourcePage.selectedQuestionId,
+            recognizedEmptyHint: sourcePage.recognizedEmptyHint,
+          },
+        ],
+  };
+
+  const mergedQ = mergeAdjacentQuestions(
+    prevQ,
+    nextQ,
+    isCrossPage
+      ? {
+          nextSourceImageBlob: sourcePage.normalizedImage?.blob,
+          nextOnnxLayoutBlocks: sourcePage.onnxLayoutBlocks,
+          nextNativeOcrLines: sourcePage.nativeOcrLines,
+        }
+      : undefined,
+  );
+
+  void haptics.notifySuccess();
+  const nextPages = state.pages.map((p) => {
+    if (!isCrossPage && p.id === sourcePage.id) {
+      const nextQuestions = p.questions
+        .filter((item) => item.tempId !== nextQ.tempId)
+        .map((item) => (item.tempId === prevQ.tempId ? mergedQ : item));
+      return {
+        ...p,
+        questions: nextQuestions,
+        selectedQuestionId: mergedQ.tempId,
+      };
+    }
+    if (isCrossPage && p.id === targetPage.id) {
+      return {
+        ...p,
+        questions: p.questions.map((item) =>
+          item.tempId === prevQ.tempId ? mergedQ : item,
+        ),
+        selectedQuestionId: mergedQ.tempId,
+      };
+    }
+    if (isCrossPage && p.id === sourcePage.id) {
+      const remaining = p.questions.filter((item) => item.tempId !== nextQ.tempId);
+      return {
+        ...p,
+        questions: remaining,
+        selectedQuestionId: remaining[0]?.tempId ?? null,
+      };
+    }
+    return p;
+  });
+
+  setState({
+    pages: nextPages,
+    activePageId: targetPage.id,
+    lastMergeUndo: undoSnapshot,
+  });
+  syncCaptureNativeSession();
+  return true;
+}
+
+export function undoLastQuestionMerge(): boolean {
+  const snapshot = state.lastMergeUndo;
+  if (!snapshot || state.saving) return false;
+  cancelQuestionOcr(snapshot.mergedTargetPageId, snapshot.mergedTargetTempId, {
+    deferSessionSync: true,
+  });
+  void haptics.impactLight();
+  const restoredPages = restoreMergeUndoSnapshot(state.pages, snapshot);
+  const nextActiveId =
+    snapshot.previousActivePageId &&
+    restoredPages.some((p) => p.id === snapshot.previousActivePageId)
+      ? snapshot.previousActivePageId
+      : state.activePageId;
+  setState({
+    pages: restoredPages,
+    activePageId: nextActiveId,
+    lastMergeUndo: null,
+  });
+  syncCaptureNativeSession();
+  return true;
+}
+
+export function dismissLastMergeUndo(): void {
+  if (!state.lastMergeUndo) return;
+  setState({ lastMergeUndo: null });
+}
+
 export function addFigureToQuestion(
   pageId: string,
   questionTempId: string,
@@ -1860,15 +2367,45 @@ export function deleteFigureFromQuestion(
   figureId: string,
 ): void {
   if (isPageEditLocked(pageId)) return;
-  updatePageQuestions(pageId, (prev) => ({
-    questions: prev.map((q) => {
-      if (q.tempId !== questionTempId) return q;
-      return {
-        ...q,
-        figures: q.figures.filter((fig) => fig.id !== figureId),
-      };
-    }),
-  }));
+  const page = state.pages.find((p) => p.id === pageId);
+  if (!page) return;
+  const target = page.questions.find((q) => q.tempId === questionTempId);
+  if (!target) return;
+  const figIndex = target.figures.findIndex((fig) => fig.id === figureId);
+  if (figIndex < 0) return;
+
+  const removed = removeFigureFromQuestion(target, figIndex);
+  if (!removed) return;
+
+  const undoSnapshot: CaptureMergeUndoSnapshot = {
+    kind: 'remove_figure',
+    mergedTargetPageId: pageId,
+    mergedTargetTempId: questionTempId,
+    previousActivePageId: state.activePageId,
+    affectedPages: [
+      {
+        pageId,
+        questions: page.questions,
+        selectedQuestionId: page.selectedQuestionId,
+        recognizedEmptyHint: page.recognizedEmptyHint,
+      },
+    ],
+  };
+
+  void haptics.impactLight();
+  setState({
+    lastMergeUndo: undoSnapshot,
+    pages: state.pages.map((p) =>
+      p.id === pageId
+        ? {
+            ...p,
+            questions: p.questions.map((q) =>
+              q.tempId === questionTempId ? removed.nextQuestion : q,
+            ),
+          }
+        : p,
+    ),
+  });
 }
 
 export function setQuestionRenderModeInPage(
@@ -2163,8 +2700,11 @@ async function runSingleQuestionOcr(
     if (!currPage || currPage.saved) return false;
     const currQ = currPage.questions.find((q) => q.tempId === tempId);
     if (!currQ) return false;
-    // 校验题框未被用户拖动修改，防止旧框识别出的错位插图坐标覆写新框
-    return sameBBox(currQ.questionBBox, startBBox);
+    // 校验题框未被用户拖动修改；阶段二自动流式批处理允许端侧 ONNX 微调（IoU >= 0.92）而不丢弃结果
+    return (
+      sameBBox(currQ.questionBBox, startBBox) ||
+      (isStage2Batch && computeBBoxIoU(currQ.questionBBox, startBBox) >= 0.92)
+    );
   };
 
   applyQuestionPatch(pageId, tempId, (q) => ({
@@ -2253,11 +2793,19 @@ async function runSingleQuestionOcr(
       void haptics.notifySuccess();
     }
     applyQuestionPatch(pageId, tempId, (q) => {
-      if (!sameBBox(q.questionBBox, startBBox)) {
+      if (
+        !sameBBox(q.questionBBox, startBBox) &&
+        !(isStage2Batch && computeBBoxIoU(q.questionBBox, startBBox) >= 0.92)
+      ) {
         return q;
       }
-      // 阶段二自动批处理：保留阶段一精准插图并追加新发现的非重叠插图；
-      // 手动单题重识别（!isStage2Batch）：允许阶段二结果完整覆盖旧 q.figures
+      const latestPageForMerge = state.pages.find((p) => p.id === pageId);
+      const onnxFigureBlocks = latestPageForMerge?.onnxLayoutBlocks?.filter(
+        (b) => b.category === 'figure',
+      );
+      const nativeOcrLinesForMerge = latestPageForMerge?.nativeOcrLines;
+      // 阶段二自动批处理：保留阶段一精准插图（仅允许受控剔除符合双重守卫的填空手写假图）并追加经假图过滤的非重叠新图；
+      // 手动单题重识别（!isStage2Batch）：允许阶段二结果完整覆盖旧 q.figures（仍过滤边沿残片假图）
       const merged = mergeStage2OcrFiguresAndMarkdown(
         isStage2Batch ? q.figures : [],
         recognized.figures,
@@ -2267,6 +2815,12 @@ async function runSingleQuestionOcr(
           bbox: fig.bbox,
           cleanMode: 'remove_red_blue' as const,
         }),
+        {
+          ...(isStage2Batch ? { dropFigureIds: recognized.drop_figure_ids } : {}),
+          questionBBox: q.questionBBox,
+          onnxFigureBlocks,
+          nativeOcrLines: nativeOcrLinesForMerge,
+        },
       );
 
       return {
@@ -2286,6 +2840,31 @@ async function runSingleQuestionOcr(
         recognizeRawOutput: undefined,
       };
     });
+
+    // 若阶段二返回了单分子候选 SMILES，异步经 smiles-drawer 校验通过后才写入 figure.smiles（默认保持 'image' 原图）
+    if (recognized.figure_smiles && Object.keys(recognized.figure_smiles).length > 0) {
+      const candidateEntries = Object.entries(recognized.figure_smiles);
+      void (async () => {
+        const verified: Record<string, string> = {};
+        for (const [figId, rawSmiles] of candidateEntries) {
+          const rendered = await validateAndRenderSmilesSvg(rawSmiles);
+          if (rendered) {
+            verified[figId] = rawSmiles.trim();
+          }
+        }
+        if (Object.keys(verified).length === 0) return;
+        const currPage = state.pages.find((p) => p.id === pageId);
+        if (!currPage || currPage.saved) return;
+        applyQuestionPatch(pageId, tempId, (q) => ({
+          ...q,
+          figures: q.figures.map((fig) =>
+            verified[fig.id] && !fig.smiles
+              ? { ...fig, smiles: verified[fig.id], renderMode: fig.renderMode ?? 'image' }
+              : fig,
+          ),
+        }));
+      })();
+    }
   } catch (err) {
     if (!stillAlive()) return;
     if (!isStage2Batch) {
@@ -2356,7 +2935,8 @@ async function persistSinglePage(
   pageLabelPrefix: string,
 ): Promise<string[]> {
   const selectedQuestions = page.questions.filter((q) => q.selected);
-  if (!page.normalizedImage || selectedQuestions.length === 0) {
+  const normalizedImage = page.normalizedImage;
+  if (!normalizedImage || selectedQuestions.length === 0) {
     return [];
   }
 
@@ -2364,6 +2944,7 @@ async function persistSinglePage(
   const sourceBlobKey = generateLocalId('src');
   const writtenBlobKeys: string[] = [];
 
+  return withBlobGcSuspended(async () => {
   try {
     let resolvedFolderId: string | undefined;
     if (state.targetFolderId) {
@@ -2378,7 +2959,7 @@ async function persistSinglePage(
     setState({
       saveProgress: t('captureStore.savingSourceImage', { prefix: pageLabelPrefix }),
     });
-    await saveBlob(sourceBlobKey, page.normalizedImage.blob);
+    await saveBlob(sourceBlobKey, normalizedImage.blob);
     writtenBlobKeys.push(sourceBlobKey);
 
     const questionsToSave: MistakeQuestion[] = [];
@@ -2398,7 +2979,7 @@ async function persistSinglePage(
       const croppedQuestionBlob =
         draft.customCropBlob ??
         (await cropAndCleanBBox(
-          page.normalizedImage.blob,
+          normalizedImage.blob,
           draft.questionBBox,
           draft.cropCleanMode,
         ));
@@ -2408,11 +2989,43 @@ async function persistSinglePage(
 
       const savedFigures: FigureItem[] = [];
       for (const fig of draft.figures) {
+        const figSourceBlob = fig.sourceImageBlob ?? normalizedImage.blob;
+        const figClampBBox = fig.sourceClampBBox ?? draft.questionBBox;
+        const figOnnxBlocks = fig.sourceOnnxLayoutBlocks ?? page.onnxLayoutBlocks;
+        const figOcrLines = fig.sourceNativeOcrLines ?? page.nativeOcrLines;
+        const onnxExclusions = figOnnxBlocks?.length
+          ? buildFigureExclusionBoxes(fig.bbox, figClampBBox, figOnnxBlocks)
+          : [];
+        const figImageSize =
+          !fig.sourceImageBlob
+            ? { width: normalizedImage.width, height: normalizedImage.height }
+            : undefined;
+        const ocrExclusions = figOcrLines?.length
+          ? buildNativeOcrTextExclusionBoxes(
+              fig.bbox,
+              figClampBBox,
+              figOcrLines,
+              figImageSize ? { imageSize: figImageSize } : undefined,
+            )
+          : [];
+        const bottomHardStopNormY = figOcrLines?.length
+          ? findSubQuestionBottomHardStopNormY(fig.bbox, figClampBBox, figOcrLines)
+          : undefined;
+        const exclusionBBoxes =
+          onnxExclusions.length > 0 || ocrExclusions.length > 0
+            ? [...onnxExclusions, ...ocrExclusions]
+            : undefined;
+        const onnxFigureBBoxes = figOnnxBlocks
+          ?.filter((b) => b.category === 'figure')
+          .map((b) => b.bbox);
         const figBlob =
           fig.customBlob ??
-          (await cropAndCleanBBox(page.normalizedImage.blob, fig.bbox, fig.cleanMode, {
+          (await cropAndCleanBBox(figSourceBlob, fig.bbox, fig.cleanMode, {
             inkAwarePadding: true,
-            clampBoundsBBox: draft.questionBBox,
+            clampBoundsBBox: figClampBBox,
+            ...(exclusionBBoxes && exclusionBBoxes.length > 0 ? { exclusionBBoxes } : {}),
+            ...(onnxFigureBBoxes && onnxFigureBBoxes.length > 0 ? { onnxFigureBBoxes } : {}),
+            ...(bottomHardStopNormY !== undefined ? { bottomHardStopNormY } : {}),
           }));
         const figBlobKey = `fig_${questionId}_${fig.id}`;
         await saveBlob(figBlobKey, figBlob);
@@ -2422,6 +3035,8 @@ async function persistSinglePage(
           bbox: fig.bbox,
           cleanMode: fig.cleanMode,
           blobKey: figBlobKey,
+          ...(fig.smiles ? { smiles: fig.smiles } : {}),
+          ...(fig.smiles && fig.renderMode ? { renderMode: fig.renderMode } : {}),
         });
       }
 
@@ -2462,6 +3077,7 @@ async function persistSinglePage(
     }
     throw err;
   }
+  });
 }
 
 /**

@@ -461,6 +461,47 @@ export interface CaptureDeepLinkEvent {
   source: string;
 }
 
+export interface RecognizeTextLayoutOptions {
+  dataUrl?: string;
+  base64?: string;
+  filePath?: string;
+}
+
+export interface NativeOcrTokenResult {
+  text: string;
+  bbox: [number, number, number, number];
+}
+
+export interface NativeOcrLineResult {
+  text: string;
+  bbox: [number, number, number, number];
+  confidence?: number;
+  tokens?: NativeOcrTokenResult[];
+}
+
+export interface RecognizeTextLayoutResult {
+  supported: boolean;
+  engine: 'apple-vision' | 'android-mlkit' | 'harmony-corevision' | 'none';
+  elapsedMs: number;
+  lines: NativeOcrLineResult[];
+}
+
+export interface PickPhotosOptions {
+  multiple?: boolean;
+  maxCount?: number;
+}
+
+export interface PickedPhotoItem {
+  filePath: string;
+  mimeType: string;
+  fileName: string;
+}
+
+export interface PickPhotosResult {
+  cancelled: boolean;
+  images: PickedPhotoItem[];
+}
+
 export interface NativeIOSKitPlugin {
   showTabBar(options: ShowTabBarOptions): Promise<void>;
   hideTabBar(): Promise<void>;
@@ -496,6 +537,8 @@ export interface NativeIOSKitPlugin {
   startCaptureLiveActivity(options?: StartCaptureLiveActivityOptions): Promise<StartCaptureLiveActivityResult>;
   updateCaptureLiveActivity(options: UpdateCaptureLiveActivityOptions): Promise<{ updated: boolean }>;
   endCaptureLiveActivity(options?: EndCaptureLiveActivityOptions): Promise<EndCaptureLiveActivityResult>;
+  recognizeTextLayout(options: RecognizeTextLayoutOptions): Promise<RecognizeTextLayoutResult>;
+  pickPhotos(options?: PickPhotosOptions): Promise<PickPhotosResult>;
   addListener(
     eventName: 'tabSelected',
     listenerFunc: (event: TabSelectedEvent) => void,

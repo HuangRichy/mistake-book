@@ -15,6 +15,8 @@ import {
   Archive,
   ChevronRight,
   Cloud,
+  ExternalLink,
+  Loader2,
   Palette,
   Printer,
   RefreshCw,
@@ -24,6 +26,13 @@ import {
   type LucideIcon,
 } from 'lucide-react';
 import { isNativeIOSPlatform } from 'native-ios-kit';
+import { LiquidSegmented } from '../../components/LiquidSegmented';
+import { PlatformSwitch } from '../../components/PlatformSwitch';
+import {
+  resetAutoUpdateOnChannelChange,
+  setAutoCheckOnLaunch,
+  useAutoUpdateState,
+} from '../../services/update/autoUpdateChecker';
 import {
   DEFAULT_ACTIVE_MODEL_BINDINGS,
   DEFAULT_ADVANCED_CAPTURE_CONFIG,
@@ -40,18 +49,22 @@ import {
 } from '../../db';
 import { t as i18nT, useI18n, type TranslationKey } from '../../i18n';
 import { detectThinkingDialect } from '../../services/ai/thinkingDialect';
+import { createPortal } from 'react-dom';
 import {
   createSyncProvider,
   exportBackupZip,
   importBackupZip,
   runSyncWithConfig,
   type SyncLogEntry,
+  type ZipBackupPreflightReport,
 } from '../../services/sync';
 import {
-  GITHUB_REPO,
+  getCurrentAppVersion,
   isNewerVersion,
-  normalizeVersionTag,
+  isOfficialGitHubReleasePageUrl,
+  isPrereleaseVersion,
   selfSigningService,
+  type AppReleaseInfo,
 } from '../../services/update/selfSigningService';
 import type {
   ActiveModelBindings,
@@ -59,6 +72,7 @@ import type {
   AnalysisModelConfig,
   ModelProviderProfile,
   SyncConfig,
+  UpdateChannel,
   VlmConfig,
 } from '../../types/schema';
 import { useBackHandler } from '../../utils/androidBack';
@@ -76,6 +90,7 @@ import { useIsTabActive } from '../../utils/tabActive';
 import { useGlassPreferences, useThemeMode } from '../../utils/theme';
 import { refreshCaptureVlmConfig } from '../capture/captureStore';
 import {
+  buildPdfExportFilename,
   loadPdfFilenameTemplate,
   subscribePdfFilenameTemplate,
 } from '../print/printFilename';
@@ -91,6 +106,7 @@ import {
   DEFAULT_WEBDAV_FORM,
   formatBytes,
   NoticeBanner,
+  SettingsDualPaneContext,
   type SettingsSubpageId,
   type StatusNotice,
 } from './subpages/shared';
@@ -171,11 +187,7 @@ interface SettingsIndexRowProps {
   onClick: () => void;
 }
 
-/**
- * 设置一级索引行：
- * - Android 端呈现 Material 3 两行列表项（40dp 色调圆标 + 主标题 + 副标题摘要 + 轻指引箭头）
- * - iOS / Web / 鸿蒙端保持原样 29pt 彩色圆角图标 + 标题 + 右侧短摘要 + 「›」
- */
+/** 设置首页使用双行信息层级，避免窄屏上标题与摘要互相挤压。 */
 function SettingsIndexRow({
   title,
   value,
@@ -185,64 +197,43 @@ function SettingsIndexRow({
 }: SettingsIndexRowProps) {
   const isAndroidM3 = useIsAndroidM3();
 
-  if (isAndroidM3) {
-    return (
-      <button
-        type="button"
-        onClick={onClick}
-        data-has-icon="true"
-        className="lg-list-row m3-state-layer min-h-[68px] py-3"
-      >
-        <span
-          aria-hidden="true"
-          className="lg-row-icon"
-          style={{ background: iconColor }}
-        >
-          <Icon className="h-5 w-5" strokeWidth={2} />
-        </span>
-        <div className="min-w-0 flex-1 text-left">
-          <div className="lg-row-title truncate">{title}</div>
-          <div className="lg-row-value mt-0.5 truncate">{value}</div>
-        </div>
-        <ChevronRight
-          aria-hidden="true"
-          className="lg-row-chevron -mr-1 h-5 w-5"
-          strokeWidth={2}
-        />
-      </button>
-    );
-  }
-
   return (
     <button
       type="button"
       onClick={onClick}
       data-has-icon="true"
-      className="lg-list-row lg-settings-index-row min-h-[50px] py-2.5"
+      className={`lg-list-row lg-settings-index-row settings-index-row ${isAndroidM3 ? 'm3-state-layer' : ''}`}
     >
       <span
         aria-hidden="true"
-        className="lg-row-icon"
+        className="lg-row-icon settings-index-icon"
         style={{ background: iconColor }}
       >
-        <Icon className="h-[17px] w-[17px]" strokeWidth={2.1} />
+        <Icon className="h-[18px] w-[18px]" strokeWidth={2} />
       </span>
-      <span className="lg-row-title lg-settings-index-title">{title}</span>
-      <span className="lg-row-value">{value}</span>
+      <span className="settings-index-copy">
+        <span className="settings-index-title">{title}</span>
+        <span className="settings-index-summary">{value}</span>
+      </span>
       <ChevronRight
         aria-hidden="true"
-        className="lg-row-chevron -mr-1 h-[18px] w-[18px]"
-        strokeWidth={2.2}
+        className="lg-row-chevron h-[18px] w-[18px]"
+        strokeWidth={2}
       />
     </button>
   );
 }
 
-export function SettingsPage() {
+export interface SettingsPageProps {
+  viewport?: import('../../hooks/useViewportMode').ViewportState;
+}
+
+export function SettingsPage({ viewport }: SettingsPageProps = {}) {
   const { t } = useI18n();
   const isAndroidM3 = useIsAndroidM3();
   const isHarmonyDesign = useIsHarmonyDesign();
   const isTabActive = useIsTabActive();
+  const isDualSettings = viewport?.mode === 'expanded-dual';
   const mountedRef = useRef(true);
   useEffect(() => {
     mountedRef.current = true;
@@ -251,22 +242,34 @@ export function SettingsPage() {
     };
   }, []);
 
-  // 二级子页路由栈 + Android 返回键拦截 + 背景滚动锁
-  const [activeSubpage, setActiveSubpage] = useState<SettingsSubpageId | null>(null);
+  // 二级子页路由栈（拆分大屏右侧默认选中项与用户主动进入的子页，消除双栏返回死循环与缩窄误弹）
+  const [enteredSubpage, setEnteredSubpage] = useState<SettingsSubpageId | null>(null);
+  const [dualPaneSelection, setDualPaneSelection] = useState<SettingsSubpageId>('appearance');
+  const activeSubpage: SettingsSubpageId | null = isDualSettings
+    ? dualPaneSelection
+    : enteredSubpage;
+
   const handleCloseSubpage = useCallback(() => {
     void haptics.impactLight();
-    setActiveSubpage(null);
+    setEnteredSubpage(null);
   }, []);
-  const handleOpenSubpage = useCallback((id: SettingsSubpageId) => {
-    void haptics.selection();
-    setActiveSubpage(id);
-  }, []);
+  const handleOpenSubpage = useCallback(
+    (id: SettingsSubpageId) => {
+      void haptics.selection();
+      if (isDualSettings) {
+        setDualPaneSelection(id);
+      } else {
+        setEnteredSubpage(id);
+      }
+    },
+    [isDualSettings],
+  );
 
-  useBackHandler(activeSubpage !== null, () => {
+  useBackHandler(!isDualSettings && enteredSubpage !== null, () => {
     handleCloseSubpage();
     return true;
   });
-  useBodyScrollLock(activeSubpage !== null);
+  useBodyScrollLock(!isDualSettings && enteredSubpage !== null);
 
   // ---------------- 0. 外观模式与液态玻璃质感 & PDF 导出文件名模板 ----------------
   const { mode: themeMode, setMode: setThemeMode } = useThemeMode();
@@ -338,6 +341,11 @@ export function SettingsPage() {
   const [exporting, setExporting] = useState(false);
   const [importing, setImporting] = useState(false);
   const [backupNotice, setBackupNotice] = useState<StatusNotice | null>(null);
+  const [pendingZipConfirm, setPendingZipConfirm] = useState<{
+    file: File;
+    preflight: ZipBackupPreflightReport;
+    message: string;
+  } | null>(null);
   const backupOpLockRef = useRef(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -807,20 +815,35 @@ export function SettingsPage() {
         }));
       });
 
-      void haptics.notifySuccess();
-      updateSyncRuntime((prev) => ({
-        ...prev,
-        lastSyncAt: result.syncedAt,
-        notice: {
-          type: 'success',
-          text: i18nT('settings.syncDone', {
-            pulled: result.addedFromRemote + result.updatedFromRemote,
-            pushed: result.pushedToRemote,
-            downloaded: result.downloadedBlobs,
-            uploaded: result.uploadedBlobs,
-          }),
-        },
-      }));
+      if (result.status === 'partial') {
+        void haptics.notifyWarning();
+        const missingCount =
+          result.failedUploadBlobs.length +
+          result.failedDownloadBlobs.length +
+          result.missingRemoteBlobs.length;
+        updateSyncRuntime((prev) => ({
+          ...prev,
+          notice: {
+            type: 'info',
+            text: `部分同步完成（${missingCount} 张图片未完成：上传失败 ${result.failedUploadBlobs.length}，下载失败 ${result.failedDownloadBlobs.length}，远端缺失 ${result.missingRemoteBlobs.length}），请稍后重新同步补传。`,
+          },
+        }));
+      } else {
+        void haptics.notifySuccess();
+        updateSyncRuntime((prev) => ({
+          ...prev,
+          lastSyncAt: result.syncedAt,
+          notice: {
+            type: 'success',
+            text: i18nT('settings.syncDone', {
+              pulled: result.addedFromRemote + result.updatedFromRemote,
+              pushed: result.pushedToRemote,
+              downloaded: result.downloadedBlobs,
+              uploaded: result.uploadedBlobs,
+            }),
+          },
+        }));
+      }
     } catch (err) {
       void haptics.notifyWarning();
       const message = err instanceof Error ? err.message : i18nT('settings.syncFailed');
@@ -855,8 +878,13 @@ export function SettingsPage() {
       const res = await gcOrphanBlobs();
       await refreshStorageStats();
       if (!mountedRef.current) return;
-      void haptics.notifySuccess();
-      if (res.deletedCount > 0) {
+      if (res.skippedBecauseBusy) {
+        setBackupNotice({
+          type: 'info',
+          text: '当前正在执行同步或备份恢复，已安全跳过孤儿图片清理。',
+        });
+      } else if (res.deletedCount > 0) {
+        void haptics.notifySuccess();
         setBackupNotice({
           type: 'success',
           text: i18nT('settings.cleanBlobsDone', {
@@ -865,6 +893,7 @@ export function SettingsPage() {
           }),
         });
       } else {
+        void haptics.notifySuccess();
         setBackupNotice({
           type: 'info',
           text: i18nT('settings.cleanBlobsNone'),
@@ -930,36 +959,78 @@ export function SettingsPage() {
     fileInputRef.current?.click();
   };
 
-  const handleImportZipChange = async (e: ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    e.target.value = '';
-    if (!file) return;
-    if (!configLoaded || syncRuntime.syncing || backupOpLockRef.current) return;
+  const formatMissingBlobMessage = (preflight: ZipBackupPreflightReport): string => {
+    const indices = preflight.affectedQuestions
+      .map((item) => (item.questionIndex > 0 ? `#${item.questionIndex}` : item.questionId.slice(0, 6)));
+    const maxPreview = 6;
+    const previewList = indices.slice(0, maxPreview).join('、');
+    const indicesText =
+      indices.length > maxPreview
+        ? `${previewList}${i18nT('dataBackup.missingBlobs.moreSuffix', { total: indices.length })}`
+        : previewList;
+    return i18nT('dataBackup.missingBlobs.message', {
+      questions: preflight.affectedQuestions.length,
+      blobs: preflight.totalMissingBlobCount,
+      indices: indicesText,
+    });
+  };
 
+  const executeZipImport = async (file: File, allowPartialMissingBlobs: boolean) => {
+    if (!configLoaded || syncRuntime.syncing || backupOpLockRef.current) return;
     backupOpLockRef.current = true;
     setImporting(true);
     setBackupNotice({
       type: 'info',
       text: i18nT('settings.backupParsing', { fileName: file.name }),
     });
+    let pendingNativePrompt: { preflight: ZipBackupPreflightReport; message: string } | null = null;
     try {
-      const res = await importBackupZip(file, (msg) => {
-        if (mountedRef.current) {
-          setBackupNotice({ type: 'info', text: msg });
-        }
+      const res = await importBackupZip(file, {
+        allowPartialMissingBlobs,
+        onProgress: (msg) => {
+          if (mountedRef.current) {
+            setBackupNotice({ type: 'info', text: msg });
+          }
+        },
       });
+      if (!mountedRef.current) return;
+      if (res.status === 'needs_confirmation' && res.preflight) {
+        const message = formatMissingBlobMessage(res.preflight);
+        if (isNativeIOSPlatform()) {
+          pendingNativePrompt = { preflight: res.preflight, message };
+        } else {
+          void haptics.notifyWarning();
+          setPendingZipConfirm({ file, preflight: res.preflight, message });
+          setBackupNotice({ type: 'info', text: message });
+        }
+        return;
+      }
       await refreshStorageStats();
       if (!mountedRef.current) return;
-      void haptics.notifySuccess();
-      setBackupNotice({
-        type: 'success',
-        text: i18nT('settings.backupImportedFull', {
-          added: res.addedQuestions,
-          updated: res.updatedQuestions,
-          skipped: res.skippedQuestions,
-          blobs: res.importedBlobs,
-        }),
-      });
+      if (res.missingReferencedBlobs.length > 0) {
+        void haptics.notifyWarning();
+        setBackupNotice({
+          type: 'success',
+          text: i18nT('dataBackup.missingBlobs.partialDone', {
+            added: res.addedQuestions,
+            updated: res.updatedQuestions,
+            skipped: res.skippedQuestions,
+            blobs: res.importedBlobs,
+            missing: res.missingReferencedBlobs.length,
+          }),
+        });
+      } else {
+        void haptics.notifySuccess();
+        setBackupNotice({
+          type: 'success',
+          text: i18nT('settings.backupImportedFull', {
+            added: res.addedQuestions,
+            updated: res.updatedQuestions,
+            skipped: res.skippedQuestions,
+            blobs: res.importedBlobs,
+          }),
+        });
+      }
     } catch (err) {
       if (!mountedRef.current) return;
       void haptics.notifyWarning();
@@ -973,6 +1044,41 @@ export function SettingsPage() {
         setImporting(false);
       }
     }
+
+    if (pendingNativePrompt && mountedRef.current) {
+      const actionId = await presentNativeAlert({
+        title: i18nT('dataBackup.missingBlobs.title'),
+        message: pendingNativePrompt.message,
+        actions: [
+          {
+            id: 'cancel',
+            title: i18nT('dataBackup.missingBlobs.cancel'),
+            style: 'cancel',
+          },
+          {
+            id: 'proceed',
+            title: i18nT('dataBackup.missingBlobs.proceed'),
+            style: 'default',
+          },
+        ],
+      });
+      if (!mountedRef.current) return;
+      if (actionId === 'proceed') {
+        await executeZipImport(file, true);
+      } else {
+        setBackupNotice({
+          type: 'info',
+          text: i18nT('dataBackup.missingBlobs.cancelled'),
+        });
+      }
+    }
+  };
+
+  const handleImportZipChange = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    await executeZipImport(file, false);
   };
 
   // ---------------- 5. 安装签名与更新摘要 ----------------
@@ -1092,82 +1198,205 @@ export function SettingsPage() {
       : t('advanced.pipeline.singlePass');
 
   const hideIosSigning = isAndroidM3 || isHarmonyDesign;
-  const currentAppVersion = normalizeVersionTag(
-    typeof __APP_VERSION__ === 'string' ? __APP_VERSION__ : '0.3.2',
+  const currentAppVersion = getCurrentAppVersion();
+  const isInstalledPrerelease = isPrereleaseVersion(currentAppVersion);
+  const [updateChannel, setUpdateChannel] = useState<UpdateChannel>(() =>
+    isInstalledPrerelease ? 'snapshot' : 'stable',
   );
-  const [harmonyCheckingUpdate, setHarmonyCheckingUpdate] = useState(false);
-  const [harmonyLatestTag, setHarmonyLatestTag] = useState<string | null>(null);
-  const [harmonyUpdateNotice, setHarmonyUpdateNotice] = useState<StatusNotice | null>(null);
-
-  const handleCheckHarmonyUpdate = useCallback(async () => {
-    if (harmonyCheckingUpdate) return;
-    void haptics.selection();
-    setHarmonyCheckingUpdate(true);
-    setHarmonyUpdateNotice(null);
-    try {
-      const release = await selfSigningService.fetchLatestRelease('', true);
-      if (!mountedRef.current) return;
-      if (isNewerVersion(currentAppVersion, release.tag)) {
-        setHarmonyLatestTag(release.tag);
-        const releaseUrl = `https://github.com/${GITHUB_REPO}/releases/tag/${encodeURIComponent(release.tag)}`;
-        if (hasNativeShellChrome()) {
-          const actionId = await presentNativeAlert({
-            title: i18nT('settings.harmonyUpdate.dialogTitle', { tag: release.tag }),
-            message: i18nT('settings.harmonyUpdate.dialogMessage', {
-              current: currentAppVersion,
-              tag: release.tag,
-            }),
-            actions: [
-              { id: 'cancel', title: i18nT('common.cancel'), style: 'cancel' },
-              { id: 'open', title: i18nT('settings.harmonyUpdate.openReleases'), style: 'default' },
-            ],
-          });
-          if (actionId === 'open') {
-            window.location.href = releaseUrl;
-          }
-        } else {
-          setHarmonyUpdateNotice({
-            type: 'info',
-            text: i18nT('settings.harmonyUpdate.available', { tag: release.tag }),
-          });
-        }
-      } else {
-        setHarmonyLatestTag(null);
-        const latestMsg = i18nT('settings.harmonyUpdate.latest', {
-          version: currentAppVersion,
-        });
-        if (!(isNativeHarmonyPlatform() && harmonyShowToast(latestMsg, 2200))) {
-          setHarmonyUpdateNotice({ type: 'success', text: latestMsg });
-        }
-      }
-    } catch {
-      if (!mountedRef.current) return;
-      void haptics.notifyWarning();
-      const errMsg = i18nT('settings.harmonyUpdate.failed');
-      if (!(isNativeHarmonyPlatform() && harmonyShowToast(errMsg, 2400))) {
-        setHarmonyUpdateNotice({ type: 'error', text: errMsg });
-      }
-    } finally {
-      if (mountedRef.current) {
-        setHarmonyCheckingUpdate(false);
-      }
-    }
-  }, [harmonyCheckingUpdate, currentAppVersion]);
-
-  const harmonyVersionSummary = harmonyCheckingUpdate
-    ? t('settings.harmonyUpdate.checking')
-    : harmonyLatestTag
-      ? t('settings.harmonyUpdate.available', { tag: harmonyLatestTag })
-      : `v${currentAppVersion}`;
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [latestReleaseInfo, setLatestReleaseInfo] = useState<AppReleaseInfo | null>(null);
+  const [platformUpdateNotice, setPlatformUpdateNotice] = useState<StatusNotice | null>(null);
+  const releaseReqIdRef = useRef(0);
+  const autoUpdateState = useAutoUpdateState();
 
   useEffect(() => {
-    if (hideIosSigning && activeSubpage === 'signing_update') {
-      setActiveSubpage(null);
+    const handleOpenUpdateTarget = () => {
+      if (isNativeIOS) {
+        handleOpenSubpage('signing_update');
+        return;
+      }
+      window.setTimeout(() => {
+        const el = document.getElementById('settings-version-update-section');
+        el?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      }, 60);
+    };
+    window.addEventListener('mistake-book:open-update-target', handleOpenUpdateTarget);
+    return () => {
+      window.removeEventListener('mistake-book:open-update-target', handleOpenUpdateTarget);
+    };
+  }, [isNativeIOS, handleOpenSubpage]);
+
+  useEffect(() => {
+    if (isNativeIOS) return;
+    let active = true;
+    void selfSigningService.getUpdateChannel().then((ch) => {
+      if (active) setUpdateChannel(ch);
+    });
+    return () => {
+      active = false;
+    };
+  }, [isNativeIOS]);
+
+  const handleOpenReleaseDownload = useCallback((release: AppReleaseInfo) => {
+    if (!isOfficialGitHubReleasePageUrl(release.releaseUrl)) {
+      appLogger.warn('system', '已拦截非官方 GitHub Release 下载页链接', {
+        releaseUrl: release.releaseUrl,
+      });
+      return;
     }
-  }, [hideIosSigning, activeSubpage]);
+    void haptics.selection();
+    if (isNativeHarmonyPlatform()) {
+      window.location.href = release.releaseUrl;
+      return;
+    }
+    const opened = window.open(release.releaseUrl, '_blank', 'noopener,noreferrer');
+    if (!opened) {
+      window.location.href = release.releaseUrl;
+    }
+  }, []);
+
+  const handleCheckPlatformUpdate = useCallback(
+    async (channelOverride?: UpdateChannel) => {
+      if (!channelOverride && checkingUpdate) return;
+      const reqId = ++releaseReqIdRef.current;
+      const targetChannel = channelOverride ?? updateChannel;
+      void haptics.selection();
+      setCheckingUpdate(true);
+      setPlatformUpdateNotice(null);
+      try {
+        const runtimePlatform = getRuntimePlatform();
+        const updatePlatform =
+          runtimePlatform === 'android' ||
+          runtimePlatform === 'harmonyos' ||
+          runtimePlatform === 'ios'
+            ? runtimePlatform
+            : 'web';
+        const release = await selfSigningService.fetchLatestRelease('', true, {
+          channel: targetChannel,
+          platform: updatePlatform,
+        });
+        if (!mountedRef.current || releaseReqIdRef.current !== reqId) return;
+        setLatestReleaseInfo(release);
+        if (isNewerVersion(currentAppVersion, release.tag)) {
+          if (hasNativeShellChrome()) {
+            const actionId = await presentNativeAlert({
+              title: i18nT('settings.harmonyUpdate.dialogTitle', { tag: release.tag }),
+              message: i18nT('settings.harmonyUpdate.dialogMessage', {
+                current: currentAppVersion,
+                tag: release.tag,
+              }),
+              actions: [
+                { id: 'cancel', title: i18nT('common.cancel'), style: 'cancel' },
+                { id: 'open', title: i18nT('settings.harmonyUpdate.openReleases'), style: 'default' },
+              ],
+            });
+            if (actionId === 'open' && releaseReqIdRef.current === reqId) {
+              handleOpenReleaseDownload(release);
+            }
+          }
+        } else if (isInstalledPrerelease && targetChannel === 'stable') {
+          setPlatformUpdateNotice({
+            type: 'info',
+            text: i18nT('updateChannel.snapshotWaitingStable', {
+              current: currentAppVersion,
+            }),
+          });
+        } else {
+          const latestMsg = i18nT('settings.harmonyUpdate.latest', {
+            version: currentAppVersion,
+          });
+          if (!(isNativeHarmonyPlatform() && harmonyShowToast(latestMsg, 2200))) {
+            setPlatformUpdateNotice({ type: 'success', text: latestMsg });
+          }
+        }
+      } catch {
+        if (!mountedRef.current || releaseReqIdRef.current !== reqId) return;
+        void haptics.notifyWarning();
+        const errMsg = i18nT('settings.harmonyUpdate.failed');
+        if (!(isNativeHarmonyPlatform() && harmonyShowToast(errMsg, 2400))) {
+          setPlatformUpdateNotice({ type: 'error', text: errMsg });
+        }
+      } finally {
+        if (mountedRef.current && releaseReqIdRef.current === reqId) {
+          setCheckingUpdate(false);
+        }
+      }
+    },
+    [
+      checkingUpdate,
+      updateChannel,
+      currentAppVersion,
+      isInstalledPrerelease,
+      handleOpenReleaseDownload,
+    ],
+  );
+
+  const handleChangePlatformUpdateChannel = useCallback(
+    async (nextChannel: UpdateChannel) => {
+      if (nextChannel === updateChannel) return;
+      void haptics.selection();
+      releaseReqIdRef.current += 1;
+      setUpdateChannel(nextChannel);
+      setLatestReleaseInfo(null);
+      setPlatformUpdateNotice(null);
+      try {
+        await selfSigningService.saveUpdateChannel(nextChannel);
+      } catch {
+        // 忽略持久化异常，仍按新通道即时检查
+      }
+      await resetAutoUpdateOnChannelChange();
+      void handleCheckPlatformUpdate(nextChannel);
+    },
+    [updateChannel, handleCheckPlatformUpdate],
+  );
+
+  const hasPlatformUpdate = useMemo(
+    () =>
+      Boolean(
+        latestReleaseInfo && isNewerVersion(currentAppVersion, latestReleaseInfo.tag),
+      ),
+    [latestReleaseInfo, currentAppVersion],
+  );
+
+  const platformSnapshotWaitingStable = useMemo(
+    () =>
+      isInstalledPrerelease &&
+      updateChannel === 'stable' &&
+      !hasPlatformUpdate &&
+      Boolean(latestReleaseInfo),
+    [isInstalledPrerelease, updateChannel, hasPlatformUpdate, latestReleaseInfo],
+  );
+
+  useEffect(() => {
+    if (hideIosSigning) {
+      if (enteredSubpage === 'signing_update') {
+        setEnteredSubpage(null);
+      }
+      if (dualPaneSelection === 'signing_update') {
+        setDualPaneSelection('appearance');
+      }
+    }
+  }, [hideIosSigning, enteredSubpage, dualPaneSelection]);
 
   return (
-    <div className="space-y-6 px-4 pb-8 pt-1.5">
+    <div
+      className={
+        isDualSettings
+          ? 'settings-overview workbench-dual-grid px-4 pb-8 pt-1.5'
+          : 'settings-overview space-y-6 px-4 pb-8 pt-1.5'
+      }
+      style={
+        isDualSettings
+          ? {
+              gridTemplateColumns: viewport?.isFoldSquareExpanded
+                ? 'minmax(0, 1fr) minmax(0, 1fr)'
+                : 'minmax(0, 38fr) minmax(0, 62fr)',
+              gap: `${viewport?.creaseGapPx ?? 16}px`,
+            }
+          : undefined
+      }
+    >
+      <div className={isDualSettings ? 'workbench-dual-pane space-y-6' : 'space-y-6'}>
       {configLoadError && (
         <div className="space-y-2.5">
           <NoticeBanner notice={{ type: 'error', text: configLoadError }} />
@@ -1182,15 +1411,9 @@ export function SettingsPage() {
         </div>
       )}
 
-      {isHarmonyDesign && harmonyUpdateNotice && (
-        <NoticeBanner notice={harmonyUpdateNotice} />
-      )}
-
       {/* 分组 1：外观与语言 & 打印与 PDF 导出 */}
       <section aria-label={t('settings.group.appAndAppearance')}>
-        {(isAndroidM3 || isHarmonyDesign) && (
-          <h2 className="lg-group-header">{t('settings.group.appAndAppearance')}</h2>
-        )}
+        <h2 className="lg-group-header">{t('settings.group.appAndAppearance')}</h2>
         <div className="lg-inset-group">
           <SettingsIndexRow
             title={t('settings.row.appearance')}
@@ -1201,7 +1424,11 @@ export function SettingsPage() {
           />
           <SettingsIndexRow
             title={t('settings.row.printExport')}
-            value={pdfFilenameTemplate}
+            value={buildPdfExportFilename(pdfFilenameTemplate, {
+              folder: t('library.allQuestions'),
+              subject: t('subject.math'),
+              count: 12,
+            })}
             icon={Printer}
             iconColor="var(--lg-icon-orange)"
             onClick={() => handleOpenSubpage('print_export')}
@@ -1211,9 +1438,7 @@ export function SettingsPage() {
 
       {/* 分组 2：AI 模型 & 云端同步 */}
       <section aria-label={t('settings.group.aiAndSync')}>
-        {(isAndroidM3 || isHarmonyDesign) && (
-          <h2 className="lg-group-header">{t('settings.group.aiAndSync')}</h2>
-        )}
+        <h2 className="lg-group-header">{t('settings.group.aiAndSync')}</h2>
         <div className="lg-inset-group">
           <SettingsIndexRow
             title={t('settings.row.aiModels')}
@@ -1232,11 +1457,9 @@ export function SettingsPage() {
         </div>
       </section>
 
-      {/* 分组 3：数据与备份 & 高级与诊断（Android / HarmonyOS 端自动隐藏 iOS 专属「安装签名与更新」，HarmonyOS 保留版本检测） */}
+      {/* 分组 3：数据与备份 & 高级与诊断（iOS 端保留「安装签名与更新」） */}
       <section aria-label={t('settings.group.dataAndSystem')}>
-        {(isAndroidM3 || isHarmonyDesign) && (
-          <h2 className="lg-group-header">{t('settings.group.dataAndSystem')}</h2>
-        )}
+        <h2 className="lg-group-header">{t('settings.group.dataAndSystem')}</h2>
         <div className="lg-inset-group">
           <SettingsIndexRow
             title={t('settings.row.dataBackup')}
@@ -1252,15 +1475,6 @@ export function SettingsPage() {
             iconColor="var(--lg-icon-gray)"
             onClick={() => handleOpenSubpage('advanced')}
           />
-          {isHarmonyDesign && (
-            <SettingsIndexRow
-              title={t('settings.harmonyUpdate.rowTitle')}
-              value={harmonyVersionSummary}
-              icon={RefreshCw}
-              iconColor="var(--lg-icon-indigo)"
-              onClick={() => void handleCheckHarmonyUpdate()}
-            />
-          )}
           {!hideIosSigning && (
             <SettingsIndexRow
               title={t('settings.row.signingUpdate')}
@@ -1273,6 +1487,139 @@ export function SettingsPage() {
         </div>
       </section>
 
+      {/* 分组 4（Android / HarmonyOS / Web）：版本更新与正式版/快照版通道选择 */}
+      {!isNativeIOS && (
+        <section id="settings-version-update-section" aria-label={t('settings.harmonyUpdate.rowTitle')}>
+          <h2 className="lg-group-header">{t('settings.harmonyUpdate.rowTitle')}</h2>
+          <div className="lg-inset-group">
+            {/* 当前版本 + 手动检测更新 */}
+            <div className="lg-list-row justify-between gap-2 py-3">
+              <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+                <span className="lg-row-title flex-none">{t('signing.row.version')}</span>
+                <span className="font-mono text-[13.5px] font-medium text-[var(--lg-text-secondary)]">
+                  v{currentAppVersion}
+                </span>
+                {isInstalledPrerelease && (
+                  <span className="inline-flex items-center rounded-full bg-[var(--lg-orange-soft)] px-2 py-0.5 text-[11px] font-semibold text-[var(--lg-orange)]">
+                    {t('updateChannel.snapshotBadge')}
+                  </span>
+                )}
+              </div>
+              <button
+                type="button"
+                disabled={checkingUpdate}
+                onClick={() => void handleCheckPlatformUpdate()}
+                className={
+                  isAndroidM3
+                    ? 'm3-btn-text shrink-0'
+                    : 'lg-pill-btn min-h-[34px] shrink-0 px-3 text-[12.5px] font-semibold text-[var(--lg-accent)]'
+                }
+              >
+                {checkingUpdate ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <RefreshCw className="h-3.5 w-3.5" />
+                )}
+                <span>
+                  {checkingUpdate
+                    ? t('settings.harmonyUpdate.checking')
+                    : t('updateChannel.checkUpdateBtn')}
+                </span>
+              </button>
+            </div>
+
+            {/* 更新通道：正式版 / 快照版 */}
+            <div className="lg-list-row flex-col items-stretch gap-2 py-3.5">
+              <span className="text-[15px] font-medium text-[var(--lg-text)]">
+                {t('updateChannel.label')}
+              </span>
+              <LiquidSegmented<UpdateChannel>
+                ariaLabel={t('updateChannel.aria')}
+                size="sm"
+                value={updateChannel}
+                onChange={(next) => void handleChangePlatformUpdateChannel(next)}
+                options={[
+                  {
+                    value: 'stable',
+                    label: t('updateChannel.stable'),
+                    disabled: checkingUpdate,
+                  },
+                  {
+                    value: 'snapshot',
+                    label: t('updateChannel.snapshot'),
+                    disabled: checkingUpdate,
+                  },
+                ]}
+              />
+              <p className="text-[12px] leading-snug text-[var(--lg-text-secondary)]">
+                {t('updateChannel.desc')}
+              </p>
+            </div>
+
+            {/* 启动时自动静默检查更新 */}
+            <div className="lg-list-row justify-between gap-3 py-3">
+              <span className="lg-row-title">{t('autoUpdate.settings.autoCheckOnLaunch')}</span>
+              <PlatformSwitch
+                checked={autoUpdateState.autoCheckOnLaunch}
+                onChange={(checked) => void setAutoCheckOnLaunch(checked)}
+                ariaLabel={t('autoUpdate.settings.autoCheckOnLaunch')}
+              />
+            </div>
+
+            {/* 检测到更新结果（带快照版标签与跳转下载页入口） */}
+            {latestReleaseInfo && hasPlatformUpdate && (
+              <div className="lg-list-row flex-col items-stretch gap-2.5 py-3.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="font-mono text-[14px] font-semibold text-[var(--lg-text)]">
+                      {latestReleaseInfo.tag}
+                    </span>
+                    <span className="lg-tag" data-tone="accent">
+                      <Sparkles className="h-3 w-3" />
+                      {t('signing.tagNew')}
+                    </span>
+                    {latestReleaseInfo.isPrerelease && (
+                      <span className="inline-flex items-center rounded-full bg-[var(--lg-orange-soft)] px-2 py-0.5 text-[11px] font-semibold text-[var(--lg-orange)]">
+                        {t('updateChannel.snapshotBadge')}
+                      </span>
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    disabled={checkingUpdate}
+                    onClick={() => handleOpenReleaseDownload(latestReleaseInfo)}
+                    className="lg-primary-pill min-h-[36px] px-3.5 text-[13px] font-semibold"
+                  >
+                    <ExternalLink className="h-3.5 w-3.5" />
+                    <span>{t('settings.harmonyUpdate.openReleases')}</span>
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {/* 当前运行快照版且切回正式版通道、暂无更高正式版时的明确提示 */}
+            {platformSnapshotWaitingStable && (
+              <div className="lg-list-row py-2.5">
+                <p className="text-[12.5px] leading-relaxed text-[var(--lg-text-secondary)]">
+                  {t('updateChannel.snapshotWaitingStable', {
+                    current: currentAppVersion,
+                  })}
+                </p>
+              </div>
+            )}
+          </div>
+
+          {platformUpdateNotice && !platformSnapshotWaitingStable && (
+            <div className="mt-2.5">
+              <NoticeBanner notice={platformUpdateNotice} />
+            </div>
+          )}
+        </section>
+      )}
+      </div>
+
+      <SettingsDualPaneContext.Provider value={isDualSettings}>
+      <div className={isDualSettings ? 'workbench-dual-pane workbench-dual-pane-sticky' : ''}>
       {/* ==================== 原生风格二级子页 ==================== */}
       {activeSubpage === 'appearance' && (
         <AppearanceSubpage
@@ -1366,6 +1713,118 @@ export function SettingsPage() {
       {!hideIosSigning && activeSubpage === 'signing_update' && (
         <SigningUpdateSubpage onBack={handleCloseSubpage} />
       )}
+      </div>
+
+      {pendingZipConfirm &&
+        createPortal(
+          <div
+            className={`no-print fixed inset-0 z-[70] flex items-center justify-center p-4 ${
+              isAndroidM3 ? 'm3-sheet-backdrop' : 'bg-black/45 backdrop-blur-sm'
+            }`}
+            role="alertdialog"
+            aria-modal="true"
+            aria-labelledby="zip-missing-blobs-title"
+            onClick={() => {
+              setPendingZipConfirm(null);
+              setBackupNotice({
+                type: 'info',
+                text: i18nT('dataBackup.missingBlobs.cancelled'),
+              });
+            }}
+          >
+            {isAndroidM3 ? (
+              <div
+                className="m3-dialog w-full max-w-[340px] p-6"
+                onClick={(e) => e.stopPropagation()}
+              >
+                <h3
+                  id="zip-missing-blobs-title"
+                  className="text-[20px] font-medium leading-7 text-[var(--md-sys-color-on-surface)]"
+                >
+                  {t('dataBackup.missingBlobs.title')}
+                </h3>
+                <p className="mt-3 text-[14px] leading-5 text-[var(--md-sys-color-on-surface-variant)] tabular-nums">
+                  {pendingZipConfirm.message}
+                </p>
+                <div className="mt-6 flex flex-wrap items-center justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void haptics.impactLight();
+                      setPendingZipConfirm(null);
+                      setBackupNotice({
+                        type: 'info',
+                        text: i18nT('dataBackup.missingBlobs.cancelled'),
+                      });
+                    }}
+                    className="m3-btn-text"
+                  >
+                    {t('dataBackup.missingBlobs.cancel')}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void haptics.impactMedium();
+                      const file = pendingZipConfirm.file;
+                      setPendingZipConfirm(null);
+                      void executeZipImport(file, true);
+                    }}
+                    className="m3-btn-filled px-4"
+                  >
+                    {t('dataBackup.missingBlobs.proceed')}
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div
+                className="lg-popover w-full max-w-[330px] overflow-hidden"
+                onClick={(e) => e.stopPropagation()}
+              >
+                <div className="space-y-2 px-5 pb-4 pt-5 text-center">
+                  <h3
+                    id="zip-missing-blobs-title"
+                    className="text-[17px] font-semibold text-[var(--lg-text)]"
+                  >
+                    {t('dataBackup.missingBlobs.title')}
+                  </h3>
+                  <p className="text-[13px] leading-relaxed text-[var(--lg-text-secondary)] tabular-nums">
+                    {pendingZipConfirm.message}
+                  </p>
+                </div>
+                <div className="flex flex-col border-t border-[var(--lg-separator)]">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void haptics.impactMedium();
+                      const file = pendingZipConfirm.file;
+                      setPendingZipConfirm(null);
+                      void executeZipImport(file, true);
+                    }}
+                    className="min-h-[46px] border-b border-[var(--lg-separator)] px-4 text-[15px] font-semibold text-[var(--lg-accent)] active:bg-[var(--lg-surface-secondary)]"
+                  >
+                    {t('dataBackup.missingBlobs.proceed')}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void haptics.impactLight();
+                      setPendingZipConfirm(null);
+                      setBackupNotice({
+                        type: 'info',
+                        text: i18nT('dataBackup.missingBlobs.cancelled'),
+                      });
+                    }}
+                    className="min-h-[46px] px-4 text-[15px] font-medium text-[var(--lg-text-secondary)] active:bg-[var(--lg-surface-secondary)]"
+                  >
+                    {t('dataBackup.missingBlobs.cancel')}
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>,
+          document.body,
+        )}
+      </SettingsDualPaneContext.Provider>
     </div>
   );
 }

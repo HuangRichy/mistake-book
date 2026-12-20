@@ -73,6 +73,7 @@ interface NativeHttpResponse {
   headers: Record<string, string>;
   data: string;
   isBase64: boolean;
+  finalUrl?: string;
   error?: string;
 }
 
@@ -137,7 +138,32 @@ function resolvePaperInches(paperSize?: string, contentHeightMm?: number): Paper
   }
 }
 
+function utf8ByteLength(codePoint: number): number {
+  if (codePoint <= 0x7f) return 1;
+  if (codePoint <= 0x7ff) return 2;
+  if (codePoint <= 0xffff) return 3;
+  return 4;
+}
+
+function truncateUtf8Bytes(input: string, maxBytes: number): string {
+  if (maxBytes <= 0 || !input) return '';
+  let used = 0;
+  let out = '';
+  for (let i = 0; i < input.length; ) {
+    const cp = input.codePointAt(i);
+    if (cp === undefined) break;
+    const charLen = cp > 0xffff ? 2 : 1;
+    const byteLen = utf8ByteLength(cp);
+    if (used + byteLen > maxBytes) break;
+    out += input.slice(i, i + charLen);
+    used += byteLen;
+    i += charLen;
+  }
+  return out;
+}
+
 function sanitizeFileName(rawName: string, fallback: string): string {
+  const MAX_UTF8_BYTES = 200;
   const cleaned = rawName
     .replace(/[\\/:*?"<>|\u0000-\u001f]/g, '_')
     .replace(/\.{2,}/g, '.')
@@ -145,7 +171,28 @@ function sanitizeFileName(rawName: string, fallback: string): string {
   if (!cleaned || cleaned === '.' || cleaned === '..') {
     return fallback;
   }
-  return cleaned.slice(0, 120);
+  const dotIdx = cleaned.lastIndexOf('.');
+  if (dotIdx > 0 && dotIdx < cleaned.length - 1) {
+    const ext = cleaned.slice(dotIdx);
+    const extBytes = truncateUtf8Bytes(ext, 32);
+    const maxStemBytes = Math.max(1, MAX_UTF8_BYTES - utf8ByteLengthTotal(extBytes));
+    const stem = truncateUtf8Bytes(cleaned.slice(0, dotIdx), maxStemBytes).trim();
+    const combined = stem ? `${stem}${extBytes}` : fallback;
+    return combined === '.' || combined === '..' ? fallback : combined;
+  }
+  const truncated = truncateUtf8Bytes(cleaned, MAX_UTF8_BYTES).trim();
+  return !truncated || truncated === '.' || truncated === '..' ? fallback : truncated;
+}
+
+function utf8ByteLengthTotal(input: string): number {
+  let used = 0;
+  for (let i = 0; i < input.length; ) {
+    const cp = input.codePointAt(i);
+    if (cp === undefined) break;
+    used += utf8ByteLength(cp);
+    i += cp > 0xffff ? 2 : 1;
+  }
+  return used;
 }
 
 export function sliceUint8ArrayBuffer(bytes: Uint8Array): ArrayBuffer {
@@ -1687,6 +1734,7 @@ export class NativeHarmonyBridge {
           headers: headerMap,
           data: dataStr,
           isBase64: wantBinary,
+          finalUrl: parsedUrl.normalizedUrl,
         };
         return JSON.stringify(okRes);
       }
@@ -1735,5 +1783,19 @@ export class NativeHarmonyBridge {
       previewMode: systemShare.SharePreviewMode.DETAIL,
     };
     await shareController.show(ctx, shareOptions);
+  }
+
+  /**
+   * 鸿蒙端高分 OCR 坐标骨架入口：
+   * 当前 CI 使用的 HarmonyOS API 14 SDK 未稳定暴露带逐行/逐词 boundingBox 的 @kit.CoreVisionKit 类型声明，
+   * 故返回标准降级对象以避免引入 ArkTS 编译错误。
+   */
+  public recognizeTextLayout(_payloadJson?: string): string {
+    return JSON.stringify({
+      supported: false,
+      engine: 'none',
+      elapsedMs: 0,
+      lines: [],
+    });
   }
 }

@@ -87,10 +87,40 @@ jobs:
             fi
             APP_VERSION="$TAG_VERSION"
           fi
-          BUILD_NUMBER="${{ github.run_number }}"
-          if ! [[ "$BUILD_NUMBER" =~ ^[0-9]+$ ]] || [ "$BUILD_NUMBER" -le 0 ]; then
-            BUILD_NUMBER="1"
-          fi
+          BUILD_NUMBER=$(APP_VERSION="$APP_VERSION" node -e '
+            const v = String(process.env.APP_VERSION || "").trim().replace(/^v/i, "");
+            const m = v.match(/^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+.*)?$/);
+            if (!m) {
+              console.error("::error::无法解析 SemVer 版本号:", v);
+              process.exit(1);
+            }
+            const major = Number(m[1]), minor = Number(m[2]), patch = Number(m[3]);
+            if (minor >= 100 || patch >= 100) {
+              console.error("::error::次版本或修订号超出 versionCode 编码上限 (< 100):", v);
+              process.exit(1);
+            }
+            const baseCode = major * 1000000 + minor * 10000 + patch * 100;
+            let code = baseCode;
+            if (m[4]) {
+              const stage = m[4].split(".")[0].toLowerCase().replace(/\d+$/, "");
+              const numMatch = m[4].match(/(\d+)(?!.*\d)/);
+              const seq = numMatch ? Number(numMatch[1]) : 1;
+              let baseOffset = 0, maxSeq = 39;
+              if (stage === "alpha") { baseOffset = 39; maxSeq = 20; }
+              else if (stage === "beta") { baseOffset = 59; maxSeq = 20; }
+              else if (stage === "rc") { baseOffset = 79; maxSeq = 20; }
+              if (!Number.isInteger(seq) || seq < 1 || seq > maxSeq) {
+                console.error(`::error::预发布阶段 ${stage || "snapshot"} 序号越界 (1..${maxSeq}):`, seq, v);
+                process.exit(1);
+              }
+              code = baseCode - 100 + baseOffset + seq;
+            }
+            if (!Number.isSafeInteger(code) || code <= 0) {
+              console.error("::error::生成的 BUILD_NUMBER 非法:", code, v);
+              process.exit(1);
+            }
+            process.stdout.write(String(code));
+          ')
           echo "APP_VERSION=$APP_VERSION" >> "$GITHUB_ENV"
           echo "BUILD_NUMBER=$BUILD_NUMBER" >> "$GITHUB_ENV"
 
@@ -209,10 +239,6 @@ jobs:
               {
                 check: "android.hardware.camera",
                 tag: "    <uses-feature android:name=\"android.hardware.camera\" android:required=\"false\" />",
-              },
-              {
-                check: "android.permission.READ_MEDIA_IMAGES",
-                tag: "    <uses-permission android:name=\"android.permission.READ_MEDIA_IMAGES\" />",
               },
               {
                 check: "android.permission.READ_EXTERNAL_STORAGE",
@@ -393,6 +419,7 @@ jobs:
               "",
               "    @Override",
               "    protected void onCreate(Bundle savedInstanceState) {",
+              "        registerPlugin(NativeAndroidOcrPlugin.class);",
               "        super.onCreate(savedInstanceState);",
               "        configureEdgeToEdge();",
               "    }",
@@ -466,22 +493,102 @@ jobs:
 
             fs.writeFileSync(mainActivityPath, patchedMainActivity, "utf8");
 
-            // 4. 强断言校验 Edge-to-Edge 关键配置已完整落盘
+            // 3.5 注入离线内置 ML Kit 中文 OCR 插件（零 GMS 依赖）
+            const ocrSrcPath = "scripts/android/NativeAndroidOcrPlugin.java";
+            if (!fs.existsSync(ocrSrcPath)) {
+              console.error("::error::未找到", ocrSrcPath);
+              process.exit(1);
+            }
+            const ocrTargetPath = path.join(path.dirname(mainActivityPath), "NativeAndroidOcrPlugin.java");
+            const ocrJava = fs
+              .readFileSync(ocrSrcPath, "utf8")
+              .replace("__ANDROID_APP_PACKAGE__", pkgName);
+            fs.writeFileSync(ocrTargetPath, ocrJava, "utf8");
+
+            const appGradlePath = "android/app/build.gradle";
+            let appGradle = fs.readFileSync(appGradlePath, "utf8");
+
+            // 3.5a 仅打包 arm64-v8a 以显著降低离线 ML Kit 中文 OCR 引起的 APK 体积膨胀
+            if (!appGradle.includes("abiFilters")) {
+              const defaultConfigRe = /\bdefaultConfig\s*\{/;
+              if (!defaultConfigRe.test(appGradle)) {
+                console.error("::error::android/app/build.gradle 缺少 defaultConfig 块");
+                process.exit(1);
+              }
+              appGradle = appGradle.replace(
+                defaultConfigRe,
+                "defaultConfig {\n        ndk {\n            abiFilters \x27arm64-v8a\x27\n        }",
+              );
+            } else if (!appGradle.includes("arm64-v8a")) {
+              console.error("::error::android/app/build.gradle 已存在 abiFilters 但未包含 arm64-v8a");
+              process.exit(1);
+            }
+
+            // 3.5b 加固 dependencies { 注入锚点并补齐 ML Kit 中文 OCR 与 ExifInterface 依赖
+            const mlKitDeps = [
+              "    implementation \x27com.google.mlkit:text-recognition:16.0.1\x27",
+              "    implementation \x27com.google.mlkit:text-recognition-chinese:16.0.1\x27",
+              "    implementation \x27androidx.exifinterface:exifinterface:1.3.7\x27",
+            ].filter((line) => !appGradle.includes(line.trim()));
+            if (mlKitDeps.length > 0) {
+              const depBlockRe = /^dependencies\s*\{/m;
+              const fallbackDepBlockRe = /\bdependencies\s*\{/;
+              if (depBlockRe.test(appGradle)) {
+                appGradle = appGradle.replace(depBlockRe, `dependencies {\n${mlKitDeps.join("\n")}`);
+              } else if (fallbackDepBlockRe.test(appGradle)) {
+                appGradle = appGradle.replace(fallbackDepBlockRe, `dependencies {\n${mlKitDeps.join("\n")}`);
+              } else {
+                console.error("::error::android/app/build.gradle 缺少顶层 dependencies 块");
+                process.exit(1);
+              }
+            }
+            fs.writeFileSync(appGradlePath, appGradle, "utf8");
+
+            // 3.5c 补齐 ML Kit 中文 OCR ProGuard / R8 -keep 规则
+            const proguardPath = "android/app/proguard-rules.pro";
+            let proguard = fs.existsSync(proguardPath) ? fs.readFileSync(proguardPath, "utf8") : "";
+            const mlKitProguardRules = [
+              "# ML Kit 中文离线 OCR & 原生 Photo Picker keep rules",
+              "-keep class **.NativeAndroidOcrPlugin { *; }",
+              "-keep class com.google.mlkit.vision.text.** { *; }",
+              "-keep class com.google.android.gms.internal.mlkit_vision_text_common.** { *; }",
+              "-keep class com.google.android.gms.internal.mlkit_vision_text_chinese.** { *; }",
+              "-dontwarn com.google.mlkit.**",
+              "-dontwarn com.google.android.gms.internal.mlkit_vision_text_**",
+            ];
+            if (!proguard.includes("com.google.mlkit.vision.text.**") || !proguard.includes("NativeAndroidOcrPlugin")) {
+              proguard = `${proguard.trimEnd()}\n\n${mlKitProguardRules.join("\n")}\n`;
+              fs.writeFileSync(proguardPath, proguard, "utf8");
+            }
+
+            // 4. 强断言校验 Edge-to-Edge、arm64-v8a 瘦身、ProGuard 与离线 ML Kit OCR / Photo Picker 关键配置已完整落盘
             const finalManifest = fs.readFileSync(manifestPath, "utf8");
             const finalLight = fs.readFileSync(lightStylesPath, "utf8");
             const finalNight = fs.readFileSync(nightStylesPath, "utf8");
             const finalMain = fs.readFileSync(mainActivityPath, "utf8");
+            const finalGradle = fs.readFileSync(appGradlePath, "utf8");
+            const finalProguard = fs.readFileSync(proguardPath, "utf8");
             if (
               !finalManifest.includes("adjustResize") ||
               !finalLight.includes("#F8F9FF") ||
               !finalNight.includes("#111318") ||
               !finalMain.includes("WindowCompat.setDecorFitsSystemWindows(window, false)") ||
-              !finalMain.includes("WindowInsetsCompat.Type.ime()")
+              !finalMain.includes("WindowInsetsCompat.Type.ime()") ||
+              !finalMain.includes("registerPlugin(NativeAndroidOcrPlugin.class)") ||
+              !fs.existsSync(ocrTargetPath) ||
+              !ocrJava.includes("handlePickPhotosResult") ||
+              !finalGradle.includes("abiFilters \x27arm64-v8a\x27") ||
+              !finalGradle.includes("text-recognition:16.0.1") ||
+              !finalGradle.includes("text-recognition-chinese:16.0.1") ||
+              !finalGradle.includes("exifinterface:1.3.7") ||
+              !finalProguard.includes("NativeAndroidOcrPlugin") ||
+              !finalProguard.includes("com.google.mlkit.vision.text.**") ||
+              !finalProguard.includes("mlkit_vision_text_chinese.**")
             ) {
-              console.error("::error::Android Edge-to-Edge 适配校验失败");
+              console.error("::error::Android Edge-to-Edge / arm64-v8a / ProGuard / ML Kit OCR / Photo Picker 适配校验失败");
               process.exit(1);
             }
-            console.log(`已完成 Android 11–16 Edge-to-Edge 与 IME 避让适配：${mainActivityPath}`);
+            console.log(`已完成 Android 11–16 Edge-to-Edge、arm64-v8a 瘦身与离线 ML Kit OCR 适配：${mainActivityPath}`);
           '
 
       - name: 校验原生插件已正确链接到 Android 工程

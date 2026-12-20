@@ -490,7 +490,7 @@ export function SyncSubpage({
             </div>
 
             {showLogsBody && (
-              <div className="no-scrollbar max-h-52 space-y-1.5 overflow-y-auto border-t border-[var(--lg-separator)] bg-[var(--lg-surface-secondary)] px-4 py-3 font-mono text-[11px] leading-relaxed">
+              <div className="no-scrollbar max-h-52 space-y-1.5 overflow-y-auto border-t border-[var(--lg-separator)] bg-[var(--lg-surface-secondary)] px-4 py-3 font-mono text-[13px] leading-relaxed">
                 {syncLogs.map((entry, idx) => {
                   const colorClass =
                     entry.level === 'success'

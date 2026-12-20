@@ -1,7 +1,7 @@
 {
   "name": "mistake-book-app",
   "private": true,
-  "version": "0.3.6",
+  "version": "0.4.0-snapshot.7",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -9,7 +9,8 @@
     "preview": "vite preview",
     "test:i18n": "node scripts/verify-i18n.mjs",
     "test:algorithms": "node scripts/verify-core-algorithms.mjs",
-    "test": "npm run test:i18n && npm run test:algorithms",
+    "test:sync": "node scripts/verify-sync-engine.mjs",
+    "test": "npm run test:i18n && npm run test:algorithms && npm run test:sync",
     "harmony:sync": "node scripts/sync-harmony-web.mjs",
     "harmony:build": "npm run build && npm run harmony:sync"
   },
@@ -31,8 +32,10 @@
     "lucide-react": "^0.469.0",
     "marked": "^15.0.6",
     "native-ios-kit": "file:./plugins/native-ios-kit",
+    "onnxruntime-web": "^1.31.1",
     "react": "^18.3.1",
-    "react-dom": "^18.3.1"
+    "react-dom": "^18.3.1",
+    "smiles-drawer": "^2.4.2"
   },
   "devDependencies": {
     "@capacitor/cli": "^8.0.0",

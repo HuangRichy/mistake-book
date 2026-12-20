@@ -77,6 +77,7 @@ pub fn run() {
             commands::submit_cert_revoke,
             commands::sign_out,
             commands::latest_release,
+            commands::check_updates,
             commands::get_settings,
             commands::update_settings,
             commands::records,

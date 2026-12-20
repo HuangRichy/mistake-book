@@ -22,6 +22,7 @@ import {
   X,
 } from 'lucide-react';
 import { isNativeIOSPlatform } from 'native-ios-kit';
+import { FriendlyErrorBanner } from '../../components/FriendlyErrorBanner';
 import { LiquidSegmented } from '../../components/LiquidSegmented';
 import { PlatformSwitch } from '../../components/PlatformSwitch';
 import { db, resolveEffectiveAnalysisConfig } from '../../db';
@@ -32,7 +33,8 @@ import { useBackHandler } from '../../utils/androidBack';
 import { useBodyScrollLock } from '../../utils/bodyScrollLock';
 import { haptics } from '../../utils/haptics';
 import { isCompactFigureBBox } from '../../utils/inkAwareCrop';
-import { renderMistakeHtml } from '../../utils/markdown';
+import { renderMistakeHtml, type FigureRenderMeta } from '../../utils/markdown';
+import { validateAndRenderSmilesSvg } from '../../utils/smilesRenderer';
 import { hasNativeShellChrome, useNativeTopBar } from '../../utils/nativeIOSKit';
 import { useHideNativeTabBar } from '../../utils/nativeTabBar';
 import { useIsAndroidM3 } from '../../utils/platform';
@@ -144,10 +146,17 @@ function measureElementOuterHeightPx(el: HTMLElement | null): number {
 export interface PrintPageProps {
   questionIds: string[];
   initialFolderId?: string | null;
+  viewport?: import('../../hooks/useViewportMode').ViewportState;
   onBack: () => void;
 }
 
-export function PrintPage({ questionIds, initialFolderId = null, onBack }: PrintPageProps) {
+export function PrintPage({
+  questionIds,
+  initialFolderId = null,
+  viewport,
+  onBack,
+}: PrintPageProps) {
+  const isDualPrint = viewport?.mode === 'expanded-dual';
   const { t, locale } = useI18n();
   const isAndroidM3 = useIsAndroidM3();
   // 从 localStorage 恢复上次排版与打印参数，切回错题本补勾题目再回来不再清零
@@ -432,19 +441,101 @@ export function PrintPage({ questionIds, initialFolderId = null, onBack }: Print
   const blobUrlMapRef = useRef(blobUrlMap);
   blobUrlMapRef.current = blobUrlMap;
 
+  // 预渲染启用「矢量」模式的单分子 SMILES SVG，保证 PDF 导出与纸质打印均为真矢量线条
+  const vectorFigureTargets = useMemo(() => {
+    const targets: Array<{ key: string; smiles: string }> = [];
+    for (const q of printQuestions) {
+      if (q.renderMode !== 'hybrid') continue;
+      for (const fig of q.figures ?? []) {
+        if (fig.renderMode === 'vector' && fig.smiles?.trim()) {
+          targets.push({ key: `${q.id}:${fig.id}`, smiles: fig.smiles.trim() });
+        }
+      }
+    }
+    return targets;
+  }, [printQuestions]);
+
+  const vectorSig = useMemo(
+    () => vectorFigureTargets.map((item) => `${item.key}:${item.smiles}`).join('|'),
+    [vectorFigureTargets],
+  );
+  const [vectorSvgMap, setVectorSvgMap] = useState<Record<string, string>>({});
+  const vectorSvgResolvedSigRef = useRef<string>('');
+  const vectorSvgWaitersRef = useRef<Array<() => void>>([]);
+
+  const notifyVectorSvgWaiters = useCallback(() => {
+    const waiters = vectorSvgWaitersRef.current;
+    vectorSvgWaitersRef.current = [];
+    waiters.forEach((resolve) => resolve());
+  }, []);
+
+  useEffect(() => {
+    if (vectorFigureTargets.length === 0) {
+      vectorSvgResolvedSigRef.current = vectorSig;
+      setVectorSvgMap((prev) => (Object.keys(prev).length === 0 ? prev : {}));
+      notifyVectorSvgWaiters();
+      return;
+    }
+    let cancelled = false;
+    void (async () => {
+      const next: Record<string, string> = {};
+      for (const item of vectorFigureTargets) {
+        const svg = await validateAndRenderSmilesSvg(item.smiles);
+        if (cancelled) return;
+        if (svg) next[item.key] = svg;
+      }
+      if (!cancelled) {
+        vectorSvgResolvedSigRef.current = vectorSig;
+        setVectorSvgMap(next);
+        notifyVectorSvgWaiters();
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [vectorSig, vectorFigureTargets, notifyVectorSvgWaiters]);
+
+  const vectorSigRef = useRef<string>(vectorSig);
+  vectorSigRef.current = vectorSig;
+
+  const waitForVectorSvgsReady = useCallback(async () => {
+    if (vectorSvgResolvedSigRef.current !== vectorSigRef.current) {
+      await new Promise<void>((resolve) => {
+        const timer = window.setTimeout(resolve, 8000);
+        vectorSvgWaitersRef.current.push(() => {
+          window.clearTimeout(timer);
+          resolve();
+        });
+      });
+    }
+    await new Promise<void>((resolve) => {
+      window.requestAnimationFrame(() => {
+        window.requestAnimationFrame(() => resolve());
+      });
+    });
+  }, []);
+
   // 预渲染题干与解析 HTML，避免操作面板交互时重复运行 KaTeX
   const renderedContentMap = useMemo(() => {
     const map = new Map<string, { bodyHtml: string; analysisHtml: string }>();
     for (const q of printQuestions) {
       const figUrlMap: Record<string, string> = {};
-      const figMetaMap: Record<string, { compact?: boolean }> = {};
+      const figMetaMap: Record<string, FigureRenderMeta> = {};
       for (const fig of q.figures ?? []) {
         const url = blobUrlMap[fig.blobKey];
         if (url) {
           figUrlMap[fig.id] = url;
         }
-        if (isCompactFigureBBox(fig.bbox)) {
-          figMetaMap[fig.id] = { compact: true };
+        const compact = isCompactFigureBBox(fig.bbox);
+        const vectorSvg =
+          fig.smiles && fig.renderMode === 'vector'
+            ? vectorSvgMap[`${q.id}:${fig.id}`]
+            : undefined;
+        if (compact || vectorSvg) {
+          figMetaMap[fig.id] = {
+            ...(compact ? { compact: true } : {}),
+            ...(vectorSvg ? { vectorSvg } : {}),
+          };
         }
       }
       const bodyHtml =
@@ -457,7 +548,7 @@ export function PrintPage({ questionIds, initialFolderId = null, onBack }: Print
       map.set(q.id, { bodyHtml, analysisHtml });
     }
     return map;
-  }, [printQuestions, blobUrlMap, locale]);
+  }, [printQuestions, blobUrlMap, vectorSvgMap, locale]);
 
   // 纸张规格与有效分栏（热敏纸强制单栏）
   const paperSpec = PAPER_SPECS[paperType];
@@ -1104,6 +1195,7 @@ export function PrintPage({ questionIds, initialFolderId = null, onBack }: Print
     setPdfNotice(null);
     setIsPrinting(true);
     try {
+      await waitForVectorSvgsReady();
       await waitForBlobsMounted();
       // 等待图片挂载并提交最后一次有效测量后再冻结分页快照，防止 .native-pdf-export 隐藏沙箱触发 0px 塌缩
       exportFrozenRef.current = true;
@@ -1134,6 +1226,7 @@ export function PrintPage({ questionIds, initialFolderId = null, onBack }: Print
     setPdfNotice(isNativeAndroidPlatform() ? t('print.adapter.androidHint') : null);
     setIsExportingPdf(true);
     try {
+      await waitForVectorSvgsReady();
       await waitForBlobsMounted();
       // 等待图片挂载并提交最后一次有效测量后再冻结分页快照，防止 .native-pdf-export 隐藏沙箱触发 0px 塌缩
       exportFrozenRef.current = true;
@@ -1654,19 +1747,36 @@ export function PrintPage({ questionIds, initialFolderId = null, onBack }: Print
         </header>
       )}
 
-      {/* 双 Tab 排版参数抽屉：版式 / 内容（Android 为标准 28dp M3 Modal Bottom Sheet；iOS/Web 保持悬浮圆角 Sheet） */}
-      {controlsOpen && (
+      <div
+        className={isDualPrint ? 'workbench-dual-grid flex-1 px-4 pt-[calc(var(--safe-top)+72px)]' : 'flex flex-1 flex-col'}
+        style={
+          isDualPrint
+            ? {
+                gridTemplateColumns: viewport?.isFoldSquareExpanded
+                  ? 'minmax(0, 1fr) minmax(0, 1fr)'
+                  : 'minmax(300px, 38fr) minmax(0, 62fr)',
+                gap: `${viewport?.creaseGapPx ?? 16}px`,
+              }
+            : undefined
+        }
+      >
+      {/* 双 Tab 排版参数：expanded-dual 下常驻左栏，窄屏下为底部抽屉 */}
+      {(isDualPrint || controlsOpen) && (
         <div
-          className={`no-print print-params-backdrop lg-animate-backdrop fixed inset-0 z-40 ${
-            isAndroidM3
-              ? 'm3-sheet-backdrop flex items-end justify-center'
-              : 'bg-black/35 backdrop-blur-[2px]'
-          }`}
-          role="dialog"
-          aria-modal="true"
+          className={
+            isDualPrint
+              ? 'no-print workbench-dual-pane workbench-dual-pane-sticky pb-6'
+              : `no-print print-params-backdrop lg-animate-backdrop fixed inset-0 z-40 ${
+                  isAndroidM3
+                    ? 'm3-sheet-backdrop flex items-end justify-center'
+                    : 'bg-black/35 backdrop-blur-[2px]'
+                }`
+          }
+          role={isDualPrint ? 'region' : 'dialog'}
+          aria-modal={isDualPrint ? undefined : 'true'}
           aria-label={t('print.settingsBtn')}
           onClick={(e) => {
-            if (e.target === e.currentTarget) {
+            if (!isDualPrint && e.target === e.currentTarget) {
               void haptics.impactLight();
               setControlsOpen(false);
             }
@@ -1674,31 +1784,35 @@ export function PrintPage({ questionIds, initialFolderId = null, onBack }: Print
         >
           <div
             className={
-              isAndroidM3
-                ? 'lg-sheet print-params-sheet m3-sheet-container lg-animate-sheet flex max-h-[85dvh] w-full flex-col overflow-hidden'
-                : 'lg-sheet print-params-sheet lg-animate-sheet fixed inset-x-3 bottom-[max(0.75rem,var(--safe-bottom))] mx-auto flex max-h-[82dvh] w-auto max-w-md flex-col overflow-hidden sm:bottom-auto sm:top-[calc(var(--safe-top)+66px)]'
+              isDualPrint
+                ? 'lg-card flex max-h-[calc(100dvh-100px)] w-full flex-col overflow-hidden'
+                : isAndroidM3
+                  ? 'lg-sheet print-params-sheet m3-sheet-container lg-animate-sheet flex max-h-[85dvh] w-full flex-col overflow-hidden'
+                  : 'lg-sheet print-params-sheet lg-animate-sheet fixed inset-x-3 bottom-[max(0.75rem,var(--safe-bottom))] mx-auto flex max-h-[82dvh] w-auto max-w-md flex-col overflow-hidden sm:bottom-auto sm:top-[calc(var(--safe-top)+66px)]'
             }
             onClick={(e) => e.stopPropagation()}
           >
             <div className="shrink-0 space-y-3 border-b border-[var(--lg-separator)] px-4 pb-3 pt-2.5">
-              <span className="lg-sheet-grabber" aria-hidden="true" />
+              {!isDualPrint && <span className="lg-sheet-grabber" aria-hidden="true" />}
               <div className="flex min-w-0 items-center justify-between gap-2">
                 <h3 className="lg-nav-title truncate">{t('print.settingsBtn')}</h3>
-                <button
-                  type="button"
-                  onClick={() => {
-                    void haptics.impactLight();
-                    setControlsOpen(false);
-                  }}
-                  aria-label={t('print.closeSettingsAria')}
-                  className={
-                    isAndroidM3
-                      ? 'm3-btn-text -mr-2 shrink-0 font-semibold'
-                      : 'inline-flex h-8 shrink-0 items-center rounded-full bg-[var(--lg-accent-soft)] px-3.5 text-[13px] font-semibold text-[var(--lg-accent)] active:opacity-70'
-                  }
-                >
-                  {t('common.done')}
-                </button>
+                {!isDualPrint && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void haptics.impactLight();
+                      setControlsOpen(false);
+                    }}
+                    aria-label={t('print.closeSettingsAria')}
+                    className={
+                      isAndroidM3
+                        ? 'm3-btn-text -mr-2 shrink-0 font-semibold'
+                        : 'inline-flex h-8 shrink-0 items-center rounded-full bg-[var(--lg-accent-soft)] px-3.5 text-[13px] font-semibold text-[var(--lg-accent)] active:opacity-70'
+                    }
+                  >
+                    {t('common.done')}
+                  </button>
+                )}
               </div>
 
               <LiquidSegmented<'layout' | 'content'>
@@ -2233,7 +2347,10 @@ export function PrintPage({ questionIds, initialFolderId = null, onBack }: Print
       )}
 
       {/* 全屏纸张预览工作台（将最大视野还给纸张，提示条全部克制收束） */}
-      <div ref={stageRef} className="print-preview-stage flex-1">
+      <div
+        ref={stageRef}
+        className={`print-preview-stage flex-1 ${isDualPrint ? 'workbench-dual-pane rounded-2xl !pt-4' : ''}`}
+      >
         {!isLoading && isFallbackMode && activeQuestions.length > 0 && (
           <div className="no-print lg-bar mb-3 flex w-full max-w-md items-center justify-between gap-2 rounded-full py-1.5 pl-4 pr-2 text-[12px] text-[var(--lg-text-secondary)]">
             <span className="truncate tabular-nums">
@@ -2254,22 +2371,13 @@ export function PrintPage({ questionIds, initialFolderId = null, onBack }: Print
         )}
 
         {printError && (
-          <div className="no-print lg-banner mb-3 w-full max-w-md items-center" data-tone="error" role="alert">
-            <AlertTriangle className="lg-banner-icon h-4 w-4" />
-            <span className="min-w-0 flex-1 break-words">{printError}</span>
-            <button
-              type="button"
-              onClick={() => setPrintError(null)}
-              aria-label={t('reviewCard.closeErrorAria')}
-              className={
-                isAndroidM3
-                  ? 'm3-icon-btn -mr-2'
-                  : 'shrink-0 rounded-full p-1 text-[var(--lg-text-secondary)] active:opacity-65'
-              }
-            >
-              <X className={isAndroidM3 ? 'h-4 w-4' : 'h-3.5 w-3.5'} />
-            </button>
-          </div>
+          <FriendlyErrorBanner
+            error={printError}
+            context="print"
+            compact
+            className="no-print mb-3 w-full max-w-md"
+            onDismiss={() => setPrintError(null)}
+          />
         )}
 
         {pdfNotice && (
@@ -2563,6 +2671,7 @@ export function PrintPage({ questionIds, initialFolderId = null, onBack }: Print
             </div>
           </div>
         )}
+      </div>
       </div>
     </div>
   );

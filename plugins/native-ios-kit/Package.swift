@@ -17,7 +17,8 @@ var pluginLinkerSettings: [LinkerSetting] = [
     .linkedFramework("Security"),
     .linkedFramework("AVFoundation"),
     .linkedFramework("UserNotifications"),
-    .linkedFramework("UniformTypeIdentifiers")
+    .linkedFramework("UniformTypeIdentifiers"),
+    .linkedFramework("PhotosUI")
 ]
 
 var packageTargets: [Target] = []

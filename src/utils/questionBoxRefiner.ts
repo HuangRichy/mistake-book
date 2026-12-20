@@ -549,6 +549,88 @@ function snapVerticalEdge(
 }
 
 /**
+ * Web 端无原生 OCR 兜底：探测题框首行左侧极窄空白缝（1..maxGapPx）外的孤立细窄印刷数字（如 `10.`/`11.` 丢失的十位 `1`），
+ * 严格限定单簇细窄宽度（<= 14px）、非竖直分隔长线且再往左具备干净白带，绝不跨双栏侵入邻题。
+ */
+function rescueTopLeftDanglingDigit(
+  mask: PageInkMask,
+  px0: number,
+  py0: number,
+  py1: number,
+  hardLeftPx: number,
+): number {
+  const safeHardLeft = Math.max(0, hardLeftPx);
+  if (px0 <= safeHardLeft + 2) return px0;
+
+  const bandTop = Math.max(0, py0);
+  const bandBot = Math.min(
+    mask.height - 1,
+    py0 + Math.min(42, Math.max(18, Math.round((py1 - py0) * 0.28))),
+  );
+  const bandH = bandBot - bandTop + 1;
+  if (bandH < 8) return px0;
+
+  const maxGapPx = Math.max(7, Math.round(mask.width * 0.009));
+  const maxGlyphW = Math.max(10, Math.min(16, Math.round(mask.width * 0.014)));
+  const minCleanLeftPx = 4;
+
+  const countCol = (x: number): number => {
+    if (x < 0 || x >= mask.width) return 0;
+    let cnt = 0;
+    for (let y = bandTop; y <= bandBot; y += 1) {
+      if (mask.ink[y * mask.width + x]) cnt += 1;
+    }
+    return cnt;
+  };
+
+  // 从 px0 向左跳过窄字缝找到第一个有墨迹的列
+  let x = px0 - 1;
+  let gap = 0;
+  while (x >= safeHardLeft && countCol(x) === 0) {
+    gap += 1;
+    if (gap > maxGapPx) return px0;
+    x -= 1;
+  }
+  if (x < safeHardLeft || gap < 1 || countCol(x) === 0) return px0;
+
+  const glyphRight = x;
+  let glyphLeft = x;
+  let maxColInk = 0;
+  while (x >= safeHardLeft && countCol(x) > 0) {
+    const c = countCol(x);
+    if (c > maxColInk) maxColInk = c;
+    glyphLeft = x;
+    x -= 1;
+    if (glyphRight - glyphLeft + 1 > maxGlyphW) {
+      return px0;
+    }
+  }
+
+  const glyphW = glyphRight - glyphLeft + 1;
+  if (glyphW < 1 || glyphW > maxGlyphW || maxColInk < 6) return px0;
+  // 排除竖直装订线/分栏线（几乎贯穿整个探测高度）
+  if (maxColInk >= Math.max(24, Math.round(bandH * 0.88))) {
+    // 检查整列高度是否远超单行字高
+    const fullCol = measureVerticalLineInk(
+      mask,
+      glyphLeft,
+      Math.max(0, bandTop - 12),
+      Math.min(mask.height - 1, bandBot + 12),
+    );
+    if (fullCol.maxRun >= Math.round(bandH * 0.95)) return px0;
+  }
+
+  // 验证该孤立字左侧至少有 minCleanLeftPx 干净白带（或触达页边）
+  let cleanLeft = 0;
+  for (let cx = glyphLeft - 1; cx >= 0 && cleanLeft < minCleanLeftPx; cx -= 1) {
+    if (countCol(cx) > 0) return px0;
+    cleanLeft += 1;
+  }
+
+  return Math.max(safeHardLeft, glyphLeft - 2);
+}
+
+/**
  * 题框印刷墨迹吸附（Ink-Aware Question BBox Snap）：
  * 1. 基于整页共享印刷墨迹掩码，检测每个题框四边是否压字并小步进向外吸附至干净白带；
  * 2. 同栏/同行相邻题框中点互斥护栏，杜绝把邻题题号吸进来；
@@ -641,8 +723,17 @@ export function snapQuestionBBoxesToInk<T extends QuestionBoxLike>(
 
     const nextPy0 = snapHorizontalEdge(mask, py0, px0, px1, -1, maxTopPx, idleBreatheYPx, cleanGapPx);
     const nextPy1 = snapHorizontalEdge(mask, py1, px0, px1, 1, maxBotPx, idleBreatheYPx, cleanGapPx);
-    const nextPx0 = snapVerticalEdge(mask, px0, nextPy0, nextPy1, -1, maxLeftPx, idleBreatheXPx, cleanGapPx);
+    let nextPx0 = snapVerticalEdge(mask, px0, nextPy0, nextPy1, -1, maxLeftPx, idleBreatheXPx, cleanGapPx);
     const nextPx1 = snapVerticalEdge(mask, px1, nextPy0, nextPy1, 1, maxRightPx, idleBreatheXPx, cleanGapPx);
+
+    // Web 端兜底：若左边未大幅扩展，跨 1 个窄字缝救回悬挂十位数字 `1`（如 10/11/12/13）
+    if (px0 - nextPx0 <= Math.max(3, idleBreatheXPx)) {
+      const hardLeftPx = Math.max(0, Math.round((hardLeftNorm / 1000) * (mask.width - 1)));
+      const rescuedPx0 = rescueTopLeftDanglingDigit(mask, nextPx0, nextPy0, nextPy1, hardLeftPx);
+      if (rescuedPx0 < nextPx0) {
+        nextPx0 = rescuedPx0;
+      }
+    }
 
     let nextYmin = Math.max(hardTopNorm, Math.min(ymin, Math.round((nextPy0 / (mask.height - 1)) * 1000)));
     let nextYmax = Math.min(hardBottomNorm, Math.max(ymax, Math.round((nextPy1 / (mask.height - 1)) * 1000)));

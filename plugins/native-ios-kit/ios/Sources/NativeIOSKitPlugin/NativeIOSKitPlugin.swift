@@ -5,6 +5,10 @@ import QuartzCore
 import SwiftUI
 import WebKit
 import PDFKit
+import Vision
+import ImageIO
+import PhotosUI
+import UniformTypeIdentifiers
 import Capacitor
 
 // 注意：本文件首个 @objc(...) 类声明将被 Capacitor 8 CLI 自动扫描写入 packageClassList，
@@ -47,6 +51,8 @@ public class NativeIOSKitPlugin: CAPPlugin, CAPBridgedPlugin {
         CAPPluginMethod(name: "startCaptureLiveActivity", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "updateCaptureLiveActivity", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "endCaptureLiveActivity", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "recognizeTextLayout", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "pickPhotos", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "setLocaleConfig", returnType: CAPPluginReturnPromise)
     ]
 
@@ -60,6 +66,8 @@ public class NativeIOSKitPlugin: CAPPlugin, CAPBridgedPlugin {
     @MainActor private var lastInjectedSafeTop: CGFloat?
     @MainActor private var lastInjectedSafeBottom: CGFloat?
     @MainActor private var isExportingPdf: Bool = false
+    @MainActor private var pendingPhotoPickCall: CAPPluginCall?
+    @MainActor private var activePhotoPickerDelegate: NativePhotoPickerDelegate?
 
     private static let safeTopDefaultsPrefix = "NativeIOSKit.safeAreaTop."
     private static let safeBottomDefaultsPrefix = "NativeIOSKit.safeAreaBottom."
@@ -1114,10 +1122,10 @@ public class NativeIOSKitPlugin: CAPPlugin, CAPBridgedPlugin {
             if let popover = activityVC.popoverPresentationController, let sourceView = presentingVC.view {
                 popover.sourceView = sourceView
                 popover.sourceRect = CGRect(
-                    x: sourceView.bounds.midX,
-                    y: sourceView.bounds.midY,
-                    width: 0,
-                    height: 0
+                    x: max(1, sourceView.bounds.midX),
+                    y: max(1, sourceView.bounds.midY),
+                    width: 1,
+                    height: 1
                 )
                 popover.permittedArrowDirections = []
             }
@@ -1245,12 +1253,12 @@ public class NativeIOSKitPlugin: CAPPlugin, CAPBridgedPlugin {
             releaseLockOnExit = false
 
             let presented: Bool
-            if UIDevice.current.userInterfaceIdiom == .pad,
-               let sourceView = self.bridge?.viewController?.view,
-               sourceView.window != nil {
+            if let sourceView = self.bridge?.viewController?.view,
+               sourceView.window != nil,
+               (sourceView.traitCollection.horizontalSizeClass == .regular || sourceView.bounds.width >= 600) {
                 let anchorRect = CGRect(
-                    x: sourceView.bounds.midX,
-                    y: sourceView.bounds.midY,
+                    x: max(1, sourceView.bounds.midX),
+                    y: max(1, sourceView.bounds.midY),
                     width: 1,
                     height: 1
                 )
@@ -1600,6 +1608,552 @@ public class NativeIOSKitPlugin: CAPPlugin, CAPBridgedPlugin {
         }
 
         return "\(baseName).pdf"
+    }
+
+    // MARK: - Apple Vision 高分 OCR 坐标骨架（EXIF 方向校正 + 禁用语言纠错 + 子串精确框）
+
+    private static func cgImageOrientation(from orientation: UIImage.Orientation) -> CGImagePropertyOrientation {
+        switch orientation {
+        case .up: return .up
+        case .down: return .down
+        case .left: return .left
+        case .right: return .right
+        case .upMirrored: return .upMirrored
+        case .downMirrored: return .downMirrored
+        case .leftMirrored: return .leftMirrored
+        case .rightMirrored: return .rightMirrored
+        @unknown default: return .up
+        }
+    }
+
+    private static func visionRectToTopLeft1000(_ rect: CGRect) -> [Int] {
+        var ymin = Int(round((1.0 - (rect.origin.y + rect.size.height)) * 1000.0))
+        var xmin = Int(round(rect.origin.x * 1000.0))
+        var ymax = Int(round((1.0 - rect.origin.y) * 1000.0))
+        var xmax = Int(round((rect.origin.x + rect.size.width) * 1000.0))
+        ymin = max(0, min(1000, ymin))
+        xmin = max(0, min(1000, xmin))
+        ymax = max(0, min(1000, ymax))
+        xmax = max(0, min(1000, xmax))
+        if ymin > ymax { swap(&ymin, &ymax) }
+        if xmin > xmax { swap(&xmin, &xmax) }
+        if ymax <= ymin {
+            if ymin >= 1000 { ymin = 999; ymax = 1000 } else { ymax = ymin + 1 }
+        }
+        if xmax <= xmin {
+            if xmin >= 1000 { xmin = 999; xmax = 1000 } else { xmax = xmin + 1 }
+        }
+        return [ymin, xmin, ymax, xmax]
+    }
+
+    private static let maxOcrBase64PayloadBytes = 28_000_000
+    private static let maxOcrFileBytes = 20 * 1024 * 1024
+    private static let maxOcrThumbnailPixelSize = 3072
+
+    private static let ocrTokenRegexes: [(index: Int, regex: NSRegularExpression)] = {
+        let patterns = [
+            // 行首题号或大题头
+            "^\\s*(?:\\d{1,3}[\\.．、\\s]|[（(]\\s*\\d{1,2}\\s*[)）]|【[^】]{1,12}】|例\\s*\\d+)",
+            // 右括号紧接中文或连续中文正文片段（ICU 正则使用 \uXXXX 语法）
+            "[)）]?\\s*[\\u4e00-\\u9fa5][\\u4e00-\\u9fa5，。、；：！？（）()]*",
+            // 空白切分兜底词段
+            "\\S+"
+        ]
+        var compiled: [(index: Int, regex: NSRegularExpression)] = []
+        for (idx, pattern) in patterns.enumerated() {
+            if let regex = try? NSRegularExpression(pattern: pattern, options: []) {
+                compiled.append((index: idx, regex: regex))
+            }
+        }
+        return compiled
+    }()
+
+    private static func isPathInsideAllowedOcrDirectories(_ url: URL) -> Bool {
+        let resolvedPath = url.standardizedFileURL.resolvingSymlinksInPath().path
+        let fm = FileManager.default
+        var allowedRoots: [String] = [
+            fm.temporaryDirectory.standardizedFileURL.resolvingSymlinksInPath().path
+        ]
+        if let cachesURL = fm.urls(for: .cachesDirectory, in: .userDomainMask).first {
+            allowedRoots.append(cachesURL.standardizedFileURL.resolvingSymlinksInPath().path)
+        }
+        for root in allowedRoots {
+            let prefix = root.hasSuffix("/") ? root : root + "/"
+            if resolvedPath.hasPrefix(prefix) {
+                return true
+            }
+        }
+        return false
+    }
+
+    private static func loadImageDataForOcr(dataUrl: String?, base64: String?, filePath: String?) -> Data? {
+        if let rawUrl = dataUrl?.trimmingCharacters(in: .whitespacesAndNewlines), !rawUrl.isEmpty {
+            let payload: String
+            if let commaIdx = rawUrl.firstIndex(of: ",") {
+                payload = String(rawUrl[rawUrl.index(after: commaIdx)...])
+            } else {
+                payload = rawUrl
+            }
+            guard payload.utf8.count <= maxOcrBase64PayloadBytes else { return nil }
+            return Data(base64Encoded: payload, options: .ignoreUnknownCharacters)
+        }
+        if let rawB64 = base64?.trimmingCharacters(in: .whitespacesAndNewlines), !rawB64.isEmpty {
+            guard rawB64.utf8.count <= maxOcrBase64PayloadBytes else { return nil }
+            return Data(base64Encoded: rawB64, options: .ignoreUnknownCharacters)
+        }
+        if let rawPath = filePath?.trimmingCharacters(in: .whitespacesAndNewlines), !rawPath.isEmpty {
+            let url = rawPath.hasPrefix("file://") ? URL(string: rawPath) : URL(fileURLWithPath: rawPath)
+            guard let fileUrl = url, fileUrl.isFileURL else { return nil }
+            let resolvedUrl = fileUrl.standardizedFileURL.resolvingSymlinksInPath()
+            guard isPathInsideAllowedOcrDirectories(resolvedUrl) else { return nil }
+            guard let values = try? resolvedUrl.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
+                  values.isRegularFile == true,
+                  let fileSize = values.fileSize,
+                  fileSize > 0,
+                  fileSize <= maxOcrFileBytes else {
+                return nil
+            }
+            return try? Data(contentsOf: resolvedUrl, options: [.mappedIfSafe])
+        }
+        return nil
+    }
+
+    private static func decodeDownsampledCgImage(from data: Data, maxPixelSize: Int) -> CGImage? {
+        let sourceOptions: [CFString: Any] = [kCGImageSourceShouldCache: false]
+        guard let source = CGImageSourceCreateWithData(data as CFData, sourceOptions as CFDictionary) else {
+            return nil
+        }
+        let thumbOptions: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceThumbnailMaxPixelSize: maxPixelSize,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceShouldCacheImmediately: false
+        ]
+        return CGImageSourceCreateThumbnailAtIndex(source, 0, thumbOptions as CFDictionary)
+    }
+
+    private static func extractOcrTokens(from candidate: VNRecognizedText) -> [[String: Any]] {
+        let text = candidate.string
+        let fullRange = NSRange(location: 0, length: (text as NSString).length)
+        var seenRanges = Set<String>()
+        var tokens: [[String: Any]] = []
+
+        for entry in ocrTokenRegexes {
+            if entry.index == 2 && !tokens.isEmpty && !text.contains(" ") {
+                continue
+            }
+            let matches = entry.regex.matches(in: text, options: [], range: fullRange)
+            for match in matches {
+                let nsRange = match.range
+                guard nsRange.length > 0 else { continue }
+                let key = "\(nsRange.location):\(nsRange.length)"
+                if seenRanges.contains(key) { continue }
+                guard let swiftRange = Range(nsRange, in: text) else { continue }
+                let subText = String(text[swiftRange]).trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !subText.isEmpty else { continue }
+                guard let boxObs = try? candidate.boundingBox(for: swiftRange) else { continue }
+                seenRanges.insert(key)
+                tokens.append([
+                    "text": subText,
+                    "bbox": visionRectToTopLeft1000(boxObs.boundingBox)
+                ])
+            }
+        }
+        return tokens
+    }
+
+    @objc func recognizeTextLayout(_ call: CAPPluginCall) {
+        let dataUrl = call.getString("dataUrl")
+        let base64 = call.getString("base64")
+        let filePath = call.getString("filePath")
+        let startTime = CFAbsoluteTimeGetCurrent()
+
+        DispatchQueue.global(qos: .userInitiated).async {
+            autoreleasepool {
+                let makeFallback: () -> [String: Any] = {
+                    let elapsed = max(0, Int(round((CFAbsoluteTimeGetCurrent() - startTime) * 1000.0)))
+                    return [
+                        "supported": false,
+                        "engine": "none",
+                        "elapsedMs": elapsed,
+                        "lines": []
+                    ]
+                }
+
+                guard let data = Self.loadImageDataForOcr(dataUrl: dataUrl, base64: base64, filePath: filePath),
+                      let cgImage = Self.decodeDownsampledCgImage(from: data, maxPixelSize: Self.maxOcrThumbnailPixelSize) else {
+                    call.resolve(makeFallback())
+                    return
+                }
+
+                let request = VNRecognizeTextRequest()
+                request.recognitionLevel = .accurate
+                request.recognitionLanguages = ["zh-Hans", "en-US"]
+                request.usesLanguageCorrection = false
+
+                // Thumbnail 已应用 CreateThumbnailWithTransform，方向已归一化为 .up
+                let handler = VNImageRequestHandler(cgImage: cgImage, orientation: .up, options: [:])
+                do {
+                    try handler.perform([request])
+                } catch {
+                    call.resolve(makeFallback())
+                    return
+                }
+
+                var lines: [[String: Any]] = []
+                if let observations = request.results {
+                    for obs in observations {
+                        guard let candidate = obs.topCandidates(1).first else { continue }
+                        let trimmed = candidate.string.trimmingCharacters(in: .whitespacesAndNewlines)
+                        if trimmed.isEmpty { continue }
+                        var lineDict: [String: Any] = [
+                            "text": trimmed,
+                            "bbox": Self.visionRectToTopLeft1000(obs.boundingBox),
+                            "confidence": Double(candidate.confidence)
+                        ]
+                        let tokens = Self.extractOcrTokens(from: candidate)
+                        if !tokens.isEmpty {
+                            lineDict["tokens"] = tokens
+                        }
+                        lines.append(lineDict)
+                    }
+                }
+
+                let elapsed = max(0, Int(round((CFAbsoluteTimeGetCurrent() - startTime) * 1000.0)))
+                call.resolve([
+                    "supported": true,
+                    "engine": "apple-vision",
+                    "elapsedMs": elapsed,
+                    "lines": lines
+                ])
+            }
+        }
+    }
+
+    // MARK: - 原生半屏系统相册选择器（PHPickerViewController，零相册权限）
+
+    @objc func pickPhotos(_ call: CAPPluginCall) {
+        let multiple = call.getBool("multiple") ?? true
+        let requestedMax = call.getInt("maxCount") ?? 20
+        let selectionLimit = multiple ? max(1, min(requestedMax, 20)) : 1
+
+        DispatchQueue.main.async { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self = self else {
+                    call.resolve(["cancelled": true, "images": []])
+                    return
+                }
+                if self.pendingPhotoPickCall != nil {
+                    call.reject("相册选择器已在打开中，请先完成当前选择")
+                    return
+                }
+
+                guard let rootVC = self.bridge?.viewController else {
+                    call.reject("当前页面无法弹出相册选择器，请稍后重试")
+                    return
+                }
+                var topVC: UIViewController = rootVC
+                while let presented = topVC.presentedViewController {
+                    topVC = presented
+                }
+                guard topVC.view.window != nil && !topVC.isBeingDismissed && topVC.presentedViewController == nil else {
+                    call.reject("当前页面无法弹出相册选择器，请稍后重试")
+                    return
+                }
+
+                // 清理上一轮临时图片目录，防止多轮选图堆积占用磁盘
+                let pickedDir = FileManager.default.temporaryDirectory
+                    .appendingPathComponent("picked-photos", isDirectory: true)
+                try? FileManager.default.removeItem(at: pickedDir)
+                try? FileManager.default.createDirectory(at: pickedDir, withIntermediateDirectories: true)
+
+                var config = PHPickerConfiguration()
+                config.filter = .images
+                config.selectionLimit = selectionLimit
+                config.preferredAssetRepresentationMode = .compatible
+
+                let picker = PHPickerViewController(configuration: config)
+                picker.modalPresentationStyle = .pageSheet
+
+                if let sheet = picker.sheetPresentationController {
+                    sheet.detents = [.medium(), .large()]
+                    sheet.selectedDetentIdentifier = .medium
+                    sheet.prefersGrabberVisible = true
+                    sheet.prefersScrollingExpandsWhenScrolledToEdge = true
+                    sheet.prefersEdgeAttachedInCompactHeight = true
+                }
+
+                let delegate = NativePhotoPickerDelegate(outputDir: pickedDir) { [weak self] payload in
+                    DispatchQueue.main.async {
+                        MainActor.assumeIsolated {
+                            guard let self = self else { return }
+                            let pending = self.pendingPhotoPickCall
+                            self.pendingPhotoPickCall = nil
+                            self.activePhotoPickerDelegate = nil
+                            pending?.resolve(payload)
+                        }
+                    }
+                }
+                self.pendingPhotoPickCall = call
+                self.activePhotoPickerDelegate = delegate
+                picker.delegate = delegate
+                picker.presentationController?.delegate = delegate
+
+                topVC.present(picker, animated: true) { [weak self, weak picker] in
+                    MainActor.assumeIsolated {
+                        guard let self = self else { return }
+                        if picker?.presentingViewController == nil {
+                            let pending = self.pendingPhotoPickCall
+                            self.pendingPhotoPickCall = nil
+                            self.activePhotoPickerDelegate = nil
+                            pending?.reject("相册选择器展示失败，请稍后重试")
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// MARK: - 原生半屏 PHPicker 保序导出与防挂起代理
+
+private final class NativePhotoPickerDelegate: NSObject, PHPickerViewControllerDelegate, UIAdaptivePresentationControllerDelegate {
+    private static let maxFileBytes: Int64 = 20 * 1024 * 1024
+    private static let maxConcurrentExports = 2
+
+    private let outputDir: URL
+    private let onComplete: ([String: Any]) -> Void
+    private let lock = NSLock()
+    private var hasFinished = false
+
+    init(outputDir: URL, onComplete: @escaping ([String: Any]) -> Void) {
+        self.outputDir = outputDir
+        self.onComplete = onComplete
+    }
+
+    private func finishOnce(_ payload: [String: Any]) {
+        lock.lock()
+        let shouldFinish = !hasFinished
+        hasFinished = true
+        lock.unlock()
+        if shouldFinish {
+            onComplete(payload)
+        }
+    }
+
+    func presentationControllerDidDismiss(_ presentationController: UIPresentationController) {
+        finishOnce(["cancelled": true, "images": []])
+    }
+
+    func picker(_ picker: PHPickerViewController, didFinishPicking results: [PHPickerResult]) {
+        picker.dismiss(animated: true)
+
+        if results.isEmpty {
+            finishOnce(["cancelled": true, "images": []])
+            return
+        }
+
+        let total = results.count
+        let buffer = OrderedPhotoBuffer(count: total)
+        let group = DispatchGroup()
+        let semaphore = DispatchSemaphore(value: Self.maxConcurrentExports)
+        let exportQueue = DispatchQueue(label: "com.mistakebook.photopicker.export", qos: .utility, attributes: .concurrent)
+
+        for (index, result) in results.enumerated() {
+            let provider = result.itemProvider
+            group.enter()
+            exportQueue.async { [outputDir] in
+                semaphore.wait()
+                let doneOnce = ExportCompletionGuard {
+                    semaphore.signal()
+                    group.leave()
+                }
+
+                let storeDataFallback: @Sendable (Data?, String, String) -> Void = { data, ext, mimeType in
+                    autoreleasepool {
+                        guard let data = data, !data.isEmpty, Int64(data.count) <= Self.maxFileBytes else { return }
+                        let shortId = String(UUID().uuidString.prefix(8))
+                        let fileName = String(format: "photo_%02d_%@.%@", index + 1, shortId, ext)
+                        let destUrl = outputDir.appendingPathComponent(fileName)
+                        do {
+                            try data.write(to: destUrl, options: .atomic)
+                            buffer.set([
+                                "filePath": destUrl.path,
+                                "mimeType": mimeType,
+                                "fileName": fileName
+                            ], at: index)
+                        } catch {
+                            // 忽略单张写入失败，避免中断其余页面
+                        }
+                    }
+                }
+
+                if provider.hasItemConformingToTypeIdentifier(UTType.image.identifier) {
+                    provider.loadFileRepresentation(forTypeIdentifier: UTType.image.identifier) { srcUrl, _ in
+                        var copied = false
+                        autoreleasepool {
+                            if let srcUrl = srcUrl {
+                                let fm = FileManager.default
+                                if let attrs = try? fm.attributesOfItem(atPath: srcUrl.path),
+                                   let fileSize = attrs[.size] as? NSNumber,
+                                   fileSize.int64Value > 0,
+                                   fileSize.int64Value <= Self.maxFileBytes {
+                                    let head = Self.readHeaderBytes(from: srcUrl, count: 16)
+                                    let (ext, mime) = Self.detectImageMeta(from: provider, headerBytes: head)
+                                    let shortId = String(UUID().uuidString.prefix(8))
+                                    let fileName = String(format: "photo_%02d_%@.%@", index + 1, shortId, ext)
+                                    let destUrl = outputDir.appendingPathComponent(fileName)
+                                    do {
+                                        if fm.fileExists(atPath: destUrl.path) {
+                                            try? fm.removeItem(at: destUrl)
+                                        }
+                                        try fm.copyItem(at: srcUrl, to: destUrl)
+                                        buffer.set([
+                                            "filePath": destUrl.path,
+                                            "mimeType": mime,
+                                            "fileName": fileName
+                                        ], at: index)
+                                        copied = true
+                                    } catch {
+                                        try? fm.removeItem(at: destUrl)
+                                    }
+                                }
+                            }
+                        }
+                        if copied {
+                            doneOnce.complete()
+                            return
+                        }
+                        // 回退：loadObject(ofClass: UIImage.self) 并转为高质量 JPEG（仍受 20 MB 上限约束）
+                        Self.loadFallbackJpeg(provider: provider, storeResult: storeDataFallback) {
+                            doneOnce.complete()
+                        }
+                    }
+                } else {
+                    Self.loadFallbackJpeg(provider: provider, storeResult: storeDataFallback) {
+                        doneOnce.complete()
+                    }
+                }
+            }
+        }
+
+        group.notify(queue: .global(qos: .userInitiated)) {
+            let images = buffer.compacted()
+            self.finishOnce([
+                "cancelled": images.isEmpty,
+                "images": images
+            ])
+        }
+    }
+
+    private static func readHeaderBytes(from url: URL, count: Int) -> [UInt8] {
+        guard let handle = try? FileHandle(forReadingFrom: url) else { return [] }
+        defer { try? handle.close() }
+        let data = (try? handle.read(upToCount: count)) ?? Data()
+        return [UInt8](data)
+    }
+
+    private static func loadFallbackJpeg(
+        provider: NSItemProvider,
+        storeResult: @escaping (Data?, String, String) -> Void,
+        completion: @escaping () -> Void
+    ) {
+        guard provider.canLoadObject(ofClass: UIImage.self) else {
+            completion()
+            return
+        }
+        provider.loadObject(ofClass: UIImage.self) { object, _ in
+            autoreleasepool {
+                if let image = object as? UIImage,
+                   let jpeg = image.jpegData(compressionQuality: 0.92),
+                   Int64(jpeg.count) <= Self.maxFileBytes {
+                    storeResult(jpeg, "jpg", "image/jpeg")
+                }
+            }
+            completion()
+        }
+    }
+
+    private static func detectImageMeta(from provider: NSItemProvider, headerBytes: [UInt8]) -> (String, String) {
+        // 优先按真实文件魔数判定实际格式，避免 .compatible 将 HEIC 转码为 JPEG 后扩展名/MIME 错配
+        if headerBytes.count >= 8 {
+            if headerBytes[0] == 0x89 && headerBytes[1] == 0x50 && headerBytes[2] == 0x4E && headerBytes[3] == 0x47 {
+                return ("png", "image/png")
+            }
+            if headerBytes[0] == 0xFF && headerBytes[1] == 0xD8 && headerBytes[2] == 0xFF {
+                return ("jpg", "image/jpeg")
+            }
+            if headerBytes[0] == 0x47 && headerBytes[1] == 0x49 && headerBytes[2] == 0x46 && headerBytes[3] == 0x38 {
+                return ("gif", "image/gif")
+            }
+        }
+        if headerBytes.count >= 12 {
+            if headerBytes[0] == 0x52 && headerBytes[1] == 0x49 && headerBytes[2] == 0x46 && headerBytes[3] == 0x46
+                && headerBytes[8] == 0x57 && headerBytes[9] == 0x45 && headerBytes[10] == 0x42 && headerBytes[11] == 0x50 {
+                return ("webp", "image/webp")
+            }
+            if headerBytes[4] == 0x66 && headerBytes[5] == 0x74 && headerBytes[6] == 0x79 && headerBytes[7] == 0x70 {
+                let brand = String(bytes: headerBytes[8..<12], encoding: .ascii)?.lowercased() ?? ""
+                if brand.hasPrefix("hei") || brand == "mif1" || brand == "msf1" {
+                    return ("heic", "image/heic")
+                }
+                if brand.hasPrefix("avi") {
+                    return ("avif", "image/avif")
+                }
+            }
+        }
+        if let reg = provider.registeredTypeIdentifiers.first,
+           let utType = UTType(reg) {
+            if utType.conforms(to: .png) { return ("png", "image/png") }
+            if utType.conforms(to: .jpeg) { return ("jpg", "image/jpeg") }
+            if utType.conforms(to: .heic) || utType.conforms(to: .heif) { return ("heic", "image/heic") }
+            if utType.conforms(to: .webP) { return ("webp", "image/webp") }
+        }
+        return ("jpg", "image/jpeg")
+    }
+}
+
+private final class ExportCompletionGuard: @unchecked Sendable {
+    private let lock = NSLock()
+    private var completed = false
+    private let action: () -> Void
+
+    init(action: @escaping () -> Void) {
+        self.action = action
+    }
+
+    func complete() {
+        lock.lock()
+        let run = !completed
+        completed = true
+        lock.unlock()
+        if run {
+            action()
+        }
+    }
+}
+
+private final class OrderedPhotoBuffer: @unchecked Sendable {
+    private let lock = NSLock()
+    private var items: [[String: Any]?]
+
+    init(count: Int) {
+        self.items = Array(repeating: nil, count: max(0, count))
+    }
+
+    func set(_ entry: [String: Any], at index: Int) {
+        lock.lock()
+        if index >= 0 && index < items.count {
+            items[index] = entry
+        }
+        lock.unlock()
+    }
+
+    func compacted() -> [[String: Any]] {
+        lock.lock()
+        let result = items.compactMap { $0 }
+        lock.unlock()
+        return result
     }
 }
 
@@ -2479,34 +3033,13 @@ private final class NativeTabBarCoordinator: NSObject, UITabBarControllerDelegat
 
     // MARK: - Top Bar
 
-    /// 切 Tab 瞬间在同一主线程周期内同步隐藏前一个 Tab 的顶栏或直切至目标 Tab 缓存态，
-    /// 彻底消除跨 WebKit 桥往返延迟与淡入淡出重影。
-    /// 若目标 Tab 尚未完成首次 Web 渲染，不提前展示该 Tab 顶栏，等首帧提交后再同步缓存。
+    /// 切 Tab 瞬间在同一主线程周期内立即隐藏前一个 Tab 的顶栏与悬浮操作栏，
+    /// 不提前抢跑渲染目标 Tab 缓存顶栏，等待 Web 首帧完成 DOM 切换与合成后再提交唯一最终态 TopBar，
+    /// 彻底杜绝原生按钮抢跑压在上一页大标题上叠字与二次跳变闪烁。
     private func applyCachedTopBarForTabSwitch(to targetIndex: Int) {
-        suppressTopBarAnimationUntil = ProcessInfo.processInfo.systemUptime + 0.35
+        suppressTopBarAnimationUntil = ProcessInfo.processInfo.systemUptime + 0.40
         hideFloatingActionBar(animated: false)
-
-        guard readyTabs.contains(targetIndex) else {
-            hideTopBar(clearTabIndex: nil, animated: false)
-            return
-        }
-
-        if let cached = cachedTopBarByTab[targetIndex],
-           !cached.isEmpty,
-           let parentVC = hostParentVC {
-            setTopBar(
-                in: parentVC,
-                leftItems: cached.leftItems,
-                centerTitle: cached.centerTitle,
-                centerBadge: cached.centerBadge,
-                rightItems: cached.rightItems,
-                tabIndex: nil,
-                animated: false,
-                cacheOnly: false
-            )
-        } else {
-            hideTopBar(clearTabIndex: nil, animated: false)
-        }
+        hideTopBar(clearTabIndex: nil, animated: false)
     }
 
     func setTopBar(

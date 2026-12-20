@@ -68,6 +68,24 @@ export interface ReleaseInfo {
 export interface AppSettings {
   github_mirror: string;
   anisette_url: string;
+  update_channel: 'stable' | 'snapshot';
+  auto_check_updates: boolean;
+  ignored_setup_version?: string | null;
+}
+
+export interface DualUpdateTarget {
+  tag: string;
+  is_prerelease: boolean;
+  asset_name: string;
+  download_url: string;
+  release_url: string;
+  size: number;
+}
+
+export interface DualUpdateCheckResult {
+  channel: 'stable' | 'snapshot';
+  setup?: DualUpdateTarget | null;
+  mobile?: DualUpdateTarget | null;
 }
 
 export interface DeviceRecord {
@@ -148,6 +166,11 @@ export const api = {
     invoke<void>('submit_cert_revoke', { nonce, serials }),
   signOut: () => invoke<void>('sign_out'),
   latestRelease: () => invoke<ReleaseInfo>('latest_release'),
+  checkUpdates: (channel?: 'stable' | 'snapshot', timeoutMs?: number) =>
+    invoke<DualUpdateCheckResult>('check_updates', {
+      channel: channel ?? null,
+      timeoutMs: timeoutMs ?? null,
+    }),
   getSettings: () => invoke<AppSettings>('get_settings'),
   updateSettings: (settings: AppSettings) => invoke<void>('update_settings', { settings }),
   records: () => invoke<DeviceRecord[]>('records'),
@@ -155,8 +178,9 @@ export const api = {
   install: (
     udid: string | null,
     localIpa: string | null,
-    source: 'setup' | 'devices' = 'setup'
-  ) => invoke<DeviceRecord>('install', { udid, localIpa, source }),
+    source: 'setup' | 'devices' = 'setup',
+    targetTag: string | null = null
+  ) => invoke<DeviceRecord>('install', { udid, localIpa, source, targetTag }),
   injectPairingFile: (udid: string) => invoke<PairingInjectResult>('inject_pairing_file', { udid }),
   exportPairingFile: (udid: string, savePath: string) =>
     invoke<PairingExportResult>('export_pairing_file', { udid, savePath }),

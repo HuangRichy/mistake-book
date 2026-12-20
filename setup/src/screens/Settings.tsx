@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
-import { api, parseError, type AppInfo } from '../api';
+import { api, parseError, type AppInfo, type DualUpdateCheckResult } from '../api';
+import FriendlyErrorBox from '../components/FriendlyErrorBox';
 import { dict, type Lang } from '../i18n';
+import { evaluateSetupDualUpdate } from '../utils/autoUpdatePolicy';
 
 interface Props {
   lang: Lang;
@@ -8,6 +10,8 @@ interface Props {
   appInfo: AppInfo | null;
   onSettingsSaved?: () => void;
 }
+
+const OFFICIAL_RELEASE_PREFIX = 'https://github.com/HuangRichy/mistake-book/releases/';
 
 function isValidHttpsMirror(raw: string): boolean {
   const trimmed = raw.trim();
@@ -49,10 +53,20 @@ function isValidAnisetteUrl(raw: string): boolean {
 export default function SettingsScreen({ lang, onLangChange, appInfo, onSettingsSaved }: Props) {
   const t = dict[lang];
   const defaultAnisette = appInfo?.default_anisette_url || 'https://ani.iloader.app';
+  const defaultChannel: 'stable' | 'snapshot' = appInfo?.version?.includes('-')
+    ? 'snapshot'
+    : 'stable';
+
   const [mirror, setMirror] = useState('');
   const [anisetteUrl, setAnisetteUrl] = useState(defaultAnisette);
+  const [updateChannel, setUpdateChannel] = useState<'stable' | 'snapshot'>(defaultChannel);
+  const [autoCheckUpdates, setAutoCheckUpdates] = useState(true);
+  const [ignoredSetupVersion, setIgnoredSetupVersion] = useState<string | null>(null);
   const [savedMsg, setSavedMsg] = useState<string | null>(null);
   const [errMsg, setErrMsg] = useState<string | null>(null);
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [updateCheckResult, setUpdateCheckResult] = useState<DualUpdateCheckResult | null>(null);
+  const [updateStatusMsg, setUpdateStatusMsg] = useState<{ kind: 'ok' | 'info' | 'err'; text: string } | null>(null);
   const savedTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
@@ -63,6 +77,9 @@ export default function SettingsScreen({ lang, onLangChange, appInfo, onSettings
         if (!active) return;
         setMirror(s.github_mirror || '');
         setAnisetteUrl(s.anisette_url || defaultAnisette);
+        setUpdateChannel(s.update_channel === 'snapshot' ? 'snapshot' : 'stable');
+        setAutoCheckUpdates(typeof s.auto_check_updates === 'boolean' ? s.auto_check_updates : true);
+        setIgnoredSetupVersion(s.ignored_setup_version ?? null);
       })
       .catch(() => {});
     return () => {
@@ -78,6 +95,30 @@ export default function SettingsScreen({ lang, onLangChange, appInfo, onSettings
     };
   }, []);
 
+  const persistSettings = async (overrides?: {
+    update_channel?: 'stable' | 'snapshot';
+    auto_check_updates?: boolean;
+  }) => {
+    const nextChannel = overrides?.update_channel ?? updateChannel;
+    const nextAutoCheck = overrides?.auto_check_updates ?? autoCheckUpdates;
+    await api.updateSettings({
+      github_mirror: mirror.trim(),
+      anisette_url: anisetteUrl.trim() || defaultAnisette,
+      update_channel: nextChannel,
+      auto_check_updates: nextAutoCheck,
+      ignored_setup_version: ignoredSetupVersion,
+    });
+    onSettingsSaved?.();
+    setSavedMsg(t.saved);
+    if (savedTimerRef.current !== null) {
+      window.clearTimeout(savedTimerRef.current);
+    }
+    savedTimerRef.current = window.setTimeout(() => {
+      setSavedMsg(null);
+      savedTimerRef.current = null;
+    }, 2000);
+  };
+
   const handleSave = async () => {
     setErrMsg(null);
     setSavedMsg(null);
@@ -90,23 +131,54 @@ export default function SettingsScreen({ lang, onLangChange, appInfo, onSettings
       return;
     }
     try {
-      await api.updateSettings({
-        github_mirror: mirror.trim(),
-        anisette_url: anisetteUrl.trim() || defaultAnisette,
-      });
-      onSettingsSaved?.();
-      setSavedMsg(t.saved);
-      if (savedTimerRef.current !== null) {
-        window.clearTimeout(savedTimerRef.current);
-      }
-      savedTimerRef.current = window.setTimeout(() => {
-        setSavedMsg(null);
-        savedTimerRef.current = null;
-      }, 2000);
+      await persistSettings();
     } catch (err) {
       setErrMsg(parseError(err).message);
     }
   };
+
+  const handleCheckUpdates = async () => {
+    if (checkingUpdate) return;
+    setCheckingUpdate(true);
+    setUpdateStatusMsg(null);
+    setUpdateCheckResult(null);
+    try {
+      const res = await api.checkUpdates(updateChannel, 8000);
+      setUpdateCheckResult(res);
+      const currentVer = appInfo?.version ?? '0.0.0';
+      const evalRes = evaluateSetupDualUpdate({
+        currentSetupVersion: currentVer,
+        remoteSetupVersion: res.setup?.tag ?? null,
+        ignoredSetupVersion,
+        deviceOrCachedMobileVersion: currentVer,
+        remoteMobileVersion: res.mobile?.tag ?? null,
+        isManual: true,
+        channel: updateChannel,
+      });
+      const parts: string[] = [];
+      if (evalRes.setupUpdate.hasUpdate && res.setup) {
+        parts.push(t.autoUpdateSetupFound(res.setup.tag));
+      }
+      if (evalRes.mobileUpdate.hasUpdate && res.mobile) {
+        parts.push(t.autoUpdateMobileFound(res.mobile.tag));
+      }
+      if (parts.length > 0) {
+        setUpdateStatusMsg({ kind: 'info', text: parts.join(' · ') });
+      } else {
+        setUpdateStatusMsg({ kind: 'ok', text: t.autoUpdateUpToDate });
+      }
+    } catch {
+      setUpdateStatusMsg({ kind: 'err', text: t.autoUpdateCheckFailed });
+    } finally {
+      setCheckingUpdate(false);
+    }
+  };
+
+  const setupReleaseUrl =
+    updateCheckResult?.setup?.release_url &&
+    updateCheckResult.setup.release_url.startsWith(OFFICIAL_RELEASE_PREFIX)
+      ? updateCheckResult.setup.release_url
+      : null;
 
   return (
     <div className="stack">
@@ -123,6 +195,86 @@ export default function SettingsScreen({ lang, onLangChange, appInfo, onSettings
               English
             </button>
           </div>
+        </div>
+      </section>
+
+      <section className="card">
+        <div className="between">
+          <strong>{t.autoUpdateChannelLabel}</strong>
+          <div className="row">
+            <button
+              type="button"
+              className={`btn ${updateChannel === 'stable' ? 'btn-primary' : ''}`}
+              onClick={() => {
+                setUpdateChannel('stable');
+                void persistSettings({ update_channel: 'stable' }).catch((e) =>
+                  setErrMsg(parseError(e).message)
+                );
+              }}
+            >
+              {t.autoUpdateChannelStable}
+            </button>
+            <button
+              type="button"
+              className={`btn ${updateChannel === 'snapshot' ? 'btn-primary' : ''}`}
+              onClick={() => {
+                setUpdateChannel('snapshot');
+                void persistSettings({ update_channel: 'snapshot' }).catch((e) =>
+                  setErrMsg(parseError(e).message)
+                );
+              }}
+            >
+              {t.autoUpdateChannelSnapshot}
+            </button>
+          </div>
+        </div>
+
+        <label className="checkbox" style={{ marginTop: 12 }}>
+          <input
+            type="checkbox"
+            checked={autoCheckUpdates}
+            onChange={(e) => {
+              const checked = e.target.checked;
+              setAutoCheckUpdates(checked);
+              void persistSettings({ auto_check_updates: checked }).catch((err) =>
+                setErrMsg(parseError(err).message)
+              );
+            }}
+          />
+          <span>{t.autoUpdateAutoCheck}</span>
+        </label>
+
+        <div className="row" style={{ marginTop: 12 }}>
+          <button
+            type="button"
+            className="btn"
+            disabled={checkingUpdate}
+            onClick={() => void handleCheckUpdates()}
+          >
+            {checkingUpdate ? t.autoUpdateChecking : t.autoUpdateCheckNow}
+          </button>
+          {updateStatusMsg && (
+            <span
+              className={`badge ${
+                updateStatusMsg.kind === 'ok'
+                  ? 'badge-ok'
+                  : updateStatusMsg.kind === 'err'
+                    ? 'badge-warn'
+                    : 'badge-info'
+              }`}
+            >
+              {updateStatusMsg.text}
+            </span>
+          )}
+          {updateStatusMsg?.kind === 'info' && setupReleaseUrl && (
+            <button
+              type="button"
+              className="btn btn-primary"
+              onClick={() => void api.openExternal(setupReleaseUrl)}
+            >
+              {t.autoUpdateDownload}
+            </button>
+          )}
         </div>
       </section>
 
@@ -149,7 +301,7 @@ export default function SettingsScreen({ lang, onLangChange, appInfo, onSettings
           />
         </div>
 
-        {errMsg && <div className="banner banner-err">{errMsg}</div>}
+        {errMsg && <FriendlyErrorBox error={errMsg} lang={lang} />}
         <div className="row" style={{ marginTop: 14 }}>
           <button className="btn btn-primary" onClick={handleSave}>{t.saveBtn}</button>
           {savedMsg && <span className="badge badge-ok">{savedMsg}</span>}

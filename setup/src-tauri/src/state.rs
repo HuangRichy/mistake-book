@@ -165,6 +165,61 @@ pub fn atomic_write_private(path: &Path, data: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
+fn is_disallowed_mirror_host(host: &str) -> bool {
+    let trimmed = host.trim().trim_end_matches('.');
+    if trimmed.is_empty() {
+        return true;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if lower == "localhost"
+        || lower.ends_with(".localhost")
+        || lower.ends_with(".local")
+        || lower.ends_with(".internal")
+        || lower.ends_with(".home.arpa")
+    {
+        return true;
+    }
+    let ip_str = lower
+        .strip_prefix('[')
+        .and_then(|s| s.strip_suffix(']'))
+        .unwrap_or(&lower);
+    if let Ok(ip) = ip_str.parse::<std::net::IpAddr>() {
+        return match ip {
+            std::net::IpAddr::V4(v4) => {
+                let oct = v4.octets();
+                v4.is_loopback()
+                    || v4.is_private()
+                    || v4.is_link_local()
+                    || v4.is_broadcast()
+                    || v4.is_multicast()
+                    || v4.is_unspecified()
+                    || (oct[0] == 100 && (oct[1] & 0b1100_0000) == 64) // CGNAT 100.64.0.0/10
+                    || (oct[0] == 192 && oct[1] == 0 && oct[2] == 0) // IETF protocol 192.0.0.0/24
+                    || (oct[0] == 198 && (oct[1] == 18 || oct[1] == 19)) // Benchmarking 198.18.0.0/15
+            }
+            std::net::IpAddr::V6(v6) => {
+                let seg0 = v6.segments()[0];
+                v6.is_loopback()
+                    || v6.is_unspecified()
+                    || v6.is_multicast()
+                    || (seg0 & 0xfe00) == 0xfc00 // Unique local fc00::/7
+                    || (seg0 & 0xffc0) == 0xfe80 // Link-local fe80::/10
+                    || v6.to_ipv4_mapped().is_some_and(|v4| {
+                        let oct = v4.octets();
+                        v4.is_loopback()
+                            || v4.is_private()
+                            || v4.is_link_local()
+                            || v4.is_broadcast()
+                            || v4.is_multicast()
+                            || v4.is_unspecified()
+                            || (oct[0] == 100 && (oct[1] & 0b1100_0000) == 64)
+                    })
+            }
+        };
+    }
+    false
+}
+
 pub fn validate_https_mirror(raw: &str) -> Result<String, String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
@@ -175,8 +230,11 @@ pub fn validate_https_mirror(raw: &str) -> Result<String, String> {
     if parsed.scheme() != "https" {
         return Err("为防止中间人篡改安装包，GitHub 镜像仅支持 https:// 地址。".into());
     }
-    if parsed.host_str().is_none() {
+    let Some(host) = parsed.host_str() else {
         return Err("GitHub 镜像地址缺少有效域名。".into());
+    };
+    if is_disallowed_mirror_host(host) {
+        return Err("GitHub 镜像地址不允许指向本机或内网地址。".into());
     }
     if !parsed.username().is_empty() || parsed.password().is_some() {
         return Err("GitHub 镜像地址不允许包含账号或密码。".into());
@@ -211,12 +269,38 @@ pub fn validate_anisette_url(raw: &str) -> Result<String, String> {
     }
 }
 
+pub fn default_update_channel() -> String {
+    if env!("CARGO_PKG_VERSION").contains('-') {
+        "snapshot".to_string()
+    } else {
+        "stable".to_string()
+    }
+}
+
+pub fn validate_update_channel(raw: &str) -> String {
+    if raw.trim().eq_ignore_ascii_case("snapshot") {
+        "snapshot".to_string()
+    } else {
+        "stable".to_string()
+    }
+}
+
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppSettings {
     #[serde(default)]
     pub github_mirror: String,
     #[serde(default = "default_anisette")]
     pub anisette_url: String,
+    #[serde(default = "default_update_channel")]
+    pub update_channel: String,
+    #[serde(default = "default_true")]
+    pub auto_check_updates: bool,
+    #[serde(default)]
+    pub ignored_setup_version: Option<String>,
 }
 
 fn default_anisette() -> String {
@@ -228,6 +312,9 @@ impl Default for AppSettings {
         Self {
             github_mirror: String::new(),
             anisette_url: default_anisette(),
+            update_channel: default_update_channel(),
+            auto_check_updates: true,
+            ignored_setup_version: None,
         }
     }
 }
@@ -245,6 +332,11 @@ pub fn load_settings() -> AppSettings {
     if validate_anisette_url(&settings.anisette_url).is_err() {
         settings.anisette_url = default_anisette();
     }
+    settings.update_channel = validate_update_channel(&settings.update_channel);
+    settings.ignored_setup_version = settings
+        .ignored_setup_version
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
     settings
 }
 
@@ -252,6 +344,14 @@ pub fn save_settings(settings: &AppSettings) -> Result<(), String> {
     let validated = AppSettings {
         github_mirror: validate_https_mirror(&settings.github_mirror)?,
         anisette_url: validate_anisette_url(&settings.anisette_url)?,
+        update_channel: validate_update_channel(&settings.update_channel),
+        auto_check_updates: settings.auto_check_updates,
+        ignored_setup_version: settings
+            .ignored_setup_version
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string),
     };
     let _guard = STATE_FILE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let path = ensure_dir("state").join("settings.json");
@@ -376,5 +476,31 @@ impl AppState {
             #[cfg(target_os = "linux")]
             linux_clipboard: StdMutex::new(None),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mirror_rejects_ssrf_hosts_and_allows_public_https() {
+        assert!(validate_https_mirror("").unwrap().is_empty());
+        assert!(validate_https_mirror("https://gh-proxy.com").is_ok());
+        assert!(validate_https_mirror("https://mirror.example.org/prefix").is_ok());
+        assert!(validate_https_mirror("http://gh-proxy.com").is_err());
+        assert!(validate_https_mirror("https://localhost").is_err());
+        assert!(validate_https_mirror("https://127.0.0.1").is_err());
+        assert!(validate_https_mirror("https://[::1]").is_err());
+        assert!(validate_https_mirror("https://10.0.0.1").is_err());
+        assert!(validate_https_mirror("https://172.16.0.1").is_err());
+        assert!(validate_https_mirror("https://192.168.1.10").is_err());
+        assert!(validate_https_mirror("https://169.254.169.254").is_err());
+        assert!(validate_https_mirror("https://100.64.0.1").is_err());
+        assert!(validate_https_mirror("https://foo.local").is_err());
+        assert!(validate_https_mirror("https://bar.internal").is_err());
+        assert!(validate_https_mirror("https://[fc00::1]").is_err());
+        assert!(validate_https_mirror("https://[fe80::1]").is_err());
+        assert!(validate_https_mirror("https://[::ffff:127.0.0.1]").is_err());
     }
 }
