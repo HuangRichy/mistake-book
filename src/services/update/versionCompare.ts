@@ -17,6 +17,16 @@ export interface ReleaseCandidateLike {
 
 const NUMERIC_IDENT_RE = /^\d+$/;
 
+const PRERELEASE_STAGE_RANK: Readonly<Record<string, number>> = {
+  snapshot: 0,
+  dev: 1,
+  nightly: 2,
+  canary: 3,
+  alpha: 4,
+  beta: 5,
+  rc: 6,
+};
+
 /**
  * 规范化版本号字符串：去除首尾空白及前导 `v` / `V`。
  */
@@ -85,7 +95,7 @@ export function isPrereleaseVersion(raw: string | undefined | null): boolean {
 /**
  * 严格按 SemVer 2.0 规则比较两个版本号：
  * - 返回正数表示 a > b，负数表示 a < b，0 表示相等；
- * - 同主次修订号下，正式版高于任意预发布版（`0.4.0 > 0.4.0-snapshot.2 > 0.4.0-snapshot.1 > 0.3.5`）；
+ * - 同主次修订号下，正式版高于任意预发布版（`0.4.0 > 0.4.0-rc.1 > 0.4.0-beta.1 > 0.4.0-alpha.1 > 0.4.0-snapshot.2 > 0.4.0-snapshot.1 > 0.3.5`）；
  * - 预发布标识符中纯数字段按数值比较（`snapshot.10 > snapshot.2`），数字段优先级低于非数字段。
  */
 export function compareSemVer(
@@ -126,6 +136,11 @@ export function compareSemVer(
       // SemVer 2.0 §11.4.3：数字标识符优先级始终低于非数字标识符
       return numA ? -1 : 1;
     } else {
+      const rankA = PRERELEASE_STAGE_RANK[idA.toLowerCase()];
+      const rankB = PRERELEASE_STAGE_RANK[idB.toLowerCase()];
+      if (rankA !== undefined && rankB !== undefined && rankA !== rankB) {
+        return rankA - rankB;
+      }
       return idA < idB ? -1 : 1;
     }
   }

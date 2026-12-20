@@ -33,6 +33,31 @@ export interface AutoUpdateSnapshot {
 
 const LAUNCH_DELAY_MS = 2000;
 const COOLDOWN_MS = 6 * 60 * 60 * 1000;
+const FAILURE_BACKOFF_MS = 15 * 60 * 1000;
+const FAILURE_BACKOFF_KEY = 'mb_auto_update_last_failure_at';
+
+function readLastFailureAt(): number | null {
+  try {
+    const raw = window.localStorage.getItem(FAILURE_BACKOFF_KEY);
+    if (!raw) return null;
+    const n = Number(raw);
+    return Number.isFinite(n) && n > 0 ? n : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeLastFailureAt(ts: number | null): void {
+  try {
+    if (ts === null) {
+      window.localStorage.removeItem(FAILURE_BACKOFF_KEY);
+    } else {
+      window.localStorage.setItem(FAILURE_BACKOFF_KEY, String(ts));
+    }
+  } catch {
+    // ignore storage failures
+  }
+}
 
 let snapshot: AutoUpdateSnapshot = {
   availableRelease: null,
@@ -43,7 +68,12 @@ let snapshot: AutoUpdateSnapshot = {
 };
 
 const listeners = new Set<() => void>();
-let inFlightCheck: Promise<AppReleaseInfo | null> | null = null;
+let inFlightCheck: {
+  promise: Promise<AppReleaseInfo | null>;
+  trigger: CheckTrigger;
+  generation: number;
+} | null = null;
+let checkGeneration = 0;
 let initializedFromDb = false;
 
 function emit(next: Partial<AutoUpdateSnapshot>): void {
@@ -109,25 +139,57 @@ export async function ignoreAvailableUpdate(): Promise<void> {
   });
 }
 
+export async function resetAutoUpdateOnChannelChange(): Promise<void> {
+  checkGeneration += 1;
+  inFlightCheck = null;
+  writeLastFailureAt(null);
+  emit({
+    availableRelease: null,
+    bannerDismissed: false,
+    hasDot: false,
+    checking: false,
+  });
+  try {
+    await saveAutoUpdateSettings({ lastSuccessCheckAt: null });
+  } catch {
+    // ignore persistence errors during channel reset
+  }
+}
+
 export function runSilentUpdateCheck(
   trigger: CheckTrigger,
 ): Promise<AppReleaseInfo | null> {
   if (inFlightCheck) {
-    return inFlightCheck;
+    // 手动检查不复用静默检查或旧通道任务；静默检查则复用当前进行中任务
+    if (trigger !== 'manual' || inFlightCheck.trigger === 'manual') {
+      return inFlightCheck.promise;
+    }
+    checkGeneration += 1;
+    inFlightCheck = null;
   }
 
+  const generation = checkGeneration;
   const task = (async (): Promise<AppReleaseInfo | null> => {
     const settings = await getAutoUpdateSettings();
+    if (generation !== checkGeneration) return null;
     initializedFromDb = true;
     if (snapshot.autoCheckOnLaunch !== settings.autoCheckOnLaunch) {
       emit({ autoCheckOnLaunch: settings.autoCheckOnLaunch });
+    }
+
+    const now = Date.now();
+    if (trigger !== 'manual') {
+      const lastFailureAt = readLastFailureAt();
+      if (lastFailureAt !== null && now >= lastFailureAt && now - lastFailureAt < FAILURE_BACKOFF_MS) {
+        return null;
+      }
     }
 
     const shouldCheck = shouldRunSilentCheck({
       enabled: settings.autoCheckOnLaunch,
       trigger,
       lastSuccessCheckAt: settings.lastSuccessCheckAt,
-      now: Date.now(),
+      now,
       cooldownMs: COOLDOWN_MS,
     });
     if (!shouldCheck) {
@@ -149,14 +211,23 @@ export function runSilentUpdateCheck(
         platform,
       });
 
+      if (generation !== checkGeneration) {
+        return null;
+      }
+
       if (!isOfficialGitHubReleasePageUrl(release.releaseUrl)) {
         appLogger.warn('system', '静默更新检测跳过非官方发布页链接', {
           releaseUrl: release.releaseUrl,
         });
+        writeLastFailureAt(Date.now());
         return null;
       }
 
+      writeLastFailureAt(null);
       await saveAutoUpdateSettings({ lastSuccessCheckAt: Date.now() });
+      if (generation !== checkGeneration) {
+        return null;
+      }
 
       const decision = evaluateUpdateNotification({
         currentVersion: getCurrentAppVersion(),
@@ -182,6 +253,9 @@ export function runSilentUpdateCheck(
       });
       return null;
     } catch (err) {
+      if (generation === checkGeneration) {
+        writeLastFailureAt(Date.now());
+      }
       // 静默不打扰原则：无网络、超时、限流或解析失败时绝不弹窗、不弹错误 Toast
       appLogger.info('system', '静默更新检测已跳过', {
         trigger,
@@ -189,12 +263,14 @@ export function runSilentUpdateCheck(
       });
       return null;
     } finally {
-      emit({ checking: false });
-      inFlightCheck = null;
+      if (generation === checkGeneration) {
+        emit({ checking: false });
+        inFlightCheck = null;
+      }
     }
   })();
 
-  inFlightCheck = task;
+  inFlightCheck = { promise: task, trigger, generation };
   return task;
 }
 

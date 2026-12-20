@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { dict, type Lang } from '../i18n';
 import { formatSetupFriendlyError } from '../utils/friendlyError';
 
@@ -12,6 +12,16 @@ export default function FriendlyErrorBox({ error, lang, style }: FriendlyErrorBo
   const t = dict[lang];
   const [expanded, setExpanded] = useState(false);
   const [copied, setCopied] = useState(false);
+  const copyTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = null;
+      }
+    };
+  }, []);
 
   const info = useMemo(() => formatSetupFriendlyError(error), [error]);
 
@@ -50,7 +60,13 @@ export default function FriendlyErrorBox({ error, lang, style }: FriendlyErrorBo
         document.body.removeChild(ta);
       }
       setCopied(true);
-      window.setTimeout(() => setCopied(false), 2000);
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+      copyTimerRef.current = window.setTimeout(() => {
+        copyTimerRef.current = null;
+        setCopied(false);
+      }, 2000);
     } catch {
       setCopied(false);
     }

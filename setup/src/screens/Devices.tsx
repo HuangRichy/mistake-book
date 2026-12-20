@@ -100,19 +100,27 @@ export default function DevicesScreen({
 
   const anyInstallBusy = activeInstallSource !== null || busyUdid !== null;
 
-  const executeRenew = async (udid: string) => {
+  const executeRenew = async (
+    udid: string,
+    mode: 'keep_current' | 'install_new' = 'install_new',
+  ) => {
     if (anyInstallBusy || pairingBusyUdid !== null) return;
     if (!account?.signed_in) {
       setError(t.renewSignInFirst);
       return;
     }
     if (!onAcquireInstallSource('devices')) return;
+    const rec = records.find((r) => r.udid === udid);
+    const targetTag =
+      mode === 'keep_current' && rec?.release_tag && rec.release_tag !== 'local'
+        ? rec.release_tag
+        : null;
     setBusyUdid(udid);
     setProgress({ source: 'devices', text: t.renewing, pct: 8 });
     setError(null);
     setNotice(null);
     try {
-      await api.install(udid, null, 'devices');
+      await api.install(udid, null, 'devices', targetTag);
       await load();
     } catch (err) {
       setError(parseError(err).message);
@@ -366,7 +374,7 @@ export default function DevicesScreen({
                 onClick={() => {
                   const target = mobileUpdatePrompt.udid;
                   setMobileUpdatePrompt(null);
-                  void executeRenew(target);
+                  void executeRenew(target, 'keep_current');
                 }}
               >
                 {t.autoUpdateKeepCurrent}
@@ -377,7 +385,7 @@ export default function DevicesScreen({
                 onClick={() => {
                   const target = mobileUpdatePrompt.udid;
                   setMobileUpdatePrompt(null);
-                  void executeRenew(target);
+                  void executeRenew(target, 'install_new');
                 }}
               >
                 {t.autoUpdateInstallNew}

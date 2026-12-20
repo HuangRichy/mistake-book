@@ -25,6 +25,7 @@ import { LiquidSegmented } from '../../../components/LiquidSegmented';
 import { PlatformSwitch } from '../../../components/PlatformSwitch';
 import { DEFAULT_SELF_SIGNING_CONFIG } from '../../../db';
 import {
+  resetAutoUpdateOnChannelChange,
   setAutoCheckOnLaunch,
   useAutoUpdateState,
 } from '../../../services/update/autoUpdateChecker';
@@ -348,6 +349,7 @@ export function SigningUpdateSubpage({ onBack }: SigningUpdateSubpageProps) {
     } catch {
       // 忽略持久化异常，仍按新通道即时检查
     }
+    await resetAutoUpdateOnChannelChange();
     void refreshLatestRelease(config.githubMirror, true, nextChannel);
   };
 

@@ -157,10 +157,6 @@ export function shouldRunSilentCheck(input: SilentCheckInput): boolean {
   if (input.enabled === false) {
     return false;
   }
-  if (input.trigger === 'launch') {
-    return true;
-  }
-
   if (input.lastSuccessCheckAt === null) {
     return true;
   }

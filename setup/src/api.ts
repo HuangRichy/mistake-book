@@ -178,8 +178,9 @@ export const api = {
   install: (
     udid: string | null,
     localIpa: string | null,
-    source: 'setup' | 'devices' = 'setup'
-  ) => invoke<DeviceRecord>('install', { udid, localIpa, source }),
+    source: 'setup' | 'devices' = 'setup',
+    targetTag: string | null = null
+  ) => invoke<DeviceRecord>('install', { udid, localIpa, source, targetTag }),
   injectPairingFile: (udid: string) => invoke<PairingInjectResult>('inject_pairing_file', { udid }),
   exportPairingFile: (udid: string, savePath: string) =>
     invoke<PairingExportResult>('export_pairing_file', { udid, savePath }),

@@ -2398,6 +2398,15 @@ try {
       'key=sk-test1234567890abcdef',
       '{"api_key":"my-super-secret","password":"pw123","token":"tok999"}',
       'data:image/png;base64,AAAA1111BBBB2222',
+      'https://alice:s3cr3tpass@example.com/dav',
+      'X-Apple-GS-Token: super-gs-token-123',
+      'Set-Cookie: myacinfo=abc123; HttpOnly',
+      'dsid=1234567890',
+      'secret="top-secret-val"',
+      'password=my pass with spaces',
+      'user@example.org',
+      '/Users/alice/Documents/file.txt',
+      'C:\\Users\\Bob\\AppData\\Local\\app.log',
       '/Users/runner/work/mistake-book/mistake-book/src/index.ts:10:2',
       'A'.repeat(140),
     ].join('\n');
@@ -2409,6 +2418,15 @@ try {
     assert.ok(!redacted.includes('pw123'), 'JSON password must be redacted');
     assert.ok(!redacted.includes('tok999'), 'JSON token must be redacted');
     assert.ok(!redacted.includes('AAAA1111BBBB2222'), 'data URL base64 must be redacted');
+    assert.ok(!redacted.includes('s3cr3tpass'), 'URL password must be redacted');
+    assert.ok(!redacted.includes('super-gs-token-123'), 'x-apple header must be redacted');
+    assert.ok(!redacted.includes('myacinfo=abc123'), 'cookie must be redacted');
+    assert.ok(!redacted.includes('1234567890'), 'dsid must be redacted');
+    assert.ok(!redacted.includes('top-secret-val'), 'secret must be redacted');
+    assert.ok(!redacted.includes('my pass with spaces'), 'password with spaces must be redacted');
+    assert.ok(!redacted.includes('user@example.org'), 'email must be redacted');
+    assert.ok(!redacted.includes('/Users/alice/'), 'macOS home dir must be redacted');
+    assert.ok(!redacted.includes('C:\\Users\\Bob\\'), 'Windows home dir must be redacted');
     assert.ok(!redacted.includes('/Users/runner/work'), 'CI build path must be folded');
     assert.ok(redacted.includes('[BUILD_PATH]/index.ts:10:2'));
     assert.ok(redacted.includes('[REDACTED_BASE64]'));
@@ -2462,12 +2480,39 @@ try {
     } = await loadTsModule('src/services/update/autoUpdatePolicy.ts');
 
     assert.equal(compareSemver('0.4.0-snapshot.5', '0.4.0-snapshot.6'), -1);
+    assert.equal(compareSemver('0.4.0-snapshot.6', '0.4.0-alpha.1'), -1);
+    assert.equal(compareSemver('0.4.0-alpha.1', '0.4.0-beta.1'), -1);
+    assert.equal(compareSemver('0.4.0-beta.1', '0.4.0-rc.1'), -1);
+    assert.equal(compareSemver('0.4.0-rc.1', '0.4.0'), -1);
     assert.equal(compareSemver('0.4.0-snapshot.6', '0.4.0'), -1);
     assert.equal(compareSemver('v0.3.6', '0.3.6'), 0);
+
+    const { compareSemVer: compareSemVerCore } = await loadTsModule(
+      'src/services/update/versionCompare.ts',
+    );
+    assert.ok(compareSemVerCore('0.4.0-snapshot.6', '0.4.0-rc.1') < 0);
+    assert.ok(compareSemVerCore('0.4.0-rc.1', '0.4.0') < 0);
 
     assert.equal(
       shouldRunSilentCheck({ enabled: false, trigger: 'launch', lastSuccessCheckAt: null, now: 1000 }),
       false,
+    );
+    assert.equal(
+      shouldRunSilentCheck({ enabled: true, trigger: 'launch', lastSuccessCheckAt: null, now: 1000 }),
+      true,
+    );
+    assert.equal(
+      shouldRunSilentCheck({ enabled: true, trigger: 'launch', lastSuccessCheckAt: 1000, now: 1000 + 60_000 }),
+      false,
+    );
+    assert.equal(
+      shouldRunSilentCheck({
+        enabled: true,
+        trigger: 'launch',
+        lastSuccessCheckAt: 1000,
+        now: 1000 + 6 * 60 * 60 * 1000,
+      }),
+      true,
     );
     assert.equal(
       shouldRunSilentCheck({ enabled: false, trigger: 'manual', lastSuccessCheckAt: 1000, now: 1001 }),

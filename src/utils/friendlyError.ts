@@ -31,13 +31,23 @@ interface ErrorRule {
 const DATA_URL_BASE64_RE = /data:[^\s,"'<>]*;base64,[A-Za-z0-9+/=_-]+/gi;
 const LONG_BASE64_RE =
   /(?<![A-Za-z0-9+/_.-])[A-Za-z0-9+/]{121,}={0,2}(?![A-Za-z0-9+/_.-])/g;
+const URL_CRED_RE = /(https?:\/\/)([^/\s:@]+:[^/\s@]*@)/gi;
 const SK_KEY_RE = /\bsk-[A-Za-z0-9_-]+/gi;
 const BEARER_RE = /\b(Bearer)\s+(?!\[REDACTED\])[A-Za-z0-9._~+/=-]+/gi;
 const BASIC_RE = /\b(Basic)\s+(?!\[REDACTED\])[A-Za-z0-9+/=]+/gi;
+const X_APPLE_HEADER_RE =
+  /(\b(?:x-apple-[a-z0-9-]+|set-cookie|cookie|dsid)\s*[=:]\s*)(?!\[REDACTED\])([^\r\n;]+)/gi;
 const JSON_SECRET_RE =
-  /("(?:[A-Za-z0-9_-]*(?:api[_-]?key|password|token))"\s*:\s*")((?!\[REDACTED\])[^"]*)(")/gi;
+  /("(?:[A-Za-z0-9_-]*(?:api[_-]?key|password|token|secret|cookie|dsid|x-apple-[A-Za-z0-9-]+))"\s*:\s*")((?!\[REDACTED\])[^"]*)(")/gi;
+const KV_SECRET_QUOTED_RE =
+  /(\b(?:[A-Za-z0-9_-]*(?:api[_-]?key|password|token|secret|cookie|dsid))\s*[=:]\s*)(["'])(?!\[REDACTED\])([^\r\n"']*)(\2)/gi;
+const KV_SECRET_UNQUOTED_PASSWORD_RE =
+  /(\b(?:[A-Za-z0-9_-]*password)\s*[=:]\s*)(?!\[REDACTED\]|["'])([^\r\n,;&"'\}\]]+)/gi;
 const KV_SECRET_RE =
-  /(\b(?:[A-Za-z0-9_-]*(?:api[_-]?key|password|token))\s*[=:]\s*)(?!\[REDACTED\]|["']\[REDACTED\]["'])(["']?)([^\s&"',;}\]]+)(\2)/gi;
+  /(\b(?:[A-Za-z0-9_-]*(?:api[_-]?key|password|token|secret|cookie|dsid))\s*[=:]\s*)(?!\[REDACTED\]|["']\[REDACTED\]["'])(["']?)([^\s&"',;}\]]+)(\2)/gi;
+const EMAIL_RE = /\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g;
+const HOME_DIR_POSIX_RE = /\/(Users|home)\/[^/\s"'`<>()]+/g;
+const HOME_DIR_WIN_RE = /([A-Za-z]:\\Users\\)[^\\\s"'`<>()]+/gi;
 const BUILD_PATH_RE =
   /(?:[A-Za-z]:\\(?:Users\\runneradmin|a)\\[^\s"'`<>()]*|\/(?:home|Users)\/runner\/[^\s"'`<>()]*|(?:~\/)?\.cargo[\\/]registry[\\/][^\s"'`<>()]*)/gi;
 
@@ -55,6 +65,7 @@ export function redactSensitiveErrorText(raw: string): string {
   let text = raw;
 
   text = text.replace(DATA_URL_BASE64_RE, '[REDACTED_BASE64]');
+  text = text.replace(URL_CRED_RE, '$1***@');
   text = text.replace(LONG_BASE64_RE, (segment) => {
     if (/^\/(?:home|Users|usr|var|tmp|opt|root)\//.test(segment)) {
       return segment;
@@ -66,8 +77,14 @@ export function redactSensitiveErrorText(raw: string): string {
   text = text.replace(BEARER_RE, '$1 [REDACTED]');
   text = text.replace(BASIC_RE, '$1 [REDACTED]');
   text = text.replace(JSON_SECRET_RE, '$1[REDACTED]$3');
+  text = text.replace(X_APPLE_HEADER_RE, '$1[REDACTED]');
+  text = text.replace(KV_SECRET_QUOTED_RE, '$1$2[REDACTED]$4');
+  text = text.replace(KV_SECRET_UNQUOTED_PASSWORD_RE, '$1[REDACTED]');
   text = text.replace(KV_SECRET_RE, '$1$2[REDACTED]$4');
+  text = text.replace(EMAIL_RE, '***@***');
   text = text.replace(BUILD_PATH_RE, foldBuildPath);
+  text = text.replace(HOME_DIR_POSIX_RE, '/$1/***');
+  text = text.replace(HOME_DIR_WIN_RE, '$1***');
 
   return text;
 }

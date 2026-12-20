@@ -749,6 +749,7 @@ pub async fn install(
     udid: Option<String>,
     local_ipa: Option<String>,
     source: Option<String>,
+    target_tag: Option<String>,
 ) -> CmdResult<DeviceRecord> {
     let _op_guard = ActiveOperationGuard::try_acquire(
         state.inner().clone(),
@@ -844,7 +845,14 @@ pub async fn install(
             (pb, "local".to_string())
         }
         None => {
-            let rel = release::latest().await.map_err(ApiError::msg)?;
+            let pinned_tag = target_tag
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("local"));
+            let rel = match pinned_tag {
+                Some(tag) => release::by_tag(tag).await.map_err(ApiError::msg)?,
+                None => release::latest().await.map_err(ApiError::msg)?,
+            };
             let pb = release::download(&app, &rel, &task_source)
                 .await
                 .map_err(ApiError::msg)?;

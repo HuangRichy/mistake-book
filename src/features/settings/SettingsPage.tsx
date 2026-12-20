@@ -29,6 +29,7 @@ import { isNativeIOSPlatform } from 'native-ios-kit';
 import { LiquidSegmented } from '../../components/LiquidSegmented';
 import { PlatformSwitch } from '../../components/PlatformSwitch';
 import {
+  resetAutoUpdateOnChannelChange,
   setAutoCheckOnLaunch,
   useAutoUpdateState,
 } from '../../services/update/autoUpdateChecker';
@@ -1331,6 +1332,7 @@ export function SettingsPage({ viewport }: SettingsPageProps = {}) {
       } catch {
         // 忽略持久化异常，仍按新通道即时检查
       }
+      await resetAutoUpdateOnChannelChange();
       void handleCheckPlatformUpdate(nextChannel);
     },
     [updateChannel, handleCheckPlatformUpdate],
