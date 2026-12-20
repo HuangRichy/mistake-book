@@ -89,6 +89,7 @@ import { useIsTabActive } from '../../utils/tabActive';
 import { useGlassPreferences, useThemeMode } from '../../utils/theme';
 import { refreshCaptureVlmConfig } from '../capture/captureStore';
 import {
+  buildPdfExportFilename,
   loadPdfFilenameTemplate,
   subscribePdfFilenameTemplate,
 } from '../print/printFilename';
@@ -1410,7 +1411,11 @@ export function SettingsPage({ viewport }: SettingsPageProps = {}) {
           />
           <SettingsIndexRow
             title={t('settings.row.printExport')}
-            value={pdfFilenameTemplate}
+            value={buildPdfExportFilename(pdfFilenameTemplate, {
+              folder: t('library.allQuestions'),
+              subject: t('subject.math'),
+              count: 12,
+            })}
             icon={Printer}
             iconColor="var(--lg-icon-orange)"
             onClick={() => handleOpenSubpage('print_export')}
