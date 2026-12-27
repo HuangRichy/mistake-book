@@ -231,6 +231,12 @@ jobs:
             /usr/libexec/PlistBuddy -c "Add :$KEY:3 string UIInterfaceOrientationLandscapeRight" "$PLIST"
           done
 
+          # 开启「文件」App 共享与原地打开文档支持，便于用户访问与恢复 Documents/AutoBackup 自动备份
+          /usr/libexec/PlistBuddy -c "Set :UIFileSharingEnabled true" "$PLIST" 2>/dev/null || \
+            /usr/libexec/PlistBuddy -c "Add :UIFileSharingEnabled bool true" "$PLIST"
+          /usr/libexec/PlistBuddy -c "Set :LSSupportsOpeningDocumentsInPlace true" "$PLIST" 2>/dev/null || \
+            /usr/libexec/PlistBuddy -c "Add :LSSupportsOpeningDocumentsInPlace bool true" "$PLIST"
+
       - name: 注入 iOS 浅色 / 深色 / 着色 App 图标集
         run: |
           ICON_SET="ios/App/App/Assets.xcassets/AppIcon.appiconset"

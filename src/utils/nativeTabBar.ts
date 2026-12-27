@@ -1,4 +1,5 @@
 import { useEffect, useSyncExternalStore } from 'react';
+import { isNativeIOSPlatform, NativeIOSKit } from 'native-ios-kit';
 import { useIsTabActive } from './tabActive';
 
 /**
@@ -9,9 +10,49 @@ import { useIsTabActive } from './tabActive';
 let modalOverlayLockCount = 0;
 let subpageTabBarLockCount = 0;
 const listeners = new Set<() => void>();
+const overlayCacheResetters = new Set<() => void>();
 
 function emit(): void {
   listeners.forEach((listener) => listener());
+}
+
+/**
+ * 注册 JS 侧浮层去重缓存清理回调（由 nativeIOSKit.ts 注册，避免模块循环依赖）
+ */
+export function registerOverlayCacheResetter(resetter: () => void): () => void {
+  overlayCacheResetters.add(resetter);
+  return () => {
+    overlayCacheResetters.delete(resetter);
+  };
+}
+
+/**
+ * 立即归零所有底栏/模态隐藏引用计数并通知订阅者
+ */
+export function resetTabBarLocks(): void {
+  modalOverlayLockCount = 0;
+  subpageTabBarLockCount = 0;
+  emit();
+}
+
+/**
+ * 无条件重置 JS 锁计数、通知订阅者、清理 JS 浮层去重缓存并调用原生 NativeIOSKit.resetAllOverlays()
+ */
+export function resetAllOverlays(): Promise<void> {
+  modalOverlayLockCount = 0;
+  subpageTabBarLockCount = 0;
+  emit();
+  overlayCacheResetters.forEach((resetter) => {
+    try {
+      resetter();
+    } catch {
+      // ignore individual resetter errors so native cleanup always proceeds
+    }
+  });
+  if (isNativeIOSPlatform()) {
+    return NativeIOSKit.resetAllOverlays().catch(() => undefined);
+  }
+  return Promise.resolve();
 }
 
 function subscribe(listener: () => void): () => void {

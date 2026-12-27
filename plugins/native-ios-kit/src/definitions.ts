@@ -502,12 +502,86 @@ export interface PickPhotosResult {
   images: PickedPhotoItem[];
 }
 
+export interface SetSecureSecretOptions {
+  key: string;
+  value: string;
+}
+
+export interface SecureSecretKeyOptions {
+  key: string;
+}
+
+export interface SecureSecretResult {
+  supported: boolean;
+  ok: boolean;
+  value?: string;
+  osStatus: number;
+  error?: string;
+}
+
+export type NativeVerticalBarEdge = 'none' | 'left' | 'right';
+
+export interface VerticalBarEdgeEvent {
+  verticalBarEdge: NativeVerticalBarEdge;
+  insetPt: number;
+}
+
+export interface WriteAutoBackupOptions {
+  zipBase64: string;
+  meta: Record<string, unknown> | string;
+}
+
+export interface WriteAutoBackupResult {
+  ok: boolean;
+  path?: string;
+  sizeBytes?: number;
+  writtenAt?: string;
+  error?: string;
+}
+
+export interface ReadAutoBackupMetaResult {
+  exists: boolean;
+  meta: Record<string, unknown> | null;
+  sizeBytes?: number;
+  updatedAt?: string;
+}
+
+export interface CheckPendingRestoreResult {
+  exists: boolean;
+  sizeBytes?: number;
+  modifiedAt?: string;
+}
+
+export interface ReadPendingRestoreResult {
+  ok: boolean;
+  exists: boolean;
+  zipBase64?: string;
+  sizeBytes?: number;
+  error?: string;
+}
+
+export interface ConsumePendingRestoreResult {
+  ok: boolean;
+  removed: boolean;
+  error?: string;
+}
+
 export interface NativeIOSKitPlugin {
   showTabBar(options: ShowTabBarOptions): Promise<void>;
   hideTabBar(): Promise<void>;
   setActiveTab(options: SetActiveTabOptions): Promise<void>;
   setGlassStyle(options: SetGlassStyleOptions): Promise<void>;
   getSystemGlassPreferences(): Promise<SystemGlassPreferences>;
+  resetAllOverlays(): Promise<void>;
+  getVerticalBarEdge(): Promise<VerticalBarEdgeEvent>;
+  setSecureSecret(options: SetSecureSecretOptions): Promise<SecureSecretResult>;
+  getSecureSecret(options: SecureSecretKeyOptions): Promise<SecureSecretResult>;
+  deleteSecureSecret(options: SecureSecretKeyOptions): Promise<SecureSecretResult>;
+  writeAutoBackup(options: WriteAutoBackupOptions): Promise<WriteAutoBackupResult>;
+  readAutoBackupMeta(): Promise<ReadAutoBackupMetaResult>;
+  checkPendingRestore(): Promise<CheckPendingRestoreResult>;
+  readPendingRestore(): Promise<ReadPendingRestoreResult>;
+  consumePendingRestore(): Promise<ConsumePendingRestoreResult>;
   exportPdf(options: ExportPdfOptions): Promise<ExportPdfResult>;
   printPdf(options: ExportPdfOptions): Promise<PrintPdfResult>;
   setTopBar(options: SetTopBarOptions): Promise<void>;
@@ -546,6 +620,10 @@ export interface NativeIOSKitPlugin {
   addListener(
     eventName: 'systemGlassPreferencesChanged',
     listenerFunc: (event: SystemGlassPreferences) => void,
+  ): Promise<PluginListenerHandle>;
+  addListener(
+    eventName: 'verticalBarEdgeChanged',
+    listenerFunc: (event: VerticalBarEdgeEvent) => void,
   ): Promise<PluginListenerHandle>;
   addListener(
     eventName: 'topBarItemPressed',

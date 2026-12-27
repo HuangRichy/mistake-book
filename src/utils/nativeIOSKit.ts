@@ -9,6 +9,8 @@ import {
   type CaptureDeepLinkEvent,
   type CaptureLiveActivityMode,
   type CaptureLiveActivityStatus,
+  type CheckPendingRestoreResult,
+  type ConsumePendingRestoreResult,
   type DeleteCachedThirdPartyIpaOptions,
   type DiscardStagedIpaOptions,
   type EndCaptureLiveActivityOptions,
@@ -32,20 +34,26 @@ import {
   type NativeTopBarMenuOption,
   type NativeOcrLineResult,
   type NativeOcrTokenResult,
+  type NativeVerticalBarEdge,
   type PickLocalIpaResult,
   type PreparedPackageInfo,
   type PrepareRenewalOrUpdateOptions,
   type PresentAlertOptions,
+  type ReadAutoBackupMetaResult,
+  type ReadPendingRestoreResult,
   type RecognizeTextLayoutOptions,
   type RecognizeTextLayoutResult,
   type RenewCachedThirdPartyAppOptions,
   type ScheduleExpiryReminderOptions,
   type ScheduleExpiryReminderResult,
+  type SecureSecretKeyOptions,
+  type SecureSecretResult,
   type SelfPreparedLocalOutcome,
   type SelfSigningPairingImportedEvent,
   type SelfSigningProgressEvent,
   type SelfSigningTrustedNumber,
   type SelfSigningTwoFactorEvent,
+  type SetSecureSecretOptions,
   type SetTopBarOptions,
   type ShowFloatingActionBarOptions,
   type SigningStatusResult,
@@ -54,6 +62,9 @@ import {
   type Submit2FAOptions,
   type ThirdPartyInstalledOutcome,
   type UpdateCaptureLiveActivityOptions,
+  type VerticalBarEdgeEvent,
+  type WriteAutoBackupOptions,
+  type WriteAutoBackupResult,
 } from 'native-ios-kit';
 import {
   harmonyHideTopBar,
@@ -69,10 +80,14 @@ import {
   isNativeHarmonyPlatform,
   subscribeHarmonyEvent,
 } from './harmonyBridge';
-import { useIsNativeTabBarSuppressed } from './nativeTabBar';
+import {
+  registerOverlayCacheResetter,
+  resetAllOverlays,
+  useIsNativeTabBarSuppressed,
+} from './nativeTabBar';
 import { useIsTabActive } from './tabActive';
 
-export { isNativeIOSPlatform };
+export { isNativeIOSPlatform, resetAllOverlays };
 
 /**
  * 判断当前是否运行在具备原生导航壳（顶栏 / 底栏 / 悬浮操作栏 / 原生弹窗）的宿主中（iOS 或 HarmonyOS NEXT）
@@ -89,6 +104,8 @@ export type {
   CaptureDeepLinkEvent,
   CaptureLiveActivityMode,
   CaptureLiveActivityStatus,
+  CheckPendingRestoreResult,
+  ConsumePendingRestoreResult,
   DeleteCachedThirdPartyIpaOptions,
   DiscardStagedIpaOptions,
   EndCaptureLiveActivityOptions,
@@ -112,20 +129,26 @@ export type {
   NativeTopBarMenuOption,
   NativeOcrLineResult,
   NativeOcrTokenResult,
+  NativeVerticalBarEdge,
   PickLocalIpaResult,
   PreparedPackageInfo,
   PrepareRenewalOrUpdateOptions,
   PresentAlertOptions,
+  ReadAutoBackupMetaResult,
+  ReadPendingRestoreResult,
   RecognizeTextLayoutOptions,
   RecognizeTextLayoutResult,
   RenewCachedThirdPartyAppOptions,
   ScheduleExpiryReminderOptions,
   ScheduleExpiryReminderResult,
+  SecureSecretKeyOptions,
+  SecureSecretResult,
   SelfPreparedLocalOutcome,
   SelfSigningPairingImportedEvent,
   SelfSigningProgressEvent,
   SelfSigningTrustedNumber,
   SelfSigningTwoFactorEvent,
+  SetSecureSecretOptions,
   SetTopBarOptions,
   ShowFloatingActionBarOptions,
   SigningStatusResult,
@@ -134,6 +157,9 @@ export type {
   Submit2FAOptions,
   ThirdPartyInstalledOutcome,
   UpdateCaptureLiveActivityOptions,
+  VerticalBarEdgeEvent,
+  WriteAutoBackupOptions,
+  WriteAutoBackupResult,
 };
 
 const useIsomorphicLayoutEffect =
@@ -246,6 +272,27 @@ function cancelPendingFloatingBarRaf(): void {
 function isInTabSwitchWindow(): boolean {
   return Date.now() < tabSwitchInstantUntil;
 }
+
+registerOverlayCacheResetter(() => {
+  cancelPendingTopBarRaf();
+  cancelPendingFloatingBarRaf();
+  topBarFlushScheduled = false;
+  topBarForcePending = false;
+  tabSwitchSyncPending = false;
+  floatingBarFlushScheduled = false;
+  floatingBarForcePending = false;
+  floatingBarTabSwitchPending = false;
+  pendingClearTabIndices.clear();
+  lastPushedTopBarSig = null;
+  lastPushedFloatingBarSig = null;
+  activeTopBarEntry = null;
+  activeFloatingBarEntry = null;
+  globalOverlaySuppressed = false;
+  isPrintingSuppressed = false;
+  isPdfExportSuppressed = false;
+  isAlertPresenting = false;
+  tabSwitchInstantUntil = 0;
+});
 
 /**
  * 切主 Tab 时调用：
@@ -1111,6 +1158,163 @@ export async function recognizeNativeIOSTextLayout(
     return await NativeIOSKit.recognizeTextLayout(options);
   } catch {
     return { supported: false, engine: 'none', elapsedMs: 0, lines: [] };
+  }
+}
+
+// MARK: - iOS Keychain 安全密钥保险箱
+
+export async function setNativeSecureSecret(
+  key: string,
+  value: string,
+): Promise<SecureSecretResult> {
+  if (!isNativeIOSPlatform()) {
+    return { supported: false, ok: false, osStatus: -4, error: 'keychain_unavailable_on_web' };
+  }
+  try {
+    return await NativeIOSKit.setSecureSecret({ key, value });
+  } catch (err) {
+    return {
+      supported: false,
+      ok: false,
+      osStatus: -1,
+      error: err instanceof Error ? err.message : 'keychain_error',
+    };
+  }
+}
+
+export async function getNativeSecureSecret(key: string): Promise<SecureSecretResult> {
+  if (!isNativeIOSPlatform()) {
+    return { supported: false, ok: false, osStatus: -4, error: 'keychain_unavailable_on_web' };
+  }
+  try {
+    return await NativeIOSKit.getSecureSecret({ key });
+  } catch (err) {
+    return {
+      supported: false,
+      ok: false,
+      osStatus: -1,
+      error: err instanceof Error ? err.message : 'keychain_error',
+    };
+  }
+}
+
+export async function deleteNativeSecureSecret(key: string): Promise<SecureSecretResult> {
+  if (!isNativeIOSPlatform()) {
+    return { supported: false, ok: false, osStatus: -4, error: 'keychain_unavailable_on_web' };
+  }
+  try {
+    return await NativeIOSKit.deleteSecureSecret({ key });
+  } catch (err) {
+    return {
+      supported: false,
+      ok: false,
+      osStatus: -1,
+      error: err instanceof Error ? err.message : 'keychain_error',
+    };
+  }
+}
+
+// MARK: - iPhone Duo 硬件侧边竖向 Dock 边缘状态
+
+export async function getNativeVerticalBarEdge(): Promise<VerticalBarEdgeEvent> {
+  if (!isNativeIOSPlatform()) {
+    return { verticalBarEdge: 'none', insetPt: 0 };
+  }
+  try {
+    return await NativeIOSKit.getVerticalBarEdge();
+  } catch {
+    return { verticalBarEdge: 'none', insetPt: 0 };
+  }
+}
+
+export function subscribeVerticalBarEdgeChanged(
+  listener: (event: VerticalBarEdgeEvent) => void,
+): () => void {
+  if (!isNativeIOSPlatform()) return () => undefined;
+  let disposed = false;
+  let removeHandle: (() => Promise<void>) | null = null;
+  void NativeIOSKit.addListener('verticalBarEdgeChanged', listener)
+    .then((handle) => {
+      if (disposed) {
+        void handle.remove();
+      } else {
+        removeHandle = () => handle.remove();
+      }
+    })
+    .catch(() => undefined);
+  return () => {
+    disposed = true;
+    void removeHandle?.();
+  };
+}
+
+// MARK: - iOS Files 共享目录原子自动备份 I/O（Documents/AutoBackup/）
+
+export async function writeNativeAutoBackup(
+  options: WriteAutoBackupOptions,
+): Promise<WriteAutoBackupResult> {
+  if (!isNativeIOSPlatform()) {
+    return { ok: false, error: 'auto_backup_unavailable_on_web' };
+  }
+  try {
+    return await NativeIOSKit.writeAutoBackup(options);
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'write_auto_backup_failed',
+    };
+  }
+}
+
+export async function readNativeAutoBackupMeta(): Promise<ReadAutoBackupMetaResult> {
+  if (!isNativeIOSPlatform()) {
+    return { exists: false, meta: null };
+  }
+  try {
+    return await NativeIOSKit.readAutoBackupMeta();
+  } catch {
+    return { exists: false, meta: null };
+  }
+}
+
+export async function checkNativePendingRestore(): Promise<CheckPendingRestoreResult> {
+  if (!isNativeIOSPlatform()) {
+    return { exists: false };
+  }
+  try {
+    return await NativeIOSKit.checkPendingRestore();
+  } catch {
+    return { exists: false };
+  }
+}
+
+export async function readNativePendingRestore(): Promise<ReadPendingRestoreResult> {
+  if (!isNativeIOSPlatform()) {
+    return { ok: false, exists: false, error: 'auto_backup_unavailable_on_web' };
+  }
+  try {
+    return await NativeIOSKit.readPendingRestore();
+  } catch (err) {
+    return {
+      ok: false,
+      exists: false,
+      error: err instanceof Error ? err.message : 'read_pending_restore_failed',
+    };
+  }
+}
+
+export async function consumeNativePendingRestore(): Promise<ConsumePendingRestoreResult> {
+  if (!isNativeIOSPlatform()) {
+    return { ok: false, removed: false, error: 'auto_backup_unavailable_on_web' };
+  }
+  try {
+    return await NativeIOSKit.consumePendingRestore();
+  } catch (err) {
+    return {
+      ok: false,
+      removed: false,
+      error: err instanceof Error ? err.message : 'consume_pending_restore_failed',
+    };
   }
 }
 
