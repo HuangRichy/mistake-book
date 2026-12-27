@@ -1,0 +1,50 @@
+<Page
+    x:Class="MistakeBook.Setup.Views.SettingsPage"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+
+    <ScrollViewer VerticalScrollBarVisibility="Auto">
+        <StackPanel Spacing="16" MaxWidth="780" HorizontalAlignment="Left">
+            <TextBlock Text="设置与驱动体检" Style="{ThemeResource TitleTextBlockStyle}" />
+
+            <InfoBar x:Name="StatusBanner" IsOpen="False" IsClosable="True" />
+
+            <!-- Apple Driver Health Card -->
+            <Expander Header="Windows Apple 驱动体检" IsExpanded="True" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch">
+                <StackPanel Spacing="10">
+                    <StackPanel Orientation="Horizontal" Spacing="10">
+                        <Button x:Name="RunHealthBtn" Content="重新体检" Style="{ThemeResource AccentButtonStyle}" Click="RunHealthBtn_Click" />
+                        <ProgressRing x:Name="HealthRing" IsActive="False" Width="20" Height="20" />
+                        <TextBlock x:Name="HealthSummaryText" VerticalAlignment="Center" FontWeight="SemiBold" />
+                    </StackPanel>
+                    <TextBlock x:Name="HealthDetailsText" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                    <InfoBar x:Name="HealthAdviceBar" IsOpen="False" IsClosable="False" />
+                </StackPanel>
+            </Expander>
+
+            <!-- Window Backdrop Selector (Win11: 5 modes, Win10: 3 modes) -->
+            <Expander Header="外观与系统材质 (Backdrop)" IsExpanded="True" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch">
+                <StackPanel Spacing="10">
+                    <ComboBox x:Name="BackdropCombo" Header="窗口背景材质" HorizontalAlignment="Stretch" SelectionChanged="BackdropCombo_SelectionChanged" />
+                    <TextBlock x:Name="BackdropOsNote" Style="{ThemeResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
+                </StackPanel>
+            </Expander>
+
+            <!-- Network, Mirror, Channel, Reminders & Auto-Backup -->
+            <Expander Header="网络、镜像与提醒策略" IsExpanded="True" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch">
+                <StackPanel Spacing="12">
+                    <TextBox x:Name="MirrorBox" Header="GitHub HTTPS 加速镜像（留空直连官方）" PlaceholderText="https://gh-proxy.com" />
+                    <TextBox x:Name="AnisetteBox" Header="Anisette v3 服务器地址" PlaceholderText="https://ani.sidestore.io" />
+                    <ComboBox x:Name="ChannelCombo" Header="更新通道" HorizontalAlignment="Stretch">
+                        <ComboBoxItem Content="正式稳定版 (stable)" Tag="stable" />
+                        <ComboBoxItem Content="预览测试版 (snapshot / beta)" Tag="snapshot" />
+                    </ComboBox>
+                    <ToggleSwitch x:Name="AutoUpdateToggle" Header="启动时自动检查桌面端与 iOS 版更新" />
+                    <ToggleSwitch x:Name="AutoBackupToggle" Header="连接设备时静默拉取自动备份（每设备保留 10 份）" />
+                    <ToggleSwitch x:Name="ExpiryReminderToggle" Header="证书到期前 24 小时发送 Windows 通知提醒" />
+                    <Button x:Name="SaveSettingsBtn" Content="保存设置" Style="{ThemeResource AccentButtonStyle}" Click="SaveSettingsBtn_Click" />
+                </StackPanel>
+            </Expander>
+        </StackPanel>
+    </ScrollViewer>
+</Page>

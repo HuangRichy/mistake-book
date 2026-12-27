@@ -1,0 +1,4 @@
+module CSetupCore {
+    header "setup_core.h"
+    export *
+}
