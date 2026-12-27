@@ -144,10 +144,12 @@ jobs:
       - name: Generate UniFFI Kotlin bindings
         working-directory: rust/mistake-core
         run: |
-          cargo build --features bindgen-cli --bin uniffi_bindgen --release
-          ./target/release/uniffi_bindgen generate \
-            --library ../../android-native/app/src/main/jniLibs/arm64-v8a/libmistake_core.so \
+          cargo build --lib
+          cargo build --features bindgen-cli --bin uniffi_bindgen
+          ./target/debug/uniffi_bindgen generate \
+            --library target/debug/libmistake_core.so \
             --language kotlin \
+            --no-format \
             --out-dir ../../android-native/app/src/main/java
           test -d ../../android-native/app/src/main/java/com/local/mistakebook/core
           ls -la ../../android-native/app/src/main/java/com/local/mistakebook/core
