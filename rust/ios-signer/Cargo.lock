@@ -1688,7 +1688,7 @@ dependencies = [
 
 [[package]]
 name = "mistakebook_signer"
-version = "0.4.1"
+version = "0.4.2-beta.1"
 dependencies = [
  "hex",
  "idevice",

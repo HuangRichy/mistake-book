@@ -1,4 +1,5 @@
 import { NativeIOSKit, isNativeIOSPlatform } from 'native-ios-kit';
+import { db } from '../../db';
 import { appLogger } from '../../utils/appLogger';
 import {
   buildBackupZipArchive,
@@ -170,6 +171,17 @@ export function initAutoLocalBackupScheduler(): () => void {
   }
   initialized = true;
 
+  const scheduleFromHook = () => {
+    scheduleAutoLocalBackup();
+  };
+
+  db.questions.hook('creating', scheduleFromHook);
+  db.questions.hook('updating', scheduleFromHook);
+  db.questions.hook('deleting', scheduleFromHook);
+  db.folders.hook('creating', scheduleFromHook);
+  db.folders.hook('updating', scheduleFromHook);
+  db.folders.hook('deleting', scheduleFromHook);
+
   const handleVisibilityChange = () => {
     if (
       typeof document !== 'undefined' &&
@@ -189,6 +201,12 @@ export function initAutoLocalBackupScheduler(): () => void {
   return () => {
     initialized = false;
     cancelScheduledAutoLocalBackup();
+    db.questions.hook('creating').unsubscribe(scheduleFromHook);
+    db.questions.hook('updating').unsubscribe(scheduleFromHook);
+    db.questions.hook('deleting').unsubscribe(scheduleFromHook);
+    db.folders.hook('creating').unsubscribe(scheduleFromHook);
+    db.folders.hook('updating').unsubscribe(scheduleFromHook);
+    db.folders.hook('deleting').unsubscribe(scheduleFromHook);
     if (typeof document !== 'undefined') {
       document.removeEventListener('visibilitychange', handleVisibilityChange);
     }

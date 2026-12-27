@@ -58,10 +58,10 @@ export function getPlatformCapabilities(): PlatformCapabilities {
         : 'web';
 
   const isApplePlatform = isIOS || (platform === 'web' && isAppleBrowserUserAgent());
-  const supportsNativeOcr = isIOS || isAndroid;
+  const supportsNativeOcr = isIOS || isAndroid || isHarmony;
   const nativeOcrDisplayMode: NativeOcrDisplayMode = isIOS
     ? 'apple-vision'
-    : isAndroid
+    : isAndroid || isHarmony
       ? 'local-offline'
       : 'none';
 

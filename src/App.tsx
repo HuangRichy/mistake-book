@@ -4,7 +4,7 @@ import { Capacitor } from '@capacitor/core';
 import { BookOpen, Camera, PanelLeftClose, PanelLeftOpen, Settings } from 'lucide-react';
 import { isNativeIOSPlatform, NativeIOSKit } from 'native-ios-kit';
 import { TopScrollEdge } from './components/TopScrollEdge';
-import { useHasCapturePages } from './features/capture/captureStore';
+import { enqueueCaptureFiles, useHasCapturePages } from './features/capture/captureStore';
 import { LibraryPage } from './features/library/LibraryPage';
 import { useViewportMode } from './hooks/useViewportMode';
 import { buildNativeLocaleConfig, useI18n } from './i18n';
@@ -16,6 +16,8 @@ import {
 } from './services/update/autoUpdateChecker';
 import { dispatchBackPress } from './utils/androidBack';
 import {
+  harmonyConsumePendingSharedImages,
+  harmonyConvertCacheFileSrc,
   harmonyHideTopBar,
   harmonySetActionBar,
   harmonySetActiveTab,
@@ -30,6 +32,7 @@ import { haptics } from './utils/haptics';
 import {
   hasNativeShellChrome,
   notifyNativeTabSwitched,
+  resetAllOverlays,
   setNativeOverlaysSuppressed,
   subscribeCaptureDeepLink,
   syncNativeLocaleConfig,
@@ -175,6 +178,44 @@ export function App() {
     return () => window.cancelAnimationFrame(rafId);
   }, []);
 
+  // iOS 原生端：首帧无条件复位所有原生浮层与锁计数，根治后台挂起后 WKWebView 重载导致的串页残留
+  useLayoutEffect(() => {
+    if (!isNativeIOS) return;
+    resetAllOverlays();
+  }, [isNativeIOS]);
+
+  // iOS 原生端：挂载自动本地快照调度器，并检测 Documents/AutoBackup/pending-restore.zip
+  useEffect(() => {
+    if (!isNativeIOS) return;
+    let disposeScheduler: (() => void) | null = null;
+    let cancelled = false;
+    void import('./services/sync/autoLocalBackup')
+      .then(({ initAutoLocalBackupScheduler, checkAndPromptPendingRestore }) => {
+        if (cancelled) return;
+        disposeScheduler = initAutoLocalBackupScheduler();
+        void checkAndPromptPendingRestore({
+          confirmRestore: async (info) => {
+            const sizeMb = info.sizeBytes ? (info.sizeBytes / (1024 * 1024)).toFixed(1) : '?';
+            const message = `${t('dataBackup.importDesc')} (${sizeMb} MB)`;
+            const res = await NativeIOSKit.presentAlert({
+              title: t('dataBackup.importBtn'),
+              message,
+              actions: [
+                { id: 'cancel', title: t('common.cancel'), style: 'cancel' },
+                { id: 'restore', title: t('common.confirm'), style: 'default' },
+              ],
+            });
+            return res.actionId === 'restore';
+          },
+        }).catch(() => undefined);
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+      disposeScheduler?.();
+    };
+  }, [isNativeIOS, t]);
+
   // 记录真实 env(safe-area-inset-*) 至 localStorage，作为 Web / PWA 冷启动首帧兜底
   useEffect(() => {
     if (typeof document === 'undefined' || typeof window === 'undefined') return;
@@ -314,13 +355,16 @@ export function App() {
       if (!options?.skipHaptics) {
         void haptics.selection();
       }
+      if (activeTab === 'library' && nextTab !== 'library' && isNativeIOS) {
+        resetAllOverlays();
+      }
       const nextNavIdx = NAV_TAB_KEYS.indexOf(nextTab as NavTabKey);
       if (nextNavIdx >= 0) {
         notifyNativeTabSwitched(nextNavIdx);
       }
       setActiveTab(nextTab);
     },
-    [activeTab, isPrintPreview],
+    [activeTab, isNativeIOS, isPrintPreview],
   );
 
   const switchTabRef = useRef(switchTab);
@@ -665,6 +709,58 @@ export function App() {
       }
     };
   }, [isNativeIOS]);
+
+  // HarmonyOS NEXT 原生端：接收系统分享图片并直进拍题队列
+  useEffect(() => {
+    if (!isNativeHarmonyPlatform()) return;
+
+    let cancelled = false;
+    let draining = false;
+
+    const drainSharedImages = async () => {
+      if (draining || cancelled) return;
+      draining = true;
+      try {
+        const res = harmonyConsumePendingSharedImages();
+        if (!res.ok || res.images.length === 0) return;
+        const files: File[] = [];
+        for (const item of res.images) {
+          if (!item?.filePath) continue;
+          const src = harmonyConvertCacheFileSrc(item.filePath);
+          if (!src) continue;
+          try {
+            const resp = await fetch(src);
+            if (!resp.ok) continue;
+            const blob = await resp.blob();
+            if (blob.size <= 0) continue;
+            files.push(
+              new File([blob], item.fileName || 'shared-image.jpg', {
+                type: item.mimeType || blob.type || 'image/jpeg',
+              }),
+            );
+          } catch {
+            // 忽略单张失效缓存图片
+          }
+        }
+        if (!cancelled && files.length > 0) {
+          switchTabRef.current('capture', { skipHaptics: true });
+          enqueueCaptureFiles(files);
+        }
+      } finally {
+        draining = false;
+      }
+    };
+
+    void drainSharedImages();
+    const unsubscribe = subscribeHarmonyEvent('sharedImagesReceived', () => {
+      void drainSharedImages();
+    });
+
+    return () => {
+      cancelled = true;
+      unsubscribe();
+    };
+  }, []);
 
   const handleOpenSettings = useCallback(() => {
     switchTab('settings');
