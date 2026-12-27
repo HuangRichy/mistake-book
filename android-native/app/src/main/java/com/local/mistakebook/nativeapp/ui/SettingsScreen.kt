@@ -462,8 +462,8 @@ fun OnnxModelsScreen(
                                     onClick = { onDeleteTier(tier) },
                                     style = MochiButtonStyle.Text,
                                     colors = ui.feice.mochi.basic.MochiButtonDefaults.colors(MochiButtonStyle.Text).copy(
-                                        content = cs.error,
-                                        pressedContainer = cs.error.copy(alpha = 0.12f),
+                                        content = MochiTheme.colorScheme.error,
+                                        pressedContainer = MochiTheme.colorScheme.error.copy(alpha = 0.12f),
                                     ),
                                     minHeight = 34.dp,
                                 ) { Text("删除") }
