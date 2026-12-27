@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src 'none';" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no" />
+  <style>
+    :root { color-scheme: light dark; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      background: transparent;
+      color: #1C1C1E;
+      font-family: -apple-system, BlinkMacSystemFont, "Noto Sans CJK SC", "Noto Serif", sans-serif;
+      font-size: 16px;
+      line-height: 1.65;
+      word-break: break-word;
+    }
+    @media (prefers-color-scheme: dark) {
+      html, body { color: #F2F2F7; }
+      .math-block { background: rgba(255,255,255,0.06); border-color: rgba(255,255,255,0.12); }
+      .smiles-card { background: rgba(255,255,255,0.05); border-color: rgba(255,255,255,0.14); }
+      .smiles-code { color: #98D2FF; }
+    }
+    .content { padding: 8px 2px; }
+    .math-inline {
+      font-family: "Noto Serif", Georgia, "Times New Roman", serif;
+      font-style: italic;
+      padding: 0 2px;
+    }
+    .math-block {
+      display: block;
+      margin: 10px 0;
+      padding: 10px 14px;
+      border-radius: 12px;
+      border: 1px solid rgba(0,0,0,0.08);
+      background: rgba(0,0,0,0.03);
+      font-family: "Noto Serif", Georgia, "Times New Roman", serif;
+      text-align: center;
+      overflow-x: auto;
+    }
+    .frac {
+      display: inline-flex;
+      flex-direction: column;
+      align-items: center;
+      vertical-align: middle;
+      margin: 0 3px;
+      font-size: 0.92em;
+    }
+    .frac .num {
+      border-bottom: 1px solid currentColor;
+      padding: 0 3px 1px;
+      line-height: 1.2;
+    }
+    .frac .den {
+      padding: 1px 3px 0;
+      line-height: 1.2;
+    }
+    .smiles-card {
+      margin: 10px 0;
+      padding: 10px 12px;
+      border-radius: 12px;
+      border: 1px solid rgba(0,0,0,0.08);
+      background: rgba(0,0,0,0.025);
+    }
+    .smiles-label {
+      font-size: 11px;
+      opacity: 0.65;
+      margin-bottom: 4px;
+    }
+    .smiles-code {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 13px;
+      color: #0057B7;
+    }
+    p { margin: 6px 0; }
+  </style>
+</head>
+<body>
+  <div class="content">{{BODY}}</div>
+</body>
+</html>

@@ -1,0 +1,155 @@
+name: Build Android Native APK (Mochi + Rust)
+
+on:
+  push:
+    branches:
+      - main
+      - 'feat/**'
+    tags:
+      - 'v*'
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-android-native-apk:
+    name: Build Native Android APK (arm64-v8a)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Setup JDK 21
+        uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Setup Node 22
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+
+      - name: Setup Android SDK & NDK
+        uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407 # v3
+        with:
+          packages: 'tools platform-tools ndk;27.2.12479018 platforms;android-36 build-tools;36.0.0'
+
+      - name: Install Rust toolchain (aarch64-linux-android)
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          targets: aarch64-linux-android
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          workspaces: rust/mistake-core
+
+      - name: Setup Gradle 9.3.0 & cache
+        uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4
+        with:
+          gradle-version: '9.3.0'
+
+      - name: Install cargo-ndk
+        run: cargo install --locked cargo-ndk
+
+      - name: Build rust/mistake-core for arm64-v8a
+        working-directory: rust/mistake-core
+        env:
+          ANDROID_NDK_HOME: ${{ env.ANDROID_SDK_ROOT }}/ndk/27.2.12479018
+        run: |
+          mkdir -p ../../android-native/app/src/main/jniLibs
+          cargo ndk -t arm64-v8a -o ../../android-native/app/src/main/jniLibs build --release
+          test -s ../../android-native/app/src/main/jniLibs/arm64-v8a/libmistake_core.so
+
+      - name: Generate UniFFI Kotlin bindings
+        run: |
+          cargo build --manifest-path rust/mistake-core/Cargo.toml --features bindgen-cli --bin uniffi_bindgen --release
+          ./rust/mistake-core/target/release/uniffi_bindgen generate \
+            --library android-native/app/src/main/jniLibs/arm64-v8a/libmistake_core.so \
+            --language kotlin \
+            --out-dir android-native/app/src/main/java \
+            --config rust/mistake-core/uniffi.toml
+          test -d android-native/app/src/main/java/com/local/mistakebook/core
+          ls -la android-native/app/src/main/java/com/local/mistakebook/core
+
+      - name: Sync versionName and versionCode from package.json
+        run: |
+          set -euo pipefail
+          PKG_VERSION=$(node -e '
+            const pkg = require("./package.json");
+            const v = String(pkg.version || "").trim().replace(/^v/i, "");
+            if (!v || !/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+.*)?$/.test(v)) {
+              console.error("::error::Invalid version in package.json:", pkg.version);
+              process.exit(1);
+            }
+            process.stdout.write(v);
+          ')
+          APP_VERSION="$PKG_VERSION"
+          if [ "${GITHUB_REF_TYPE:-}" = "tag" ] && [[ "${GITHUB_REF_NAME:-}" == v* ]]; then
+            APP_VERSION="${GITHUB_REF_NAME#v}"
+          fi
+          BUILD_NUMBER=$(node scripts/version-code.mjs "$APP_VERSION" --format=android)
+          echo "APP_VERSION=$APP_VERSION" >> "$GITHUB_ENV"
+          echo "BUILD_NUMBER=$BUILD_NUMBER" >> "$GITHUB_ENV"
+
+          APP_VERSION="$APP_VERSION" BUILD_NUMBER="$BUILD_NUMBER" node -e '
+            const fs = require("fs");
+            const path = "android-native/app/build.gradle.kts";
+            let text = fs.readFileSync(path, "utf8");
+            text = text.replace(/versionCode\s*=\s*\d+/, `versionCode = ${process.env.BUILD_NUMBER}`);
+            text = text.replace(/versionName\s*=\s*"[^"]*"/, `versionName = "${process.env.APP_VERSION}"`);
+            fs.writeFileSync(path, text, "utf8");
+            console.log(`Synced android-native versionName="${process.env.APP_VERSION}", versionCode=${process.env.BUILD_NUMBER}`);
+          '
+
+      - name: Assemble Release APK (signed with release keystore or debug fallback)
+        id: build-apk
+        working-directory: android-native
+        env:
+          ANDROID_SIGNING_KEY_B64: ${{ secrets.ANDROID_SIGNING_KEY }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          chmod +x gradlew
+          KEYSTORE_PATH=""
+          cleanup() {
+            if [ -n "$KEYSTORE_PATH" ] && [ -f "$KEYSTORE_PATH" ]; then
+              rm -f "$KEYSTORE_PATH"
+            fi
+          }
+          trap cleanup EXIT
+
+          if [ -n "${ANDROID_SIGNING_KEY_B64:-}" ] && [ -n "${ANDROID_KEYSTORE_PASSWORD:-}" ] && [ -n "${ANDROID_KEY_ALIAS:-}" ] && [ -n "${ANDROID_KEY_PASSWORD:-}" ]; then
+            KEYSTORE_PATH="$RUNNER_TEMP/mistakebook-native-release.keystore"
+            printf '%s' "$ANDROID_SIGNING_KEY_B64" | tr -d '\r\n' | base64 -d > "$KEYSTORE_PATH"
+            export ANDROID_SIGNING_KEY="$KEYSTORE_PATH"
+            echo "Building with configured release signing keystore"
+          else
+            echo "Signing secrets not configured; falling back to Android debug keystore so APK installs directly"
+          fi
+
+          gradle :app:assembleRelease --no-daemon
+
+          APK_SRC="app/build/outputs/apk/release/app-release.apk"
+          if [ ! -f "$APK_SRC" ]; then
+            echo "::error::APK output not found at $APK_SRC"
+            exit 1
+          fi
+
+          APK_OUT="../MistakeBook-v${APP_VERSION}-android-native-arm64.apk"
+          cp "$APK_SRC" "$APK_OUT"
+          echo "apk_path=MistakeBook-v${APP_VERSION}-android-native-arm64.apk" >> "$GITHUB_OUTPUT"
+          ls -lh "$APK_OUT"
+
+      - name: Upload native Android APK artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: MistakeBook-android-native-apk
+          path: ${{ steps.build-apk.outputs.apk_path }}
+          if-no-files-found: error

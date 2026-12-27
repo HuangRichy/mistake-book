@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">錯題本 Beta</string>
+    <string name="tab_capture">拍題</string>
+    <string name="tab_library">題庫</string>
+    <string name="tab_settings">設定</string>
+    <string name="notify_channel_capture">識題進度</string>
+    <string name="notify_channel_capture_desc">多頁拍題辨識時於通知列顯示即時進度。</string>
+    <string name="notify_capture_title">正在辨識題目…</string>
+    <string name="notify_capture_done">辨識已完成</string>
+    <string name="pick_photos">從相簿選取</string>
+    <string name="run_ocr_layout">開始辨識</string>
+    <string name="bbox_editor_title">框選裁切</string>
+    <string name="mask_eraser_title">手寫筆跡擦除</string>
+    <string name="search_placeholder">搜尋題目、科目或標籤</string>
+    <string name="vault_active">金鑰已由系統安全加密儲存</string>
+    <string name="print_job_name">錯題本匯出</string>
+</resources>

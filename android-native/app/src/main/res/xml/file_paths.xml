@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <files-path name="backups" path="backups/" />
+    <files-path name="blobs" path="blobs/" />
+    <cache-path name="shared_incoming" path="shared-incoming/" />
+    <cache-path name="exports" path="exports/" />
+</paths>

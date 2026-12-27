@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">错题本 Beta</string>
+    <string name="tab_capture">拍题</string>
+    <string name="tab_library">题库</string>
+    <string name="tab_settings">设置</string>
+    <string name="notify_channel_capture">识题进度</string>
+    <string name="notify_channel_capture_desc">多页拍题识别时在通知栏显示实时进度。</string>
+    <string name="notify_capture_title">正在识别题目…</string>
+    <string name="notify_capture_done">识题已完成</string>
+    <string name="pick_photos">从相册选择</string>
+    <string name="run_ocr_layout">开始识别</string>
+    <string name="bbox_editor_title">框选裁剪</string>
+    <string name="mask_eraser_title">手写笔迹擦除</string>
+    <string name="search_placeholder">搜索题目、学科或标签</string>
+    <string name="vault_active">密钥已由系统安全加密保存</string>
+    <string name="print_job_name">错题本导出</string>
+</resources>
