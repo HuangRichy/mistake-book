@@ -14,6 +14,7 @@ import {
   ZoomOut,
 } from 'lucide-react';
 import { LiquidSegmented } from '../../components/LiquidSegmented';
+import { useDisableSwipeBack } from '../../components/SwipeBackContainer';
 import { useViewportMode } from '../../hooks/useViewportMode';
 import { t as translate, useI18n, type TranslationKey } from '../../i18n';
 import { useBackHandler } from '../../utils/androidBack';
@@ -152,6 +153,7 @@ export function MaskEraserModal({
   const isTabActive = useIsTabActive();
   const effectiveOpen = open && isTabActive;
   useHideNativeTabBar(effectiveOpen);
+  useDisableSwipeBack(effectiveOpen);
 
   const dialogRef = useRef<HTMLDialogElement | null>(null);
   const workspaceRef = useRef<HTMLDivElement | null>(null);

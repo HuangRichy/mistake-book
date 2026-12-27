@@ -1606,6 +1606,9 @@ const zhCN = {
   'figure.labelIndexed': '配图 {index}',
   'reviewCard.eraseShort': '擦笔迹',
   'reviewCard.figActionsAria': '{label} 操作',
+  'security.vaultStoredNote': '密钥已由系统安全加密保存，备份与云同步不会导出任何密钥。',
+  'aiModels.gemma4CatalogTitle': '端侧 Gemma 4 规格参考',
+  'aiModels.gemma4CatalogDesc': '适用于后续本地离线推理接入的多模态模型档位说明：',
 } as const;
 
 export type TranslationKey = keyof typeof zhCN;

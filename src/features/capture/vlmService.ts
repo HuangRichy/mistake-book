@@ -1,4 +1,4 @@
-import type { BBox, ThinkingPreference, VlmConfig } from '../../types/schema';
+import type { BBox, FileSliceOptions, ThinkingPreference, VlmConfig } from '../../types/schema';
 import {
   buildThinkingPatchCandidates,
   extractGeminiUsage,
@@ -9,6 +9,7 @@ import {
   isOpenAiReasoningTokenParamModel,
   type VlmUsageSummary,
 } from '../../services/ai/thinkingDialect';
+import { isAllowedSyncUrl } from '../../services/sync/webdavAdapter';
 import { appLogger } from '../../utils/appLogger';
 import {
   isSuspiciousStage2NewFigure,
@@ -94,6 +95,24 @@ export interface VlmCallOptions {
   imageSizeKb?: number;
   /** 阶段一已预先定位的插图坐标（整页 0–1000 内部 [ymin, xmin, ymax, xmax]），供阶段二准确写入 {{FIG_X}} 占位符 */
   existingFigures?: Array<{ id: string; bbox: BBox }>;
+  /** 多页 PDF / 长文档切片请求参数 */
+  fileSlice?: FileSliceOptions;
+}
+
+function appendFileSlicePromptHint(prompt: string, fileSlice?: FileSliceOptions): string {
+  if (!fileSlice) return prompt;
+  const parts: string[] = [];
+  if (typeof fileSlice.startPage === 'number' && Number.isFinite(fileSlice.startPage)) {
+    parts.push(`startPage=${Math.max(1, Math.floor(fileSlice.startPage))}`);
+  }
+  if (typeof fileSlice.endPage === 'number' && Number.isFinite(fileSlice.endPage)) {
+    parts.push(`endPage=${Math.max(1, Math.floor(fileSlice.endPage))}`);
+  }
+  if (typeof fileSlice.chunkIndex === 'number' && Number.isFinite(fileSlice.chunkIndex)) {
+    parts.push(`chunkIndex=${Math.max(0, Math.floor(fileSlice.chunkIndex))}`);
+  }
+  if (parts.length === 0) return prompt;
+  return `${prompt}\n[FileSlice: ${parts.join(', ')}]`;
 }
 
 /**
@@ -1578,8 +1597,43 @@ function parseDataUrl(dataUrl: string): { mimeType: string; base64Data: string }
 /**
  * 拼接 OpenAI 兼容接口的 /chat/completions 地址
  */
+const MAX_RETRY_AFTER_MS = 30_000;
+
+function assertAllowedVlmBaseUrl(rawUrl: string): string {
+  if (!isAllowedSyncUrl(rawUrl)) {
+    throw new Error(
+      '为保护 API 密钥安全，模型接口地址仅允许使用 https://（本地调试支持 localhost / 127.0.0.1 / 局域网地址）。',
+    );
+  }
+  return rawUrl;
+}
+
+/**
+ * 解析 HTTP Retry-After 响应头（支持数字秒数与 HTTP-date），并钳制在 [0, 30s] 范围内
+ */
+export function parseRetryAfterHeaderMs(
+  headerValue: string | null | undefined,
+  nowMs: number = Date.now(),
+): number | null {
+  if (!headerValue) return null;
+  const trimmed = headerValue.trim();
+  if (!trimmed) return null;
+
+  if (/^\d+(?:\.\d+)?$/.test(trimmed)) {
+    const seconds = Number(trimmed);
+    if (!Number.isFinite(seconds) || seconds < 0) return null;
+    return Math.min(MAX_RETRY_AFTER_MS, Math.round(seconds * 1000));
+  }
+
+  const parsedDateMs = Date.parse(trimmed);
+  if (!Number.isFinite(parsedDateMs)) return null;
+  return Math.min(MAX_RETRY_AFTER_MS, Math.max(0, parsedDateMs - nowMs));
+}
+
 function buildOpenAiEndpoint(baseUrl: string): string {
-  const cleaned = (baseUrl.trim() || 'https://api.openai.com/v1').replace(/\/+$/, '');
+  const cleaned = assertAllowedVlmBaseUrl(
+    (baseUrl.trim() || 'https://api.openai.com/v1').replace(/\/+$/, ''),
+  );
   if (cleaned.endsWith('/chat/completions')) {
     return cleaned;
   }
@@ -1590,10 +1644,10 @@ function buildOpenAiEndpoint(baseUrl: string): string {
  * 拼接原生 Gemini generateContent 接口地址（鉴权改走 x-goog-api-key 请求头，不在 URL 中暴露密钥）
  */
 function buildGeminiEndpoint(baseUrl: string, model: string): string {
-  const cleanedBase = (
-    baseUrl.trim() || 'https://generativelanguage.googleapis.com'
-  ).replace(/\/+$/, '');
-  const trimmedModel = (model.trim() || 'gemini-2.5-flash').replace(/^\/+/, '');
+  const cleanedBase = assertAllowedVlmBaseUrl(
+    (baseUrl.trim() || 'https://generativelanguage.googleapis.com').replace(/\/+$/, ''),
+  );
+  const trimmedModel = (model.trim() || 'gemini-helium').replace(/^\/+/, '');
   const modelPath = trimmedModel.includes('/') ? trimmedModel : `models/${trimmedModel}`;
 
   if (cleanedBase.includes(':generateContent')) {
@@ -1609,10 +1663,10 @@ function buildGeminiEndpoint(baseUrl: string, model: string): string {
  * 拼接原生 Gemini SSE 流式接口地址（鉴权保留 x-goog-api-key 请求头）
  */
 function buildGeminiStreamEndpoint(baseUrl: string, model: string): string {
-  const cleanedBase = (
-    baseUrl.trim() || 'https://generativelanguage.googleapis.com'
-  ).replace(/\/+$/, '');
-  const trimmedModel = (model.trim() || 'gemini-2.5-flash').replace(/^\/+/, '');
+  const cleanedBase = assertAllowedVlmBaseUrl(
+    (baseUrl.trim() || 'https://generativelanguage.googleapis.com').replace(/\/+$/, ''),
+  );
+  const trimmedModel = (model.trim() || 'gemini-helium').replace(/^\/+/, '');
   const modelPath = trimmedModel.includes('/') ? trimmedModel : `models/${trimmedModel}`;
 
   const appendAltSse = (url: string): string => {
@@ -1663,6 +1717,7 @@ class RetryableHttpError extends Error {
   constructor(
     message: string,
     readonly status: number,
+    readonly retryAfterMs: number | null = null,
   ) {
     super(message);
     this.name = 'RetryableHttpError';
@@ -1824,7 +1879,11 @@ async function requestOpenAiVlm(
       }
     }
     if (isRetryableStatus(response.status)) {
-      throw new RetryableHttpError(msg, response.status);
+      throw new RetryableHttpError(
+        msg,
+        response.status,
+        parseRetryAfterHeaderMs(response.headers.get('retry-after')),
+      );
     }
     throw new Error(msg);
   }
@@ -1916,7 +1975,11 @@ async function requestGeminiVlm(
       }
     }
     if (isRetryableStatus(response.status)) {
-      throw new RetryableHttpError(msg, response.status);
+      throw new RetryableHttpError(
+        msg,
+        response.status,
+        parseRetryAfterHeaderMs(response.headers.get('retry-after')),
+      );
     }
     throw new Error(msg);
   }
@@ -2140,12 +2203,13 @@ async function invokeVlm(
             break;
           }
           if (err instanceof RetryableHttpError && attempt < MAX_RETRY_ATTEMPTS) {
-            const delayMs = RETRY_BACKOFF_MS[attempt] ?? 2500;
+            const delayMs = err.retryAfterMs ?? RETRY_BACKOFF_MS[attempt] ?? 2500;
             appLogger.warn('vlm', `VLM 请求遇 HTTP ${err.status}，${delayMs}ms 后退避重试`, {
               stage: options.stage,
               model: config.model,
               attempt: attempt + 1,
               status: err.status,
+              retryAfterMs: err.retryAfterMs ?? undefined,
             });
             await sleepWithAbort(delayMs, controller.signal);
             continue;
@@ -2207,8 +2271,10 @@ export async function detectPageLayoutFast(
   imageSize?: ImageDimensions,
   options?: VlmCallOptions,
 ): Promise<VlmLayoutParseResult> {
-  const userPrompt =
-    '按阅读顺序框出所有完整印刷体题目并逐题检查题号（例1/例2/变式/1.等）及题干是否有任意颜色圈画/打叉×/星号/下划线/手写演算，忽略翻页边缘残片。严格输出单行紧凑JSON：{"q":[{"l":"例2","b":[xmin,ymin,xmax,ymax],"f":[[...]],"m":"黑圈"}]}，无标记m填""，无插图f省略或[]，绝不转写题干。';
+  const userPrompt = appendFileSlicePromptHint(
+    '按阅读顺序框出所有完整印刷体题目并逐题检查题号（例1/例2/变式/1.等）及题干是否有任意颜色圈画/打叉×/星号/下划线/手写演算，忽略翻页边缘残片。严格输出单行紧凑JSON：{"q":[{"l":"例2","b":[xmin,ymin,xmax,ymax],"f":[[...]],"m":"黑圈"}]}，无标记m填""，无插图f省略或[]，绝不转写题干。',
+    options?.fileSlice,
+  );
 
   const { rawText, truncated, durationMs } = await invokeVlm(
     imageDataUrl,
@@ -2819,7 +2885,11 @@ async function requestLayoutStreamOnce(
         }
       }
       if (isRetryableStatus(response.status)) {
-        throw new RetryableHttpError(msg, response.status);
+        throw new RetryableHttpError(
+          msg,
+          response.status,
+          parseRetryAfterHeaderMs(response.headers.get('retry-after')),
+        );
       }
       throw new Error(msg);
     }
@@ -3052,8 +3122,10 @@ export async function detectPageLayoutFastStream(
     throw new Error('尚未配置视觉大模型 API Key，请先前往设置页面完成配置。');
   }
 
-  const userPrompt =
-    '按阅读顺序框出所有完整印刷体题目并逐题检查题号（例1/例2/变式/1.等）及题干是否有任意颜色圈画/打叉×/星号/下划线/手写演算，忽略翻页边缘残片。严格输出单行紧凑JSON：{"q":[{"l":"例2","b":[xmin,ymin,xmax,ymax],"f":[[...]],"m":"黑圈"}]}，无标记m填""，无插图f省略或[]，绝不转写题干。';
+  const userPrompt = appendFileSlicePromptHint(
+    '按阅读顺序框出所有完整印刷体题目并逐题检查题号（例1/例2/变式/1.等）及题干是否有任意颜色圈画/打叉×/星号/下划线/手写演算，忽略翻页边缘残片。严格输出单行紧凑JSON：{"q":[{"l":"例2","b":[xmin,ymin,xmax,ymax],"f":[[...]],"m":"黑圈"}]}，无标记m填""，无插图f省略或[]，绝不转写题干。',
+    options?.fileSlice,
+  );
 
   const thinkingMode: ThinkingPreference = options?.thinkingMode ?? 'off';
   const maxTokens = 2048;
@@ -3195,7 +3267,7 @@ export async function detectPageLayoutFastStream(
             break;
           }
           if (err instanceof RetryableHttpError && attempt < MAX_RETRY_ATTEMPTS) {
-            const delayMs = RETRY_BACKOFF_MS[attempt] ?? 2500;
+            const delayMs = err.retryAfterMs ?? RETRY_BACKOFF_MS[attempt] ?? 2500;
             await sleepWithAbort(delayMs, controller.signal);
             continue;
           }
@@ -3363,8 +3435,10 @@ export async function recognizeMistakesFromImage(
   imageSize?: ImageDimensions,
   options?: VlmCallOptions,
 ): Promise<VlmParseResult> {
-  const userPrompt =
-    '请按阅读顺序识别并框出图片中所有完整的印刷体题目（不要跳过未画圈的题，严禁把手写步骤单独识别成题）。为每道题准确填写 is_marked（是否有画圈/打叉/星号/红笔批注/荧光笔等手写错题标记）及简短 mark_reason，彻底剔除手写答案还原空白原题且不要生成解析；所有坐标必须使用 0 到 1000 的整数归一化坐标 [xmin, ymin, xmax, ymax]（左、上、右、下）。';
+  const userPrompt = appendFileSlicePromptHint(
+    '请按阅读顺序识别并框出图片中所有完整的印刷体题目（不要跳过未画圈的题，严禁把手写步骤单独识别成题）。为每道题准确填写 is_marked（是否有画圈/打叉/星号/红笔批注/荧光笔等手写错题标记）及简短 mark_reason，彻底剔除手写答案还原空白原题且不要生成解析；所有坐标必须使用 0 到 1000 的整数归一化坐标 [xmin, ymin, xmax, ymax]（左、上、右、下）。',
+    options?.fileSlice,
+  );
 
   const { rawText, truncated, durationMs } = await invokeVlm(
     imageDataUrl,

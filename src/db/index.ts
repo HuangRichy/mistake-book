@@ -384,6 +384,8 @@ export interface OrphanBlobGcResult {
 export interface OrphanBlobGcOptions {
   /** 软删除记录的本地保留保护期（默认 24 小时，避免误删待同步/待恢复题图） */
   gracePeriodMs?: number;
+  /** 未引用新建 Blob 的独立创建保护宽限期（默认 10 分钟，不受 gracePeriodMs: 0 影响） */
+  newBlobGracePeriodMs?: number;
   /** 最近一次成功同步时间戳（未同步的软删除题图强制保护） */
   lastSyncAt?: number;
 }
@@ -422,6 +424,36 @@ export async function withBlobGcSuspended<T>(fn: () => Promise<T>): Promise<T> {
 /**
  * 收集需要受 GC 保护的图片键：全部有效题目 + 尚未同步或处于保护期内的软删除题目
  */
+function addProtectedBlobKeysForQuestion(
+  target: Set<string>,
+  q: {
+    deleted?: boolean;
+    updatedAt?: number;
+    sourceBlobKey?: string;
+    croppedQuestionBlobKey?: string;
+    figures?: Array<{ blobKey?: string }>;
+  },
+  now: number,
+  gracePeriodMs: number,
+  lastSyncAt: number,
+): void {
+  if (q.deleted) {
+    const updatedAt = typeof q.updatedAt === 'number' ? q.updatedAt : 0;
+    const isUnsyncedDeletion = lastSyncAt > 0 ? updatedAt > lastSyncAt : true;
+    const isInGracePeriod = now - updatedAt < gracePeriodMs;
+    if (!isUnsyncedDeletion && !isInGracePeriod) {
+      return;
+    }
+  }
+  if (q.sourceBlobKey?.trim()) target.add(q.sourceBlobKey.trim());
+  if (q.croppedQuestionBlobKey?.trim()) target.add(q.croppedQuestionBlobKey.trim());
+  if (Array.isArray(q.figures)) {
+    for (const fig of q.figures) {
+      if (fig?.blobKey?.trim()) target.add(fig.blobKey.trim());
+    }
+  }
+}
+
 export function collectProtectedBlobKeysForGc(
   questions: Array<{
     deleted?: boolean;
@@ -438,23 +470,24 @@ export function collectProtectedBlobKeysForGc(
   const protectedKeys = new Set<string>();
 
   for (const q of questions) {
-    if (q.deleted) {
-      const updatedAt = typeof q.updatedAt === 'number' ? q.updatedAt : 0;
-      const isUnsyncedDeletion = lastSyncAt > 0 ? updatedAt > lastSyncAt : true;
-      const isInGracePeriod = now - updatedAt < gracePeriodMs;
-      if (!isUnsyncedDeletion && !isInGracePeriod) {
-        continue;
-      }
-    }
-    if (q.sourceBlobKey?.trim()) protectedKeys.add(q.sourceBlobKey.trim());
-    if (q.croppedQuestionBlobKey?.trim()) protectedKeys.add(q.croppedQuestionBlobKey.trim());
-    if (Array.isArray(q.figures)) {
-      for (const fig of q.figures) {
-        if (fig?.blobKey?.trim()) protectedKeys.add(fig.blobKey.trim());
-      }
-    }
+    addProtectedBlobKeysForQuestion(protectedKeys, q, now, gracePeriodMs, lastSyncAt);
   }
   return protectedKeys;
+}
+
+/**
+ * 解析新建 Blob 独立保护宽限期：确保传入 `{ gracePeriodMs: 0 }` 时绝不会连带禁用 10 分钟新建保护窗口
+ */
+export function resolveNewBlobGracePeriodMs(
+  options?: Pick<OrphanBlobGcOptions, 'gracePeriodMs' | 'newBlobGracePeriodMs'>,
+): number {
+  if (
+    typeof options?.newBlobGracePeriodMs === 'number' &&
+    Number.isFinite(options.newBlobGracePeriodMs)
+  ) {
+    return Math.max(0, options.newBlobGracePeriodMs);
+  }
+  return DEFAULT_NEW_BLOB_GRACE_MS;
 }
 
 /**
@@ -474,6 +507,7 @@ export function isBlobWithinNewGracePeriod(
 
 /**
  * 在单个 Dexie 读写事务中清理不再受保护的孤儿图片（与云同步/备份互斥，防止并发误删）
+ * - 使用游标 `.each()` 遍历 questions 与 blobs 以降低大数据量下的峰值内存占用
  */
 export async function gcOrphanBlobs(
   options?: OrphanBlobGcOptions,
@@ -500,18 +534,19 @@ export async function gcOrphanBlobs(
         skippedBecauseBusy = true;
         return;
       }
-      const questions = await db.questions.toArray();
       const nowMs = Date.now();
       const effectiveGraceMs = options?.gracePeriodMs ?? DEFAULT_GC_GRACE_PERIOD_MS;
-      const newBlobGraceMs =
-        typeof options?.gracePeriodMs === 'number'
-          ? options.gracePeriodMs
-          : DEFAULT_NEW_BLOB_GRACE_MS;
+      const newBlobGraceMs = resolveNewBlobGracePeriodMs(options);
 
-      const referenced = collectProtectedBlobKeysForGc(questions, {
-        now: nowMs,
-        gracePeriodMs: effectiveGraceMs,
-        lastSyncAt: effectiveLastSyncAt,
+      const referenced = new Set<string>();
+      await db.questions.each((q) => {
+        addProtectedBlobKeysForQuestion(
+          referenced,
+          q,
+          nowMs,
+          effectiveGraceMs,
+          effectiveLastSyncAt,
+        );
       });
 
       const orphanKeys: string[] = [];
@@ -903,7 +938,7 @@ export async function getModelRegistry(): Promise<ModelRegistryData> {
   if (hasConfiguredLegacyVlm) {
     const vlmModelId =
       legacyVlm.model.trim() ||
-      (legacyVlm.provider === 'gemini' ? 'gemini-2.5-flash' : DEFAULT_VLM_CONFIG.model);
+      (legacyVlm.provider === 'gemini' ? 'gemini-helium' : DEFAULT_VLM_CONFIG.model);
     const vlmModelItem: SavedModelItem = {
       id: generateLocalId('mdl'),
       modelId: vlmModelId,
@@ -1098,6 +1133,27 @@ export async function saveSyncConfig(cfg: SyncConfig): Promise<void> {
     key: META_KEY_SYNC_CONFIG,
     value: cfg,
     updatedAt: Date.now(),
+  });
+}
+
+/**
+ * 在单个 Dexie readwrite 事务内原子更新 lastSyncAt，避免并发覆盖同步配置其他字段
+ */
+export async function updateSyncLastSyncAt(syncedAt: number): Promise<void> {
+  await db.transaction('rw', db.meta, async () => {
+    const record = await db.meta.get(META_KEY_SYNC_CONFIG);
+    const current: SyncConfig =
+      record && record.value && typeof record.value === 'object'
+        ? { ...DEFAULT_SYNC_CONFIG, ...(record.value as Partial<SyncConfig>) }
+        : { ...DEFAULT_SYNC_CONFIG };
+    await db.meta.put({
+      key: META_KEY_SYNC_CONFIG,
+      value: {
+        ...current,
+        lastSyncAt: syncedAt,
+      },
+      updatedAt: Date.now(),
+    });
   });
 }
 

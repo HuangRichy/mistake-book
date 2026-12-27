@@ -119,6 +119,7 @@ export function AdvancedDiagSubpage({
   const onnxProgress = onnxDownloadState.progress;
   const lastCompletedAtRef = useRef<number | null>(onnxDownloadState.lastCompletedAt);
   const [onnxNotice, setOnnxNotice] = useState<StatusNotice | null>(null);
+  const [onnxDetailsOpen, setOnnxDetailsOpen] = useState(false);
   const [clearingOnnxCache, setClearingOnnxCache] = useState(false);
   const [customUrlInput, setCustomUrlInput] = useState(
     () => advancedConfig.onnxLayoutCustomUrl ?? '',
@@ -197,6 +198,7 @@ export function AdvancedDiagSubpage({
         setOnnxNotice({ type: 'info', text: t('advanced.onnx.downloadCancelled') });
       } else {
         void haptics.notifyWarning();
+        setOnnxDetailsOpen(true);
         setOnnxNotice({
           type: 'error',
           text: err instanceof Error ? err.message : t('advanced.onnx.downloadFailed'),
@@ -606,7 +608,11 @@ export function AdvancedDiagSubpage({
         )}
 
         {/* 4. 默认收起：高级下载源、技术参数与调试辅助 */}
-        <details className="lg-inset-group group">
+        <details
+          className="lg-inset-group group"
+          open={onnxDetailsOpen}
+          onToggle={(e) => setOnnxDetailsOpen(e.currentTarget.open)}
+        >
           <summary className="lg-list-row cursor-pointer list-none justify-between gap-2 py-3 text-[14px] font-medium text-[var(--lg-text-secondary)] [&::-webkit-details-marker]:hidden">
             <span>{t('advanced.onnx.techDetailsTitle')}</span>
             <ChevronDown

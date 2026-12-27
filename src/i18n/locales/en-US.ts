@@ -1608,6 +1608,9 @@ const enUS: Record<TranslationKey, string> = {
   'figure.labelIndexed': 'Figure {index}',
   'reviewCard.eraseShort': 'Erase',
   'reviewCard.figActionsAria': '{label} actions',
+  'security.vaultStoredNote': 'Credentials are encrypted by the system vault and are never included in backups or cloud sync.',
+  'aiModels.gemma4CatalogTitle': 'On-device Gemma 4 model specs',
+  'aiModels.gemma4CatalogDesc': 'Reference tiers for local multimodal inference support:',
 };
 
 export default enUS;

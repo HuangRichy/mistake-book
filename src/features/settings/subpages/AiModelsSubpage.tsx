@@ -18,11 +18,13 @@ import type { NativeTopBarItem } from 'native-ios-kit';
 import { LiquidSegmented } from '../../../components/LiquidSegmented';
 import { PlatformSwitch } from '../../../components/PlatformSwitch';
 import { useI18n, type TranslationKey } from '../../../i18n';
-import type {
-  ActiveModelBindings,
-  ModelProviderProfile,
-  SavedModelItem,
+import {
+  GEMMA4_MODEL_CATALOG,
+  type ActiveModelBindings,
+  type ModelProviderProfile,
+  type SavedModelItem,
 } from '../../../types/schema';
+import { hasNativeSecretVault } from '../../../services/security/secureSecretStore';
 import { useBackHandler } from '../../../utils/androidBack';
 import { haptics } from '../../../utils/haptics';
 import { generateLocalId } from '../../../utils/id';
@@ -78,7 +80,7 @@ const PROVIDER_PRESETS: ProviderPresetTemplate[] = [
     protocol: 'gemini',
     baseUrl: DEFAULT_GEMINI_BASE_URL,
     models: [
-      { modelId: 'gemini-2.5-flash', supportsVision: true },
+      { modelId: 'gemini-helium', supportsVision: true },
       { modelId: 'gemini-2.5-pro', supportsVision: true },
     ],
   },
@@ -112,7 +114,7 @@ const PROVIDER_PRESETS: ProviderPresetTemplate[] = [
     subtitleKey: 'aiModels.preset.openrouterSub',
     protocol: 'openai',
     baseUrl: 'https://openrouter.ai/api/v1',
-    models: [{ modelId: 'google/gemini-2.5-flash', supportsVision: true }],
+    models: [{ modelId: 'google/gemini-helium', supportsVision: true }],
   },
   {
     id: 'custom_openai',
@@ -1007,7 +1009,35 @@ export function AiModelsSubpage({
             </div>
           )}
 
-          <p className="lg-group-footer">{t('aiModels.privacyNote')}</p>
+          <p className="lg-group-footer">
+            {hasNativeSecretVault() ? `${t('security.vaultStoredNote')} ` : ''}
+            {t('aiModels.privacyNote')}
+          </p>
+        </section>
+
+        {/* 端侧 Gemma 4 多模态模型规格参考 */}
+        <section>
+          <h3 className="lg-group-header">{t('aiModels.gemma4CatalogTitle')}</h3>
+          <div className="lg-inset-group">
+            {GEMMA4_MODEL_CATALOG.map((spec) => (
+              <div key={spec.id} className="lg-list-row justify-between gap-3 py-2.5">
+                <div className="min-w-0">
+                  <div className="text-[14px] font-medium text-[var(--lg-text)]">
+                    {spec.name}
+                  </div>
+                  <div className="text-[12px] text-[var(--lg-text-secondary)]">
+                    {spec.activeParameterLabel
+                      ? `${spec.parameterLabel} (${spec.activeParameterLabel})`
+                      : spec.parameterLabel}
+                  </div>
+                </div>
+                <span className="shrink-0 rounded-full bg-[var(--lg-surface-secondary)] px-2.5 py-0.5 font-mono text-[12px] tabular-nums text-[var(--lg-text-secondary)]">
+                  {spec.contextLabel}
+                </span>
+              </div>
+            ))}
+          </div>
+          <p className="lg-group-footer">{t('aiModels.gemma4CatalogDesc')}</p>
         </section>
       </SubpageShell>
 

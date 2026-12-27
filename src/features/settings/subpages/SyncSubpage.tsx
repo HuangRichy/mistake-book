@@ -13,6 +13,7 @@ import {
 import { LiquidSegmented } from '../../../components/LiquidSegmented';
 import { useI18n } from '../../../i18n';
 import type { SyncLogEntry } from '../../../services/sync';
+import { hasNativeSecretVault } from '../../../services/security/secureSecretStore';
 import type { SyncConfig } from '../../../types/schema';
 import { haptics } from '../../../utils/haptics';
 import { useIsAndroidM3 } from '../../../utils/platform';
@@ -357,6 +358,9 @@ export function SyncSubpage({
         </div>
 
         <p className="lg-group-footer">
+          {activeProvider !== 'none' && hasNativeSecretVault()
+            ? `${t('security.vaultStoredNote')} `
+            : ''}
           {activeProvider === 'none'
             ? t('sync.footerLocal')
             : activeProvider === 'webdav'

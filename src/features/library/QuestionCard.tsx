@@ -117,7 +117,7 @@ export const QuestionCard = memo(function QuestionCard({
       ? blobUrlMap[question.croppedQuestionBlobKey || question.sourceBlobKey]
       : undefined;
 
-  // 仅当图文内容真实超出 max-h-64 时显示底部渐隐遮罩，并隔离适配超宽 KaTeX 化学方程式
+  // 仅当图文内容真实超出 max-h-[180px] 时显示底部渐隐遮罩，并隔离适配超宽 KaTeX 化学方程式
   const isTabActive = useIsTabActive();
   const contentContainerRef = useRef<HTMLDivElement | null>(null);
   const readingRef = useRef<HTMLDivElement | null>(null);

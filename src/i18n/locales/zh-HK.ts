@@ -1608,6 +1608,9 @@ const zhHK: Record<TranslationKey, string> = {
   'figure.labelIndexed': '配圖 {index}',
   'reviewCard.eraseShort': '擦筆跡',
   'reviewCard.figActionsAria': '{label} 操作',
+  'security.vaultStoredNote': '金鑰已由系統安全加密儲存，備份與雲端同步不會匯出任何金鑰。',
+  'aiModels.gemma4CatalogTitle': '端側 Gemma 4 規格參考',
+  'aiModels.gemma4CatalogDesc': '適用於後續本機離線推理接入的多模態模型檔位說明：',
 };
 
 export default zhHK;

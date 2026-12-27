@@ -10,6 +10,7 @@ import {
   X,
   Zap,
 } from 'lucide-react';
+import { useDisableSwipeBack } from '../../components/SwipeBackContainer';
 import { useI18n, type TranslationKey } from '../../i18n';
 import type { OnnxLayoutBlock, OnnxLayoutCategory } from '../../services/layout';
 import type { BBox } from '../../types/schema';
@@ -261,6 +262,7 @@ export function BBoxEditor({
 }: BBoxEditorProps) {
   const { t } = useI18n();
   const caps = usePlatformCapabilities();
+  useDisableSwipeBack(!disabled);
   const overlayRef = useRef<HTMLDivElement | null>(null);
   const boxDomRefs = useRef<Map<string, HTMLDivElement>>(new Map());
   const drawPreviewRef = useRef<HTMLDivElement | null>(null);

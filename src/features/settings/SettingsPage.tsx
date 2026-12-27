@@ -1099,9 +1099,9 @@ export function SettingsPage({ viewport }: SettingsPageProps = {}) {
   );
 
   useEffect(() => {
-    if (!isTabActive || activeSubpage !== null) return;
+    if (!isTabActive || (!isDualSettings && enteredSubpage !== null)) return;
     void refreshStorageStats();
-  }, [isTabActive, activeSubpage, refreshStorageStats]);
+  }, [isTabActive, isDualSettings, enteredSubpage, refreshStorageStats]);
 
   useEffect(() => {
     if (!caps.supportsIosSelfSigning) {

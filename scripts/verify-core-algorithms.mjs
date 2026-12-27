@@ -2899,8 +2899,93 @@ try {
     }
   }
 
+  // 47. v0.4.2 回归：Gemma 4 模型规格目录、verticalBarEdge/foldCreaseRect 避让、secureSecretStore Verify-Before-Wipe 无损迁移
+  {
+    const { GEMMA4_MODEL_CATALOG } = await loadTsModule('src/types/schema.ts');
+    assert.equal(GEMMA4_MODEL_CATALOG.length, 5);
+    const byId = Object.fromEntries(GEMMA4_MODEL_CATALOG.map((m) => [m.id, m]));
+    assert.equal(byId['gemma-4-e2b'].contextLabel, '128K');
+    assert.equal(byId['gemma-4-e4b'].contextLabel, '128K');
+    assert.equal(byId['gemma-4-12b'].contextLabel, '256K');
+    assert.equal(byId['gemma-4-26b-a4b'].activeParameterLabel, '4B active');
+    assert.equal(byId['gemma-4-26b-a4b'].contextLabel, '256K');
+    assert.equal(byId['gemma-4-31b'].contextLabel, '256K');
+
+    const { computeViewportState } = await loadTsModule('src/hooks/useViewportMode.ts');
+    const duoDock = computeViewportState(390, 844, {
+      verticalBarEdge: 'right',
+      verticalBarInsetPt: 56,
+    });
+    assert.equal(duoDock.verticalBarEdge, 'right');
+    assert.equal(duoDock.verticalBarInsetPt, 56);
+    assert.equal(duoDock.navLayout, 'side-rail');
+
+    const folded = computeViewportState(880, 860, {
+      foldCreaseRect: { x: 422, y: 0, width: 36, height: 860 },
+    });
+    assert.equal(folded.isFoldSquareExpanded, true);
+    assert.equal(folded.creaseGapPx, 36);
+    assert.deepEqual(folded.foldCreaseRect, { x: 422, y: 0, width: 36, height: 860 });
+
+    const {
+      migrateSecretVerifyBeforeWipe,
+      __setVaultAdapterForTesting,
+      isValidSecretKey,
+    } = await loadTsModule('src/services/security/secureSecretStore.ts');
+
+    assert.equal(isValidSecretKey('ai:provider:openai-1'), true);
+    assert.equal(isValidSecretKey('bad key with spaces'), false);
+
+    // 1) 无原生保险箱 -> migrated=false，不得清空明文
+    __setVaultAdapterForTesting(null);
+    const noVault = await migrateSecretVerifyBeforeWipe('sync:webdav:password', 'secret-1');
+    assert.equal(noVault.migrated, false);
+    assert.equal(noVault.reason, 'native_vault_unavailable');
+
+    // 2) 回读不一致 -> migrated=false，不得清空明文
+    const store = new Map();
+    __setVaultAdapterForTesting({
+      backend: 'ios-keychain',
+      async setSecureSecret({ key, value }) {
+        store.set(key, `${value}-corrupted`);
+        return { supported: true, ok: true };
+      },
+      async getSecureSecret({ key }) {
+        return { supported: true, ok: true, value: store.get(key) };
+      },
+      async deleteSecureSecret({ key }) {
+        store.delete(key);
+        return { supported: true, ok: true };
+      },
+    });
+    const mismatch = await migrateSecretVerifyBeforeWipe('sync:webdav:password', 'sk-test-123');
+    assert.equal(mismatch.migrated, false);
+    assert.equal(mismatch.reason, 'readback_mismatch');
+
+    // 3) 写入 + 回读 100% 相等 -> migrated=true，允许清空 IndexedDB 明文
+    __setVaultAdapterForTesting({
+      backend: 'ios-keychain',
+      async setSecureSecret({ key, value }) {
+        store.set(key, value);
+        return { supported: true, ok: true };
+      },
+      async getSecureSecret({ key }) {
+        return { supported: true, ok: true, value: store.get(key) };
+      },
+      async deleteSecureSecret({ key }) {
+        store.delete(key);
+        return { supported: true, ok: true };
+      },
+    });
+    const verified = await migrateSecretVerifyBeforeWipe('sync:webdav:password', 'sk-test-123');
+    assert.equal(verified.migrated, true);
+    assert.equal(verified.storedInVault, true);
+    assert.equal(verified.reason, 'verified');
+    __setVaultAdapterForTesting(undefined);
+  }
+
   console.log(
-    '✅ Core algorithm verification passed (filename template/UTF-8/Windows, Markdown prototype guard, Seeded CC Grouping ROI-whitened crop/Otsu/bridge/ruled-line/white-gap wall/inward option trim/heteroatom & reaction-arrow hard-stop/2-hop cap, local background division white-paper cleaner & bw_enhance color diagram guard, print layout anti-collapse & oversized page vertical slicing, Stage-1/2 non-overlapping figures merge protection, choice anti-split, i18n ICU plural, question bbox ink snap & dangling digit 1 rescue, XY-Cut sort & edge-stub filter, dual-page seam split & merge, SemVer 2.0 prerelease & channel selection, ONNX PP-DocLayout decode/NMS/fusion, hard exclusion zone & anti-self-whitening guardrail, stream reconcile ONNX preserve, SHA-256 Fail-Closed & redirect guard, official GitHub URL/port guard, staged prerelease versionCode slots, same-col overlap capstone fusion, guarded dropFigureIds, cross-page question merge & undo, continuation heuristic, wide synthesis-route diagram protection, Vision coord convert, native OCR snap/CJK edge trim, pure diagram+subquestion fusion, Stage-2 thin edge-stub fake FIG rejection, removeFigureFromQuestion renumber/undo, smiles-drawer SVG validation, wide diagram anti-truncation & (1) bottom hard-stop, Stage-2 ID collision sentinel rename, 4-tier ONNX plus-L/L-INT8 decode & hardware recommend, tri-state viewport & fold crease protection, nativePhotoPicker routing/ordering/cancel/fallback, SSE finalizeStreamReader ordering, Cookie/Windows path redaction & Keychain locked rule, KaTeX batched read/write phases).',
+    '✅ Core algorithm verification passed (filename template/UTF-8/Windows, Markdown prototype guard, Seeded CC Grouping ROI-whitened crop/Otsu/bridge/ruled-line/white-gap wall/inward option trim/heteroatom & reaction-arrow hard-stop/2-hop cap, local background division white-paper cleaner & bw_enhance color diagram guard, print layout anti-collapse & oversized page vertical slicing, Stage-1/2 non-overlapping figures merge protection, choice anti-split, i18n ICU plural, question bbox ink snap & dangling digit 1 rescue, XY-Cut sort & edge-stub filter, dual-page seam split & merge, SemVer 2.0 prerelease & channel selection, ONNX PP-DocLayout decode/NMS/fusion, hard exclusion zone & anti-self-whitening guardrail, stream reconcile ONNX preserve, SHA-256 Fail-Closed & redirect guard, official GitHub URL/port guard, staged prerelease versionCode slots, same-col overlap capstone fusion, guarded dropFigureIds, cross-page question merge & undo, continuation heuristic, wide synthesis-route diagram protection, Vision coord convert, native OCR snap/CJK edge trim, pure diagram+subquestion fusion, Stage-2 thin edge-stub fake FIG rejection, removeFigureFromQuestion renumber/undo, smiles-drawer SVG validation, wide diagram anti-truncation & (1) bottom hard-stop, Stage-2 ID collision sentinel rename, 4-tier ONNX plus-L/L-INT8 decode & hardware recommend, tri-state viewport & fold crease protection, nativePhotoPicker routing/ordering/cancel/fallback, SSE finalizeStreamReader ordering, Cookie/Windows path redaction & Keychain locked rule, KaTeX batched read/write phases, v0.4.2 Gemma 4 catalog/verticalBarEdge/foldCreaseRect/Verify-Before-Wipe vault).',
   );
 } finally {
   fs.rmSync(tmpDir, { recursive: true, force: true });
