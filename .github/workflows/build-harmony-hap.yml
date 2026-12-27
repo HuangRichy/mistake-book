@@ -14,13 +14,8 @@ on:
   push:
     branches:
       - main
-    paths:
-      - 'src/**'
-      - 'harmony/**'
-      - 'scripts/sync-harmony-web.mjs'
-      - 'package.json'
-      - 'package-lock.json'
-      - '.github/workflows/build-harmony-hap.yml'
+    tags:
+      - 'v*'
   pull_request:
     paths:
       - 'src/**'
@@ -122,7 +117,49 @@ jobs:
             exit 1
           fi
 
-          java -jar "${SIGN_TOOL}" sign-app \
+          cat <<'EOF' > "${SIGN_DIR}/SignWrapper.java"
+          import java.lang.reflect.Method;
+          import java.util.ArrayList;
+          import java.util.Arrays;
+          import java.util.List;
+          import java.util.jar.JarFile;
+
+          public class SignWrapper {
+              public static void main(String[] args) throws Exception {
+                  if (args.length < 1) {
+                      throw new IllegalArgumentException("Missing hap-sign-tool.jar path");
+                  }
+                  String jarPath = args[0];
+                  String keyPwd = System.getenv("OHOS_KEY_PASSWORD");
+                  String keystorePwd = System.getenv("OHOS_KEYSTORE_PASSWORD");
+                  if (keyPwd == null || keyPwd.isEmpty() || keystorePwd == null || keystorePwd.isEmpty()) {
+                      throw new IllegalStateException("Missing OHOS_KEY_PASSWORD or OHOS_KEYSTORE_PASSWORD environment variable");
+                  }
+
+                  String mainClassName;
+                  try (JarFile jarFile = new JarFile(jarPath)) {
+                      mainClassName = jarFile.getManifest().getMainAttributes().getValue("Main-Class");
+                  }
+                  if (mainClassName == null || mainClassName.trim().isEmpty()) {
+                      throw new IllegalStateException("Main-Class missing in manifest of " + jarPath);
+                  }
+
+                  List<String> signArgs = new ArrayList<>(Arrays.asList(Arrays.copyOfRange(args, 1, args.length)));
+                  signArgs.add("-keyPwd");
+                  signArgs.add(keyPwd);
+                  signArgs.add("-keystorePwd");
+                  signArgs.add(keystorePwd);
+                  signArgs.add("-signCode");
+                  signArgs.add("1");
+
+                  Class<?> mainClass = Class.forName(mainClassName.trim());
+                  Method mainMethod = mainClass.getMethod("main", String[].class);
+                  mainMethod.invoke(null, (Object) signArgs.toArray(new String[0]));
+              }
+          }
+          EOF
+
+          java -cp "${SIGN_TOOL}" "${SIGN_DIR}/SignWrapper.java" "${SIGN_TOOL}" sign-app \
             -keyAlias "${OHOS_KEY_ALIAS}" \
             -signAlg SHA256withECDSA \
             -mode localSign \
@@ -130,10 +167,7 @@ jobs:
             -profileFile "${SIGN_DIR}/app.p7b" \
             -inFile "${UNSIGNED_HAP}" \
             -keystoreFile "${SIGN_DIR}/app.p12" \
-            -outFile "${SIGNED_HAP}" \
-            -keyPwd "${OHOS_KEY_PASSWORD}" \
-            -keystorePwd "${OHOS_KEYSTORE_PASSWORD}" \
-            -signCode 1
+            -outFile "${SIGNED_HAP}"
 
           rm -rf "${SIGN_DIR}"
           echo "signed=true" >> "${GITHUB_OUTPUT}"

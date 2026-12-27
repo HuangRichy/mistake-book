@@ -26,6 +26,7 @@ fn cleanup_stale_work_dirs(cache_dir: &Path) {
         let name_str = name.to_string_lossy();
         if name_str.starts_with("work-")
             || name_str.starts_with("staging-")
+            || name_str.starts_with("prepared-bak-")
             || name_str.starts_with("local-ipa-")
         {
             let _ = std::fs::remove_dir_all(entry.path());
@@ -122,7 +123,9 @@ fn validate_and_hash_ipa(
     }
     if len > max_bytes {
         let limit_mb = max_bytes / (1024 * 1024);
-        return Err(format!("待签名安装包体积超过 {limit_mb} MB 安全上限，已拒绝处理。"));
+        return Err(format!(
+            "待签名安装包体积超过 {limit_mb} MB 安全上限，已拒绝处理。"
+        ));
     }
 
     let mut file = std::fs::File::open(path).map_err(|e| format!("打开安装包失败：{e}"))?;
@@ -137,7 +140,9 @@ fn validate_and_hash_ipa(
     hasher.update(magic);
     let mut buf = [0u8; 64 * 1024];
     loop {
-        let n = file.read(&mut buf).map_err(|e| format!("读取安装包失败：{e}"))?;
+        let n = file
+            .read(&mut buf)
+            .map_err(|e| format!("读取安装包失败：{e}"))?;
         if n == 0 {
             break;
         }
@@ -149,7 +154,9 @@ fn validate_and_hash_ipa(
         let expected = normalize_sha256_hex(Some(expected_raw))
             .ok_or_else(|| "传入的官方 SHA-256 格式无效，已中止签名。".to_string())?;
         if !actual.eq_ignore_ascii_case(&expected) {
-            return Err("安装包 SHA-256 与官方校验值不匹配，可能被篡改或下载损坏，已中止签名。".into());
+            return Err(
+                "安装包 SHA-256 与官方校验值不匹配，可能被篡改或下载损坏，已中止签名。".into(),
+            );
         }
     }
 
@@ -219,18 +226,18 @@ fn copy_dir_recursive_inner(src: &Path, dst: &Path, depth: u8) -> Result<(), Str
     }
     std::fs::create_dir_all(dst)
         .map_err(|e| format!("创建目标目录 {} 失败：{e}", dst.display()))?;
-    let entries = std::fs::read_dir(src)
-        .map_err(|e| format!("读取目录 {} 失败：{e}", src.display()))?;
+    let entries =
+        std::fs::read_dir(src).map_err(|e| format!("读取目录 {} 失败：{e}", src.display()))?;
     for entry in entries {
         let entry = entry.map_err(|e| format!("遍历目录项失败：{e}"))?;
         let src_path = entry.path();
         let dst_path = dst.join(entry.file_name());
-        let meta = std::fs::symlink_metadata(&src_path)
-            .map_err(|e| format!("读取文件元信息失败：{e}"))?;
+        let meta =
+            std::fs::symlink_metadata(&src_path).map_err(|e| format!("读取文件元信息失败：{e}"))?;
         let file_type = meta.file_type();
         if file_type.is_symlink() {
-            let link_target = std::fs::read_link(&src_path)
-                .map_err(|e| format!("读取符号链接失败：{e}"))?;
+            let link_target =
+                std::fs::read_link(&src_path).map_err(|e| format!("读取符号链接失败：{e}"))?;
             validate_safe_relative_symlink_target(&link_target)?;
             #[cfg(unix)]
             {
@@ -269,6 +276,92 @@ fn remove_extension_dirs(app_dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
+fn is_valid_app_bundle_dir(path: &Path) -> bool {
+    let Ok(meta) = std::fs::symlink_metadata(path) else {
+        return false;
+    };
+    if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+        return false;
+    }
+    let has_app_ext = path
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("app"));
+    if !has_app_ext {
+        return false;
+    }
+    let info_plist = path.join("Info.plist");
+    std::fs::symlink_metadata(&info_plist)
+        .is_ok_and(|m| !m.file_type().is_symlink() && m.file_type().is_file())
+}
+
+fn find_first_app_bundle_in_dir(dir: &Path) -> Option<PathBuf> {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return None;
+    };
+    let mut candidates: Vec<PathBuf> = entries
+        .filter_map(Result::ok)
+        .map(|e| e.path())
+        .filter(|p| is_valid_app_bundle_dir(p))
+        .collect();
+    candidates.sort();
+    candidates.into_iter().next()
+}
+
+/// 解析已解压或已签名的 `.app` 应用包目录：
+/// - 若 `root` 本身就是包含 `Info.plist` 的 `.app` 目录则直接返回；
+/// - 否则依次动态扫描 `root/Payload/*.app` 与 `root/*.app`；
+/// - 找不到有效 `.app` 时立即返回明确错误，避免后续对不存在路径执行 `metadata`。
+fn resolve_app_bundle_dir(root: &Path) -> Result<PathBuf, String> {
+    if is_valid_app_bundle_dir(root) {
+        return Ok(root.to_path_buf());
+    }
+    if let Ok(meta) = std::fs::symlink_metadata(root)
+        && meta.file_type().is_dir()
+    {
+        let payload_dir = root.join("Payload");
+        if std::fs::symlink_metadata(&payload_dir)
+            .is_ok_and(|m| !m.file_type().is_symlink() && m.file_type().is_dir())
+            && let Some(found) = find_first_app_bundle_in_dir(&payload_dir)
+        {
+            return Ok(found);
+        }
+        if let Some(found) = find_first_app_bundle_in_dir(root) {
+            return Ok(found);
+        }
+    }
+    Err(format!(
+        "未在路径 {} 下找到包含 Info.plist 的有效 .app 应用包。",
+        root.display()
+    ))
+}
+
+/// 原子切换暂存目录与目标目录（备份旧目录 -> 切换新目录 -> 失败回滚旧目录 -> 成功清理备份）。
+fn swap_dir_atomically(staging_dir: &Path, final_dir: &Path) -> Result<(), String> {
+    let parent = final_dir.parent().unwrap_or_else(|| Path::new("."));
+    std::fs::create_dir_all(parent).map_err(|e| format!("创建就绪包父目录失败：{e}"))?;
+
+    let backup_dir = parent.join(format!("prepared-bak-{}", uuid::Uuid::new_v4()));
+    let had_backup = if std::fs::symlink_metadata(final_dir).is_ok() {
+        std::fs::rename(final_dir, &backup_dir)
+            .map_err(|e| format!("备份旧就绪包缓存目录失败：{e}"))?;
+        true
+    } else {
+        false
+    };
+
+    if let Err(e) = std::fs::rename(staging_dir, final_dir) {
+        if had_backup {
+            let _ = std::fs::rename(&backup_dir, final_dir);
+        }
+        return Err(format!("切换就绪包缓存目录失败：{e}"));
+    }
+
+    if had_backup {
+        let _ = std::fs::remove_dir_all(&backup_dir);
+    }
+    Ok(())
+}
+
 /// 统一将输入 `.ipa` 全量通过 `extract_ipa_streaming` 受控流式解压至临时目录（彻底杜绝 ZIP 扫描提前截断绕过），
 /// 支持按需移除 `PlugIns`/`Extensions`/`Watch` 扩展（应对免费 Apple ID 10 个 App ID 限额降级），
 /// 并递归剥离主包及剩余扩展的 `.{team_id}` 后缀，
@@ -290,11 +383,13 @@ fn normalize_input_for_signing(
         if remove_extensions {
             remove_extension_dirs(&copied_app)?;
         }
-        strip_team_suffix_in_app(&copied_app, team_id)?;
-        return Ok((copied_app, Some(work_dir.to_path_buf())));
+        let resolved = resolve_app_bundle_dir(&copied_app)?;
+        strip_team_suffix_in_app(&resolved, team_id)?;
+        return Ok((resolved, Some(work_dir.to_path_buf())));
     }
 
-    let app_dir = extract_ipa_streaming(ipa_path, work_dir, remove_extensions)?;
+    let extracted = extract_ipa_streaming(ipa_path, work_dir, remove_extensions)?;
+    let app_dir = resolve_app_bundle_dir(&extracted)?;
     strip_team_suffix_in_app(&app_dir, team_id)?;
     Ok((app_dir, Some(work_dir.to_path_buf())))
 }
@@ -334,15 +429,27 @@ fn rewrite_sub_bundle_plist(
     if !info_plist_path.is_file() {
         return Ok(());
     }
-    let bytes = std::fs::read(&info_plist_path)
-        .map_err(|e| format!("读取子包 Info.plist 失败（{}）：{e}", info_plist_path.display()))?;
-    let mut val: plist::Value = plist::from_bytes(&bytes)
-        .map_err(|e| format!("解析子包 Info.plist 失败（{}）：{e}", info_plist_path.display()))?;
+    let bytes = std::fs::read(&info_plist_path).map_err(|e| {
+        format!(
+            "读取子包 Info.plist 失败（{}）：{e}",
+            info_plist_path.display()
+        )
+    })?;
+    let mut val: plist::Value = plist::from_bytes(&bytes).map_err(|e| {
+        format!(
+            "解析子包 Info.plist 失败（{}）：{e}",
+            info_plist_path.display()
+        )
+    })?;
 
     let mut changed = false;
     if let Some(dict) = val.as_dictionary_mut() {
         for key in ["CFBundleIdentifier", "WKCompanionAppBundleIdentifier"] {
-            if let Some(cur) = dict.get(key).and_then(|v| v.as_string()).map(str::to_string) {
+            if let Some(cur) = dict
+                .get(key)
+                .and_then(|v| v.as_string())
+                .map(str::to_string)
+            {
                 let updated = rewrite_bundle_id_value(&cur, suffix, orig_main_bid, base_main_bid);
                 if updated != cur {
                     dict.insert(key.to_string(), plist::Value::String(updated));
@@ -350,36 +457,42 @@ fn rewrite_sub_bundle_plist(
                 }
             }
         }
-        if let Some(ext_dict) = dict.get_mut("NSExtension").and_then(|v| v.as_dictionary_mut()) {
-            if let Some(attrs) = ext_dict
+        if let Some(ext_dict) = dict
+            .get_mut("NSExtension")
+            .and_then(|v| v.as_dictionary_mut())
+            && let Some(attrs) = ext_dict
                 .get_mut("NSExtensionAttributes")
                 .and_then(|v| v.as_dictionary_mut())
-            {
-                if let Some(cur) = attrs
-                    .get("WKAppBundleIdentifier")
-                    .and_then(|v| v.as_string())
-                    .map(str::to_string)
-                {
-                    let updated =
-                        rewrite_bundle_id_value(&cur, suffix, orig_main_bid, base_main_bid);
-                    if updated != cur {
-                        attrs.insert(
-                            "WKAppBundleIdentifier".to_string(),
-                            plist::Value::String(updated),
-                        );
-                        changed = true;
-                    }
-                }
+            && let Some(cur) = attrs
+                .get("WKAppBundleIdentifier")
+                .and_then(|v| v.as_string())
+                .map(str::to_string)
+        {
+            let updated = rewrite_bundle_id_value(&cur, suffix, orig_main_bid, base_main_bid);
+            if updated != cur {
+                attrs.insert(
+                    "WKAppBundleIdentifier".to_string(),
+                    plist::Value::String(updated),
+                );
+                changed = true;
             }
         }
     }
 
     if changed {
         let mut out = Vec::new();
-        plist::to_writer_xml(&mut out, &val)
-            .map_err(|e| format!("写回子包 Info.plist 失败（{}）：{e}", info_plist_path.display()))?;
-        std::fs::write(&info_plist_path, out)
-            .map_err(|e| format!("保存子包 Info.plist 失败（{}）：{e}", info_plist_path.display()))?;
+        plist::to_writer_xml(&mut out, &val).map_err(|e| {
+            format!(
+                "写回子包 Info.plist 失败（{}）：{e}",
+                info_plist_path.display()
+            )
+        })?;
+        std::fs::write(&info_plist_path, out).map_err(|e| {
+            format!(
+                "保存子包 Info.plist 失败（{}）：{e}",
+                info_plist_path.display()
+            )
+        })?;
     }
 
     Ok(())
@@ -405,7 +518,10 @@ fn strip_team_suffix_in_sub_bundles(
             continue;
         };
         if dir_meta.file_type().is_symlink() {
-            return Err(format!("检测到非法符号链接目录 {}，已拒绝处理。", dir.display()));
+            return Err(format!(
+                "检测到非法符号链接目录 {}，已拒绝处理。",
+                dir.display()
+            ));
         }
         if !dir_meta.file_type().is_dir() {
             continue;
@@ -418,7 +534,10 @@ fn strip_team_suffix_in_sub_bundles(
                 continue;
             };
             if meta.file_type().is_symlink() {
-                return Err(format!("检测到非法符号链接 {}，已拒绝处理。", path.display()));
+                return Err(format!(
+                    "检测到非法符号链接 {}，已拒绝处理。",
+                    path.display()
+                ));
             }
             if meta.file_type().is_dir() && path.extension().is_some_and(|ext| ext == "appex") {
                 rewrite_sub_bundle_plist(&path, suffix, orig_main_bid, base_main_bid)?;
@@ -443,7 +562,10 @@ fn strip_team_suffix_in_sub_bundles(
                     continue;
                 };
                 if meta.file_type().is_symlink() {
-                    return Err(format!("检测到非法符号链接 {}，已拒绝处理。", path.display()));
+                    return Err(format!(
+                        "检测到非法符号链接 {}，已拒绝处理。",
+                        path.display()
+                    ));
                 }
                 if meta.file_type().is_dir() && path.extension().is_some_and(|ext| ext == "app") {
                     rewrite_sub_bundle_plist(&path, suffix, orig_main_bid, base_main_bid)?;
@@ -469,37 +591,36 @@ pub(crate) fn strip_team_suffix_in_app(app_dir: &Path, team_id: &str) -> Result<
     if !info_plist_path.is_file() {
         return Ok(());
     }
-    let bytes = std::fs::read(&info_plist_path)
-        .map_err(|e| format!("读取 Info.plist 失败：{e}"))?;
+    let bytes =
+        std::fs::read(&info_plist_path).map_err(|e| format!("读取 Info.plist 失败：{e}"))?;
     let mut val: plist::Value =
         plist::from_bytes(&bytes).map_err(|e| format!("解析 Info.plist 失败：{e}"))?;
 
     let mut orig_main_bid: Option<String> = None;
     let mut base_main_bid: Option<String> = None;
 
-    if let Some(dict) = val.as_dictionary_mut() {
-        if let Some(bid) = dict
+    if let Some(dict) = val.as_dictionary_mut()
+        && let Some(bid) = dict
             .get("CFBundleIdentifier")
             .and_then(|v| v.as_string())
             .map(str::to_string)
-        {
-            let stripped = bid
-                .strip_suffix(&suffix)
-                .unwrap_or_else(|| strip_team_id_suffix(&bid))
-                .to_string();
-            orig_main_bid = Some(bid.clone());
-            base_main_bid = Some(stripped.clone());
-            if stripped != bid {
-                dict.insert(
-                    "CFBundleIdentifier".to_string(),
-                    plist::Value::String(stripped),
-                );
-                let mut out = Vec::new();
-                plist::to_writer_xml(&mut out, &val)
-                    .map_err(|e| format!("写回 Info.plist 失败：{e}"))?;
-                std::fs::write(&info_plist_path, out)
-                    .map_err(|e| format!("保存 Info.plist 失败：{e}"))?;
-            }
+    {
+        let stripped = bid
+            .strip_suffix(&suffix)
+            .unwrap_or_else(|| strip_team_id_suffix(&bid))
+            .to_string();
+        orig_main_bid = Some(bid.clone());
+        base_main_bid = Some(stripped.clone());
+        if stripped != bid {
+            dict.insert(
+                "CFBundleIdentifier".to_string(),
+                plist::Value::String(stripped),
+            );
+            let mut out = Vec::new();
+            plist::to_writer_xml(&mut out, &val)
+                .map_err(|e| format!("写回 Info.plist 失败：{e}"))?;
+            std::fs::write(&info_plist_path, out)
+                .map_err(|e| format!("保存 Info.plist 失败：{e}"))?;
         }
     }
 
@@ -524,10 +645,7 @@ fn parse_mobileprovision_summary(bytes: &[u8]) -> (Option<i64>, Option<String>) 
         return (None, None);
     };
     let tail = &bytes[start..];
-    let Some(rel_end) = tail
-        .windows(end_marker.len())
-        .position(|w| w == end_marker)
-    else {
+    let Some(rel_end) = tail.windows(end_marker.len()).position(|w| w == end_marker) else {
         return (None, None);
     };
     let xml_slice = &tail[..rel_end + end_marker.len()];
@@ -539,7 +657,9 @@ fn parse_mobileprovision_summary(bytes: &[u8]) -> (Option<i64>, Option<String>) 
         .and_then(|v| v.as_date())
         .and_then(|d| {
             let st: SystemTime = d.into();
-            st.duration_since(UNIX_EPOCH).ok().map(|dur| dur.as_secs() as i64)
+            st.duration_since(UNIX_EPOCH)
+                .ok()
+                .map(|dur| dur.as_secs() as i64)
         });
     let team_name = dict
         .get("TeamName")
@@ -549,25 +669,30 @@ fn parse_mobileprovision_summary(bytes: &[u8]) -> (Option<i64>, Option<String>) 
 }
 
 fn ensure_real_dir(path: &Path, label: &str) -> Result<(), String> {
-    let meta = std::fs::symlink_metadata(path)
-        .map_err(|e| format!("无法访问已签名目录 {label}：{e}"))?;
+    let meta =
+        std::fs::symlink_metadata(path).map_err(|e| format!("无法访问已签名目录 {label}：{e}"))?;
     if meta.file_type().is_symlink() {
-        return Err(format!("检测到非法符号链接目录 {label}，签名完整性校验失败。"));
+        return Err(format!(
+            "检测到非法符号链接目录 {label}，签名完整性校验失败。"
+        ));
     }
     if !meta.file_type().is_dir() {
-        return Err(format!("已签名包路径 {label} 不是有效目录，签名完整性校验失败。"));
+        return Err(format!(
+            "已签名包路径 {label} 不是有效目录，签名完整性校验失败。"
+        ));
     }
     Ok(())
 }
 
 fn read_real_file(path: &Path, label: &str) -> Result<Vec<u8>, String> {
-    let meta = std::fs::symlink_metadata(path)
-        .map_err(|e| format!("已签名包缺少 {label}：{e}"))?;
+    let meta = std::fs::symlink_metadata(path).map_err(|e| format!("已签名包缺少 {label}：{e}"))?;
     if meta.file_type().is_symlink() {
         return Err(format!("检测到非法符号链接 {label}，签名完整性校验失败。"));
     }
     if !meta.file_type().is_file() {
-        return Err(format!("已签名包 {label} 不是普通文件，签名完整性校验失败。"));
+        return Err(format!(
+            "已签名包 {label} 不是普通文件，签名完整性校验失败。"
+        ));
     }
     std::fs::read(path).map_err(|e| format!("读取 {label} 失败：{e}"))
 }
@@ -615,8 +740,8 @@ fn hash_single_sub_bundle(
     hasher.update(b"info:");
     hasher.update(&info_bytes);
 
-    let info_val: plist::Value = plist::from_bytes(&info_bytes)
-        .map_err(|e| format!("解析 {info_label} 失败：{e}"))?;
+    let info_val: plist::Value =
+        plist::from_bytes(&info_bytes).map_err(|e| format!("解析 {info_label} 失败：{e}"))?;
     if let Some(exec_raw) = info_val
         .as_dictionary()
         .and_then(|d| d.get("CFBundleExecutable"))
@@ -627,12 +752,7 @@ fn hash_single_sub_bundle(
         hasher.update(b"\0exec:");
         hasher.update(exec_name.as_bytes());
         hasher.update(b"\0");
-        hash_file_streaming(
-            hasher,
-            &exec_path,
-            buf,
-            &format!("{rel_label}/{exec_name}"),
-        )?;
+        hash_file_streaming(hasher, &exec_path, buf, &format!("{rel_label}/{exec_name}"))?;
     }
 
     let prov_path = sub_dir.join("embedded.mobileprovision");
@@ -688,8 +808,8 @@ fn hash_sub_bundles_recursive(
         }
 
         let mut appex_entries: Vec<(String, PathBuf)> = Vec::new();
-        let entries = std::fs::read_dir(&dir)
-            .map_err(|e| format!("读取已签名 {dir_label} 目录失败：{e}"))?;
+        let entries =
+            std::fs::read_dir(&dir).map_err(|e| format!("读取已签名 {dir_label} 目录失败：{e}"))?;
         for entry in entries {
             let entry = entry.map_err(|e| format!("遍历已签名 {dir_label} 目录失败：{e}"))?;
             let path = entry.path();
@@ -955,8 +1075,6 @@ where
     .await;
 
     drop(auth_guard);
-    // 签名完成立即释放解压临时目录，避免与已签名输出及暂存目录同时占用双倍磁盘空间
-    drop(_work_guard);
 
     let (signed_app_path, _special) = match sign_res {
         Ok(Ok(pair)) => pair,
@@ -967,7 +1085,9 @@ where
             return Err("离线重签名超时（超过 5 分钟），请检查网络连接后重试。".into());
         }
     };
+    let signed_app_path = resolve_app_bundle_dir(&signed_app_path)?;
     let signed_guard = TempDirGuard(signed_app_path.clone());
+    let work_guard = _work_guard;
 
     progress_cb("stage", "正在校验并暂存就绪安装包…", 90);
 
@@ -984,11 +1104,11 @@ where
     let team_name_fallback = team.name.clone();
     let info = tokio::task::spawn_blocking(move || -> Result<PreparedPackageInfo, String> {
         let _signed_guard = signed_guard;
+        let _work_guard = work_guard;
         let staging_dir = cache_dir_owned.join(format!("staging-{}", uuid::Uuid::new_v4()));
         let staged_app_dir = staging_dir.join(&app_dir_name_owned);
         let res = (|| -> Result<PreparedPackageInfo, String> {
-            std::fs::create_dir_all(&staging_dir)
-                .map_err(|e| format!("创建暂存目录失败：{e}"))?;
+            std::fs::create_dir_all(&staging_dir).map_err(|e| format!("创建暂存目录失败：{e}"))?;
             // 同卷优先零拷贝原子移动，跨卷再回退递归拷贝
             if std::fs::rename(&signed_app_path, &staged_app_dir).is_err() {
                 copy_dir_recursive(&signed_app_path, &staged_app_dir)?;
@@ -996,8 +1116,8 @@ where
             }
 
             let (bundle_id, bundle_digest) = compute_bundle_digest(&staged_app_dir)?;
-            let prov_bytes = std::fs::read(staged_app_dir.join("embedded.mobileprovision"))
-                .unwrap_or_default();
+            let prov_bytes =
+                std::fs::read(staged_app_dir.join("embedded.mobileprovision")).unwrap_or_default();
             let (expires_at, parsed_team_name) = parse_mobileprovision_summary(&prov_bytes);
 
             let info = PreparedPackageInfo {
@@ -1021,14 +1141,7 @@ where
                 .map_err(|e| format!("写入就绪包清单失败：{e}"))?;
 
             let final_prepared_dir = cache_dir_owned.join(PREPARED_SUBDIR);
-            if final_prepared_dir.exists() {
-                let _ = std::fs::remove_dir_all(&final_prepared_dir);
-            }
-            if let Some(parent) = final_prepared_dir.parent() {
-                let _ = std::fs::create_dir_all(parent);
-            }
-            std::fs::rename(&staging_dir, &final_prepared_dir)
-                .map_err(|e| format!("切换就绪包缓存目录失败：{e}"))?;
+            swap_dir_atomically(&staging_dir, &final_prepared_dir)?;
             Ok(info)
         })();
 
@@ -1050,8 +1163,8 @@ pub fn get_prepared_info(cache_dir: &Path) -> Result<Option<PreparedPackageInfo>
     if !manifest_path.is_file() {
         return Ok(None);
     }
-    let raw = std::fs::read_to_string(&manifest_path)
-        .map_err(|e| format!("读取就绪包清单失败：{e}"))?;
+    let raw =
+        std::fs::read_to_string(&manifest_path).map_err(|e| format!("读取就绪包清单失败：{e}"))?;
     let info: PreparedPackageInfo =
         serde_json::from_str(&raw).map_err(|e| format!("解析就绪包清单失败：{e}"))?;
     let safe_app_dir = validate_single_normal_component(&info.app_dir_name, "app_dir_name")?;
@@ -1066,8 +1179,7 @@ pub fn clear_prepared(cache_dir: &Path) -> Result<(), String> {
     let _guard = OpGuard::try_acquire(ActiveAuthOp::Clearing)?;
     let prepared_dir = cache_dir.join(PREPARED_SUBDIR);
     if prepared_dir.exists() {
-        std::fs::remove_dir_all(&prepared_dir)
-            .map_err(|e| format!("清理就绪包缓存失败：{e}"))?;
+        std::fs::remove_dir_all(&prepared_dir).map_err(|e| format!("清理就绪包缓存失败：{e}"))?;
     }
     Ok(())
 }
@@ -1084,8 +1196,9 @@ where
 {
     let _guard = OpGuard::try_acquire(ActiveAuthOp::Installing)?;
 
-    let info = get_prepared_info(cache_dir)?
-        .ok_or_else(|| "当前没有已准备好的续签或更新包，请先点击「立即准备续期」或下载更新。".to_string())?;
+    let info = get_prepared_info(cache_dir)?.ok_or_else(|| {
+        "当前没有已准备好的续签或更新包，请先点击「立即准备续期」或下载更新。".to_string()
+    })?;
 
     let safe_app_dir = validate_single_normal_component(&info.app_dir_name, "app_dir_name")?;
     let app_dir = cache_dir.join(PREPARED_SUBDIR).join(safe_app_dir);
@@ -1095,19 +1208,20 @@ where
 
     progress_cb("verify", "正在复核已签名安装包的完整性…", 2);
     let app_dir_for_digest = app_dir.clone();
-    let (actual_bundle_id, actual_digest) = tokio::task::spawn_blocking(move || {
-        compute_bundle_digest(&app_dir_for_digest)
-    })
-    .await
-    .map_err(|e| format!("复核安装包完整性异常中断：{e}"))??;
+    let (actual_bundle_id, actual_digest) =
+        tokio::task::spawn_blocking(move || compute_bundle_digest(&app_dir_for_digest))
+            .await
+            .map_err(|e| format!("复核安装包完整性异常中断：{e}"))??;
     if actual_bundle_id != info.bundle_id || actual_digest != info.bundle_digest {
-        return Err("暂存的已签名安装包完整性校验未通过，为安全起见已中止安装，请重新准备。".into());
+        return Err(
+            "暂存的已签名安装包完整性校验未通过，为安全起见已中止安装，请重新准备。".into(),
+        );
     }
 
-    if let Some(exp) = info.expires_at {
-        if exp <= now_unix() + 60 {
-            return Err("暂存的续签包描述文件已临近或超过有效期，请重新准备一份新的续签包。".into());
-        }
+    if let Some(exp) = info.expires_at
+        && exp <= now_unix() + 60
+    {
+        return Err("暂存的续签包描述文件已临近或超过有效期，请重新准备一份新的续签包。".into());
     }
 
     install_signed_bundle_over_loopback(pairing_path, loopback_ip, &app_dir, progress_cb).await?;
@@ -1136,11 +1250,10 @@ where
 
     let ipa_owned = ipa_path.to_path_buf();
     let cur_bid_owned = current_bundle_id.map(str::to_string);
-    let inspection = tokio::task::spawn_blocking(move || {
-        inspect_ipa(&ipa_owned, cur_bid_owned.as_deref())
-    })
-    .await
-    .map_err(|e| format!("解析本地 IPA 异常中断：{e}"))??;
+    let inspection =
+        tokio::task::spawn_blocking(move || inspect_ipa(&ipa_owned, cur_bid_owned.as_deref()))
+            .await
+            .map_err(|e| format!("解析本地 IPA 异常中断：{e}"))??;
 
     // 模式 1：更新错题本自身 -> 仅离线重签名并暂存，绝不强杀自身
     if inspection.is_self_update {
@@ -1185,7 +1298,9 @@ where
     let ipa_for_extract = ipa_path.to_path_buf();
     let work_for_extract = work_dir.clone();
     let app_dir = tokio::task::spawn_blocking(move || {
-        extract_ipa_streaming(&ipa_for_extract, &work_for_extract, remove_extensions)
+        let extracted =
+            extract_ipa_streaming(&ipa_for_extract, &work_for_extract, remove_extensions)?;
+        resolve_app_bundle_dir(&extracted)
     })
     .await
     .map_err(|e| format!("解压任务异常中断：{e}"))??;
@@ -1251,7 +1366,6 @@ where
     .await;
 
     drop(auth_guard);
-    drop(_work_guard);
 
     let (signed_app_path, _special) = match sign_res {
         Ok(Ok(pair)) => pair,
@@ -1262,15 +1376,15 @@ where
             return Err("签名超时（超过 5 分钟），请检查网络连接后重试。".into());
         }
     };
+    let signed_app_path = resolve_app_bundle_dir(&signed_app_path)?;
     let _signed_guard = TempDirGuard(signed_app_path.clone());
 
     let signed_app_for_digest = signed_app_path.clone();
     let (signed_bundle_id, expires_at, parsed_team_name) = tokio::task::spawn_blocking(
         move || -> Result<(String, Option<i64>, Option<String>), String> {
             let (bid, _digest) = compute_bundle_digest(&signed_app_for_digest)?;
-            let prov_bytes =
-                std::fs::read(signed_app_for_digest.join("embedded.mobileprovision"))
-                    .unwrap_or_default();
+            let prov_bytes = std::fs::read(signed_app_for_digest.join("embedded.mobileprovision"))
+                .unwrap_or_default();
             let (exp, tname) = parse_mobileprovision_summary(&prov_bytes);
             Ok((bid, exp, tname))
         },
@@ -1309,7 +1423,10 @@ where
 
 #[cfg(test)]
 mod tests {
-    use super::{compute_bundle_digest, copy_dir_recursive, normalize_input_for_signing};
+    use super::{
+        cleanup_stale_work_dirs, compute_bundle_digest, copy_dir_recursive,
+        normalize_input_for_signing, resolve_app_bundle_dir, swap_dir_atomically,
+    };
     use std::path::Path;
 
     fn write_sub_bundle(bundle_dir: &Path, bundle_id: &str, executable: &str) {
@@ -1434,7 +1551,10 @@ mod tests {
         // copy_dir_recursive 必须拒绝指向绝对路径或 .. 的恶意符号链接
         let copy_dst = base.join("copied.app");
         let copy_err = copy_dir_recursive(&app_dir, &copy_dst).unwrap_err();
-        assert!(copy_err.contains("符号链接"), "unexpected copy error: {copy_err}");
+        assert!(
+            copy_err.contains("符号链接"),
+            "unexpected copy error: {copy_err}"
+        );
 
         let _ = std::fs::remove_dir_all(&base);
     }
@@ -1483,15 +1603,108 @@ mod tests {
         std::fs::create_dir_all(&src_dot).unwrap();
         std::os::unix::fs::symlink(".", src_dot.join("loop_self")).unwrap();
         let err_dot = copy_dir_recursive(&src_dot, &base.join("dst_dot")).unwrap_err();
-        assert!(err_dot.contains("符号链接"), "unexpected self-symlink error: {err_dot}");
+        assert!(
+            err_dot.contains("符号链接"),
+            "unexpected self-symlink error: {err_dot}"
+        );
 
         let src_parent = base.join("src_parent");
         std::fs::create_dir_all(&src_parent).unwrap();
         std::os::unix::fs::symlink("../outside", src_parent.join("loop_parent")).unwrap();
         let err_parent = copy_dir_recursive(&src_parent, &base.join("dst_parent")).unwrap_err();
-        assert!(err_parent.contains("符号链接"), "unexpected parent-symlink error: {err_parent}");
+        assert!(
+            err_parent.contains("符号链接"),
+            "unexpected parent-symlink error: {err_parent}"
+        );
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn resolve_app_bundle_dir_handles_direct_payload_root_and_missing() {
+        let base = std::env::temp_dir().join(format!("mb-resolve-test-{}", uuid::Uuid::new_v4()));
+        // 1) Direct .app directory
+        let direct_app = base.join("direct").join("App.app");
+        write_minimal_signed_bundle(&direct_app, false);
+        assert_eq!(resolve_app_bundle_dir(&direct_app).unwrap(), direct_app);
+
+        // 2) Payload/*.app layout
+        let payload_root = base.join("payload-root");
+        let payload_app = payload_root.join("Payload").join("MistakeBook.app");
+        write_minimal_signed_bundle(&payload_app, false);
+        assert_eq!(resolve_app_bundle_dir(&payload_root).unwrap(), payload_app);
+
+        // 3) Fallback root/*.app layout
+        let flat_root = base.join("flat-root");
+        let flat_app = flat_root.join("Flat.app");
+        write_minimal_signed_bundle(&flat_app, false);
+        assert_eq!(resolve_app_bundle_dir(&flat_root).unwrap(), flat_app);
+
+        // 4) Missing path fails cleanly
+        let missing = base.join("does-not-exist");
+        let err_missing = resolve_app_bundle_dir(&missing).unwrap_err();
+        assert!(
+            err_missing.contains("Info.plist"),
+            "unexpected error: {err_missing}"
+        );
+
+        // 5) Empty directory without .app fails cleanly
+        let empty = base.join("empty");
+        std::fs::create_dir_all(empty.join("Payload")).unwrap();
+        let err_empty = resolve_app_bundle_dir(&empty).unwrap_err();
+        assert!(
+            err_empty.contains("Info.plist"),
+            "unexpected error: {err_empty}"
+        );
+
+        // 6) .app dir missing Info.plist fails cleanly
+        let invalid_app = base.join("invalid").join("Broken.app");
+        std::fs::create_dir_all(&invalid_app).unwrap();
+        assert!(resolve_app_bundle_dir(&invalid_app).is_err());
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn swap_dir_atomically_replaces_and_rolls_back_on_error() {
+        let base = std::env::temp_dir().join(format!("mb-swap-test-{}", uuid::Uuid::new_v4()));
+        let final_dir = base.join("prepared");
+        let staging_v1 = base.join("staging-v1");
+        let staging_v2 = base.join("staging-v2");
+        std::fs::create_dir_all(&staging_v1).unwrap();
+        std::fs::write(staging_v1.join("version.txt"), b"v1").unwrap();
+
+        // Initial install (no previous final_dir)
+        swap_dir_atomically(&staging_v1, &final_dir).unwrap();
+        assert_eq!(std::fs::read(final_dir.join("version.txt")).unwrap(), b"v1");
+        assert!(!staging_v1.exists());
+
+        // Atomic replace of existing final_dir
+        std::fs::create_dir_all(&staging_v2).unwrap();
+        std::fs::write(staging_v2.join("version.txt"), b"v2").unwrap();
+        swap_dir_atomically(&staging_v2, &final_dir).unwrap();
+        assert_eq!(std::fs::read(final_dir.join("version.txt")).unwrap(), b"v2");
+        assert!(!staging_v2.exists());
+        // No leftover backup dirs
+        let leftover: Vec<_> = std::fs::read_dir(&base)
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|e| e.file_name().to_string_lossy().starts_with("prepared-bak-"))
+            .collect();
+        assert!(leftover.is_empty(), "backup dir was not cleaned up");
+
+        // Rollback when staging_dir is missing
+        let missing_staging = base.join("staging-missing");
+        assert!(swap_dir_atomically(&missing_staging, &final_dir).is_err());
+        assert_eq!(std::fs::read(final_dir.join("version.txt")).unwrap(), b"v2");
+
+        // cleanup_stale_work_dirs removes prepared-bak-* prefixes
+        let stale_bak = base.join("prepared-bak-stale");
+        std::fs::create_dir_all(&stale_bak).unwrap();
+        cleanup_stale_work_dirs(&base);
+        assert!(!stale_bak.exists());
+        assert!(final_dir.exists());
 
         let _ = std::fs::remove_dir_all(&base);
     }
 }
-

@@ -636,11 +636,11 @@ export function renderMistakeHtml(
   return template.innerHTML;
 }
 
+const CARD_BLOCK_SELECTOR =
+  '.mistake-choice-body, .mistake-subq-body, li, p, td, .lg-reading';
+
 function getCardBlockAvailableWidth(el: HTMLElement, fallbackRoot: HTMLElement): number {
-  const block =
-    el.closest<HTMLElement>(
-      '.mistake-choice-body, .mistake-subq-body, li, p, td, .lg-reading',
-    ) ?? fallbackRoot;
+  const block = el.closest<HTMLElement>(CARD_BLOCK_SELECTOR) ?? fallbackRoot;
   const style = typeof window !== 'undefined' ? window.getComputedStyle(block) : null;
   const padL = style ? parseFloat(style.paddingLeft) || 0 : 0;
   const padR = style ? parseFloat(style.paddingRight) || 0 : 0;
@@ -651,7 +651,8 @@ const CARD_KATEX_MIN_SCALE = 0.72;
 
 /**
  * 题卡预览区（拍题核对卡 / 错题本卡片 / 编辑预览）超宽 KaTeX 公式自适应：
- * - 先测量真实所在块（p / li / td / .lg-reading）可用宽度，若自然宽度超出则按比例等比缩字，最低缩至 0.72 倍；
+ * - 按 Write → Read → Write → (Read → Write) 分阶段批量执行，避免循环内交替读写触发布局抖动；
+ * - 先测量真实所在块（含 .mistake-choice-body / .mistake-subq-body / p / li / td / .lg-reading）可用宽度，若自然宽度超出则按比例等比缩字，最低缩至 0.72 倍；
  * - 若因字体舍入或 iOS 最小字号限制仍略宽，补充 transform: scale 并同步修正占位高度（消除底部留白）；
  * - 仅当缩至 0.72 仍超出容器宽度时，才给该条公式单独开启横向滚动，确保常规多步化学反应式（含末尾 → Ag）一眼完整可见。
  */
@@ -663,11 +664,22 @@ export function fitCardOverflowingKatex(rootEl: HTMLElement | null): void {
   );
   if (wrappers.length === 0) return;
 
+  interface KatexItem {
+    wrapper: HTMLElement;
+    innerKatex: HTMLElement;
+  }
+
+  const items: KatexItem[] = [];
   wrappers.forEach((wrapper) => {
     const innerKatex = wrapper.querySelector<HTMLElement>('.katex');
-    if (!innerKatex) return;
+    if (innerKatex) {
+      items.push({ wrapper, innerKatex });
+    }
+  });
+  if (items.length === 0) return;
 
-    // 重置旧缩放状态后重新测量自然宽度
+  // Phase 1 (Batch Write)：统一重置旧缩放状态
+  for (const { wrapper, innerKatex } of items) {
     innerKatex.style.fontSize = '';
     innerKatex.style.transform = '';
     innerKatex.style.transformOrigin = '';
@@ -676,17 +688,32 @@ export function fitCardOverflowingKatex(rootEl: HTMLElement | null): void {
     wrapper.style.marginBottom = '';
     wrapper.removeAttribute('data-overflow-scroll');
     wrapper.removeAttribute('data-overflow-fit');
+  }
 
+  interface KatexMeasurement extends KatexItem {
+    blockWidth: number;
+    targetWidth: number;
+    naturalWidth: number;
+    isBlock: boolean;
+    isWideInline: boolean;
+    baseEm: number;
+  }
+
+  // Phase 2 (Batch Read)：集中读取块宽度、节点矩形与公式自然宽度
+  const measurements: KatexMeasurement[] = [];
+  for (const item of items) {
+    const { wrapper, innerKatex } = item;
     const blockWidth = getCardBlockAvailableWidth(wrapper, rootEl);
-    if (blockWidth <= 0) return;
+    if (blockWidth <= 0) continue;
 
     const isBlock = wrapper.classList.contains('mistake-math-block');
+    const isWideInline = wrapper.classList.contains('mistake-math-inline-wide');
     const baseEm = isBlock ? 1.1 : 1.06;
 
     // 计算可用宽度：若行内公式紧跟短前缀（如 `C. `）且同处一行，优先考虑同行剩余宽度
     let targetWidth = blockWidth;
     if (!isBlock) {
-      const parentBlock = wrapper.closest<HTMLElement>('li, p, td, .lg-reading') ?? rootEl;
+      const parentBlock = wrapper.closest<HTMLElement>(CARD_BLOCK_SELECTOR) ?? rootEl;
       const parentRect = parentBlock.getBoundingClientRect();
       const wrapRect = wrapper.getBoundingClientRect();
       if (parentRect.width > 0 && wrapRect.width > 0) {
@@ -700,42 +727,75 @@ export function fitCardOverflowingKatex(rootEl: HTMLElement | null): void {
     }
 
     const naturalWidth = Math.max(innerKatex.scrollWidth, innerKatex.getBoundingClientRect().width);
-    if (naturalWidth <= targetWidth - 2) {
-      if (wrapper.classList.contains('mistake-math-inline-wide')) {
-        wrapper.setAttribute('data-overflow-fit', 'scaled');
+    measurements.push({
+      ...item,
+      blockWidth,
+      targetWidth,
+      naturalWidth,
+      isBlock,
+      isWideInline,
+      baseEm,
+    });
+  }
+
+  // Phase 3 (Batch Write)：统一写入目标字号并收集待复测候选
+  const transformCandidates: KatexMeasurement[] = [];
+  for (const m of measurements) {
+    if (m.naturalWidth <= m.targetWidth - 2) {
+      if (m.isWideInline) {
+        m.wrapper.setAttribute('data-overflow-fit', 'scaled');
       }
-      return;
+      continue;
     }
 
     // 若公式宽于同行剩余宽度但缩至 >= 0.72 可在整行宽度内完整显示，则让行内宽公式独占可用宽度
-    if (!isBlock && naturalWidth * CARD_KATEX_MIN_SCALE > targetWidth - 2 && targetWidth < blockWidth) {
-      targetWidth = blockWidth;
+    let targetWidth = m.targetWidth;
+    if (!m.isBlock && m.naturalWidth * CARD_KATEX_MIN_SCALE > targetWidth - 2 && targetWidth < m.blockWidth) {
+      targetWidth = m.blockWidth;
     }
 
-    const desiredScale = Math.max(CARD_KATEX_MIN_SCALE, (targetWidth - 4) / naturalWidth);
-    innerKatex.style.fontSize = `${(baseEm * desiredScale).toFixed(3)}em`;
+    const desiredScale = Math.max(CARD_KATEX_MIN_SCALE, (targetWidth - 4) / m.naturalWidth);
+    m.innerKatex.style.fontSize = `${(m.baseEm * desiredScale).toFixed(3)}em`;
+    transformCandidates.push({ ...m, targetWidth });
+  }
 
-    let fittedWidth = Math.max(innerKatex.scrollWidth, innerKatex.getBoundingClientRect().width);
+  // Phase 4：仅在存在缩字候选时执行一次批量复测读取与批量 transform 兜底写入
+  if (transformCandidates.length === 0) return;
 
+  interface PostMeasureItem extends KatexMeasurement {
+    fittedWidth: number;
+    origH: number;
+  }
+
+  // Phase 4a (Batch Read)
+  const postMeasures: PostMeasureItem[] = [];
+  for (const c of transformCandidates) {
+    const fittedWidth = Math.max(c.innerKatex.scrollWidth, c.innerKatex.getBoundingClientRect().width);
+    const origH = fittedWidth > c.targetWidth - 2 ? c.innerKatex.offsetHeight : 0;
+    postMeasures.push({ ...c, fittedWidth, origH });
+  }
+
+  // Phase 4b (Batch Write)
+  for (const p of postMeasures) {
+    let fittedWidth = p.fittedWidth;
     // 兜底：若 WebKit 最小字号或字体舍入导致字号缩放未达目标比例，使用 transform 补齐至最低 0.72 并修正占位高度
-    if (fittedWidth > targetWidth - 2) {
-      const effectiveRatio = fittedWidth / Math.max(1, naturalWidth);
+    if (fittedWidth > p.targetWidth - 2) {
+      const effectiveRatio = fittedWidth / Math.max(1, p.naturalWidth);
       const remainingScaleBudget = CARD_KATEX_MIN_SCALE / Math.max(0.01, effectiveRatio);
-      const neededTransformScale = (targetWidth - 4) / Math.max(1, fittedWidth);
+      const neededTransformScale = (p.targetWidth - 4) / Math.max(1, fittedWidth);
       const transformScale = Math.max(remainingScaleBudget, Math.min(1, neededTransformScale));
 
       if (transformScale < 0.99) {
-        const origH = innerKatex.offsetHeight;
-        innerKatex.style.display = 'inline-block';
-        innerKatex.style.transformOrigin = 'left center';
-        innerKatex.style.transform = `scale(${transformScale.toFixed(4)})`;
-        if (origH > 0) {
-          const shrinkPx = Math.floor(origH * (1 - transformScale));
+        p.innerKatex.style.display = 'inline-block';
+        p.innerKatex.style.transformOrigin = 'left center';
+        p.innerKatex.style.transform = `scale(${transformScale.toFixed(4)})`;
+        if (p.origH > 0) {
+          const shrinkPx = Math.floor(p.origH * (1 - transformScale));
           if (shrinkPx > 1) {
-            if (isBlock) {
-              wrapper.style.height = `${Math.ceil(origH * transformScale + 6)}px`;
+            if (p.isBlock) {
+              p.wrapper.style.height = `${Math.ceil(p.origH * transformScale + 6)}px`;
             } else {
-              wrapper.style.marginBottom = `-${Math.floor(shrinkPx / 2)}px`;
+              p.wrapper.style.marginBottom = `-${Math.floor(shrinkPx / 2)}px`;
             }
           }
         }
@@ -743,13 +803,13 @@ export function fitCardOverflowingKatex(rootEl: HTMLElement | null): void {
       }
     }
 
-    if (fittedWidth > blockWidth - 1) {
-      wrapper.setAttribute('data-overflow-scroll', 'true');
-      wrapper.scrollLeft = 0;
+    if (fittedWidth > p.blockWidth - 1) {
+      p.wrapper.setAttribute('data-overflow-scroll', 'true');
+      p.wrapper.scrollLeft = 0;
     } else {
-      wrapper.setAttribute('data-overflow-fit', 'scaled');
+      p.wrapper.setAttribute('data-overflow-fit', 'scaled');
     }
-  });
+  }
 }
 
 /**

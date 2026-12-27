@@ -1,6 +1,6 @@
 import { Capacitor, registerPlugin } from '@capacitor/core';
 import { isNativeIOSPlatform, recognizeNativeIOSTextLayout } from '../../utils/nativeIOSKit';
-import { harmonyRecognizeTextLayout, isNativeHarmonyPlatform } from '../../utils/harmonyBridge';
+import { getPlatformCapabilities } from '../../utils/platformCapabilities';
 import type { BBox } from '../../types/schema';
 import type {
   NativeOcrEngine,
@@ -119,25 +119,20 @@ function blobToDataUrl(blob: Blob): Promise<string> {
  * 统一跨端原生高分 OCR 坐标骨架入口：
  * - iOS：Apple Vision `VNRecognizeTextRequest`（精确等级 + 禁用语言纠错 + 子串 token 框）
  * - Android：离线内置 ML Kit 中文文字识别（无 GMS 依赖）
- * - HarmonyOS NEXT：当前 API 14 SDK 未暴露带坐标的 Core Vision 类型，安全降级返回 unsupported
- * - Web：直接返回 `{ supported: false, engine: 'none', elapsedMs: 0, lines: [] }`
+ * - HarmonyOS NEXT / Web：依据 platformCapabilities 直接短路返回 EMPTY_RESULT
  */
 export async function recognizeTextLayoutOnDevice(
   imageBlob: Blob,
   options?: { timeoutMs?: number; signal?: AbortSignal },
 ): Promise<NativeOcrResult> {
+  if (!getPlatformCapabilities().supportsNativeOcr) {
+    return EMPTY_RESULT;
+  }
+
   const isIOS = isNativeIOSPlatform();
   const isAndroid = !isIOS && isNativeAndroidPlatform();
-  const isHarmony = !isIOS && !isAndroid && isNativeHarmonyPlatform();
 
   if (!isIOS && !isAndroid) {
-    if (isHarmony) {
-      try {
-        return sanitizeResult(await harmonyRecognizeTextLayout());
-      } catch {
-        return EMPTY_RESULT;
-      }
-    }
     return EMPTY_RESULT;
   }
 

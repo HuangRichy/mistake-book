@@ -17,9 +17,7 @@ use isideload::{
         AppleAccount, TrustedNumber, TwoFactorCallbackParams, TwoFactorCallbackResponse,
     },
     dev::{
-        certificates::DevelopmentCertificate,
-        developer_session::DeveloperSession,
-        teams::TeamsApi,
+        certificates::DevelopmentCertificate, developer_session::DeveloperSession, teams::TeamsApi,
     },
     sideload::{
         SideloaderBuilder, TeamSelection,
@@ -57,10 +55,16 @@ pub struct ApiError {
 
 impl ApiError {
     fn msg(message: impl Into<String>) -> Self {
-        Self { kind: "message", message: message.into() }
+        Self {
+            kind: "message",
+            message: message.into(),
+        }
     }
     fn usbmuxd(message: impl Into<String>) -> Self {
-        Self { kind: "usbmuxd", message: message.into() }
+        Self {
+            kind: "usbmuxd",
+            message: message.into(),
+        }
     }
 }
 
@@ -80,13 +84,20 @@ impl ActiveOperationGuard {
         }
         *guard = Some(op);
         drop(guard);
-        Ok(Self { state, expected: op })
+        Ok(Self {
+            state,
+            expected: op,
+        })
     }
 }
 
 impl Drop for ActiveOperationGuard {
     fn drop(&mut self) {
-        let mut guard = self.state.active_op.lock().unwrap_or_else(|e| e.into_inner());
+        let mut guard = self
+            .state
+            .active_op
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         if *guard == Some(self.expected) {
             *guard = None;
         }
@@ -158,8 +169,8 @@ fn validate_local_ipa(path: &Path) -> Result<(), String> {
     if !ext_ok {
         return Err("仅支持选择 .ipa 格式的 iOS 安装包文件。".into());
     }
-    let meta = std::fs::metadata(path)
-        .map_err(|_| format!("找不到本地 IPA 文件：{}", path.display()))?;
+    let meta =
+        std::fs::metadata(path).map_err(|_| format!("找不到本地 IPA 文件：{}", path.display()))?;
     if !meta.is_file() {
         return Err("所选路径不是普通文件，请重新选择 .ipa 文件。".into());
     }
@@ -195,22 +206,28 @@ async fn select_healthy_anisette(configured: &str) -> String {
 
     let client = match reqwest::Client::builder()
         .user_agent(concat!("MistakeBookSetup/", env!("CARGO_PKG_VERSION")))
+        .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(Duration::from_secs(ANISETTE_PROBE_TIMEOUT_SECS))
         .timeout(Duration::from_secs(ANISETTE_PROBE_TIMEOUT_SECS))
         .build()
     {
         Ok(c) => c,
-        Err(_) => return candidates.into_iter().next().unwrap_or_else(|| DEFAULT_ANISETTE_V3_URL.to_string()),
+        Err(_) => {
+            return candidates
+                .into_iter()
+                .next()
+                .unwrap_or_else(|| DEFAULT_ANISETTE_V3_URL.to_string());
+        }
     };
 
     for (idx, url) in candidates.iter().enumerate() {
-        if let Ok(resp) = client.get(url).send().await {
-            if resp.status().is_success() || resp.status().as_u16() == 405 {
-                if idx > 0 {
-                    log::warn!("Primary Anisette node unavailable; falling back to {}", url);
-                }
-                return url.clone();
+        if let Ok(resp) = client.get(url).send().await
+            && (resp.status().is_success() || resp.status().as_u16() == 405)
+        {
+            if idx > 0 {
+                log::warn!("Primary Anisette node unavailable; falling back to {}", url);
             }
+            return url.clone();
         }
     }
 
@@ -294,8 +311,10 @@ pub async fn phones() -> CmdResult<Vec<PhoneView>> {
             Connection::Network(_) => "Wi-Fi".to_string(),
             Connection::Unknown(_) => "USB".to_string(),
         };
-        let provider =
-            dev.to_provider(UsbmuxdAddr::from_env_var().unwrap_or_default(), "mistakebook-setup");
+        let provider = dev.to_provider(
+            UsbmuxdAddr::from_env_var().unwrap_or_default(),
+            "mistakebook-setup",
+        );
         let mut name = dev.udid.chars().take(12).collect::<String>();
         let mut ios = String::new();
         let mut paired = false;
@@ -314,15 +333,15 @@ pub async fn phones() -> CmdResult<Vec<PhoneView>> {
                         Err(_) => {}
                     }
                 }
-                if let Ok(val) = lockdown.get_value(Some("DeviceName"), None).await {
-                    if let Some(s) = val.as_string() {
-                        name = s.to_string();
-                    }
+                if let Ok(val) = lockdown.get_value(Some("DeviceName"), None).await
+                    && let Some(s) = val.as_string()
+                {
+                    name = s.to_string();
                 }
-                if let Ok(val) = lockdown.get_value(Some("ProductVersion"), None).await {
-                    if let Some(s) = val.as_string() {
-                        ios = s.to_string();
-                    }
+                if let Ok(val) = lockdown.get_value(Some("ProductVersion"), None).await
+                    && let Some(s) = val.as_string()
+                {
+                    ios = s.to_string();
                 }
             }
             Err(IdeviceError::PasswordProtected) => {
@@ -331,7 +350,14 @@ pub async fn phones() -> CmdResult<Vec<PhoneView>> {
             Err(_) => {}
         }
 
-        out.push(PhoneView { udid: dev.udid, name, ios, connection, paired, locked });
+        out.push(PhoneView {
+            udid: dev.udid,
+            name,
+            ios,
+            connection,
+            paired,
+            locked,
+        });
     }
     Ok(out)
 }
@@ -358,8 +384,10 @@ pub async fn pair_phone(state: State<'_, Arc<AppState>>, udid: String) -> CmdRes
         .await
         .map_err(|e| ApiError::msg(format!("读取本机配对标识失败：{e}")))?;
 
-    let provider =
-        dev.to_provider(UsbmuxdAddr::from_env_var().unwrap_or_default(), "mistakebook-setup");
+    let provider = dev.to_provider(
+        UsbmuxdAddr::from_env_var().unwrap_or_default(),
+        "mistakebook-setup",
+    );
     let mut lockdown = LockdownClient::connect(&provider)
         .await
         .map_err(|e| ApiError::msg(format!("无法连接 iPhone 配对服务：{e}")))?;
@@ -375,9 +403,9 @@ pub async fn pair_phone(state: State<'_, Arc<AppState>>, udid: String) -> CmdRes
         IdeviceError::PasswordProtected => {
             ApiError::msg("iPhone 当前处于锁屏状态，请先解锁屏幕后再点击「配对并信任此电脑」。")
         }
-        IdeviceError::UserDeniedPairing => {
-            ApiError::msg("你在手机上拒绝了信任请求，请重新点击「配对并信任此电脑」并在手机上选择「信任」。")
-        }
+        IdeviceError::UserDeniedPairing => ApiError::msg(
+            "你在手机上拒绝了信任请求，请重新点击「配对并信任此电脑」并在手机上选择「信任」。",
+        ),
         other => ApiError::msg(format!("配对失败：{other}")),
     })?;
 
@@ -442,21 +470,16 @@ pub async fn sign_in(
         return Err(ApiError::msg("请输入完整的 Apple ID 与密码。"));
     }
 
-    let _op_guard = ActiveOperationGuard::try_acquire(
-        state.inner().clone(),
-        ActiveOperation::SigningIn,
-    )
-    .map_err(op_busy_error)?;
+    let _op_guard =
+        ActiveOperationGuard::try_acquire(state.inner().clone(), ActiveOperation::SigningIn)
+            .map_err(op_busy_error)?;
 
     let settings = load_settings();
     let active_anisette_url = select_healthy_anisette(&settings.anisette_url).await;
     let storage = KeyringStorage::new(KEYRING_SERVICE.to_string());
-    let anisette = RemoteV3AnisetteProvider::new(
-        &active_anisette_url,
-        Box::new(storage),
-        "0".to_string(),
-    )
-    .map_err(|e| ApiError::msg(format!("初始化 Anisette 认证服务失败：{e}")))?;
+    let anisette =
+        RemoteV3AnisetteProvider::new(&active_anisette_url, Box::new(storage), "0".to_string())
+            .map_err(|e| ApiError::msg(format!("初始化 Anisette 认证服务失败：{e}")))?;
 
     let state_for_2fa = state.inner().clone();
     let app_for_2fa = app.clone();
@@ -520,31 +543,33 @@ pub async fn sign_in(
     )
     .await
     .map_err(|_| ApiError::msg("获取 Apple 开发者会话超时，请检查网络连接后重试。"))?
-    .map_err(|e| ApiError::msg(humanize_sideload_error(&format!("获取 Apple 开发者会话失败：{e}"))))?;
+    .map_err(|e| {
+        ApiError::msg(humanize_sideload_error(&format!(
+            "获取 Apple 开发者会话失败：{e}"
+        )))
+    })?;
 
-    let (team_id, paid_team) = match tokio::time::timeout(
-        Duration::from_secs(40),
-        dev_session.list_teams(),
-    )
-    .await
-    {
-        Ok(Ok(teams)) => {
-            if let Some(t) = teams.first() {
-                let is_paid = t
-                    .r#type
-                    .as_deref()
-                    .map(|ty| !ty.is_empty() && !ty.eq_ignore_ascii_case("free"))
-                    .unwrap_or(false);
-                (Some(t.team_id.clone()), is_paid)
-            } else {
-                (None, false)
+    let (team_id, paid_team) =
+        match tokio::time::timeout(Duration::from_secs(40), dev_session.list_teams()).await {
+            Ok(Ok(teams)) => {
+                if let Some(t) = teams.first() {
+                    let is_paid = t
+                        .r#type
+                        .as_deref()
+                        .map(|ty| !ty.is_empty() && !ty.eq_ignore_ascii_case("free"))
+                        .unwrap_or(false);
+                    (Some(t.team_id.clone()), is_paid)
+                } else {
+                    (None, false)
+                }
             }
-        }
-        Ok(Err(_)) => (None, false),
-        Err(_) => {
-            return Err(ApiError::msg("获取 Apple 开发者团队列表超时，请检查网络连接后重试。"));
-        }
-    };
+            Ok(Err(_)) => (None, false),
+            Err(_) => {
+                return Err(ApiError::msg(
+                    "获取 Apple 开发者团队列表超时，请检查网络连接后重试。",
+                ));
+            }
+        };
 
     // 当账户开发证书达上限时弹窗征得用户确认，严禁静默吊销 SideStore/AltStore 等第三方证书
     let state_for_certs = state.inner().clone();
@@ -585,7 +610,10 @@ pub async fn sign_in(
             *state_inner.cert_revoke_tx.lock().await = Some((nonce, tx));
             let _ = app_inner.emit(
                 "cert-revoke-required",
-                CertRevokeEvent { nonce, certs: views },
+                CertRevokeEvent {
+                    nonce,
+                    certs: views,
+                },
             );
 
             match tokio::time::timeout(Duration::from_secs(CERT_PROMPT_TIMEOUT_SECS), rx).await {
@@ -608,7 +636,9 @@ pub async fn sign_in(
     )
     .team_selection(TeamSelection::First)
     .max_certs_behavior(MaxCertsBehavior::Prompt(max_certs_cb))
-    .extensions_behavior(ExtensionsBehaviorSelection::Fixed(ExtensionsBehavior::RegisterAll))
+    .extensions_behavior(ExtensionsBehaviorSelection::Fixed(
+        ExtensionsBehavior::RegisterAll,
+    ))
     .storage(Box::new(KeyringStorage::new(KEYRING_SERVICE.to_string())))
     .machine_name("MistakeBook Setup".to_string())
     .build();
@@ -621,7 +651,10 @@ pub async fn sign_in(
     });
     *state.team_id.write().await = team_id;
     *state.signed_in_apple_id.write().await = Some(email.clone());
-    Ok(AccountView { signed_in: true, apple_id: Some(email) })
+    Ok(AccountView {
+        signed_in: true,
+        apple_id: Some(email),
+    })
 }
 
 #[tauri::command]
@@ -636,7 +669,9 @@ pub async fn submit_2fa(
     match guard.as_ref() {
         Some((expected, _)) if *expected == nonce => {}
         Some(_) => {
-            return Err(ApiError::msg("该验证码弹窗已过期，请使用最新弹出的验证窗口。"));
+            return Err(ApiError::msg(
+                "该验证码弹窗已过期，请使用最新弹出的验证窗口。",
+            ));
         }
         None => {
             return Err(ApiError::msg("当前没有等待中的双重认证请求。"));
@@ -677,11 +712,9 @@ pub async fn submit_cert_revoke(
 
 #[tauri::command]
 pub async fn sign_out(state: State<'_, Arc<AppState>>) -> CmdResult<()> {
-    let _op_guard = ActiveOperationGuard::try_acquire(
-        state.inner().clone(),
-        ActiveOperation::SigningOut,
-    )
-    .map_err(op_busy_error)?;
+    let _op_guard =
+        ActiveOperationGuard::try_acquire(state.inner().clone(), ActiveOperation::SigningOut)
+            .map_err(op_busy_error)?;
 
     let removed_email = state.signed_in_apple_id.write().await.take();
     *state.team_id.write().await = None;
@@ -751,11 +784,9 @@ pub async fn install(
     source: Option<String>,
     target_tag: Option<String>,
 ) -> CmdResult<DeviceRecord> {
-    let _op_guard = ActiveOperationGuard::try_acquire(
-        state.inner().clone(),
-        ActiveOperation::Installing,
-    )
-    .map_err(op_busy_error)?;
+    let _op_guard =
+        ActiveOperationGuard::try_acquire(state.inner().clone(), ActiveOperation::Installing)
+            .map_err(op_busy_error)?;
 
     let task_source = source
         .as_deref()
@@ -788,8 +819,10 @@ pub async fn install(
             .ok_or_else(|| ApiError::msg("未检测到 iPhone，请连接数据线并解锁屏幕。"))?,
     };
     let target_udid = dev.udid.clone();
-    let provider =
-        dev.to_provider(UsbmuxdAddr::from_env_var().unwrap_or_default(), "mistakebook-setup");
+    let provider = dev.to_provider(
+        UsbmuxdAddr::from_env_var().unwrap_or_default(),
+        "mistakebook-setup",
+    );
 
     let mut phone_name = target_udid.chars().take(12).collect::<String>();
     let mut ios = String::new();
@@ -804,15 +837,15 @@ pub async fn install(
                     Err(_) => {}
                 }
             }
-            if let Ok(v) = lockdown.get_value(Some("DeviceName"), None).await {
-                if let Some(s) = v.as_string() {
-                    phone_name = s.to_string();
-                }
+            if let Ok(v) = lockdown.get_value(Some("DeviceName"), None).await
+                && let Some(s) = v.as_string()
+            {
+                phone_name = s.to_string();
             }
-            if let Ok(v) = lockdown.get_value(Some("ProductVersion"), None).await {
-                if let Some(s) = v.as_string() {
-                    ios = s.to_string();
-                }
+            if let Ok(v) = lockdown.get_value(Some("ProductVersion"), None).await
+                && let Some(s) = v.as_string()
+            {
+                ios = s.to_string();
             }
         }
         Err(IdeviceError::PasswordProtected) => locked = true,
@@ -820,7 +853,9 @@ pub async fn install(
     }
 
     if locked {
-        return Err(ApiError::msg("iPhone 当前处于锁屏状态，请先解锁屏幕后再点击安装。"));
+        return Err(ApiError::msg(
+            "iPhone 当前处于锁屏状态，请先解锁屏幕后再点击安装。",
+        ));
     }
 
     if !paired {
@@ -829,13 +864,13 @@ pub async fn install(
         ));
     }
 
-    if let Ok(mut amfi) = AmfiClient::connect(&provider).await {
-        if let Ok(false) = amfi.get_developer_mode_status().await {
-            let _ = amfi.reveal_developer_mode_option_in_ui().await;
-            return Err(ApiError::msg(
-                "iPhone 尚未开启「开发者模式」。已自动在手机上显示开关：请前往「设置 → 隐私与安全性 → 开发者模式」开启并重启手机，重启后点「打开」再回到此处点击安装。",
-            ));
-        }
+    if let Ok(mut amfi) = AmfiClient::connect(&provider).await
+        && let Ok(false) = amfi.get_developer_mode_status().await
+    {
+        let _ = amfi.reveal_developer_mode_option_in_ui().await;
+        return Err(ApiError::msg(
+            "iPhone 尚未开启「开发者模式」。已自动在手机上显示开关：请前往「设置 → 隐私与安全性 → 开发者模式」开启并重启手机，重启后点「打开」再回到此处点击安装。",
+        ));
     }
 
     let (ipa_path, release_tag) = match local_ipa.filter(|s| !s.trim().is_empty()) {
@@ -1021,8 +1056,10 @@ async fn connect_device_for_pairing(
         .into_iter()
         .find(|d| d.udid == udid)
         .ok_or_else(|| ApiError::msg("未找到选中的 iPhone，请检查 USB 数据线连接并解锁屏幕。"))?;
-    let provider =
-        dev.to_provider(UsbmuxdAddr::from_env_var().unwrap_or_default(), "mistakebook-setup");
+    let provider = dev.to_provider(
+        UsbmuxdAddr::from_env_var().unwrap_or_default(),
+        "mistakebook-setup",
+    );
     Ok((mux, provider))
 }
 
@@ -1121,8 +1158,8 @@ fn should_clear_clipboard_for_hash(current_text: &str, expected_hash: &str) -> b
 #[cfg(target_os = "windows")]
 fn copy_sensitive_text_sync_unlocked(_state: &Arc<AppState>, text: &str) -> Result<(), String> {
     use arboard::SetExtWindows;
-    let mut clipboard = arboard::Clipboard::new()
-        .map_err(|e| format!("无法访问系统剪贴板：{e}"))?;
+    let mut clipboard =
+        arboard::Clipboard::new().map_err(|e| format!("无法访问系统剪贴板：{e}"))?;
     clipboard
         .set()
         .exclude_from_history()
@@ -1135,8 +1172,8 @@ fn copy_sensitive_text_sync_unlocked(_state: &Arc<AppState>, text: &str) -> Resu
 #[cfg(target_os = "macos")]
 fn copy_sensitive_text_sync_unlocked(_state: &Arc<AppState>, text: &str) -> Result<(), String> {
     use arboard::SetExtApple;
-    let mut clipboard = arboard::Clipboard::new()
-        .map_err(|e| format!("无法访问系统剪贴板：{e}"))?;
+    let mut clipboard =
+        arboard::Clipboard::new().map_err(|e| format!("无法访问系统剪贴板：{e}"))?;
     clipboard
         .set()
         .exclude_from_history()
@@ -1153,10 +1190,7 @@ fn copy_sensitive_text_sync_unlocked(state: &Arc<AppState>, text: &str) -> Resul
         .lock()
         .unwrap_or_else(|e| e.into_inner());
     if guard.is_none() {
-        *guard = Some(
-            arboard::Clipboard::new()
-                .map_err(|e| format!("无法访问系统剪贴板：{e}"))?,
-        );
+        *guard = Some(arboard::Clipboard::new().map_err(|e| format!("无法访问系统剪贴板：{e}"))?);
     }
     let clipboard = guard.as_mut().expect("linux clipboard initialized");
     clipboard
@@ -1169,8 +1203,8 @@ fn copy_sensitive_text_sync_unlocked(state: &Arc<AppState>, text: &str) -> Resul
 
 #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
 fn copy_sensitive_text_sync_unlocked(_state: &Arc<AppState>, text: &str) -> Result<(), String> {
-    let mut clipboard = arboard::Clipboard::new()
-        .map_err(|e| format!("无法访问系统剪贴板：{e}"))?;
+    let mut clipboard =
+        arboard::Clipboard::new().map_err(|e| format!("无法访问系统剪贴板：{e}"))?;
     clipboard
         .set_text(text.to_owned())
         .map_err(|e| format!("写入系统剪贴板失败：{e}"))?;
@@ -1235,10 +1269,7 @@ fn clear_system_clipboard_if_hash_matches_unlocked(
         .is_ok()
 }
 
-fn clear_system_clipboard_if_hash_matches_sync(
-    state: &Arc<AppState>,
-    expected_hash: &str,
-) -> bool {
+fn clear_system_clipboard_if_hash_matches_sync(state: &Arc<AppState>, expected_hash: &str) -> bool {
     let _sync_guard = state
         .clipboard_sync_lock
         .lock()
@@ -1431,5 +1462,3 @@ mod clipboard_tests {
         assert!(!should_clear_clipboard_for_hash("", &expected_hash));
     }
 }
-
-

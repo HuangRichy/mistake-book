@@ -2705,8 +2705,202 @@ try {
     assert.equal(sanitizePickedFileName('   ', 1, 'image/webp'), 'photo_02.webp');
   }
 
+  // 45. Worker C 回归：SSE finalizeStreamReader 清理顺序、Cookie/Windows 路径脱敏、Keychain 锁定规则与 KaTeX 分阶段批读写
+  {
+    const { finalizeStreamReader } = await loadTsModule(
+      'src/features/capture/vlmService.ts',
+    );
+    const events = [];
+    const neverResolvingReader = {
+      cancel: () => {
+        events.push('cancel-called');
+        return new Promise(() => {});
+      },
+      releaseLock: () => {
+        events.push('release-called');
+      },
+    };
+    finalizeStreamReader(() => {
+      events.push('cleanup-called');
+    }, neverResolvingReader);
+    assert.deepEqual(
+      events,
+      ['cleanup-called', 'cancel-called', 'release-called'],
+      'finalizeStreamReader 必须先同步执行 cleanup()，再非阻塞调用 cancel() 和 releaseLock()',
+    );
+
+    // 即使 cancel() reject 且 releaseLock() 抛错，finalizeStreamReader 也绝不能抛出
+    const rejectingReader = {
+      cancel: () => Promise.reject(new Error('stream already closed')),
+      releaseLock: () => {
+        throw new Error('cannot release locked reader');
+      },
+    };
+    let cleanupRan = false;
+    finalizeStreamReader(() => {
+      cleanupRan = true;
+    }, rejectingReader);
+    assert.equal(cleanupRan, true);
+    await new Promise((r) => setTimeout(r, 0));
+
+    // 多键值对 Cookie / Set-Cookie 整行脱敏与 Windows 正斜杠/双反斜杠路径脱敏
+    const cookieAndWinSample = [
+      'Cookie: a=1; session=super_secret_cookie_val; dslang=US',
+      'Set-Cookie: myacinfo=tok_xyz; HttpOnly; Secure; Path=/',
+      'path1=C:\\Users\\Alice\\Documents\\a.png',
+      'path2=C:/Users/Alice/Pictures/b.png',
+      'path3=C:\\\\Users\\\\Alice\\\\AppData\\\\c.log',
+    ].join('\n');
+
+    const { formatFriendlyError, redactSensitiveErrorText } = await loadTsModule(
+      'src/utils/friendlyError.ts',
+    );
+    const redactedMain = redactSensitiveErrorText(cookieAndWinSample);
+    assert.ok(!redactedMain.includes('super_secret_cookie_val'), 'src Cookie 中间字段必须被脱敏');
+    assert.ok(!redactedMain.includes('dslang=US'), 'src Cookie 末尾字段必须被整行脱敏');
+    assert.ok(!redactedMain.includes('HttpOnly'), 'src Set-Cookie 必须被整行脱敏');
+    assert.ok(!redactedMain.includes('Alice'), 'src Windows 路径三种分隔符必须全部脱敏');
+    assert.ok(redactedMain.includes('C:\\Users\\***'));
+    assert.ok(redactedMain.includes('C:/Users/***'));
+    assert.ok(redactedMain.includes('C:\\\\Users\\\\***'));
+
+    const kc1 = formatFriendlyError('KEYCHAIN_LOCKED: cannot read credentials', 'signing');
+    assert.equal(kc1.category, 'signing');
+    const kc2 = formatFriendlyError('errSecInteractionNotAllowed (-25308)', 'signing');
+    assert.equal(kc2.category, 'signing');
+
+    const { redactSensitiveErrorText: redactSetupSensitiveErrorText } = await loadTsModule(
+      'setup/src/utils/friendlyError.ts',
+    );
+    const redactedSetup = redactSetupSensitiveErrorText(cookieAndWinSample);
+    assert.ok(!redactedSetup.includes('super_secret_cookie_val'), 'setup Cookie 中间字段必须被脱敏');
+    assert.ok(!redactedSetup.includes('dslang=US'), 'setup Cookie 末尾字段必须被整行脱敏');
+    assert.ok(!redactedSetup.includes('HttpOnly'), 'setup Set-Cookie 必须被整行脱敏');
+    assert.ok(!redactedSetup.includes('Alice'), 'setup Windows 路径三种分隔符必须全部脱敏');
+
+    // fitCardOverflowingKatex 严格分阶段 Read / Write，零交替 Write→Read
+    const { fitCardOverflowingKatex } = await loadTsModule('src/utils/markdown.ts');
+    const ops = [];
+    const prevWindow = globalThis.window;
+    globalThis.window = {
+      getComputedStyle: (el) => {
+        ops.push(`R:computedStyle:${el._name}`);
+        return { paddingLeft: '0', paddingRight: '0' };
+      },
+    };
+    try {
+      const makeMockStyle = (name) => {
+        const state = {
+          fontSize: '',
+          transform: '',
+          transformOrigin: '',
+          display: '',
+          height: '',
+          marginBottom: '',
+        };
+        return new Proxy(state, {
+          set(target, prop, value) {
+            ops.push(`W:style.${String(prop)}:${name}`);
+            target[prop] = value;
+            return true;
+          },
+        });
+      };
+      const makeBlock = (name, clientWidth) => ({
+        _name: name,
+        get clientWidth() {
+          ops.push(`R:clientWidth:${name}`);
+          return clientWidth;
+        },
+        getBoundingClientRect() {
+          ops.push(`R:rect:${name}`);
+          return { width: clientWidth, right: clientWidth, left: 0 };
+        },
+      });
+      const makeWrapper = (idx, naturalW, fittedW, blockName, isBlock) => {
+        const block = makeBlock(blockName, 200);
+        const innerKatex = {
+          _name: `k${idx}`,
+          style: makeMockStyle(`k${idx}`),
+          get scrollWidth() {
+            ops.push(`R:scrollWidth:k${idx}`);
+            return innerKatex.style.fontSize ? fittedW : naturalW;
+          },
+          get offsetHeight() {
+            ops.push(`R:offsetHeight:k${idx}`);
+            return 40;
+          },
+          getBoundingClientRect() {
+            ops.push(`R:rect:k${idx}`);
+            const w = innerKatex.style.fontSize ? fittedW : naturalW;
+            return { width: w, right: w, left: 0 };
+          },
+        };
+        const attrs = new Map();
+        return {
+          _name: `w${idx}`,
+          style: makeMockStyle(`w${idx}`),
+          scrollLeft: 0,
+          classList: {
+            contains: (cls) =>
+              isBlock ? cls === 'mistake-math-block' : cls === 'mistake-math-inline',
+          },
+          querySelector: (sel) => (sel === '.katex' ? innerKatex : null),
+          closest: (sel) => {
+            if (sel.includes('.mistake-choice-body')) return block;
+            return null;
+          },
+          getBoundingClientRect() {
+            ops.push(`R:rect:w${idx}`);
+            return { width: naturalW, right: naturalW + 20, left: 20 };
+          },
+          removeAttribute: (k) => {
+            ops.push(`W:removeAttr.${k}:w${idx}`);
+            attrs.delete(k);
+          },
+          setAttribute: (k, v) => {
+            ops.push(`W:setAttr.${k}:w${idx}`);
+            attrs.set(k, v);
+          },
+          getAttribute: (k) => attrs.get(k),
+        };
+      };
+
+      const w0 = makeWrapper(0, 320, 280, 'choice0', false);
+      const w1 = makeWrapper(1, 300, 260, 'subq1', true);
+      const mockRoot = {
+        clientWidth: 200,
+        querySelectorAll: () => [w0, w1],
+      };
+
+      fitCardOverflowingKatex(mockRoot);
+
+      // 统计读写阶段切换次数：Phase1(W) -> Phase2(R) -> Phase3(W) -> Phase4a(R) -> Phase4b(W) = 最多 4 次切换
+      const phases = [];
+      for (const op of ops) {
+        const kind = op[0];
+        if (phases.length === 0 || phases[phases.length - 1] !== kind) {
+          phases.push(kind);
+        }
+      }
+      assert.deepEqual(
+        phases,
+        ['W', 'R', 'W', 'R', 'W'],
+        `fitCardOverflowingKatex 必须严格按 W→R→W→R→W 批处理，实际阶段=${phases.join('→')}`,
+      );
+      assert.ok(w0.style.marginBottom !== '', '行内公式 transform 后应修正 marginBottom');
+      assert.ok(w1.style.height !== '', '块级公式 transform 后应修正 height');
+    } finally {
+      if (prevWindow === undefined) {
+        delete globalThis.window;
+      } else {
+        globalThis.window = prevWindow;
+      }
+    }
+  }
+
   console.log(
-    '✅ Core algorithm verification passed (filename template/UTF-8/Windows, Markdown prototype guard, Seeded CC Grouping ROI-whitened crop/Otsu/bridge/ruled-line/white-gap wall/inward option trim/heteroatom & reaction-arrow hard-stop/2-hop cap, local background division white-paper cleaner & bw_enhance color diagram guard, print layout anti-collapse & oversized page vertical slicing, Stage-1/2 non-overlapping figures merge protection, choice anti-split, i18n ICU plural, question bbox ink snap & dangling digit 1 rescue, XY-Cut sort & edge-stub filter, dual-page seam split & merge, SemVer 2.0 prerelease & channel selection, ONNX PP-DocLayout decode/NMS/fusion, hard exclusion zone & anti-self-whitening guardrail, stream reconcile ONNX preserve, SHA-256 Fail-Closed & redirect guard, official GitHub URL/port guard, staged prerelease versionCode slots, same-col overlap capstone fusion, guarded dropFigureIds, cross-page question merge & undo, continuation heuristic, wide synthesis-route diagram protection, Vision coord convert, native OCR snap/CJK edge trim, pure diagram+subquestion fusion, Stage-2 thin edge-stub fake FIG rejection, removeFigureFromQuestion renumber/undo, smiles-drawer SVG validation, wide diagram anti-truncation & (1) bottom hard-stop, Stage-2 ID collision sentinel rename, 4-tier ONNX plus-L/L-INT8 decode & hardware recommend, tri-state viewport & fold crease protection, nativePhotoPicker routing/ordering/cancel/fallback).',
+    '✅ Core algorithm verification passed (filename template/UTF-8/Windows, Markdown prototype guard, Seeded CC Grouping ROI-whitened crop/Otsu/bridge/ruled-line/white-gap wall/inward option trim/heteroatom & reaction-arrow hard-stop/2-hop cap, local background division white-paper cleaner & bw_enhance color diagram guard, print layout anti-collapse & oversized page vertical slicing, Stage-1/2 non-overlapping figures merge protection, choice anti-split, i18n ICU plural, question bbox ink snap & dangling digit 1 rescue, XY-Cut sort & edge-stub filter, dual-page seam split & merge, SemVer 2.0 prerelease & channel selection, ONNX PP-DocLayout decode/NMS/fusion, hard exclusion zone & anti-self-whitening guardrail, stream reconcile ONNX preserve, SHA-256 Fail-Closed & redirect guard, official GitHub URL/port guard, staged prerelease versionCode slots, same-col overlap capstone fusion, guarded dropFigureIds, cross-page question merge & undo, continuation heuristic, wide synthesis-route diagram protection, Vision coord convert, native OCR snap/CJK edge trim, pure diagram+subquestion fusion, Stage-2 thin edge-stub fake FIG rejection, removeFigureFromQuestion renumber/undo, smiles-drawer SVG validation, wide diagram anti-truncation & (1) bottom hard-stop, Stage-2 ID collision sentinel rename, 4-tier ONNX plus-L/L-INT8 decode & hardware recommend, tri-state viewport & fold crease protection, nativePhotoPicker routing/ordering/cancel/fallback, SSE finalizeStreamReader ordering, Cookie/Windows path redaction & Keychain locked rule, KaTeX batched read/write phases).',
   );
 } finally {
   fs.rmSync(tmpDir, { recursive: true, force: true });

@@ -61,6 +61,7 @@ public class NativeIOSKitPlugin: CAPPlugin, CAPBridgedPlugin {
     @MainActor private var lastReportedReduceTransparency: Bool?
     @MainActor private var lastReportedIncreaseContrast: Bool?
     @MainActor private var activePopoverDelegate: AlertPopoverDismissDelegate?
+    @MainActor private var activeShareDismissDelegate: AlertPopoverDismissDelegate?
     @MainActor private var defaultAlertOkTitle: String = "确定"
     @MainActor private var defaultSaveButtonTitle: String = "存入错题本"
     @MainActor private var lastInjectedSafeTop: CGFloat?
@@ -1072,23 +1073,16 @@ public class NativeIOSKitPlugin: CAPPlugin, CAPBridgedPlugin {
                 }
             }
 
-            var presenter = self.bridge?.viewController
-            while let presented = presenter?.presentedViewController {
-                if presented is UIActivityViewController {
-                    call.reject("当前正在分享文件，请先关闭分享面板后再试")
-                    return
-                }
-                if presented.isBeingDismissed {
-                    break
-                }
-                presenter = presented
+            // 弹窗展示前二次校验 PDF 可读性与非空文件大小，避免向系统分享面板传入损坏或被回收的临时文件
+            let filePath = artifact.fileURL.path
+            guard FileManager.default.isReadableFile(atPath: filePath) else {
+                call.reject("生成的 PDF 文件不可读，请重试 (reason=file_unreadable)", "file_unreadable")
+                return
             }
-
-            guard let presentingVC = presenter,
-                  !presentingVC.isBeingDismissed,
-                  presentingVC.view.window != nil,
-                  presentingVC.presentedViewController == nil else {
-                call.reject("未找到可用的顶层视图控制器以弹出分享面板")
+            let verifiedAttrs = try? FileManager.default.attributesOfItem(atPath: filePath)
+            let verifiedSize = (verifiedAttrs?[.size] as? NSNumber)?.int64Value ?? 0
+            guard verifiedSize > 0 else {
+                call.reject("生成的 PDF 文件为空，请重试 (reason=file_empty)", "file_empty")
                 return
             }
 
@@ -1097,11 +1091,12 @@ public class NativeIOSKitPlugin: CAPPlugin, CAPBridgedPlugin {
                 applicationActivities: nil
             )
 
-            // 严禁在分享面板展示期间删除临时 PDF；待 completionWithItemsHandler 触发后再清理临时目录、释放互斥锁并回传前端恢复原生 TopBar
+            // 严禁在分享面板展示期间删除临时 PDF；待 completionWithItemsHandler 或 presentationControllerDidDismiss 触发后再清理临时目录、释放互斥锁并回传前端恢复原生 TopBar
             let gate = MainActorOnceGate()
             let completeShare: @MainActor () -> Void = { [weak self] in
                 guard !gate.hasResolved else { return }
                 gate.hasResolved = true
+                self?.activeShareDismissDelegate = nil
                 try? FileManager.default.removeItem(at: artifact.exportDirURL)
                 self?.isExportingPdf = false
                 call.resolve([
@@ -1111,6 +1106,12 @@ public class NativeIOSKitPlugin: CAPPlugin, CAPBridgedPlugin {
                 ])
             }
 
+            let dismissDelegate = AlertPopoverDismissDelegate {
+                completeShare()
+            }
+            self.activeShareDismissDelegate = dismissDelegate
+            activityVC.presentationController?.delegate = dismissDelegate
+
             activityVC.completionWithItemsHandler = { _, _, _, _ in
                 DispatchQueue.main.async {
                     MainActor.assumeIsolated {
@@ -1119,30 +1120,264 @@ public class NativeIOSKitPlugin: CAPPlugin, CAPBridgedPlugin {
                 }
             }
 
-            if let popover = activityVC.popoverPresentationController, let sourceView = presentingVC.view {
-                popover.sourceView = sourceView
-                popover.sourceRect = CGRect(
-                    x: max(1, sourceView.bounds.midX),
-                    y: max(1, sourceView.bounds.midY),
-                    width: 1,
-                    height: 1
-                )
-                popover.permittedArrowDirections = []
-            }
-
-            // 移交临时目录与互斥锁生命周期给 Share Sheet 回调
+            // 移交临时目录与互斥锁生命周期给 Share Sheet 流程与回调
             cleanupTempDirOnExit = false
             releaseLockOnExit = false
-            presentingVC.present(activityVC, animated: true, completion: nil)
+            self.presentActivityControllerWhenReady(
+                activityVC: activityVC,
+                artifact: artifact,
+                call: call,
+                gate: gate,
+                attempt: 0
+            )
+        }
+    }
 
-            // 若 UIKit 因窗口层级异常静默拒绝展示，立即回收锁与临时目录防止永久死锁
-            if presentingVC.presentedViewController !== activityVC &&
-                activityVC.presentingViewController == nil &&
-                !gate.hasResolved {
-                gate.hasResolved = true
-                try? FileManager.default.removeItem(at: artifact.exportDirURL)
-                self.isExportingPdf = false
-                call.reject("无法弹出系统分享面板，请稍后重试")
+    @MainActor
+    private struct TopPresentingLookupResult {
+        let viewController: UIViewController?
+        let isTransitioning: Bool
+        let isAlreadyPresentingActivity: Bool
+        let hasWindow: Bool
+        let diagnosticReason: String?
+    }
+
+    @MainActor
+    private func findTopPresentingViewController() -> TopPresentingLookupResult {
+        let windowScenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        let activeScene = windowScenes.first(where: { $0.activationState == .foregroundActive })
+            ?? windowScenes.first(where: { $0.activationState == .foregroundInactive })
+
+        let sceneWindow = activeScene?.windows.first(where: { $0.isKeyWindow && !$0.isHidden && $0.alpha > 0.01 })
+            ?? activeScene?.windows.first(where: { !$0.isHidden && $0.alpha > 0.01 && $0.rootViewController != nil })
+            ?? self.bridge?.viewController?.viewIfLoaded?.window
+
+        guard let root = sceneWindow?.rootViewController ?? self.bridge?.viewController else {
+            return TopPresentingLookupResult(
+                viewController: nil,
+                isTransitioning: false,
+                isAlreadyPresentingActivity: false,
+                hasWindow: sceneWindow != nil,
+                diagnosticReason: "window_missing"
+            )
+        }
+
+        var current = root
+        var isTransitioning = current.isBeingDismissed || current.isBeingPresented || current.transitionCoordinator != nil
+        while let presented = current.presentedViewController {
+            if presented is UIActivityViewController {
+                return TopPresentingLookupResult(
+                    viewController: current,
+                    isTransitioning: presented.isBeingDismissed || presented.transitionCoordinator != nil,
+                    isAlreadyPresentingActivity: true,
+                    hasWindow: (current.viewIfLoaded?.window ?? sceneWindow) != nil,
+                    diagnosticReason: "already_presenting"
+                )
+            }
+            if presented.isBeingDismissed || presented.isBeingPresented || presented.transitionCoordinator != nil {
+                isTransitioning = true
+            }
+            if presented.isBeingDismissed {
+                break
+            }
+            current = presented
+        }
+
+        let hasWindow = (current.viewIfLoaded?.window ?? sceneWindow) != nil
+        if current.isBeingDismissed || current.isBeingPresented || current.transitionCoordinator != nil {
+            isTransitioning = true
+        }
+        if current.presentedViewController != nil {
+            isTransitioning = true
+        }
+
+        let reason: String?
+        if !hasWindow {
+            reason = "window_missing"
+        } else if isTransitioning {
+            reason = "transition_active"
+        } else if current.presentedViewController != nil {
+            reason = "already_presenting"
+        } else {
+            reason = nil
+        }
+
+        return TopPresentingLookupResult(
+            viewController: current,
+            isTransitioning: isTransitioning,
+            isAlreadyPresentingActivity: false,
+            hasWindow: hasWindow,
+            diagnosticReason: reason
+        )
+    }
+
+    @MainActor
+    private func presentActivityControllerWhenReady(
+        activityVC: UIActivityViewController,
+        artifact: GeneratedVectorPdfArtifact,
+        call: CAPPluginCall,
+        gate: MainActorOnceGate,
+        attempt: Int
+    ) {
+        let maxAttempts = 8
+        let retryDelay: TimeInterval = 0.05
+
+        let rejectShare: @MainActor (String, String) -> Void = { [weak self] message, reason in
+            guard !gate.hasResolved else { return }
+            gate.hasResolved = true
+            self?.activeShareDismissDelegate = nil
+            try? FileManager.default.removeItem(at: artifact.exportDirURL)
+            self?.isExportingPdf = false
+            call.reject("\(message) (reason=\(reason))", reason)
+        }
+
+        guard !gate.hasResolved else { return }
+
+        let lookup = findTopPresentingViewController()
+        if lookup.isAlreadyPresentingActivity {
+            if lookup.isTransitioning && attempt < maxAttempts {
+                DispatchQueue.main.asyncAfter(deadline: .now() + retryDelay) { [weak self] in
+                    MainActor.assumeIsolated {
+                        self?.presentActivityControllerWhenReady(
+                            activityVC: activityVC,
+                            artifact: artifact,
+                            call: call,
+                            gate: gate,
+                            attempt: attempt + 1
+                        )
+                    }
+                }
+                return
+            }
+            rejectShare("当前正在分享文件，请先关闭分享面板后再试", "already_presenting")
+            return
+        }
+
+        guard let presentingVC = lookup.viewController, lookup.hasWindow else {
+            if attempt < maxAttempts {
+                DispatchQueue.main.asyncAfter(deadline: .now() + retryDelay) { [weak self] in
+                    MainActor.assumeIsolated {
+                        self?.presentActivityControllerWhenReady(
+                            activityVC: activityVC,
+                            artifact: artifact,
+                            call: call,
+                            gate: gate,
+                            attempt: attempt + 1
+                        )
+                    }
+                }
+                return
+            }
+            rejectShare("未找到可用的顶层视图控制器以弹出分享面板", "window_missing")
+            return
+        }
+
+        if lookup.isTransitioning || presentingVC.presentedViewController != nil {
+            if attempt < maxAttempts {
+                if let coordinator = presentingVC.presentedViewController?.transitionCoordinator ?? presentingVC.transitionCoordinator {
+                    let didRetry = MainActorOnceGate()
+                    let scheduleRetry: @MainActor () -> Void = { [weak self] in
+                        guard !didRetry.hasResolved else { return }
+                        didRetry.hasResolved = true
+                        DispatchQueue.main.async {
+                            MainActor.assumeIsolated {
+                                self?.presentActivityControllerWhenReady(
+                                    activityVC: activityVC,
+                                    artifact: artifact,
+                                    call: call,
+                                    gate: gate,
+                                    attempt: attempt + 1
+                                )
+                            }
+                        }
+                    }
+                    _ = coordinator.animate(alongsideTransition: nil) { _ in
+                        DispatchQueue.main.async {
+                            MainActor.assumeIsolated {
+                                scheduleRetry()
+                            }
+                        }
+                    }
+                    DispatchQueue.main.asyncAfter(deadline: .now() + retryDelay) {
+                        MainActor.assumeIsolated {
+                            scheduleRetry()
+                        }
+                    }
+                } else {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + retryDelay) { [weak self] in
+                        MainActor.assumeIsolated {
+                            self?.presentActivityControllerWhenReady(
+                                activityVC: activityVC,
+                                artifact: artifact,
+                                call: call,
+                                gate: gate,
+                                attempt: attempt + 1
+                            )
+                        }
+                    }
+                }
+                return
+            }
+            let reason = lookup.isTransitioning ? "transition_active" : (lookup.diagnosticReason ?? "already_presenting")
+            rejectShare("当前页面正在转场，无法弹出系统分享面板，请稍后重试", reason)
+            return
+        }
+
+        if let popover = activityVC.popoverPresentationController {
+            let candidateView: UIView? = presentingVC.view?.window ?? presentingVC.view
+            let isCandidateUsable: (UIView?) -> Bool = { view in
+                guard let view = view, view.bounds.width > 0, view.bounds.height > 0 else {
+                    return false
+                }
+                return (view is UIWindow) ? !view.isHidden : (view.window != nil)
+            }
+            let resolvedSourceView: UIView?
+            if isCandidateUsable(candidateView) {
+                resolvedSourceView = candidateView
+            } else if isCandidateUsable(presentingVC.view) {
+                resolvedSourceView = presentingVC.view
+            } else {
+                resolvedSourceView = nil
+            }
+            guard let sourceView = resolvedSourceView else {
+                rejectShare("当前视图尚未挂载到屏幕，无法定位分享弹窗", "window_missing")
+                return
+            }
+            let rectWidth = min(1, sourceView.bounds.width)
+            let rectHeight = min(1, sourceView.bounds.height)
+            let rectX = max(0, min(sourceView.bounds.width - rectWidth, sourceView.bounds.midX - rectWidth / 2))
+            let rectY = max(0, min(sourceView.bounds.height - rectHeight, sourceView.bounds.midY - rectHeight / 2))
+            popover.sourceView = sourceView
+            popover.sourceRect = CGRect(x: rectX, y: rectY, width: rectWidth, height: rectHeight)
+            popover.permittedArrowDirections = []
+        }
+
+        presentingVC.present(activityVC, animated: true, completion: nil)
+
+        // 延迟安全校验：避免 UIKit 排队展示 Share Sheet 时误判失败并提前删掉临时 PDF；仅在 650ms 后仍未挂入窗口层级时回收锁与目录
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.65) { [weak presentingVC, weak activityVC] in
+            MainActor.assumeIsolated {
+                guard !gate.hasResolved else { return }
+                guard let activityVC else {
+                    rejectShare("系统分享面板未能完成展示，请稍后重试", "present_deferred_timeout")
+                    return
+                }
+                let attachedToPresenter = presentingVC?.presentedViewController === activityVC
+                let hasPresentingVC = activityVC.presentingViewController != nil
+                let hasWindow = activityVC.viewIfLoaded?.window != nil
+                if !attachedToPresenter && !hasPresentingVC && !hasWindow {
+                    let reason: String
+                    if presentingVC?.viewIfLoaded?.window == nil {
+                        reason = "window_missing"
+                    } else if presentingVC?.transitionCoordinator != nil || presentingVC?.isBeingDismissed == true {
+                        reason = "transition_active"
+                    } else if presentingVC?.presentedViewController != nil {
+                        reason = "already_presenting"
+                    } else {
+                        reason = "present_deferred_timeout"
+                    }
+                    rejectShare("无法弹出系统分享面板，请稍后重试", reason)
+                }
             }
         }
     }
@@ -1861,11 +2096,37 @@ public class NativeIOSKitPlugin: CAPPlugin, CAPBridgedPlugin {
                     return
                 }
 
-                // 清理上一轮临时图片目录，防止多轮选图堆积占用磁盘
-                let pickedDir = FileManager.default.temporaryDirectory
+                // 保留 picked-photos 根目录，仅清理超过 30 分钟的旧批次子目录，并为本轮选图创建独立 UUID 子目录防止并发互删
+                let fm = FileManager.default
+                let pickedRootDir = fm.temporaryDirectory
                     .appendingPathComponent("picked-photos", isDirectory: true)
-                try? FileManager.default.removeItem(at: pickedDir)
-                try? FileManager.default.createDirectory(at: pickedDir, withIntermediateDirectories: true)
+                let pickedDir = pickedRootDir
+                    .appendingPathComponent(UUID().uuidString, isDirectory: true)
+                do {
+                    try fm.createDirectory(at: pickedRootDir, withIntermediateDirectories: true)
+                    let now = Date()
+                    let staleThreshold: TimeInterval = 30 * 60
+                    if let entries = try? fm.contentsOfDirectory(
+                        at: pickedRootDir,
+                        includingPropertiesForKeys: [.isDirectoryKey, .contentModificationDateKey, .creationDateKey],
+                        options: [.skipsHiddenFiles]
+                    ) {
+                        for entry in entries {
+                            let values = try? entry.resourceValues(forKeys: [.isDirectoryKey, .contentModificationDateKey, .creationDateKey])
+                            guard values?.isDirectory == true,
+                                  let timestamp = values?.contentModificationDate ?? values?.creationDate else {
+                                continue
+                            }
+                            if now.timeIntervalSince(timestamp) >= staleThreshold {
+                                try? fm.removeItem(at: entry)
+                            }
+                        }
+                    }
+                    try fm.createDirectory(at: pickedDir, withIntermediateDirectories: true)
+                } catch {
+                    call.reject("无法创建临时图片目录，请检查设备存储空间后重试：\(error.localizedDescription)")
+                    return
+                }
 
                 var config = PHPickerConfiguration()
                 config.filter = .images
@@ -3395,6 +3656,7 @@ private final class NativeTabBarCoordinator: NSObject, UITabBarControllerDelegat
         hostVC.view.translatesAutoresizingMaskIntoConstraints = false
         hostVC.view.backgroundColor = .clear
         hostVC.view.isOpaque = false
+        hostVC.view.clipsToBounds = false
         hostVC.view.isHidden = true
         hostVC.view.alpha = 0
         hostVC.view.isUserInteractionEnabled = false
@@ -3785,6 +4047,7 @@ private final class NativeTabBarCoordinator: NSObject, UITabBarControllerDelegat
         overlay.translatesAutoresizingMaskIntoConstraints = false
         overlay.backgroundColor = .clear
         overlay.isOpaque = false
+        overlay.clipsToBounds = false
         overlay.targetTabBar = tabVC.tabBar
         overlay.targetTabBarContainerView = tabVC.view
         overlay.isHidden = true

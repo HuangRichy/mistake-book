@@ -6,11 +6,8 @@ import { App } from './App';
 import { FriendlyErrorBanner } from './components/FriendlyErrorBanner';
 import { t } from './i18n';
 import {
-  cleanupExpiredBackupCacheFiles,
-  exportBackupZip,
-} from './services/sync/zipBackup';
-import {
   appLogger,
+  cleanupExpiredCacheFiles,
   cleanupExpiredLogCacheFiles,
   redactSensitiveText,
 } from './utils/appLogger';
@@ -21,7 +18,7 @@ initPlatform();
 
 // 原生端启动时静默清理超过 24 小时的分享缓存文件（替代不安全的 30s 定时删文件）
 void cleanupExpiredLogCacheFiles();
-void cleanupExpiredBackupCacheFiles();
+void cleanupExpiredCacheFiles('mistake-book-backup-');
 
 interface ErrorBoundaryState {
   error: Error | null;
@@ -128,6 +125,7 @@ class AppErrorBoundary extends Component<{ children: ReactNode }, ErrorBoundaryS
     if (this.state.exporting) return;
     this.setState({ exporting: true, exportMessage: t('errorBoundary.backupProgress') });
     try {
+      const { exportBackupZip } = await import('./services/sync/zipBackup');
       const result = await exportBackupZip();
       this.setState({
         exporting: false,

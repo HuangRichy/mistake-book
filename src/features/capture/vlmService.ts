@@ -2680,6 +2680,27 @@ interface StreamLayoutAttemptResult {
   wasNonStreamJson: boolean;
 }
 
+/**
+ * 同步清理 SSE 流生命周期资源（移除监听、中止请求、销毁隐藏 iframe），
+ * 再非阻塞取消并释放 reader，避免 reader.cancel() 挂起阻断 cleanup()。
+ */
+export function finalizeStreamReader(
+  cleanup: () => void,
+  reader: ReadableStreamDefaultReader<Uint8Array> | null,
+): void {
+  cleanup();
+  if (reader) {
+    void reader.cancel().catch(() => {
+      // 忽略已结束或中止流的取消异常
+    });
+    try {
+      reader.releaseLock();
+    } catch {
+      // 忽略仍处于取消中的锁释放异常
+    }
+  }
+}
+
 async function requestLayoutStreamOnce(
   imageDataUrl: string,
   systemPrompt: string,
@@ -3009,14 +3030,7 @@ async function requestLayoutStreamOnce(
       wasNonStreamJson: false,
     };
   } finally {
-    if (reader) {
-      try {
-        await reader.cancel();
-      } catch {
-        // 忽略已结束流的取消异常
-      }
-    }
-    cleanup();
+    finalizeStreamReader(cleanup, reader);
   }
 }
 

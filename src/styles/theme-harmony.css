@@ -104,6 +104,7 @@
   --lg-lens-border: rgba(24, 36, 49, 0.04);
   --lg-lens-shadow: 0 2px 8px rgba(24, 36, 49, 0.08);
 
+  --lg-scroll-edge-rgb: 241, 243, 245;
   --lg-fade-from: rgba(241, 243, 245, 0.96);
   --lg-fade-mid: rgba(241, 243, 245, 0.62);
   --lg-print-stage-bg: #E6E9EE;
@@ -198,6 +199,7 @@
   --lg-lens-border: rgba(255, 255, 255, 0.08);
   --lg-lens-shadow: 0 2px 8px rgba(0, 0, 0, 0.36);
 
+  --lg-scroll-edge-rgb: 0, 0, 0;
   --lg-fade-from: rgba(0, 0, 0, 0.96);
   --lg-fade-mid: rgba(0, 0, 0, 0.62);
   --lg-print-stage-bg: #141416;

@@ -34,9 +34,7 @@ where
     F: Future<Output = R> + Send + 'static,
     R: Send + 'static,
 {
-    let rt = GLOBAL_RUNTIME
-        .as_ref()
-        .map_err(|e| e.clone())?;
+    let rt = GLOBAL_RUNTIME.as_ref().map_err(|e| e.clone())?;
     let (tx, rx) = std::sync::mpsc::sync_channel(1);
     rt.handle().spawn(async move {
         let res = fut.await;
@@ -61,11 +59,8 @@ mod tests {
     use zip::write::SimpleFileOptions;
 
     fn make_temp_dir(label: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!(
-            "mb-signer-test-{}-{}",
-            label,
-            uuid::Uuid::new_v4()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("mb-signer-test-{}-{}", label, uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         dir
     }
@@ -140,15 +135,19 @@ mod tests {
             ("CFBundleDisplayName", "桌面小组件"),
             ("CFBundleIdentifier", "com.local.mistakebook.widget"),
         ]);
-        let share_plist = build_plist_xml(&[
-            ("CFBundleIdentifier", "com.local.mistakebook.share"),
-        ]);
+        let share_plist = build_plist_xml(&[("CFBundleIdentifier", "com.local.mistakebook.share")]);
 
         write_synthetic_ipa(
             &ipa_path,
             &[
-                ("Payload/App.app/PlugIns/Widget.appex/Info.plist", widget_plist),
-                ("Payload/App.app/PlugIns/Share.appex/Info.plist", share_plist),
+                (
+                    "Payload/App.app/PlugIns/Widget.appex/Info.plist",
+                    widget_plist,
+                ),
+                (
+                    "Payload/App.app/PlugIns/Share.appex/Info.plist",
+                    share_plist,
+                ),
             ],
         );
 
@@ -219,14 +218,19 @@ mod tests {
     fn streaming_extract_and_remove_extensions_strips_plugins() {
         let dir = make_temp_dir("remove-ext");
         let ipa_path = dir.join("ThirdParty.ipa");
-        let widget_plist = build_plist_xml(&[
-            ("CFBundleIdentifier", "com.local.mistakebook.widget"),
-        ]);
+        let widget_plist =
+            build_plist_xml(&[("CFBundleIdentifier", "com.local.mistakebook.widget")]);
         write_synthetic_ipa(
             &ipa_path,
             &[
-                ("Payload/App.app/PlugIns/Widget.appex/Info.plist", widget_plist),
-                ("Payload/App.app/_CodeSignature/CodeResources", b"old-sig".to_vec()),
+                (
+                    "Payload/App.app/PlugIns/Widget.appex/Info.plist",
+                    widget_plist,
+                ),
+                (
+                    "Payload/App.app/_CodeSignature/CodeResources",
+                    b"old-sig".to_vec(),
+                ),
             ],
         );
 
@@ -377,17 +381,27 @@ mod tests {
         write_synthetic_ipa(
             &ipa_path,
             &[
-                ("Payload/App.app/Extensions/Extra.appex/Info.plist", ext_plist),
+                (
+                    "Payload/App.app/Extensions/Extra.appex/Info.plist",
+                    ext_plist,
+                ),
                 ("Payload/App.app/Watch/WatchApp.app/Info.plist", watch_plist),
             ],
         );
 
         let info = inspect_ipa(&ipa_path, Some("com.local.mistakebook")).unwrap();
         assert_eq!(info.extensions.len(), 2);
-        assert!(info.extensions.iter().any(|s| s.contains("com.local.mistakebook.extra")));
-        assert!(info.extensions.iter().any(|s| s.contains("com.local.mistakebook.watchkitapp")));
+        assert!(
+            info.extensions
+                .iter()
+                .any(|s| s.contains("com.local.mistakebook.extra"))
+        );
+        assert!(
+            info.extensions
+                .iter()
+                .any(|s| s.contains("com.local.mistakebook.watchkitapp"))
+        );
 
         let _ = std::fs::remove_dir_all(dir);
     }
 }
-

@@ -1,4 +1,6 @@
 import {
+  lazy,
+  Suspense,
   useCallback,
   useEffect,
   useMemo,
@@ -27,6 +29,7 @@ import {
 } from 'lucide-react';
 import { isNativeIOSPlatform } from 'native-ios-kit';
 import { LiquidSegmented } from '../../components/LiquidSegmented';
+import { ModalShell } from '../../components/ModalShell';
 import { PlatformSwitch } from '../../components/PlatformSwitch';
 import {
   resetAutoUpdateOnChannelChange,
@@ -49,16 +52,14 @@ import {
 } from '../../db';
 import { t as i18nT, useI18n, type TranslationKey } from '../../i18n';
 import { detectThinkingDialect } from '../../services/ai/thinkingDialect';
-import { createPortal } from 'react-dom';
 import {
   createSyncProvider,
-  exportBackupZip,
-  importBackupZip,
   runSyncWithConfig,
   type SyncLogEntry,
   type ZipBackupPreflightReport,
 } from '../../services/sync';
 import {
+  GITHUB_REPO,
   getCurrentAppVersion,
   isNewerVersion,
   isOfficialGitHubReleasePageUrl,
@@ -85,7 +86,8 @@ import {
 import { useBodyScrollLock } from '../../utils/bodyScrollLock';
 import { haptics } from '../../utils/haptics';
 import { hasNativeShellChrome, presentNativeAlert } from '../../utils/nativeIOSKit';
-import { useIsAndroidM3, useIsHarmonyDesign } from '../../utils/platform';
+import { useIsAndroidM3 } from '../../utils/platform';
+import { usePlatformCapabilities } from '../../utils/platformCapabilities';
 import { useIsTabActive } from '../../utils/tabActive';
 import { useGlassPreferences, useThemeMode } from '../../utils/theme';
 import { refreshCaptureVlmConfig } from '../capture/captureStore';
@@ -110,12 +112,17 @@ import {
   type SettingsSubpageId,
   type StatusNotice,
 } from './subpages/shared';
-import { SigningUpdateSubpage } from './subpages/SigningUpdateSubpage';
 import {
   SyncSubpage,
   type SupabaseFormState,
   type WebdavFormState,
 } from './subpages/SyncSubpage';
+
+const SigningUpdateSubpage = lazy(() =>
+  import('./subpages/SigningUpdateSubpage').then((m) => ({
+    default: m.SigningUpdateSubpage,
+  })),
+);
 
 // 轻量模块级同步运行态：切换底部 Tab 导致 SettingsPage 卸载/重挂时不丢失同步进度与日志
 interface SyncRuntimeState {
@@ -231,7 +238,7 @@ export interface SettingsPageProps {
 export function SettingsPage({ viewport }: SettingsPageProps = {}) {
   const { t } = useI18n();
   const isAndroidM3 = useIsAndroidM3();
-  const isHarmonyDesign = useIsHarmonyDesign();
+  const caps = usePlatformCapabilities();
   const isTabActive = useIsTabActive();
   const isDualSettings = viewport?.mode === 'expanded-dual';
   const mountedRef = useRef(true);
@@ -921,6 +928,7 @@ export function SettingsPage({ viewport }: SettingsPageProps = {}) {
     setExporting(true);
     setBackupNotice({ type: 'info', text: i18nT('settings.backupPacking') });
     try {
+      const { exportBackupZip } = await import('../../services/sync/zipBackup');
       const res = await exportBackupZip((msg) => {
         if (mountedRef.current) {
           setBackupNotice({ type: 'info', text: msg });
@@ -985,6 +993,7 @@ export function SettingsPage({ viewport }: SettingsPageProps = {}) {
     });
     let pendingNativePrompt: { preflight: ZipBackupPreflightReport; message: string } | null = null;
     try {
+      const { importBackupZip } = await import('../../services/sync/zipBackup');
       const res = await importBackupZip(file, {
         allowPartialMissingBlobs,
         onProgress: (msg) => {
@@ -1083,8 +1092,10 @@ export function SettingsPage({ viewport }: SettingsPageProps = {}) {
 
   // ---------------- 5. 安装签名与更新摘要 ----------------
   const isNativeIOS = isNativeIOSPlatform();
+  const isWebPlatform = caps.platform === 'web';
+  const hideIosSigning = !caps.supportsIosSelfSigning;
   const [signingSummaryState, setSigningSummaryState] = useState<SigningSummaryState>(
-    () => (isNativeIOS ? { kind: 'loading' } : { kind: 'non_ios' }),
+    () => (caps.supportsIosSelfSigning ? { kind: 'loading' } : { kind: 'non_ios' }),
   );
 
   useEffect(() => {
@@ -1093,7 +1104,7 @@ export function SettingsPage({ viewport }: SettingsPageProps = {}) {
   }, [isTabActive, activeSubpage, refreshStorageStats]);
 
   useEffect(() => {
-    if (!isNativeIOS) {
+    if (!caps.supportsIosSelfSigning) {
       setSigningSummaryState({ kind: 'non_ios' });
       return;
     }
@@ -1135,9 +1146,12 @@ export function SettingsPage({ viewport }: SettingsPageProps = {}) {
     return () => {
       active = false;
     };
-  }, [isNativeIOS, isTabActive, activeSubpage]);
+  }, [caps.supportsIosSelfSigning, isTabActive, activeSubpage]);
 
   const signingSummary = useMemo(() => {
+    if (!caps.supportsIosSelfSigning) {
+      return t('settings.signing.versionCheck');
+    }
     switch (signingSummaryState.kind) {
       case 'loading':
         return t('settings.signing.reading');
@@ -1158,7 +1172,7 @@ export function SettingsPage({ viewport }: SettingsPageProps = {}) {
       case 'error':
         return t('settings.signing.viewStatus');
     }
-  }, [signingSummaryState, t]);
+  }, [caps.supportsIosSelfSigning, signingSummaryState, t]);
 
   // ---------------- 一级索引右侧精简摘要 ----------------
   const themeLabel =
@@ -1197,7 +1211,6 @@ export function SettingsPage({ viewport }: SettingsPageProps = {}) {
       ? t('advanced.pipeline.twoStage')
       : t('advanced.pipeline.singlePass');
 
-  const hideIosSigning = isAndroidM3 || isHarmonyDesign;
   const currentAppVersion = getCurrentAppVersion();
   const isInstalledPrerelease = isPrereleaseVersion(currentAppVersion);
   const [updateChannel, setUpdateChannel] = useState<UpdateChannel>(() =>
@@ -1227,7 +1240,7 @@ export function SettingsPage({ viewport }: SettingsPageProps = {}) {
   }, [isNativeIOS, handleOpenSubpage]);
 
   useEffect(() => {
-    if (isNativeIOS) return;
+    if (isNativeIOS || isWebPlatform) return;
     let active = true;
     void selfSigningService.getUpdateChannel().then((ch) => {
       if (active) setUpdateChannel(ch);
@@ -1235,7 +1248,7 @@ export function SettingsPage({ viewport }: SettingsPageProps = {}) {
     return () => {
       active = false;
     };
-  }, [isNativeIOS]);
+  }, [isNativeIOS, isWebPlatform]);
 
   const handleOpenReleaseDownload = useCallback((release: AppReleaseInfo) => {
     if (!isOfficialGitHubReleasePageUrl(release.releaseUrl)) {
@@ -1487,12 +1500,12 @@ export function SettingsPage({ viewport }: SettingsPageProps = {}) {
         </div>
       </section>
 
-      {/* 分组 4（Android / HarmonyOS / Web）：版本更新与正式版/快照版通道选择 */}
+      {/* 分组 4（Android / HarmonyOS / Web）：版本与更新 */}
       {!isNativeIOS && (
-        <section id="settings-version-update-section" aria-label={t('settings.harmonyUpdate.rowTitle')}>
-          <h2 className="lg-group-header">{t('settings.harmonyUpdate.rowTitle')}</h2>
+        <section id="settings-version-update-section" aria-label={t('settings.row.versionUpdate')}>
+          <h2 className="lg-group-header">{t('settings.row.versionUpdate')}</h2>
           <div className="lg-inset-group">
-            {/* 当前版本 + 手动检测更新 */}
+            {/* 当前版本 + 手动检测更新（Web 端提供官方 Releases 外链） */}
             <div className="lg-list-row justify-between gap-2 py-3">
               <div className="flex min-w-0 flex-wrap items-center gap-1.5">
                 <span className="lg-row-title flex-none">{t('signing.row.version')}</span>
@@ -1505,111 +1518,127 @@ export function SettingsPage({ viewport }: SettingsPageProps = {}) {
                   </span>
                 )}
               </div>
-              <button
-                type="button"
-                disabled={checkingUpdate}
-                onClick={() => void handleCheckPlatformUpdate()}
-                className={
-                  isAndroidM3
-                    ? 'm3-btn-text shrink-0'
-                    : 'lg-pill-btn min-h-[34px] shrink-0 px-3 text-[12.5px] font-semibold text-[var(--lg-accent)]'
-                }
-              >
-                {checkingUpdate ? (
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                ) : (
-                  <RefreshCw className="h-3.5 w-3.5" />
-                )}
-                <span>
-                  {checkingUpdate
-                    ? t('settings.harmonyUpdate.checking')
-                    : t('updateChannel.checkUpdateBtn')}
-                </span>
-              </button>
+              {isWebPlatform ? (
+                <a
+                  href={`https://github.com/${GITHUB_REPO}/releases`}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="lg-pill-btn min-h-[44px] shrink-0 px-3.5 text-[13px] font-semibold text-[var(--lg-accent)]"
+                >
+                  <ExternalLink className="h-3.5 w-3.5" />
+                  <span>{t('settings.webVersion.openReleases')}</span>
+                </a>
+              ) : (
+                <button
+                  type="button"
+                  disabled={checkingUpdate}
+                  onClick={() => void handleCheckPlatformUpdate()}
+                  className={
+                    isAndroidM3
+                      ? 'm3-btn-text shrink-0'
+                      : 'lg-pill-btn min-h-[44px] shrink-0 px-3 text-[12.5px] font-semibold text-[var(--lg-accent)]'
+                  }
+                >
+                  {checkingUpdate ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <RefreshCw className="h-3.5 w-3.5" />
+                  )}
+                  <span>
+                    {checkingUpdate
+                      ? t('settings.harmonyUpdate.checking')
+                      : t('updateChannel.checkUpdateBtn')}
+                  </span>
+                </button>
+              )}
             </div>
 
-            {/* 更新通道：正式版 / 快照版 */}
-            <div className="lg-list-row flex-col items-stretch gap-2 py-3.5">
-              <span className="text-[15px] font-medium text-[var(--lg-text)]">
-                {t('updateChannel.label')}
-              </span>
-              <LiquidSegmented<UpdateChannel>
-                ariaLabel={t('updateChannel.aria')}
-                size="sm"
-                value={updateChannel}
-                onChange={(next) => void handleChangePlatformUpdateChannel(next)}
-                options={[
-                  {
-                    value: 'stable',
-                    label: t('updateChannel.stable'),
-                    disabled: checkingUpdate,
-                  },
-                  {
-                    value: 'snapshot',
-                    label: t('updateChannel.snapshot'),
-                    disabled: checkingUpdate,
-                  },
-                ]}
-              />
-              <p className="text-[12px] leading-snug text-[var(--lg-text-secondary)]">
-                {t('updateChannel.desc')}
-              </p>
-            </div>
-
-            {/* 启动时自动静默检查更新 */}
-            <div className="lg-list-row justify-between gap-3 py-3">
-              <span className="lg-row-title">{t('autoUpdate.settings.autoCheckOnLaunch')}</span>
-              <PlatformSwitch
-                checked={autoUpdateState.autoCheckOnLaunch}
-                onChange={(checked) => void setAutoCheckOnLaunch(checked)}
-                ariaLabel={t('autoUpdate.settings.autoCheckOnLaunch')}
-              />
-            </div>
-
-            {/* 检测到更新结果（带快照版标签与跳转下载页入口） */}
-            {latestReleaseInfo && hasPlatformUpdate && (
-              <div className="lg-list-row flex-col items-stretch gap-2.5 py-3.5">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <span className="font-mono text-[14px] font-semibold text-[var(--lg-text)]">
-                      {latestReleaseInfo.tag}
-                    </span>
-                    <span className="lg-tag" data-tone="accent">
-                      <Sparkles className="h-3 w-3" />
-                      {t('signing.tagNew')}
-                    </span>
-                    {latestReleaseInfo.isPrerelease && (
-                      <span className="inline-flex items-center rounded-full bg-[var(--lg-orange-soft)] px-2 py-0.5 text-[11px] font-semibold text-[var(--lg-orange)]">
-                        {t('updateChannel.snapshotBadge')}
-                      </span>
-                    )}
-                  </div>
-                  <button
-                    type="button"
-                    disabled={checkingUpdate}
-                    onClick={() => handleOpenReleaseDownload(latestReleaseInfo)}
-                    className="lg-primary-pill min-h-[36px] px-3.5 text-[13px] font-semibold"
-                  >
-                    <ExternalLink className="h-3.5 w-3.5" />
-                    <span>{t('settings.harmonyUpdate.openReleases')}</span>
-                  </button>
+            {!isWebPlatform && (
+              <>
+                {/* 更新通道：正式版 / 快照版 */}
+                <div className="lg-list-row flex-col items-stretch gap-2 py-3.5">
+                  <span className="text-[15px] font-medium text-[var(--lg-text)]">
+                    {t('updateChannel.label')}
+                  </span>
+                  <LiquidSegmented<UpdateChannel>
+                    ariaLabel={t('updateChannel.aria')}
+                    size="sm"
+                    value={updateChannel}
+                    onChange={(next) => void handleChangePlatformUpdateChannel(next)}
+                    options={[
+                      {
+                        value: 'stable',
+                        label: t('updateChannel.stable'),
+                        disabled: checkingUpdate,
+                      },
+                      {
+                        value: 'snapshot',
+                        label: t('updateChannel.snapshot'),
+                        disabled: checkingUpdate,
+                      },
+                    ]}
+                  />
+                  <p className="text-[12px] leading-snug text-[var(--lg-text-secondary)]">
+                    {t('updateChannel.desc')}
+                  </p>
                 </div>
-              </div>
-            )}
 
-            {/* 当前运行快照版且切回正式版通道、暂无更高正式版时的明确提示 */}
-            {platformSnapshotWaitingStable && (
-              <div className="lg-list-row py-2.5">
-                <p className="text-[12.5px] leading-relaxed text-[var(--lg-text-secondary)]">
-                  {t('updateChannel.snapshotWaitingStable', {
-                    current: currentAppVersion,
-                  })}
-                </p>
-              </div>
+                {/* 启动时自动静默检查更新 */}
+                <div className="lg-list-row justify-between gap-3 py-3">
+                  <span className="lg-row-title">{t('autoUpdate.settings.autoCheckOnLaunch')}</span>
+                  <PlatformSwitch
+                    checked={autoUpdateState.autoCheckOnLaunch}
+                    onChange={(checked) => void setAutoCheckOnLaunch(checked)}
+                    ariaLabel={t('autoUpdate.settings.autoCheckOnLaunch')}
+                  />
+                </div>
+
+                {/* 检测到更新结果（带快照版标签与跳转下载页入口） */}
+                {latestReleaseInfo && hasPlatformUpdate && (
+                  <div className="lg-list-row flex-col items-stretch gap-2.5 py-3.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="font-mono text-[14px] font-semibold text-[var(--lg-text)]">
+                          {latestReleaseInfo.tag}
+                        </span>
+                        <span className="lg-tag" data-tone="accent">
+                          <Sparkles className="h-3 w-3" />
+                          {t('signing.tagNew')}
+                        </span>
+                        {latestReleaseInfo.isPrerelease && (
+                          <span className="inline-flex items-center rounded-full bg-[var(--lg-orange-soft)] px-2 py-0.5 text-[11px] font-semibold text-[var(--lg-orange)]">
+                            {t('updateChannel.snapshotBadge')}
+                          </span>
+                        )}
+                      </div>
+                      <button
+                        type="button"
+                        disabled={checkingUpdate}
+                        onClick={() => handleOpenReleaseDownload(latestReleaseInfo)}
+                        className="lg-primary-pill min-h-[44px] px-3.5 text-[13px] font-semibold"
+                      >
+                        <ExternalLink className="h-3.5 w-3.5" />
+                        <span>{t('settings.harmonyUpdate.openReleases')}</span>
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {/* 当前运行快照版且切回正式版通道、暂无更高正式版时的明确提示 */}
+                {platformSnapshotWaitingStable && (
+                  <div className="lg-list-row py-2.5">
+                    <p className="text-[12.5px] leading-relaxed text-[var(--lg-text-secondary)]">
+                      {t('updateChannel.snapshotWaitingStable', {
+                        current: currentAppVersion,
+                      })}
+                    </p>
+                  </div>
+                )}
+              </>
             )}
           </div>
 
-          {platformUpdateNotice && !platformSnapshotWaitingStable && (
+          {!isWebPlatform && platformUpdateNotice && !platformSnapshotWaitingStable && (
             <div className="mt-2.5">
               <NoticeBanner notice={platformUpdateNotice} />
             </div>
@@ -1711,119 +1740,118 @@ export function SettingsPage({ viewport }: SettingsPageProps = {}) {
       )}
 
       {!hideIosSigning && activeSubpage === 'signing_update' && (
-        <SigningUpdateSubpage onBack={handleCloseSubpage} />
+        <Suspense fallback={null}>
+          <SigningUpdateSubpage onBack={handleCloseSubpage} />
+        </Suspense>
       )}
       </div>
 
-      {pendingZipConfirm &&
-        createPortal(
-          <div
-            className={`no-print fixed inset-0 z-[70] flex items-center justify-center p-4 ${
-              isAndroidM3 ? 'm3-sheet-backdrop' : 'bg-black/45 backdrop-blur-sm'
-            }`}
-            role="alertdialog"
-            aria-modal="true"
-            aria-labelledby="zip-missing-blobs-title"
-            onClick={() => {
-              setPendingZipConfirm(null);
-              setBackupNotice({
-                type: 'info',
-                text: i18nT('dataBackup.missingBlobs.cancelled'),
-              });
-            }}
-          >
-            {isAndroidM3 ? (
-              <div
-                className="m3-dialog w-full max-w-[340px] p-6"
-                onClick={(e) => e.stopPropagation()}
+      <ModalShell
+        open={Boolean(pendingZipConfirm)}
+        role="alertdialog"
+        ariaLabelledBy="zip-missing-blobs-title"
+        usePortal
+        backdropClassName={`no-print fixed inset-0 z-[70] flex items-center justify-center p-4 ${
+          isAndroidM3 ? 'm3-sheet-backdrop' : 'bg-black/45 backdrop-blur-sm'
+        }`}
+        className={
+          isAndroidM3
+            ? 'm3-dialog w-full max-w-[340px] p-6'
+            : 'lg-popover w-full max-w-[330px] overflow-hidden'
+        }
+        onClose={() => {
+          setPendingZipConfirm(null);
+          setBackupNotice({
+            type: 'info',
+            text: i18nT('dataBackup.missingBlobs.cancelled'),
+          });
+        }}
+      >
+        {pendingZipConfirm &&
+          (isAndroidM3 ? (
+            <>
+              <h3
+                id="zip-missing-blobs-title"
+                className="text-[20px] font-medium leading-7 text-[var(--md-sys-color-on-surface)]"
               >
+                {t('dataBackup.missingBlobs.title')}
+              </h3>
+              <p className="mt-3 text-[14px] leading-5 text-[var(--md-sys-color-on-surface-variant)] tabular-nums">
+                {pendingZipConfirm.message}
+              </p>
+              <div className="mt-6 flex flex-wrap items-center justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    void haptics.impactLight();
+                    setPendingZipConfirm(null);
+                    setBackupNotice({
+                      type: 'info',
+                      text: i18nT('dataBackup.missingBlobs.cancelled'),
+                    });
+                  }}
+                  className="m3-btn-text"
+                >
+                  {t('dataBackup.missingBlobs.cancel')}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    void haptics.impactMedium();
+                    const file = pendingZipConfirm.file;
+                    setPendingZipConfirm(null);
+                    void executeZipImport(file, true);
+                  }}
+                  className="m3-btn-filled px-4"
+                >
+                  {t('dataBackup.missingBlobs.proceed')}
+                </button>
+              </div>
+            </>
+          ) : (
+            <>
+              <div className="space-y-2 px-5 pb-4 pt-5 text-center">
                 <h3
                   id="zip-missing-blobs-title"
-                  className="text-[20px] font-medium leading-7 text-[var(--md-sys-color-on-surface)]"
+                  className="text-[17px] font-semibold text-[var(--lg-text)]"
                 >
                   {t('dataBackup.missingBlobs.title')}
                 </h3>
-                <p className="mt-3 text-[14px] leading-5 text-[var(--md-sys-color-on-surface-variant)] tabular-nums">
+                <p className="text-[13px] leading-relaxed text-[var(--lg-text-secondary)] tabular-nums">
                   {pendingZipConfirm.message}
                 </p>
-                <div className="mt-6 flex flex-wrap items-center justify-end gap-2">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      void haptics.impactLight();
-                      setPendingZipConfirm(null);
-                      setBackupNotice({
-                        type: 'info',
-                        text: i18nT('dataBackup.missingBlobs.cancelled'),
-                      });
-                    }}
-                    className="m3-btn-text"
-                  >
-                    {t('dataBackup.missingBlobs.cancel')}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      void haptics.impactMedium();
-                      const file = pendingZipConfirm.file;
-                      setPendingZipConfirm(null);
-                      void executeZipImport(file, true);
-                    }}
-                    className="m3-btn-filled px-4"
-                  >
-                    {t('dataBackup.missingBlobs.proceed')}
-                  </button>
-                </div>
               </div>
-            ) : (
-              <div
-                className="lg-popover w-full max-w-[330px] overflow-hidden"
-                onClick={(e) => e.stopPropagation()}
-              >
-                <div className="space-y-2 px-5 pb-4 pt-5 text-center">
-                  <h3
-                    id="zip-missing-blobs-title"
-                    className="text-[17px] font-semibold text-[var(--lg-text)]"
-                  >
-                    {t('dataBackup.missingBlobs.title')}
-                  </h3>
-                  <p className="text-[13px] leading-relaxed text-[var(--lg-text-secondary)] tabular-nums">
-                    {pendingZipConfirm.message}
-                  </p>
-                </div>
-                <div className="flex flex-col border-t border-[var(--lg-separator)]">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      void haptics.impactMedium();
-                      const file = pendingZipConfirm.file;
-                      setPendingZipConfirm(null);
-                      void executeZipImport(file, true);
-                    }}
-                    className="min-h-[46px] border-b border-[var(--lg-separator)] px-4 text-[15px] font-semibold text-[var(--lg-accent)] active:bg-[var(--lg-surface-secondary)]"
-                  >
-                    {t('dataBackup.missingBlobs.proceed')}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      void haptics.impactLight();
-                      setPendingZipConfirm(null);
-                      setBackupNotice({
-                        type: 'info',
-                        text: i18nT('dataBackup.missingBlobs.cancelled'),
-                      });
-                    }}
-                    className="min-h-[46px] px-4 text-[15px] font-medium text-[var(--lg-text-secondary)] active:bg-[var(--lg-surface-secondary)]"
-                  >
-                    {t('dataBackup.missingBlobs.cancel')}
-                  </button>
-                </div>
+              <div className="flex flex-col border-t border-[var(--lg-separator)]">
+                <button
+                  type="button"
+                  onClick={() => {
+                    void haptics.impactMedium();
+                    const file = pendingZipConfirm.file;
+                    setPendingZipConfirm(null);
+                    void executeZipImport(file, true);
+                  }}
+                  className="min-h-[46px] border-b border-[var(--lg-separator)] px-4 text-[15px] font-semibold text-[var(--lg-accent)] active:bg-[var(--lg-surface-secondary)]"
+                >
+                  {t('dataBackup.missingBlobs.proceed')}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    void haptics.impactLight();
+                    setPendingZipConfirm(null);
+                    setBackupNotice({
+                      type: 'info',
+                      text: i18nT('dataBackup.missingBlobs.cancelled'),
+                    });
+                  }}
+                  className="min-h-[46px] px-4 text-[15px] font-medium text-[var(--lg-text-secondary)] active:bg-[var(--lg-surface-secondary)]"
+                >
+                  {t('dataBackup.missingBlobs.cancel')}
+                </button>
               </div>
-            )}
-          </div>,
-          document.body,
-        )}
+            </>
+          ))}
+      </ModalShell>
       </SettingsDualPaneContext.Provider>
     </div>
   );

@@ -65,8 +65,8 @@ pub fn load_pairing_file(pairing_path: &Path) -> Result<PairingFile, String> {
     if !pairing_path.is_file() {
         return Err("尚未导入设备配对文件（Pairing File）。请用电脑端安装助手首次安装自动写入，或在高级设置中手动导入。".into());
     }
-    let meta = std::fs::metadata(pairing_path)
-        .map_err(|e| format!("无法读取设备配对文件元数据：{e}"))?;
+    let meta =
+        std::fs::metadata(pairing_path).map_err(|e| format!("无法读取设备配对文件元数据：{e}"))?;
     if meta.len() == 0 {
         return Err("设备配对文件为空，请重新导入。".into());
     }
@@ -82,9 +82,8 @@ pub fn load_pairing_file(pairing_path: &Path) -> Result<PairingFile, String> {
     if (bytes.len() as u64) > MAX_PAIRING_FILE_BYTES {
         return Err("设备配对文件体积超过 256 KB 安全上限，已拒绝读取。".into());
     }
-    PairingFile::from_bytes(&bytes).map_err(|e| {
-        format!("设备配对文件格式无效或已损坏（请使用最新配对文件重新导入）：{e}")
-    })
+    PairingFile::from_bytes(&bytes)
+        .map_err(|e| format!("设备配对文件格式无效或已损坏（请使用最新配对文件重新导入）：{e}"))
 }
 
 pub fn make_loopback_provider(pairing_file: PairingFile, loopback_ip: IpAddr) -> TcpProvider {
@@ -107,9 +106,7 @@ pub async fn check_loopback_and_pairing(
             return LoopbackCheckResult {
                 pairing_present: pairing_path.is_file(),
                 pairing_valid: false,
-                loopback_ip: loopback_ip_raw
-                    .unwrap_or(DEFAULT_LOOPBACK_IP)
-                    .to_string(),
+                loopback_ip: loopback_ip_raw.unwrap_or(DEFAULT_LOOPBACK_IP).to_string(),
                 loopback_reachable: false,
                 lockdown_session_ok: false,
                 misagent_reachable: false,
@@ -162,11 +159,8 @@ pub async fn check_loopback_and_pairing(
     let provider = make_loopback_provider(pairing.clone(), ip);
 
     // 1. 连接 lockdownd (TCP 62078) 并开启 TLS 会话
-    let lockdown_connect = tokio::time::timeout(
-        LOOPBACK_PROBE_TIMEOUT,
-        LockdownClient::connect(&provider),
-    )
-    .await;
+    let lockdown_connect =
+        tokio::time::timeout(LOOPBACK_PROBE_TIMEOUT, LockdownClient::connect(&provider)).await;
 
     let mut lockdown = match lockdown_connect {
         Ok(Ok(lc)) => lc,
@@ -208,11 +202,8 @@ pub async fn check_loopback_and_pairing(
         }
     };
 
-    let session_res = tokio::time::timeout(
-        LOOPBACK_PROBE_TIMEOUT,
-        lockdown.start_session(&pairing),
-    )
-    .await;
+    let session_res =
+        tokio::time::timeout(LOOPBACK_PROBE_TIMEOUT, lockdown.start_session(&pairing)).await;
 
     match session_res {
         Ok(Ok(_)) => {}
@@ -294,7 +285,10 @@ pub async fn check_loopback_and_pairing(
     );
 
     let message = if installation_proxy_reachable && misagent_reachable {
-        format!("本机回环通道（{}）与配对凭证正常，可直接端内安装与续签。", ip)
+        format!(
+            "本机回环通道（{}）与配对凭证正常，可直接端内安装与续签。",
+            ip
+        )
     } else if installation_proxy_reachable {
         format!("本机回环安装通道（{}）已就绪。", ip)
     } else {
@@ -332,32 +326,28 @@ pub async fn resolve_device_identity(
     let provider = make_loopback_provider(pairing.clone(), ip);
     if let Ok(Ok(mut lc)) =
         tokio::time::timeout(Duration::from_secs(3), LockdownClient::connect(&provider)).await
-    {
-        if tokio::time::timeout(Duration::from_secs(3), lc.start_session(&pairing))
+        && tokio::time::timeout(Duration::from_secs(3), lc.start_session(&pairing))
             .await
             .is_ok_and(|r| r.is_ok())
-        {
-            let udid = tokio::time::timeout(
-                LOCKDOWN_RPC_TIMEOUT,
-                lc.get_value(Some("UniqueDeviceID"), None),
-            )
-            .await
-            .ok()
-            .and_then(Result::ok)
-            .and_then(|v| v.as_string().map(str::to_string))
-            .or_else(|| pairing.udid.clone());
-            let name = tokio::time::timeout(
-                LOCKDOWN_RPC_TIMEOUT,
-                lc.get_value(Some("DeviceName"), None),
-            )
-            .await
-            .ok()
-            .and_then(Result::ok)
-            .and_then(|v| v.as_string().map(str::to_string))
-            .unwrap_or_else(|| "MistakeBook iPhone".to_string());
-            if let Some(udid) = udid.filter(|s| !s.trim().is_empty()) {
-                return Ok((udid, name));
-            }
+    {
+        let udid = tokio::time::timeout(
+            LOCKDOWN_RPC_TIMEOUT,
+            lc.get_value(Some("UniqueDeviceID"), None),
+        )
+        .await
+        .ok()
+        .and_then(Result::ok)
+        .and_then(|v| v.as_string().map(str::to_string))
+        .or_else(|| pairing.udid.clone());
+        let name =
+            tokio::time::timeout(LOCKDOWN_RPC_TIMEOUT, lc.get_value(Some("DeviceName"), None))
+                .await
+                .ok()
+                .and_then(Result::ok)
+                .and_then(|v| v.as_string().map(str::to_string))
+                .unwrap_or_else(|| "MistakeBook iPhone".to_string());
+        if let Some(udid) = udid.filter(|s| !s.trim().is_empty()) {
+            return Ok((udid, name));
         }
     }
 
@@ -396,7 +386,10 @@ fn compute_dynamic_install_timeout(bundle_bytes: u64) -> Duration {
     let mb = bundle_bytes / (1024 * 1024);
     let secs = LOOPBACK_MIN_TOTAL_TIMEOUT_SECS
         .saturating_add(mb.saturating_mul(2))
-        .clamp(LOOPBACK_MIN_TOTAL_TIMEOUT_SECS, LOOPBACK_MAX_TOTAL_TIMEOUT_SECS);
+        .clamp(
+            LOOPBACK_MIN_TOTAL_TIMEOUT_SECS,
+            LOOPBACK_MAX_TOTAL_TIMEOUT_SECS,
+        );
     Duration::from_secs(secs)
 }
 
@@ -454,16 +447,12 @@ where
 
     // 最佳努力预先通过 misagent 安装 embedded.mobileprovision，确保描述文件在安装前已同步
     let embedded_profile_path = signed_app_dir.join("embedded.mobileprovision");
-    if embedded_profile_path.is_file() {
-        if let Ok(profile_bytes) = std::fs::read(&embedded_profile_path) {
-            if let Ok(Ok(mut misagent)) =
-                tokio::time::timeout(SERVICE_PROBE_TIMEOUT, MisagentClient::connect(&provider))
-                    .await
-            {
-                let _ = tokio::time::timeout(SERVICE_PROBE_TIMEOUT, misagent.install(profile_bytes))
-                    .await;
-            }
-        }
+    if embedded_profile_path.is_file()
+        && let Ok(profile_bytes) = std::fs::read(&embedded_profile_path)
+        && let Ok(Ok(mut misagent)) =
+            tokio::time::timeout(SERVICE_PROBE_TIMEOUT, MisagentClient::connect(&provider)).await
+    {
+        let _ = tokio::time::timeout(SERVICE_PROBE_TIMEOUT, misagent.install(profile_bytes)).await;
     }
 
     progress_cb("upload", "正在通过本机回环推送已签名安装包…", 12);
@@ -473,10 +462,8 @@ where
     let last_progress = Arc::new(Mutex::new(Instant::now()));
     let last_progress_cb = last_progress.clone();
 
-    let install_fut = isideload::sideload::install::install_app(
-        &provider,
-        signed_app_dir,
-        move |pct| {
+    let install_fut =
+        isideload::sideload::install::install_app(&provider, signed_app_dir, move |pct| {
             if let Ok(mut ts) = last_progress_cb.lock() {
                 *ts = Instant::now();
             }
@@ -488,8 +475,7 @@ where
                 ("install", format!("正在覆盖安装并刷新签名… ({mapped}%)"))
             };
             cb_clone(stage, &msg, mapped);
-        },
-    );
+        });
 
     enum InstallWaitOutcome<E> {
         Finished(Result<(), E>),

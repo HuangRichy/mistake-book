@@ -26,6 +26,7 @@ import {
 import { withSyncOperationLock } from './syncMutex';
 
 export const MAX_ZIP_ENTRIES = 5000;
+export const MAX_ZIP_ARCHIVE_BYTES = 256 * 1024 * 1024;
 export const MAX_MANIFEST_BYTES = 20 * 1024 * 1024;
 export const MAX_SINGLE_BLOB_BYTES = 25 * 1024 * 1024;
 export const MAX_TOTAL_UNCOMPRESSED_BYTES = 512 * 1024 * 1024;
@@ -39,10 +40,116 @@ export class ZipMissingBlobsAbortError extends Error {
   }
 }
 
+function getZipInputByteLength(zipInput: File | Blob | ArrayBuffer | Uint8Array): number {
+  if (typeof Blob !== 'undefined' && zipInput instanceof Blob) {
+    return zipInput.size;
+  }
+  if (ArrayBuffer.isView(zipInput)) {
+    return zipInput.byteLength;
+  }
+  if (zipInput instanceof ArrayBuffer) {
+    return zipInput.byteLength;
+  }
+  return 0;
+}
+
+function formatZipLimitLabel(bytes: number): string {
+  if (bytes >= 1024 * 1024 && bytes % (1024 * 1024) === 0) {
+    return `${bytes / (1024 * 1024)} MB`;
+  }
+  return `${bytes} B`;
+}
+
 function getZipEntryUncompressedSizeHint(entry: JSZip.JSZipObject): number | null {
   const raw = entry as unknown as { _data?: { uncompressedSize?: unknown } };
   const hint = raw?._data?.uncompressedSize;
   return typeof hint === 'number' && Number.isFinite(hint) && hint >= 0 ? hint : null;
+}
+
+/**
+ * 通过 JSZip internalStream 流式解压单个条目，实时统计单文件与累计解压字节数；
+ * 一旦超出阈值立即 pause() 并拒绝，防止伪造 header 的压缩炸弹一次性耗尽内存。
+ */
+export async function readZipEntryBounded(
+  entry: JSZip.JSZipObject,
+  maxSingleBytes: number,
+  totalTracker: { bytes: number },
+  maxTotalBytes: number,
+  label: string,
+): Promise<Uint8Array> {
+  return new Promise<Uint8Array>((resolve, reject) => {
+    const streamEntry = entry as unknown as {
+      internalStream(type: 'uint8array'): JSZip.JSZipStreamHelper<Uint8Array>;
+    };
+    const stream = streamEntry.internalStream('uint8array');
+    const chunks: Uint8Array[] = [];
+    let entryBytes = 0;
+    let settled = false;
+
+    const fail = (err: Error) => {
+      if (settled) return;
+      settled = true;
+      chunks.length = 0;
+      try {
+        stream.pause();
+      } catch {
+        // 忽略已结束或已中止流的暂停异常
+      }
+      reject(err);
+    };
+
+    stream
+      .on('data', (chunk: Uint8Array) => {
+        if (settled) return;
+        const size = chunk.byteLength;
+        entryBytes += size;
+        totalTracker.bytes += size;
+        if (entryBytes > maxSingleBytes) {
+          const limitLabel = formatZipLimitLabel(maxSingleBytes);
+          fail(
+            new Error(
+              label === 'manifest.json'
+                ? `备份包 manifest.json 超过大小上限（${limitLabel}），已拒绝导入`
+                : `备份包图片 ${label} 解压体积超过单文件上限（${limitLabel}），已拒绝导入`,
+            ),
+          );
+          return;
+        }
+        if (totalTracker.bytes > maxTotalBytes) {
+          fail(
+            new Error(
+              `备份包累计解压体积超过安全上限（${formatZipLimitLabel(maxTotalBytes)}），已拒绝导入`,
+            ),
+          );
+          return;
+        }
+        chunks.push(chunk);
+      })
+      .on('error', (err: Error) => {
+        fail(err instanceof Error ? err : new Error(String(err)));
+      })
+      .on('end', () => {
+        if (settled) return;
+        settled = true;
+        if (chunks.length === 0) {
+          resolve(new Uint8Array(0));
+          return;
+        }
+        if (chunks.length === 1) {
+          resolve(chunks[0]);
+          return;
+        }
+        const merged = new Uint8Array(entryBytes);
+        let offset = 0;
+        for (const chunk of chunks) {
+          merged.set(chunk, offset);
+          offset += chunk.byteLength;
+        }
+        chunks.length = 0;
+        resolve(merged);
+      })
+      .resume();
+  });
 }
 
 const BACKUP_CACHE_PREFIX = 'mistake-book-backup-';
@@ -667,6 +774,11 @@ export async function importBackupZipWithStore(
     typeof File !== 'undefined' && zipInput instanceof File ? zipInput.name : 'backup.zip';
 
   const execute = async (): Promise<ImportBackupResult> => {
+    const rawArchiveBytes = getZipInputByteLength(zipInput);
+    if (rawArchiveBytes > MAX_ZIP_ARCHIVE_BYTES) {
+      throw new Error('备份包压缩文件超过大小上限（256 MB），已拒绝导入');
+    }
+
     onProgress?.(`正在解压备份包 ${inputName}...`);
     let zip: JSZip;
     try {
@@ -699,13 +811,16 @@ export async function importBackupZipWithStore(
 
     const manifestSizeHint = getZipEntryUncompressedSizeHint(manifestEntry);
     if (manifestSizeHint !== null && manifestSizeHint > MAX_MANIFEST_BYTES) {
-      throw new Error(`备份包 manifest.json 超过大小上限（20 MB），已拒绝导入`);
+      throw new Error('备份包 manifest.json 超过大小上限（20 MB），已拒绝导入');
     }
-    const manifestBytes = await manifestEntry.async('uint8array');
-    if (manifestBytes.byteLength > MAX_MANIFEST_BYTES) {
-      throw new Error(`备份包 manifest.json 超过大小上限（20 MB），已拒绝导入`);
-    }
-    let totalUncompressedBytes = manifestBytes.byteLength;
+    const totalTracker = { bytes: 0 };
+    const manifestBytes = await readZipEntryBounded(
+      manifestEntry,
+      MAX_MANIFEST_BYTES,
+      totalTracker,
+      MAX_TOTAL_UNCOMPRESSED_BYTES,
+      'manifest.json',
+    );
     const manifestText = new TextDecoder('utf-8').decode(manifestBytes);
     let parsed: Partial<SyncManifest>;
     try {
@@ -770,25 +885,27 @@ export async function importBackupZipWithStore(
       if (blobSizeHint !== null && blobSizeHint > MAX_SINGLE_BLOB_BYTES) {
         throw new Error(`备份包图片 ${key} 解压体积超过单文件上限（25 MB），已拒绝导入`);
       }
-      if (blobSizeHint !== null && totalUncompressedBytes + blobSizeHint > MAX_TOTAL_UNCOMPRESSED_BYTES) {
+      if (blobSizeHint !== null && totalTracker.bytes + blobSizeHint > MAX_TOTAL_UNCOMPRESSED_BYTES) {
         throw new Error('备份包累计解压体积超过安全上限（512 MB），已拒绝导入');
       }
 
-      const arrayBuffer = await blobEntry.async('arraybuffer');
-      if (arrayBuffer.byteLength > MAX_SINGLE_BLOB_BYTES) {
-        throw new Error(`备份包图片 ${key} 解压体积超过单文件上限（25 MB），已拒绝导入`);
-      }
-      totalUncompressedBytes += arrayBuffer.byteLength;
-      if (totalUncompressedBytes > MAX_TOTAL_UNCOMPRESSED_BYTES) {
-        throw new Error('备份包累计解压体积超过安全上限（512 MB），已拒绝导入');
-      }
-      if (arrayBuffer.byteLength === 0) {
+      const bytes = await readZipEntryBounded(
+        blobEntry,
+        MAX_SINGLE_BLOB_BYTES,
+        totalTracker,
+        MAX_TOTAL_UNCOMPRESSED_BYTES,
+        key,
+      );
+      if (bytes.byteLength === 0) {
         zeroByteBlobKeySet.add(key);
         continue;
       }
 
-      const bytes = new Uint8Array(arrayBuffer);
       const mimeType = detectBlobMimeType(key, bytes);
+      const arrayBuffer =
+        bytes.byteOffset === 0 && bytes.byteLength === bytes.buffer.byteLength
+          ? (bytes.buffer as ArrayBuffer)
+          : bytes.slice().buffer;
       readyBlobMap.set(key, new Blob([arrayBuffer], { type: mimeType }));
     }
 

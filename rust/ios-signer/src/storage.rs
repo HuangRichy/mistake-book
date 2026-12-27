@@ -50,12 +50,12 @@ struct HostStringGuard {
 
 impl Drop for HostStringGuard {
     fn drop(&mut self) {
-        if !self.ptr.is_null() {
-            if let Some(free_fn) = self.free_fn {
-                // SAFETY: `self.ptr` was allocated by `get_fn` and is freed exactly once while
-                // the caller holds the `REGISTERED_KEYCHAIN` read lock.
-                unsafe { free_fn(self.ctx, self.ptr) };
-            }
+        if !self.ptr.is_null()
+            && let Some(free_fn) = self.free_fn
+        {
+            // SAFETY: `self.ptr` was allocated by `get_fn` and is freed exactly once while
+            // the caller holds the `REGISTERED_KEYCHAIN` read lock.
+            unsafe { free_fn(self.ctx, self.ptr) };
         }
     }
 }
@@ -76,30 +76,24 @@ impl SideloadingStorage for KeychainBridgeStorage {
         let guard = REGISTERED_KEYCHAIN
             .read()
             .unwrap_or_else(|e| e.into_inner());
-        if let Some(cb) = guard.as_ref() {
-            if let Some(set_fn) = cb.set {
-                let c_key = CString::new(key)
-                    .map_err(|_| report!("Keychain storage key contains interior NUL byte"))?;
-                if value.as_bytes().contains(&0) {
-                    return Err(report!("Keychain storage value contains interior NUL byte"));
-                }
-                let mut c_val_buf = Zeroizing::new(Vec::with_capacity(value.len() + 1));
-                c_val_buf.extend_from_slice(value.as_bytes());
-                c_val_buf.push(0);
-                // SAFETY: `c_key` and `c_val_buf` are valid NUL-terminated UTF-8 strings for the duration of the call,
-                // and `guard` keeps the registered callback table alive and synchronized.
-                let ok = unsafe {
-                    set_fn(
-                        cb.ctx,
-                        c_key.as_ptr(),
-                        c_val_buf.as_ptr() as *const c_char,
-                    )
-                };
-                if ok {
-                    return Ok(());
-                }
-                return Err(report!("写入 iOS 钥匙串失败"));
+        if let Some(cb) = guard.as_ref()
+            && let Some(set_fn) = cb.set
+        {
+            let c_key = CString::new(key)
+                .map_err(|_| report!("Keychain storage key contains interior NUL byte"))?;
+            if value.as_bytes().contains(&0) {
+                return Err(report!("Keychain storage value contains interior NUL byte"));
             }
+            let mut c_val_buf = Zeroizing::new(Vec::with_capacity(value.len() + 1));
+            c_val_buf.extend_from_slice(value.as_bytes());
+            c_val_buf.push(0);
+            // SAFETY: `c_key` and `c_val_buf` are valid NUL-terminated UTF-8 strings for the duration of the call,
+            // and `guard` keeps the registered callback table alive and synchronized.
+            let ok = unsafe { set_fn(cb.ctx, c_key.as_ptr(), c_val_buf.as_ptr() as *const c_char) };
+            if ok {
+                return Ok(());
+            }
+            return Err(report!("写入 iOS 钥匙串失败"));
         }
         drop(guard);
 
@@ -112,27 +106,27 @@ impl SideloadingStorage for KeychainBridgeStorage {
         let guard = REGISTERED_KEYCHAIN
             .read()
             .unwrap_or_else(|e| e.into_inner());
-        if let Some(cb) = guard.as_ref() {
-            if let Some(get_fn) = cb.get {
-                let c_key = CString::new(key)
-                    .map_err(|_| report!("Keychain lookup key contains interior NUL byte"))?;
-                // SAFETY: `c_key` is a valid NUL-terminated UTF-8 string; returned pointer is owned by `HostStringGuard`.
-                let raw_ptr = unsafe { get_fn(cb.ctx, c_key.as_ptr()) };
-                if raw_ptr.is_null() {
-                    return Ok(None);
-                }
-                let host_str = HostStringGuard {
-                    ptr: raw_ptr,
-                    ctx: cb.ctx,
-                    free_fn: cb.free_host_string,
-                };
-                let result = unsafe { CStr::from_ptr(host_str.ptr) }
-                    .to_str()
-                    .map(|s| s.to_string())
-                    .map_err(|_| report!("iOS 钥匙串返回了非 UTF-8 数据"));
-                drop(host_str);
-                return result.map(Some);
+        if let Some(cb) = guard.as_ref()
+            && let Some(get_fn) = cb.get
+        {
+            let c_key = CString::new(key)
+                .map_err(|_| report!("Keychain lookup key contains interior NUL byte"))?;
+            // SAFETY: `c_key` is a valid NUL-terminated UTF-8 string; returned pointer is owned by `HostStringGuard`.
+            let raw_ptr = unsafe { get_fn(cb.ctx, c_key.as_ptr()) };
+            if raw_ptr.is_null() {
+                return Ok(None);
             }
+            let host_str = HostStringGuard {
+                ptr: raw_ptr,
+                ctx: cb.ctx,
+                free_fn: cb.free_host_string,
+            };
+            let result = unsafe { CStr::from_ptr(host_str.ptr) }
+                .to_str()
+                .map(|s| s.to_string())
+                .map_err(|_| report!("iOS 钥匙串返回了非 UTF-8 数据"));
+            drop(host_str);
+            return result.map(Some);
         }
         drop(guard);
 
@@ -144,17 +138,17 @@ impl SideloadingStorage for KeychainBridgeStorage {
         let guard = REGISTERED_KEYCHAIN
             .read()
             .unwrap_or_else(|e| e.into_inner());
-        if let Some(cb) = guard.as_ref() {
-            if let Some(remove_fn) = cb.remove {
-                let c_key = CString::new(key)
-                    .map_err(|_| report!("Keychain delete key contains interior NUL byte"))?;
-                // SAFETY: `c_key` is a valid NUL-terminated UTF-8 string, and `guard` keeps `cb` synchronized.
-                let ok = unsafe { remove_fn(cb.ctx, c_key.as_ptr()) };
-                if ok {
-                    return Ok(());
-                }
-                return Err(report!("删除 iOS 钥匙串条目失败"));
+        if let Some(cb) = guard.as_ref()
+            && let Some(remove_fn) = cb.remove
+        {
+            let c_key = CString::new(key)
+                .map_err(|_| report!("Keychain delete key contains interior NUL byte"))?;
+            // SAFETY: `c_key` is a valid NUL-terminated UTF-8 string, and `guard` keeps `cb` synchronized.
+            let ok = unsafe { remove_fn(cb.ctx, c_key.as_ptr()) };
+            if ok {
+                return Ok(());
             }
+            return Err(report!("删除 iOS 钥匙串条目失败"));
         }
         drop(guard);
 

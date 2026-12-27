@@ -15,6 +15,7 @@ import type { OnnxLayoutBlock, OnnxLayoutCategory } from '../../services/layout'
 import type { BBox } from '../../types/schema';
 import { formatFigureDisplayLabel } from '../../utils/figureLabel';
 import { haptics } from '../../utils/haptics';
+import { usePlatformCapabilities } from '../../utils/platformCapabilities';
 import type { DraftQuestion } from './types';
 import { clampCoord1000, normalizeBBox } from './types';
 
@@ -259,6 +260,7 @@ export function BBoxEditor({
   onMergeSelectedQuestions,
 }: BBoxEditorProps) {
   const { t } = useI18n();
+  const caps = usePlatformCapabilities();
   const overlayRef = useRef<HTMLDivElement | null>(null);
   const boxDomRefs = useRef<Map<string, HTMLDivElement>>(new Map());
   const drawPreviewRef = useRef<HTMLDivElement | null>(null);
@@ -1149,104 +1151,127 @@ export function BBoxEditor({
       </div>
 
       {/* 单行极简画布操作栏（去除占整行的图例文字行，把空间完全让给试卷原图） */}
-      <div className="no-scrollbar flex items-center justify-between gap-1.5 overflow-x-auto px-0.5 pb-0.5">
-        <div className="flex shrink-0 items-center gap-1.5">
-          {onAddDirectOcrQuestion && (
+      <div className="relative">
+        <div className="no-scrollbar flex items-center justify-between gap-1.5 overflow-x-auto px-0.5 pb-0.5 pr-7">
+          <div className="flex shrink-0 items-center gap-1.5">
+            {onAddDirectOcrQuestion && (
+              <button
+                type="button"
+                aria-pressed={drawMode === 'direct_ocr'}
+                disabled={disabled || streamingLayout}
+                onClick={() => {
+                  void haptics.selection();
+                  setDrawMode((prev) => (prev === 'direct_ocr' ? 'none' : 'direct_ocr'));
+                }}
+                className={`inline-flex min-h-[44px] shrink-0 items-center gap-1 whitespace-nowrap rounded-full px-3 text-[12px] font-medium transition-all active:scale-95 disabled:opacity-40 ${
+                  drawMode === 'direct_ocr'
+                    ? 'bg-emerald-600 text-white'
+                    : 'border border-[var(--lg-separator)] bg-[var(--lg-surface-secondary)] text-[var(--lg-text)]'
+                }`}
+              >
+                <Zap className="h-3.5 w-3.5 shrink-0" />
+                {drawMode === 'direct_ocr'
+                  ? t('bbox.cancelDirectOcrDraw')
+                  : t('bbox.directOcrDraw')}
+              </button>
+            )}
+
+            {onMergeSelectedQuestions && (
+              <button
+                type="button"
+                disabled={
+                  disabled ||
+                  streamingLayout ||
+                  questions.filter((q) => q.selected).length < 2
+                }
+                onClick={() => {
+                  void haptics.selection();
+                  onMergeSelectedQuestions();
+                }}
+                className={`inline-flex min-h-[44px] shrink-0 items-center gap-1 whitespace-nowrap rounded-full px-3 text-[12px] font-medium transition-all active:scale-95 disabled:opacity-40 ${
+                  questions.filter((q) => q.selected).length >= 2
+                    ? 'bg-[var(--lg-accent-fill)] text-white'
+                    : 'border border-[var(--lg-separator)] bg-[var(--lg-surface-secondary)] text-[var(--lg-text-secondary)]'
+                }`}
+              >
+                <Combine className="h-3.5 w-3.5 shrink-0" />
+                {t('bbox.mergeSelected')}
+              </button>
+            )}
+
             <button
               type="button"
+              aria-pressed={drawMode === 'question'}
               disabled={disabled || streamingLayout}
               onClick={() => {
                 void haptics.selection();
-                setDrawMode((prev) => (prev === 'direct_ocr' ? 'none' : 'direct_ocr'));
+                setDrawMode((prev) => (prev === 'question' ? 'none' : 'question'));
               }}
-              className={`inline-flex h-[30px] shrink-0 items-center gap-1 whitespace-nowrap rounded-full px-2.5 text-[11.5px] font-medium transition-all active:scale-95 disabled:opacity-40 ${
-                drawMode === 'direct_ocr'
-                  ? 'bg-emerald-600 text-white'
-                  : 'border border-[var(--lg-separator)] bg-[var(--lg-surface-secondary)] text-[var(--lg-text)]'
+              className={`inline-flex min-h-[44px] shrink-0 items-center gap-1 whitespace-nowrap rounded-full px-3 text-[12px] font-medium transition-all active:scale-95 disabled:opacity-40 ${
+                drawMode === 'question'
+                  ? 'bg-[var(--lg-accent-fill)] text-white'
+                  : 'border border-[var(--lg-separator)] bg-[var(--lg-surface-secondary)] text-[var(--lg-accent)]'
               }`}
             >
-              <Zap className="h-3 w-3 shrink-0" />
-              {drawMode === 'direct_ocr'
-                ? t('bbox.cancelDirectOcrDraw')
-                : t('bbox.directOcrDraw')}
+              <PlusSquare className="h-3.5 w-3.5 shrink-0" />
+              {drawMode === 'question' ? t('bbox.cancelDrawQuestion') : t('bbox.addQuestionBox')}
             </button>
-          )}
 
-          {onMergeSelectedQuestions && (
             <button
               type="button"
-              disabled={
-                disabled ||
-                streamingLayout ||
-                questions.filter((q) => q.selected).length < 2
-              }
+              aria-pressed={drawMode === 'figure'}
+              disabled={disabled || streamingLayout || questions.length === 0}
               onClick={() => {
                 void haptics.selection();
-                onMergeSelectedQuestions();
+                setDrawMode((prev) => (prev === 'figure' ? 'none' : 'figure'));
               }}
-              className={`inline-flex h-[30px] shrink-0 items-center gap-1 whitespace-nowrap rounded-full px-2.5 text-[11.5px] font-medium transition-all active:scale-95 disabled:opacity-40 ${
-                questions.filter((q) => q.selected).length >= 2
-                  ? 'bg-[var(--lg-accent-fill)] text-white'
-                  : 'border border-[var(--lg-separator)] bg-[var(--lg-surface-secondary)] text-[var(--lg-text-secondary)]'
+              className={`inline-flex min-h-[44px] shrink-0 items-center gap-1 whitespace-nowrap rounded-full px-3 text-[12px] font-medium transition-all active:scale-95 disabled:opacity-40 ${
+                drawMode === 'figure'
+                  ? 'bg-[var(--lg-icon-orange)] text-white'
+                  : 'border border-[var(--lg-separator)] bg-[var(--lg-surface-secondary)] text-[var(--lg-orange)]'
               }`}
             >
-              <Combine className="h-3 w-3 shrink-0" />
-              {t('bbox.mergeSelected')}
+              <ImagePlus className="h-3.5 w-3.5 shrink-0" />
+              {drawMode === 'figure' ? t('bbox.cancelDrawFigure') : t('bbox.addFigureBox')}
             </button>
-          )}
+          </div>
 
           <button
             type="button"
-            disabled={disabled || streamingLayout}
-            onClick={() => {
-              void haptics.selection();
-              setDrawMode((prev) => (prev === 'question' ? 'none' : 'question'));
-            }}
-            className={`inline-flex h-[30px] shrink-0 items-center gap-1 whitespace-nowrap rounded-full px-2.5 text-[11.5px] font-medium transition-all active:scale-95 disabled:opacity-40 ${
-              drawMode === 'question'
-                ? 'bg-[var(--lg-accent-fill)] text-white'
-                : 'border border-[var(--lg-separator)] bg-[var(--lg-surface-secondary)] text-[var(--lg-accent)]'
+            onClick={() => setPencilModeEnabled((v) => !v)}
+            aria-pressed={pencilModeEnabled}
+            title={
+              pencilModeEnabled
+                ? t(
+                    caps.isApplePlatform
+                      ? 'responsiveWorkbench.pencilMode.enabledHint'
+                      : 'responsiveWorkbench.stylusMode.enabledHint',
+                  )
+                : t(
+                    caps.isApplePlatform
+                      ? 'responsiveWorkbench.pencilMode.disabledHint'
+                      : 'responsiveWorkbench.stylusMode.disabledHint',
+                  )
+            }
+            className={`inline-flex min-h-[44px] shrink-0 items-center gap-1 whitespace-nowrap rounded-full px-3 text-[12px] font-medium transition ${
+              pencilModeEnabled
+                ? 'bg-[var(--lg-accent-soft)] text-[var(--lg-accent)]'
+                : 'text-[var(--lg-text-secondary)] hover:bg-[var(--lg-surface-secondary)]'
             }`}
           >
-            <PlusSquare className="h-3 w-3 shrink-0" />
-            {drawMode === 'question' ? t('bbox.cancelDrawQuestion') : t('bbox.addQuestionBox')}
-          </button>
-
-          <button
-            type="button"
-            disabled={disabled || streamingLayout || questions.length === 0}
-            onClick={() => {
-              void haptics.selection();
-              setDrawMode((prev) => (prev === 'figure' ? 'none' : 'figure'));
-            }}
-            className={`inline-flex h-[30px] shrink-0 items-center gap-1 whitespace-nowrap rounded-full px-2.5 text-[11.5px] font-medium transition-all active:scale-95 disabled:opacity-40 ${
-              drawMode === 'figure'
-                ? 'bg-[var(--lg-icon-orange)] text-white'
-                : 'border border-[var(--lg-separator)] bg-[var(--lg-surface-secondary)] text-[var(--lg-orange)]'
-            }`}
-          >
-            <ImagePlus className="h-3 w-3 shrink-0" />
-            {drawMode === 'figure' ? t('bbox.cancelDrawFigure') : t('bbox.addFigureBox')}
+            <span>
+              {t(
+                caps.isApplePlatform
+                  ? 'responsiveWorkbench.pencilMode.title'
+                  : 'responsiveWorkbench.stylusMode.title',
+              )}
+            </span>
           </button>
         </div>
-
-        <button
-          type="button"
-          onClick={() => setPencilModeEnabled((v) => !v)}
-          aria-pressed={pencilModeEnabled}
-          title={
-            pencilModeEnabled
-              ? t('responsiveWorkbench.pencilMode.enabledHint')
-              : t('responsiveWorkbench.pencilMode.disabledHint')
-          }
-          className={`inline-flex h-[30px] shrink-0 items-center gap-1 whitespace-nowrap rounded-full px-2.5 text-[11.5px] font-medium transition ${
-            pencilModeEnabled
-              ? 'bg-[var(--lg-accent-soft)] text-[var(--lg-accent)]'
-              : 'text-[var(--lg-text-secondary)] hover:bg-[var(--lg-surface-secondary)]'
-          }`}
-        >
-          <span>{t('responsiveWorkbench.pencilMode.title')}</span>
-        </button>
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-y-0 right-0 w-7 bg-gradient-to-l from-[var(--lg-bg)] to-transparent"
+        />
       </div>
       {showOnnxLayoutOverlay && onnxLayoutBlocks && onnxLayoutBlocks.length > 0 && (
         <div className="px-0.5 text-[11px] tabular-nums text-[var(--lg-text-tertiary)]">
@@ -1276,7 +1301,7 @@ export function BBoxEditor({
             type="button"
             onClick={() => setDrawMode('none')}
             aria-label={t('bbox.exitDrawAria')}
-            className="shrink-0 rounded-full p-1 text-[var(--lg-text-secondary)] active:opacity-65"
+            className="inline-flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center rounded-full text-[var(--lg-text-secondary)] active:opacity-65"
           >
             <X className="h-4 w-4" />
           </button>

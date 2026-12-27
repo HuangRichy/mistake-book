@@ -25,6 +25,7 @@ import { isNativeIOSPlatform } from 'native-ios-kit';
 import { FriendlyErrorBanner } from '../../components/FriendlyErrorBanner';
 import { LiquidSegmented } from '../../components/LiquidSegmented';
 import { PlatformSwitch } from '../../components/PlatformSwitch';
+import { TopScrollEdge } from '../../components/TopScrollEdge';
 import { db, resolveEffectiveAnalysisConfig } from '../../db';
 import { getSubjectLabel, t as translate, useI18n } from '../../i18n';
 import type { MistakeQuestion } from '../../types/schema';
@@ -38,6 +39,7 @@ import { validateAndRenderSmilesSvg } from '../../utils/smilesRenderer';
 import { hasNativeShellChrome, useNativeTopBar } from '../../utils/nativeIOSKit';
 import { useHideNativeTabBar } from '../../utils/nativeTabBar';
 import { useIsAndroidM3 } from '../../utils/platform';
+import { usePlatformCapabilities } from '../../utils/platformCapabilities';
 import { generateQuestionAnalysis } from './analysisService';
 import {
   executePrint,
@@ -279,8 +281,26 @@ export function PrintPage({
   const [printError, setPrintError] = useState<string | null>(null);
   const [pdfNotice, setPdfNotice] = useState<string | null>(null);
 
+  const caps = usePlatformCapabilities();
   const isNativeIOS = isNativeIOSPlatform();
   const hasNativeChrome = hasNativeShellChrome();
+  const printTopEdgeRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!hasNativeChrome || !isNativeIOS) return;
+    const handleScroll = () => {
+      if (printTopEdgeRef.current) {
+        printTopEdgeRef.current.style.opacity = String(
+          Math.min(1, Math.max(0, window.scrollY / 28)),
+        );
+      }
+    };
+    handleScroll();
+    window.addEventListener('scroll', handleScroll, { passive: true });
+    return () => {
+      window.removeEventListener('scroll', handleScroll);
+    };
+  }, [hasNativeChrome, isNativeIOS]);
 
   useHideNativeTabBar(controlsOpen);
   useBodyScrollLock(controlsOpen);
@@ -1582,7 +1602,11 @@ export function PrintPage({
       {/* 顶部导航栏：iOS / HarmonyOS 原生端由原生顶栏接管，Android 采用精简 M3 Top App Bar，Web 沿用悬浮工具条 */}
       {hasNativeChrome ? (
         isNativeIOS ? (
-          <div aria-hidden="true" className="ios-scroll-edge-top no-print" />
+          <TopScrollEdge
+            ref={printTopEdgeRef}
+            className="ios-scroll-edge-top no-print"
+            style={{ opacity: 0 }}
+          />
         ) : null
       ) : isAndroidM3 ? (
         <header
@@ -1707,41 +1731,59 @@ export function PrintPage({
                 <span>{t('print.layoutBtnShort')}</span>
               </button>
 
-              <button
-                type="button"
-                disabled={printQuestions.length === 0 || isPrinting || isExportingPdf}
-                onClick={handleExportPdf}
-                title={
-                  isNativeAndroidPlatform()
-                    ? t('print.adapter.androidHint')
-                    : t('print.exportPdf')
-                }
-                aria-label={t('print.exportPdf')}
-                className="lg-pill-btn h-9 whitespace-nowrap px-2.5 text-[13px] font-medium text-[var(--lg-accent)] sm:px-3"
-              >
-                {isExportingPdf ? (
-                  <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" />
-                ) : (
-                  <FileDown className="h-3.5 w-3.5 shrink-0" />
-                )}
-                <span className="hidden sm:inline">
-                  {isExportingPdf ? t('print.exportingShort') : 'PDF'}
-                </span>
-              </button>
+              {caps.supportsNativePdfExport ? (
+                <>
+                  <button
+                    type="button"
+                    disabled={printQuestions.length === 0 || isPrinting || isExportingPdf}
+                    onClick={handleExportPdf}
+                    title={
+                      isNativeAndroidPlatform()
+                        ? t('print.adapter.androidHint')
+                        : t('print.exportPdf')
+                    }
+                    aria-label={t('print.exportPdf')}
+                    className="lg-pill-btn h-9 whitespace-nowrap px-2.5 text-[13px] font-medium text-[var(--lg-accent)] sm:px-3"
+                  >
+                    {isExportingPdf ? (
+                      <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" />
+                    ) : (
+                      <FileDown className="h-3.5 w-3.5 shrink-0" />
+                    )}
+                    <span className="hidden sm:inline">
+                      {isExportingPdf ? t('print.exportingShort') : 'PDF'}
+                    </span>
+                  </button>
 
-              <button
-                type="button"
-                disabled={printQuestions.length === 0 || isPrinting || isExportingPdf}
-                onClick={handlePrint}
-                className="lg-primary-pill h-9 whitespace-nowrap px-3.5 text-[13px] font-semibold"
-              >
-                {isPrinting ? (
-                  <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" />
-                ) : (
-                  <Printer className="h-3.5 w-3.5 shrink-0" />
-                )}
-                <span>{t('common.print')}</span>
-              </button>
+                  <button
+                    type="button"
+                    disabled={printQuestions.length === 0 || isPrinting || isExportingPdf}
+                    onClick={handlePrint}
+                    className="lg-primary-pill h-9 whitespace-nowrap px-3.5 text-[13px] font-semibold"
+                  >
+                    {isPrinting ? (
+                      <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" />
+                    ) : (
+                      <Printer className="h-3.5 w-3.5 shrink-0" />
+                    )}
+                    <span>{t('common.print')}</span>
+                  </button>
+                </>
+              ) : (
+                <button
+                  type="button"
+                  disabled={printQuestions.length === 0 || isPrinting || isExportingPdf}
+                  onClick={handlePrint}
+                  className="lg-primary-pill h-9 whitespace-nowrap px-3.5 text-[13px] font-semibold"
+                >
+                  {isPrinting ? (
+                    <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" />
+                  ) : (
+                    <Printer className="h-3.5 w-3.5 shrink-0" />
+                  )}
+                  <span>{t('print.webPrintOrSavePdf')}</span>
+                </button>
+              )}
             </div>
           </div>
         </header>

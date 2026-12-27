@@ -21,6 +21,7 @@ import { haptics } from '../../utils/haptics';
 import { canvasToBlob } from '../../utils/imageProcessor';
 import { useHideNativeTabBar } from '../../utils/nativeTabBar';
 import { useIsAndroidM3 } from '../../utils/platform';
+import { usePlatformCapabilities } from '../../utils/platformCapabilities';
 import { useIsTabActive } from '../../utils/tabActive';
 
 export interface MaskEraserModalProps {
@@ -146,6 +147,7 @@ export function MaskEraserModal({
   onApply,
 }: MaskEraserModalProps) {
   const { t } = useI18n();
+  const caps = usePlatformCapabilities();
   const isAndroidM3 = useIsAndroidM3();
   const isTabActive = useIsTabActive();
   const effectiveOpen = open && isTabActive;
@@ -1135,24 +1137,38 @@ export function MaskEraserModal({
                 isDualDock ? 'w-[228px] max-h-full overflow-y-auto' : 'w-full max-w-xl'
               }`}
             >
-              {/* Apple Pencil 笔绘指移模式开关 */}
+              {/* 手写笔 / Apple Pencil 笔绘指移模式开关 */}
               <button
                 type="button"
                 onClick={() => setPencilModeEnabled((v) => !v)}
                 aria-pressed={pencilModeEnabled}
                 title={
                   pencilModeEnabled
-                    ? t('responsiveWorkbench.pencilMode.enabledHint')
-                    : t('responsiveWorkbench.pencilMode.disabledHint')
+                    ? t(
+                        caps.isApplePlatform
+                          ? 'responsiveWorkbench.pencilMode.enabledHint'
+                          : 'responsiveWorkbench.stylusMode.enabledHint',
+                      )
+                    : t(
+                        caps.isApplePlatform
+                          ? 'responsiveWorkbench.pencilMode.disabledHint'
+                          : 'responsiveWorkbench.stylusMode.disabledHint',
+                      )
                 }
-                className={`flex items-center justify-center gap-1.5 rounded-full px-2.5 py-1 text-[11.5px] font-medium transition ${
+                className={`flex min-h-[44px] items-center justify-center gap-1.5 rounded-full px-3 text-[12px] font-medium transition ${
                   pencilModeEnabled
                     ? 'bg-[var(--lg-accent-soft)] text-[var(--lg-accent)]'
                     : 'bg-[var(--lg-surface-secondary)] text-[var(--lg-text-secondary)]'
                 }`}
               >
-                <PenTool className="h-3 w-3 shrink-0" />
-                <span className="truncate">{t('responsiveWorkbench.pencilMode.title')}</span>
+                <PenTool className="h-3.5 w-3.5 shrink-0" />
+                <span className="truncate">
+                  {t(
+                    caps.isApplePlatform
+                      ? 'responsiveWorkbench.pencilMode.title'
+                      : 'responsiveWorkbench.stylusMode.title',
+                  )}
+                </span>
               </button>
               {/* 上行：模式切换（笔刷 / 框选涂白）+ 粗细预设与滑块 */}
               <div className={`flex flex-wrap items-center justify-between gap-2 ${isDualDock ? 'flex-col items-stretch' : ''}`}>

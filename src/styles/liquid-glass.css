@@ -93,6 +93,7 @@
     0 0.5px 1px rgba(0, 0, 0, 0.06);
 
   /* 滚动边缘柔化渐隐色（ScrollEdgeEffectStyle.soft） */
+  --lg-scroll-edge-rgb: 242, 242, 247;
   --lg-fade-from: rgba(242, 242, 247, 0.96);
   --lg-fade-mid: rgba(242, 242, 247, 0.62);
 
@@ -190,6 +191,7 @@
     0 2px 6px rgba(0, 0, 0, 0.36);
 
   /* 深色滚动边缘柔化渐隐色 */
+  --lg-scroll-edge-rgb: 0, 0, 0;
   --lg-fade-from: rgba(0, 0, 0, 0.96);
   --lg-fade-mid: rgba(0, 0, 0, 0.64);
 
@@ -984,99 +986,81 @@ body {
    ========================================================================== */
 @media screen {
   .ios-scroll-edge-top,
-  .lg-fade-top {
+  .lg-fade-top,
+  .ios-subpage-scroll-edge-top,
+  .lg-scroll-edge-top {
     pointer-events: none;
+    height: calc(var(--safe-top) + 96px);
+    will-change: opacity;
+  }
+
+  .ios-scroll-edge-top,
+  .lg-fade-top {
     position: fixed;
     top: 0;
     left: 0;
     right: 0;
     z-index: 25;
-    height: calc(var(--safe-top) + 78px);
-    background: linear-gradient(
-      to bottom,
-      rgba(242, 242, 247, 0.96) 0%,
-      rgba(242, 242, 247, 0.86) 36%,
-      rgba(242, 242, 247, 0.56) 62%,
-      rgba(242, 242, 247, 0.22) 82%,
-      rgba(242, 242, 247, 0) 100%
-    );
-    backdrop-filter: blur(14px);
-    -webkit-backdrop-filter: blur(14px);
-    mask-image: linear-gradient(
-      to bottom,
-      rgba(0, 0, 0, 1) 0%,
-      rgba(0, 0, 0, 0.98) 38%,
-      rgba(0, 0, 0, 0.72) 64%,
-      rgba(0, 0, 0, 0.28) 84%,
-      rgba(0, 0, 0, 0) 100%
-    );
-    -webkit-mask-image: linear-gradient(
-      to bottom,
-      rgba(0, 0, 0, 1) 0%,
-      rgba(0, 0, 0, 0.98) 38%,
-      rgba(0, 0, 0, 0.72) 64%,
-      rgba(0, 0, 0, 0.28) 84%,
-      rgba(0, 0, 0, 0) 100%
-    );
-    will-change: opacity;
   }
 
   .ios-subpage-scroll-edge-top {
-    pointer-events: none;
     position: absolute;
     top: 0;
     left: 0;
     right: 0;
     z-index: 30;
-    height: calc(var(--safe-top) + 78px);
-    background: linear-gradient(
-      to bottom,
-      rgba(242, 242, 247, 0.96) 0%,
-      rgba(242, 242, 247, 0.86) 36%,
-      rgba(242, 242, 247, 0.56) 62%,
-      rgba(242, 242, 247, 0.22) 82%,
-      rgba(242, 242, 247, 0) 100%
-    );
-    backdrop-filter: blur(14px);
-    -webkit-backdrop-filter: blur(14px);
-    mask-image: linear-gradient(
-      to bottom,
-      rgba(0, 0, 0, 1) 0%,
-      rgba(0, 0, 0, 0.98) 38%,
-      rgba(0, 0, 0, 0.72) 64%,
-      rgba(0, 0, 0, 0.28) 84%,
-      rgba(0, 0, 0, 0) 100%
-    );
-    -webkit-mask-image: linear-gradient(
-      to bottom,
-      rgba(0, 0, 0, 1) 0%,
-      rgba(0, 0, 0, 0.98) 38%,
-      rgba(0, 0, 0, 0.72) 64%,
-      rgba(0, 0, 0, 0.28) 84%,
-      rgba(0, 0, 0, 0) 100%
-    );
-    will-change: opacity;
   }
 
-  :root[data-theme='dark'] .ios-scroll-edge-top,
-  :root.dark .ios-scroll-edge-top,
-  :root[data-theme='dark'] .lg-fade-top,
-  :root.dark .lg-fade-top,
-  :root[data-theme='dark'] .ios-subpage-scroll-edge-top,
-  :root.dark .ios-subpage-scroll-edge-top {
+  /* 3 档阶梯浅模糊：在胶囊底部（calc(var(--safe-top) + 56px)）干净收束，消除单框大半径 blur 硬切线 */
+  .lg-scroll-edge-blur-1 {
+    position: absolute;
+    left: 0;
+    right: 0;
+    top: 0;
+    height: calc(var(--safe-top) + 22px);
+    backdrop-filter: blur(8px);
+    -webkit-backdrop-filter: blur(8px);
+  }
+
+  .lg-scroll-edge-blur-2 {
+    position: absolute;
+    left: 0;
+    right: 0;
+    top: calc(var(--safe-top) + 22px);
+    height: 18px;
+    backdrop-filter: blur(4px);
+    -webkit-backdrop-filter: blur(4px);
+  }
+
+  .lg-scroll-edge-blur-3 {
+    position: absolute;
+    left: 0;
+    right: 0;
+    top: calc(var(--safe-top) + 40px);
+    height: 16px;
+    backdrop-filter: blur(1.5px);
+    -webkit-backdrop-filter: blur(1.5px);
+  }
+
+  /* 6 停靠点宽羽化渐变：越过胶囊底部继续柔和衰减 ~34–40px */
+  .lg-scroll-edge-feather {
+    position: absolute;
+    inset: 0;
     background: linear-gradient(
       to bottom,
-      rgba(0, 0, 0, 0.96) 0%,
-      rgba(0, 0, 0, 0.86) 36%,
-      rgba(0, 0, 0, 0.56) 62%,
-      rgba(0, 0, 0, 0.22) 82%,
-      rgba(0, 0, 0, 0) 100%
+      rgba(var(--lg-scroll-edge-rgb), 0.96) 0%,
+      rgba(var(--lg-scroll-edge-rgb), 0.90) 32%,
+      rgba(var(--lg-scroll-edge-rgb), 0.68) 52%,
+      rgba(var(--lg-scroll-edge-rgb), 0.34) 70%,
+      rgba(var(--lg-scroll-edge-rgb), 0.10) 86%,
+      rgba(var(--lg-scroll-edge-rgb), 0) 100%
     );
   }
 
   .ios-scroll-edge-top[data-hidden='true'],
   .lg-fade-top[data-hidden='true'],
-  .ios-subpage-scroll-edge-top[data-hidden='true'] {
+  .ios-subpage-scroll-edge-top[data-hidden='true'],
+  .lg-scroll-edge-top[data-hidden='true'] {
     opacity: 0;
   }
 }
@@ -1256,6 +1240,9 @@ body {
 :root.reduce-transparency .lg-fade-bottom,
 :root.reduce-transparency .ios-scroll-edge-top,
 :root.reduce-transparency .ios-subpage-scroll-edge-top,
+:root.reduce-transparency .lg-scroll-edge-blur-1,
+:root.reduce-transparency .lg-scroll-edge-blur-2,
+:root.reduce-transparency .lg-scroll-edge-blur-3,
 :root.reduce-transparency .ios-scroll-edge-bottom {
   backdrop-filter: none !important;
   -webkit-backdrop-filter: none !important;
@@ -1325,6 +1312,9 @@ body {
   .lg-fade-bottom,
   .ios-scroll-edge-top,
   .ios-subpage-scroll-edge-top,
+  .lg-scroll-edge-blur-1,
+  .lg-scroll-edge-blur-2,
+  .lg-scroll-edge-blur-3,
   .ios-scroll-edge-bottom {
     backdrop-filter: none !important;
     -webkit-backdrop-filter: none !important;
@@ -1378,6 +1368,7 @@ body {
   .lg-fade-bottom,
   .ios-scroll-edge-top,
   .ios-subpage-scroll-edge-top,
+  .lg-scroll-edge-top,
   .ios-scroll-edge-bottom,
   .no-print {
     display: none !important;

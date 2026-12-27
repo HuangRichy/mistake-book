@@ -27,6 +27,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
+import { ModalShell } from '../../components/ModalShell';
 import { db, FOLDER_COLOR_PRESETS, softDeleteQuestions } from '../../db';
 import type { FolderItem, MistakeQuestion } from '../../types/schema';
 import { useBackHandler } from '../../utils/androidBack';
@@ -1475,117 +1476,112 @@ export function LibraryPage({
       )}
 
       {/* Web / Android 批量删除二次确认弹窗（Android 采用 M3 Basic Alert Dialog；iOS 端使用原生 UIAlertController） */}
-      {isTabActive &&
-        !isNativeIOS &&
-        batchDeleteOpen &&
-        createPortal(
-          <div
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="batch-delete-dialog-title"
-            className={`lg-animate-backdrop fixed inset-0 z-[90] flex items-center justify-center px-6 ${
-              isAndroidM3 ? 'bg-[var(--md-sys-color-scrim)]' : 'bg-black/45 backdrop-blur-[3px]'
-            }`}
-            onClick={() => {
-              if (!batchDeleting) {
-                setBatchDeleteOpen(false);
-                setBatchDeleteError(null);
-              }
-            }}
-          >
-            {isAndroidM3 ? (
-              <div
-                className="lg-popover w-full max-w-[328px] overflow-hidden p-6"
-                onClick={(e) => e.stopPropagation()}
-              >
-                <h3
-                  id="batch-delete-dialog-title"
-                  className="text-[22px] font-medium leading-7 text-[var(--md-sys-color-on-surface)]"
-                >
-                  {t('library.batchDeleteConfirmTitle')}
-                </h3>
-                <p className="mt-3 text-[14px] leading-5 text-[var(--md-sys-color-on-surface-variant)]">
-                  {t('library.batchDeleteConfirmMessage', { count: validSelectedIds.length })}
-                </p>
-                {batchDeleteError && (
-                  <div className="lg-banner mt-4 text-left" data-tone="error" role="alert">
-                    <span className="min-w-0 flex-1 break-words">{batchDeleteError}</span>
-                  </div>
-                )}
-                <div className="mt-6 flex items-center justify-end gap-2">
-                  <button
-                    type="button"
-                    disabled={batchDeleting}
-                    onClick={() => {
-                      void haptics.impactLight();
-                      setBatchDeleteOpen(false);
-                      setBatchDeleteError(null);
-                    }}
-                    className="m3-btn-text"
-                  >
-                    {t('common.cancel')}
-                  </button>
-                  <button
-                    type="button"
-                    disabled={batchDeleting}
-                    onClick={() => void handleConfirmBatchDelete()}
-                    data-tone="error"
-                    className="m3-btn-text font-semibold"
-                  >
-                    {batchDeleting && <Loader2 className="h-4 w-4 animate-spin" />}
-                    <span>{t('common.delete')}</span>
-                  </button>
-                </div>
-              </div>
-            ) : (
-              <div
-                className="lg-popover w-full max-w-[300px] overflow-hidden"
-                onClick={(e) => e.stopPropagation()}
-              >
-                <div className="space-y-2 px-5 pb-4 pt-5 text-center">
-                  <h3
-                    id="batch-delete-dialog-title"
-                    className="text-[17px] font-semibold text-[var(--lg-text)]"
-                  >
-                    {t('library.batchDeleteConfirmTitle')}
-                  </h3>
-                  <p className="text-[13px] leading-relaxed text-[var(--lg-text-secondary)]">
-                    {t('library.batchDeleteConfirmMessage', { count: validSelectedIds.length })}
-                  </p>
-                  {batchDeleteError && (
-                    <div className="lg-banner text-left" data-tone="error" role="alert">
-                      <span className="min-w-0 flex-1 break-words">{batchDeleteError}</span>
-                    </div>
-                  )}
-                </div>
-                <div className="grid grid-cols-2 border-t border-[var(--lg-separator)]">
-                  <button
-                    type="button"
-                    disabled={batchDeleting}
-                    onClick={() => {
-                      void haptics.impactLight();
-                      setBatchDeleteOpen(false);
-                      setBatchDeleteError(null);
-                    }}
-                    className="min-h-[48px] border-r border-[var(--lg-separator)] text-[16px] font-medium text-[var(--lg-accent)] active:bg-[var(--lg-surface-secondary)] disabled:opacity-45"
-                  >
-                    {t('common.cancel')}
-                  </button>
-                  <button
-                    type="button"
-                    disabled={batchDeleting}
-                    onClick={() => void handleConfirmBatchDelete()}
-                    className="inline-flex min-h-[48px] items-center justify-center gap-1.5 text-[16px] font-semibold text-[var(--lg-red)] active:bg-[var(--lg-red-soft)] disabled:opacity-45"
-                  >
-                    {batchDeleting && <Loader2 className="h-4 w-4 animate-spin" />}
-                    <span>{t('common.delete')}</span>
-                  </button>
-                </div>
+      <ModalShell
+        open={isTabActive && !isNativeIOS && batchDeleteOpen}
+        role="dialog"
+        ariaLabelledBy="batch-delete-dialog-title"
+        usePortal
+        closeOnBackdropClick={!batchDeleting}
+        backdropClassName={`lg-animate-backdrop fixed inset-0 z-[90] flex items-center justify-center px-6 ${
+          isAndroidM3 ? 'bg-[var(--md-sys-color-scrim)]' : 'bg-black/45 backdrop-blur-[3px]'
+        }`}
+        className={
+          isAndroidM3
+            ? 'lg-popover w-full max-w-[328px] overflow-hidden p-6'
+            : 'lg-popover w-full max-w-[300px] overflow-hidden'
+        }
+        onClose={() => {
+          if (!batchDeleting) {
+            setBatchDeleteOpen(false);
+            setBatchDeleteError(null);
+          }
+        }}
+      >
+        {isAndroidM3 ? (
+          <>
+            <h3
+              id="batch-delete-dialog-title"
+              className="text-[22px] font-medium leading-7 text-[var(--md-sys-color-on-surface)]"
+            >
+              {t('library.batchDeleteConfirmTitle')}
+            </h3>
+            <p className="mt-3 text-[14px] leading-5 text-[var(--md-sys-color-on-surface-variant)]">
+              {t('library.batchDeleteConfirmMessage', { count: validSelectedIds.length })}
+            </p>
+            {batchDeleteError && (
+              <div className="lg-banner mt-4 text-left" data-tone="error" role="alert">
+                <span className="min-w-0 flex-1 break-words">{batchDeleteError}</span>
               </div>
             )}
-          </div>,
-          document.body,
+            <div className="mt-6 flex items-center justify-end gap-2">
+              <button
+                type="button"
+                disabled={batchDeleting}
+                onClick={() => {
+                  void haptics.impactLight();
+                  setBatchDeleteOpen(false);
+                  setBatchDeleteError(null);
+                }}
+                className="m3-btn-text"
+              >
+                {t('common.cancel')}
+              </button>
+              <button
+                type="button"
+                disabled={batchDeleting}
+                onClick={() => void handleConfirmBatchDelete()}
+                data-tone="error"
+                className="m3-btn-text font-semibold"
+              >
+                {batchDeleting && <Loader2 className="h-4 w-4 animate-spin" />}
+                <span>{t('common.delete')}</span>
+              </button>
+            </div>
+          </>
+        ) : (
+          <>
+            <div className="space-y-2 px-5 pb-4 pt-5 text-center">
+              <h3
+                id="batch-delete-dialog-title"
+                className="text-[17px] font-semibold text-[var(--lg-text)]"
+              >
+                {t('library.batchDeleteConfirmTitle')}
+              </h3>
+              <p className="text-[13px] leading-relaxed text-[var(--lg-text-secondary)]">
+                {t('library.batchDeleteConfirmMessage', { count: validSelectedIds.length })}
+              </p>
+              {batchDeleteError && (
+                <div className="lg-banner text-left" data-tone="error" role="alert">
+                  <span className="min-w-0 flex-1 break-words">{batchDeleteError}</span>
+                </div>
+              )}
+            </div>
+            <div className="grid grid-cols-2 border-t border-[var(--lg-separator)]">
+              <button
+                type="button"
+                disabled={batchDeleting}
+                onClick={() => {
+                  void haptics.impactLight();
+                  setBatchDeleteOpen(false);
+                  setBatchDeleteError(null);
+                }}
+                className="min-h-[48px] border-r border-[var(--lg-separator)] text-[16px] font-medium text-[var(--lg-accent)] active:bg-[var(--lg-surface-secondary)] disabled:opacity-45"
+              >
+                {t('common.cancel')}
+              </button>
+              <button
+                type="button"
+                disabled={batchDeleting}
+                onClick={() => void handleConfirmBatchDelete()}
+                className="inline-flex min-h-[48px] items-center justify-center gap-1.5 text-[16px] font-semibold text-[var(--lg-red)] active:bg-[var(--lg-red-soft)] disabled:opacity-45"
+              >
+                {batchDeleting && <Loader2 className="h-4 w-4 animate-spin" />}
+                <span>{t('common.delete')}</span>
+              </button>
+            </div>
+          </>
         )}
+      </ModalShell>
 
       {/* 来源文件夹管理抽屉 */}
       {folderManageOpen && (

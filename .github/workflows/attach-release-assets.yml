@@ -29,6 +29,11 @@ on:
         required: false
         default: false
         type: boolean
+      allow_overwrite:
+        description: '是否允许覆盖同名已发布 Release 资产（默认否，防止误覆盖已校验资产）'
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: write
@@ -49,6 +54,7 @@ jobs:
           SETUP_RUN_ID: ${{ inputs.setup_run_id }}
           HARMONY_RUN_ID: ${{ inputs.harmony_run_id }}
           SET_LATEST: ${{ inputs.set_latest }}
+          ALLOW_OVERWRITE: ${{ inputs.allow_overwrite }}
         run: |
           set -euo pipefail
 
@@ -209,7 +215,12 @@ jobs:
           done
           UPLOAD_FILES+=("final/SHA256SUMS.txt")
 
-          gh release upload "$TARGET_TAG" "${UPLOAD_FILES[@]}" --clobber
+          UPLOAD_ARGS=()
+          if [ "$ALLOW_OVERWRITE" = "true" ]; then
+            echo "已显式勾选 allow_overwrite=true，将允许覆盖同名已发布资产"
+            UPLOAD_ARGS+=(--clobber)
+          fi
+          gh release upload "$TARGET_TAG" "${UPLOAD_FILES[@]}" "${UPLOAD_ARGS[@]}"
 
           if [[ "$TARGET_TAG" == *-* ]] && [ "$SET_LATEST" = "true" ]; then
             echo "::error::预发布标签 ${TARGET_TAG} 严禁设置为仓库 Latest Release（set_latest=true 已被拦截）"

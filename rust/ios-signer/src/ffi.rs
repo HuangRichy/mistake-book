@@ -93,10 +93,7 @@ unsafe fn opt_c_str(ptr: *const c_char) -> Result<Option<String>, (&'static str,
     Ok(Some(s.to_string()))
 }
 
-unsafe fn req_c_str(
-    ptr: *const c_char,
-    field: &str,
-) -> Result<String, (&'static str, String)> {
+unsafe fn req_c_str(ptr: *const c_char, field: &str) -> Result<String, (&'static str, String)> {
     match unsafe { opt_c_str(ptr) }? {
         Some(s) if !s.trim().is_empty() => Ok(s),
         _ => Err(("invalid_arg", format!("缺少必要参数：{field}"))),
@@ -170,6 +167,10 @@ pub extern "C" fn mb_signer_init(callbacks: MbKeychainCallbacks) {
     }));
 }
 
+/// # Safety
+///
+/// `ptr` must be either null or a pointer previously returned by this library via `CString::into_raw`,
+/// and must not be freed more than once.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn mb_signer_free_string(ptr: *mut c_char) {
     let _ = catch_unwind(AssertUnwindSafe(move || {
@@ -180,6 +181,10 @@ pub unsafe extern "C" fn mb_signer_free_string(ptr: *mut c_char) {
     }));
 }
 
+/// # Safety
+///
+/// `pairing_path` must be a valid NUL-terminated UTF-8 C string pointer. `loopback_ip`, if non-null,
+/// must be a valid NUL-terminated UTF-8 C string pointer.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn mb_signer_check_loopback_and_pairing(
     pairing_path: *const c_char,
@@ -205,6 +210,11 @@ pub unsafe extern "C" fn mb_signer_check_loopback_and_pairing(
     })
 }
 
+/// # Safety
+///
+/// `apple_id` and `password` must be valid NUL-terminated UTF-8 C string pointers. `anisette_url`,
+/// if non-null, must be a valid NUL-terminated UTF-8 C string pointer. `twofa_ctx`, if used by
+/// `twofa_cb`, must remain valid for the duration of this call.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn mb_signer_apple_sign_in(
     apple_id: *const c_char,
@@ -238,17 +248,17 @@ pub unsafe extern "C" fn mb_signer_apple_sign_in(
         let (_cb_guard, alive) = CallbackLifetimeGuard::new();
         let ctx_wrap = SendPtr(twofa_ctx);
         let on_twofa = move |event: TwoFactorPromptEvent| {
-            if let Ok(json) = serde_json::to_string(&event) {
-                if let Ok(c_json) = CString::new(json) {
-                    let alive_guard = alive.lock().unwrap_or_else(|e| e.into_inner());
-                    if !*alive_guard {
-                        return;
-                    }
-                    // SAFETY: `c_json` is valid for the duration of the callback, and holding `alive_guard`
-                    // guarantees `CallbackLifetimeGuard::drop` cannot complete while `twofa_fn` is executing.
-                    unsafe {
-                        twofa_fn(ctx_wrap.as_ptr(), c_json.as_ptr());
-                    }
+            if let Ok(json) = serde_json::to_string(&event)
+                && let Ok(c_json) = CString::new(json)
+            {
+                let alive_guard = alive.lock().unwrap_or_else(|e| e.into_inner());
+                if !*alive_guard {
+                    return;
+                }
+                // SAFETY: `c_json` is valid for the duration of the callback, and holding `alive_guard`
+                // guarantees `CallbackLifetimeGuard::drop` cannot complete while `twofa_fn` is executing.
+                unsafe {
+                    twofa_fn(ctx_wrap.as_ptr(), c_json.as_ptr());
                 }
             }
         };
@@ -262,6 +272,10 @@ pub unsafe extern "C" fn mb_signer_apple_sign_in(
     })
 }
 
+/// # Safety
+///
+/// `action` must be a valid NUL-terminated UTF-8 C string pointer. `code`, if non-null, must be
+/// a valid NUL-terminated UTF-8 C string pointer.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn mb_signer_submit_2fa(
     nonce: u64,
@@ -322,6 +336,12 @@ pub extern "C" fn mb_signer_get_account_status() -> *mut c_char {
     })
 }
 
+/// # Safety
+///
+/// Required string pointers (`ipa_path`, `cache_dir`, `pairing_path`) must be valid NUL-terminated
+/// UTF-8 C strings. Optional string pointers (`expected_sha256`, `target_version`, `loopback_ip`),
+/// if non-null, must be valid NUL-terminated UTF-8 C strings. `progress_ctx`, if used by
+/// `progress_cb`, must remain valid for the duration of this call.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn mb_signer_prepare_signed_ipa(
     ipa_path: *const c_char,
@@ -383,6 +403,9 @@ pub unsafe extern "C" fn mb_signer_prepare_signed_ipa(
     })
 }
 
+/// # Safety
+///
+/// `cache_dir` must be a valid NUL-terminated UTF-8 C string pointer.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn mb_signer_get_prepared_info(cache_dir: *const c_char) -> *mut c_char {
     ffi_guard(move || {
@@ -398,6 +421,9 @@ pub unsafe extern "C" fn mb_signer_get_prepared_info(cache_dir: *const c_char) -
     })
 }
 
+/// # Safety
+///
+/// `cache_dir` must be a valid NUL-terminated UTF-8 C string pointer.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn mb_signer_clear_prepared(cache_dir: *const c_char) -> *mut c_char {
     ffi_guard(move || {
@@ -413,6 +439,11 @@ pub unsafe extern "C" fn mb_signer_clear_prepared(cache_dir: *const c_char) -> *
     })
 }
 
+/// # Safety
+///
+/// `cache_dir` and `pairing_path` must be valid NUL-terminated UTF-8 C string pointers.
+/// `loopback_ip`, if non-null, must be a valid NUL-terminated UTF-8 C string pointer.
+/// `progress_ctx`, if used by `progress_cb`, must remain valid for the duration of this call.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn mb_signer_install_prepared_ipa(
     cache_dir: *const c_char,
@@ -447,6 +478,10 @@ pub unsafe extern "C" fn mb_signer_install_prepared_ipa(
     })
 }
 
+/// # Safety
+///
+/// `ipa_path` must be a valid NUL-terminated UTF-8 C string pointer. `current_bundle_id`, if
+/// non-null, must be a valid NUL-terminated UTF-8 C string pointer.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn mb_signer_inspect_ipa(
     ipa_path: *const c_char,
@@ -470,6 +505,12 @@ pub unsafe extern "C" fn mb_signer_inspect_ipa(
     })
 }
 
+/// # Safety
+///
+/// Required string pointers (`ipa_path`, `cache_dir`, `pairing_path`) must be valid NUL-terminated
+/// UTF-8 C strings. Optional string pointers (`current_bundle_id`, `loopback_ip`), if non-null,
+/// must be valid NUL-terminated UTF-8 C strings. `progress_ctx`, if used by `progress_cb`, must
+/// remain valid for the duration of this call.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn mb_signer_sign_and_install_local_ipa(
     ipa_path: *const c_char,
