@@ -1294,13 +1294,17 @@ export function PrintPage({
     onPrint: () => void handlePrint(),
   };
 
+  const viewportWidth =
+    viewport?.width ?? (typeof window !== 'undefined' ? window.innerWidth : 0);
+  const showPrintCenterTitle = viewportWidth >= 540;
+
   const nativePrintTopBar = useMemo(() => {
     if (!hasNativeChrome) return null;
     const actionDisabled = printQuestions.length === 0 || isPrinting || isExportingPdf;
     return {
       priority: 25,
       leftItems: [{ id: 'back', icon: 'chevron.left' }],
-      centerTitle: printCenterLabel,
+      centerTitle: showPrintCenterTitle ? printCenterLabel : undefined,
       rightItems: [
         { id: 'layout', icon: 'slider.horizontal.3' },
         {
@@ -1331,6 +1335,7 @@ export function PrintPage({
     };
   }, [
     hasNativeChrome,
+    showPrintCenterTitle,
     printCenterLabel,
     printQuestions.length,
     isPrinting,

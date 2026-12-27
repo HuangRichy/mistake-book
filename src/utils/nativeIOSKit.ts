@@ -35,6 +35,7 @@ import {
   type NativeOcrLineResult,
   type NativeOcrTokenResult,
   type NativeVerticalBarEdge,
+  type OverlaysResetEvent,
   type PickLocalIpaResult,
   type PreparedPackageInfo,
   type PrepareRenewalOrUpdateOptions,
@@ -44,6 +45,7 @@ import {
   type RecognizeTextLayoutOptions,
   type RecognizeTextLayoutResult,
   type RenewCachedThirdPartyAppOptions,
+  type ResetAllOverlaysOptions,
   type ScheduleExpiryReminderOptions,
   type ScheduleExpiryReminderResult,
   type SecureSecretKeyOptions,
@@ -130,6 +132,7 @@ export type {
   NativeOcrLineResult,
   NativeOcrTokenResult,
   NativeVerticalBarEdge,
+  OverlaysResetEvent,
   PickLocalIpaResult,
   PreparedPackageInfo,
   PrepareRenewalOrUpdateOptions,
@@ -139,6 +142,7 @@ export type {
   RecognizeTextLayoutOptions,
   RecognizeTextLayoutResult,
   RenewCachedThirdPartyAppOptions,
+  ResetAllOverlaysOptions,
   ScheduleExpiryReminderOptions,
   ScheduleExpiryReminderResult,
   SecureSecretKeyOptions,
@@ -1234,6 +1238,27 @@ export function subscribeVerticalBarEdgeChanged(
   let disposed = false;
   let removeHandle: (() => Promise<void>) | null = null;
   void NativeIOSKit.addListener('verticalBarEdgeChanged', listener)
+    .then((handle) => {
+      if (disposed) {
+        void handle.remove();
+      } else {
+        removeHandle = () => handle.remove();
+      }
+    })
+    .catch(() => undefined);
+  return () => {
+    disposed = true;
+    void removeHandle?.();
+  };
+}
+
+export function subscribeNativeOverlaysReset(
+  listener: (event: OverlaysResetEvent) => void,
+): () => void {
+  if (!isNativeIOSPlatform()) return () => undefined;
+  let disposed = false;
+  let removeHandle: (() => Promise<void>) | null = null;
+  void NativeIOSKit.addListener('overlaysReset', listener)
     .then((handle) => {
       if (disposed) {
         void handle.remove();

@@ -79,6 +79,8 @@ public class NativeIOSKitPlugin: CAPPlugin, CAPBridgedPlugin {
     @MainActor private var lastReportedVerticalBarEdge: NativeVerticalBarEdge?
     @MainActor private var lastReportedVerticalBarInsetPt: Double?
     @MainActor private var hasCommittedInitialWebNavigation: Bool = false
+    @MainActor private var lastCommittedDocumentBase: String?
+    @MainActor private var lastCommittedDocumentFragment: String?
     @MainActor private var activePopoverDelegate: AlertPopoverDismissDelegate?
     @MainActor private weak var activeAlertController: UIAlertController?
     @MainActor private var activeShareDismissDelegate: AlertPopoverDismissDelegate?
@@ -190,8 +192,19 @@ public class NativeIOSKitPlugin: CAPPlugin, CAPBridgedPlugin {
             guard let plugin = self else { return }
             Task { @MainActor in
                 plugin.installWebViewLifecycleObserversIfNeeded()
-                if let webView = plugin.bridge?.webView, webView.url == nil {
-                    plugin.resetAllOverlaysInternal(clearCaches: true, dismissPluginSheets: true)
+                if let webView = plugin.bridge?.webView,
+                   webView.url == nil,
+                   plugin.hasCommittedInitialWebNavigation {
+                    plugin.hasCommittedInitialWebNavigation = false
+                    plugin.lastCommittedDocumentBase = nil
+                    plugin.lastCommittedDocumentFragment = nil
+                    plugin.resetAllOverlaysInternal(
+                        clearCaches: true,
+                        dismissPluginSheets: true,
+                        preserveTabBar: false,
+                        notifyJS: true,
+                        reason: "became_active_without_url"
+                    )
                 }
                 plugin.syncLiveSafeAreaInsets()
                 plugin.syncVerticalBarEdgeAndEmitIfNeeded()
@@ -405,6 +418,21 @@ public class NativeIOSKitPlugin: CAPPlugin, CAPBridgedPlugin {
 
     // MARK: - WKWebView Reload & Process Termination Safety
 
+    private static func isMainDocumentURL(_ url: URL?) -> Bool {
+        guard let scheme = url?.scheme?.lowercased() else { return false }
+        return scheme == "capacitor" || scheme == "http" || scheme == "https"
+    }
+
+    private static func splitDocumentURL(_ url: URL) -> (base: String, fragment: String?) {
+        guard var components = URLComponents(url: url, resolvingAgainstBaseURL: false) else {
+            return (url.absoluteString, nil)
+        }
+        let fragment = components.fragment
+        components.fragment = nil
+        let base = components.string ?? url.absoluteString
+        return (base, fragment)
+    }
+
     @MainActor
     private func installWebViewLifecycleObserversIfNeeded() {
         guard let webView = self.bridge?.webView else { return }
@@ -420,17 +448,49 @@ public class NativeIOSKitPlugin: CAPPlugin, CAPBridgedPlugin {
                     onProcessTerminated: { [weak self] in
                         Task { @MainActor [weak self] in
                             self?.hasCommittedInitialWebNavigation = false
-                            self?.resetAllOverlaysInternal(clearCaches: true, dismissPluginSheets: true)
+                            self?.lastCommittedDocumentBase = nil
+                            self?.lastCommittedDocumentFragment = nil
+                            self?.resetAllOverlaysInternal(
+                                clearCaches: true,
+                                dismissPluginSheets: true,
+                                preserveTabBar: false,
+                                notifyJS: true,
+                                reason: "process_terminated"
+                            )
                         }
                     },
-                    onDidCommitNavigation: { [weak self] in
+                    onDidCommitNavigation: { [weak self] committedWebView, navigation in
+                        guard navigation != nil else { return }
+                        let committedURL = committedWebView.url
+                        guard Self.isMainDocumentURL(committedURL),
+                              let validURL = committedURL else {
+                            // Ignore blob:, about:, data:, or non-document commits
+                            return
+                        }
+                        let parts = Self.splitDocumentURL(validURL)
                         Task { @MainActor [weak self] in
                             guard let self = self else { return }
                             if self.hasCommittedInitialWebNavigation {
-                                // Subsequent full-document commit indicates WKWebView reload / crash recovery
-                                self.resetAllOverlaysInternal(clearCaches: true, dismissPluginSheets: true)
+                                // Skip pure hash/fragment changes on the same document
+                                if self.lastCommittedDocumentBase == parts.base &&
+                                    self.lastCommittedDocumentFragment != parts.fragment {
+                                    self.lastCommittedDocumentFragment = parts.fragment
+                                    return
+                                }
+                                self.lastCommittedDocumentBase = parts.base
+                                self.lastCommittedDocumentFragment = parts.fragment
+                                // Genuine main-frame document reload / crash recovery
+                                self.resetAllOverlaysInternal(
+                                    clearCaches: true,
+                                    dismissPluginSheets: true,
+                                    preserveTabBar: false,
+                                    notifyJS: true,
+                                    reason: "document_reload"
+                                )
                             } else {
                                 self.hasCommittedInitialWebNavigation = true
+                                self.lastCommittedDocumentBase = parts.base
+                                self.lastCommittedDocumentFragment = parts.fragment
                             }
                         }
                     }
@@ -452,10 +512,20 @@ public class NativeIOSKitPlugin: CAPPlugin, CAPBridgedPlugin {
         webViewUrlObservation = webView.observe(\.url, options: [.old, .new]) { [weak self] _, change in
             let hadURL = change.oldValue ?? nil
             let newURL = change.newValue ?? nil
-            if hadURL != nil && newURL == nil {
+            // Only treat clearing of a real main-frame document URL (capacitor/http/https) as a reload/crash
+            if Self.isMainDocumentURL(hadURL) && newURL == nil {
                 Task { @MainActor [weak self] in
-                    self?.hasCommittedInitialWebNavigation = false
-                    self?.resetAllOverlaysInternal(clearCaches: true, dismissPluginSheets: true)
+                    guard let self = self, self.hasCommittedInitialWebNavigation else { return }
+                    self.hasCommittedInitialWebNavigation = false
+                    self.lastCommittedDocumentBase = nil
+                    self.lastCommittedDocumentFragment = nil
+                    self.resetAllOverlaysInternal(
+                        clearCaches: true,
+                        dismissPluginSheets: true,
+                        preserveTabBar: false,
+                        notifyJS: true,
+                        reason: "url_cleared"
+                    )
                 }
             }
         }
@@ -465,16 +535,31 @@ public class NativeIOSKitPlugin: CAPPlugin, CAPBridgedPlugin {
             let isLoading = change.newValue ?? false
             if wasLoading && !isLoading, let webView = webView, webView.url == nil {
                 Task { @MainActor [weak self] in
-                    self?.hasCommittedInitialWebNavigation = false
-                    self?.resetAllOverlaysInternal(clearCaches: true, dismissPluginSheets: true)
+                    guard let self = self, self.hasCommittedInitialWebNavigation else { return }
+                    self.hasCommittedInitialWebNavigation = false
+                    self.lastCommittedDocumentBase = nil
+                    self.lastCommittedDocumentFragment = nil
+                    self.resetAllOverlaysInternal(
+                        clearCaches: true,
+                        dismissPluginSheets: true,
+                        preserveTabBar: false,
+                        notifyJS: true,
+                        reason: "loading_ended_without_url"
+                    )
                 }
             }
         }
     }
 
     @MainActor
-    private func resetAllOverlaysInternal(clearCaches: Bool, dismissPluginSheets: Bool) {
-        tabBarCoordinator?.resetAllOverlays(clearCaches: clearCaches)
+    private func resetAllOverlaysInternal(
+        clearCaches: Bool,
+        dismissPluginSheets: Bool,
+        preserveTabBar: Bool = false,
+        notifyJS: Bool = false,
+        reason: String = "manual"
+    ) {
+        tabBarCoordinator?.resetAllOverlays(clearCaches: clearCaches, preserveTabBar: preserveTabBar)
 
         if dismissPluginSheets {
             if let alertVC = activeAlertController {
@@ -498,12 +583,26 @@ public class NativeIOSKitPlugin: CAPPlugin, CAPBridgedPlugin {
                 pending?.resolve(["cancelled": true, "images": []])
             }
         }
+
+        if notifyJS && !preserveTabBar {
+            notifyListeners("overlaysReset", data: [
+                "preserveTabBar": false,
+                "reason": reason
+            ])
+        }
     }
 
     @objc public func resetAllOverlays(_ call: CAPPluginCall) {
+        let preserveTabBar = call.getBool("preserveTabBar") ?? false
         DispatchQueue.main.async { [weak self] in
             MainActor.assumeIsolated {
-                self?.resetAllOverlaysInternal(clearCaches: true, dismissPluginSheets: true)
+                self?.resetAllOverlaysInternal(
+                    clearCaches: true,
+                    dismissPluginSheets: true,
+                    preserveTabBar: preserveTabBar,
+                    notifyJS: false,
+                    reason: "js_reset"
+                )
                 call.resolve()
             }
         }
@@ -2746,12 +2845,12 @@ private final class PhotoExportPump: @unchecked Sendable {
 private final class WebViewNavigationDelegateProxy: NSObject, WKNavigationDelegate {
     weak var targetDelegate: WKNavigationDelegate?
     private let onProcessTerminated: () -> Void
-    private let onDidCommitNavigation: () -> Void
+    private let onDidCommitNavigation: (WKWebView, WKNavigation?) -> Void
 
     init(
         target: WKNavigationDelegate,
         onProcessTerminated: @escaping () -> Void,
-        onDidCommitNavigation: @escaping () -> Void
+        onDidCommitNavigation: @escaping (WKWebView, WKNavigation?) -> Void
     ) {
         self.targetDelegate = target
         self.onProcessTerminated = onProcessTerminated
@@ -2782,7 +2881,7 @@ private final class WebViewNavigationDelegateProxy: NSObject, WKNavigationDelega
     }
 
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
-        onDidCommitNavigation()
+        onDidCommitNavigation(webView, navigation)
         targetDelegate?.webView?(webView, didCommit: navigation)
     }
 }
@@ -3009,6 +3108,15 @@ private enum NativeVerticalBarDetector {
 
         let leftInset = max(0, safeInsets.left)
         let rightInset = max(0, safeInsets.right)
+        let orientation = window.windowScene?.interfaceOrientation ?? .unknown
+
+        // Standard straight iPhone in portrait with symmetric horizontal safe area insets -> always bottom bar
+        let isStandardPortraitPhone = (tc?.userInterfaceIdiom == .phone)
+            && bounds.height > bounds.width
+            && abs(leftInset - rightInset) < 24.0
+        if isStandardPortraitPhone {
+            return (.none, 0.0)
+        }
 
         // Asymmetric hardware safe-area insets (e.g., folded outer display or Duo side rail)
         if abs(leftInset - rightInset) >= 24.0 && max(leftInset, rightInset) >= 44.0 {
@@ -3021,7 +3129,6 @@ private enum NativeVerticalBarDetector {
         let aspectRatio = bounds.width / bounds.height
         let sceneBounds = window.windowScene?.coordinateSpace.bounds ?? bounds
         let isSplitView = sceneBounds.width > 0 && bounds.width < sceneBounds.width * 0.85
-        let orientation = window.windowScene?.interfaceOrientation ?? .unknown
 
         // Unfolded landscape or wide phone landscape -> vertical dock hugging hardware edge
         let isLandscapeDockCandidate = (aspectRatio >= 1.25 && bounds.height <= 520)
@@ -4108,6 +4215,7 @@ private final class NativeTabBarCoordinator: NSObject, UITabBarControllerDelegat
     private var cachedTopBarByTab: [Int: NativeTopBarSnapshot] = [:]
     private var readyTabs: Set<Int> = []
     private var currentTopBarSnapshot: NativeTopBarSnapshot?
+    private var lastTopBarCenterSuppressed = false
     private var suppressTopBarAnimationUntil: TimeInterval = 0
     private var isTabBarVisible = false
     private var visibilityTransitionToken = 0
@@ -4246,15 +4354,15 @@ private final class NativeTabBarCoordinator: NSObject, UITabBarControllerDelegat
         }
     }
 
-    func resetAllOverlays(clearCaches: Bool) {
+    func resetAllOverlays(clearCaches: Bool, preserveTabBar: Bool = false) {
         visibilityTransitionToken += 1
         topBarTransitionToken += 1
         floatingBarTransitionToken += 1
 
-        isTabBarVisible = false
         isFloatingBarVisible = false
         isTopBarVisible = false
         currentTopBarSnapshot = nil
+        lastTopBarCenterSuppressed = false
         suppressTopBarAnimationUntil = 0
 
         if clearCaches {
@@ -4272,16 +4380,14 @@ private final class NativeTabBarCoordinator: NSObject, UITabBarControllerDelegat
         floatingBarModel.actions = []
 
         performWithoutImplicitAnimation {
-            let viewsToHide: [UIView] = [
+            let overlayViewsToHide: [UIView] = [
                 topLeftHostController?.view,
                 topCenterHostController?.view,
                 topRightHostController?.view,
-                floatingBarHostController?.view,
-                verticalDockHostController?.view,
-                tabBarController?.view
+                floatingBarHostController?.view
             ].compactMap { $0 }
 
-            for view in viewsToHide {
+            for view in overlayViewsToHide {
                 view.layer.removeAllAnimations()
                 view.isUserInteractionEnabled = false
                 view.alpha = 0
@@ -4289,10 +4395,62 @@ private final class NativeTabBarCoordinator: NSObject, UITabBarControllerDelegat
                 view.isHidden = true
             }
 
-            if let overlay = tabBarOverlayView {
-                overlay.layer.removeAllAnimations()
-                overlay.isUserInteractionEnabled = false
-                overlay.isHidden = true
+            if preserveTabBar, let tabVC = tabBarController {
+                isTabBarVisible = true
+                let dockView = verticalDockHostController?.view
+                if isUsingVerticalDock, let dockView = dockView {
+                    tabVC.view.layer.removeAllAnimations()
+                    tabVC.view.isUserInteractionEnabled = false
+                    tabVC.view.alpha = 0
+                    tabVC.view.transform = .identity
+                    tabVC.view.isHidden = true
+
+                    dockView.layer.removeAllAnimations()
+                    dockView.isHidden = false
+                    dockView.alpha = 1
+                    dockView.transform = .identity
+                    dockView.isUserInteractionEnabled = true
+                } else {
+                    dockView?.layer.removeAllAnimations()
+                    dockView?.isUserInteractionEnabled = false
+                    dockView?.alpha = 0
+                    dockView?.transform = .identity
+                    dockView?.isHidden = true
+
+                    tabVC.view.layer.removeAllAnimations()
+                    tabVC.view.isHidden = false
+                    tabVC.view.alpha = 1
+                    tabVC.view.transform = .identity
+                    tabVC.view.isUserInteractionEnabled = true
+                    tabVC.tabBar.isHidden = false
+                    tabVC.tabBar.alpha = 1
+                }
+                if let overlay = tabBarOverlayView {
+                    overlay.layer.removeAllAnimations()
+                    overlay.isHidden = false
+                    overlay.alpha = 1
+                    overlay.isUserInteractionEnabled = true
+                }
+            } else {
+                isTabBarVisible = false
+                let barViewsToHide: [UIView] = [
+                    verticalDockHostController?.view,
+                    tabBarController?.view
+                ].compactMap { $0 }
+
+                for view in barViewsToHide {
+                    view.layer.removeAllAnimations()
+                    view.isUserInteractionEnabled = false
+                    view.alpha = 0
+                    view.transform = .identity
+                    view.isHidden = true
+                }
+
+                if let overlay = tabBarOverlayView {
+                    overlay.layer.removeAllAnimations()
+                    overlay.isUserInteractionEnabled = false
+                    overlay.isHidden = true
+                }
             }
         }
     }
@@ -4319,7 +4477,9 @@ private final class NativeTabBarCoordinator: NSObject, UITabBarControllerDelegat
             activateVerticalDockConstraints(dockView: dockView, overlay: overlay)
         }
 
-        syncTabBarPresentationMode(animated: true)
+        visibilityTransitionToken += 1
+        let transitionToken = visibilityTransitionToken
+        syncTabBarPresentationMode(animated: true, token: transitionToken)
 
         if let barView = floatingBarHostController?.view {
             activateFloatingBarConstraints(barView: barView, overlay: overlay, tabBar: tabVC.tabBar)
@@ -4379,16 +4539,21 @@ private final class NativeTabBarCoordinator: NSObject, UITabBarControllerDelegat
         verticalDockConstraints = constraints
     }
 
-    private func syncTabBarPresentationMode(animated: Bool) {
+    private func syncTabBarPresentationMode(animated: Bool, token: Int? = nil) {
         guard let tabVC = tabBarController else { return }
         let dockView = verticalDockHostController?.view
+        let activeToken = token ?? visibilityTransitionToken
 
         if !isTabBarVisible {
+            tabVC.view.layer.removeAllAnimations()
+            dockView?.layer.removeAllAnimations()
             tabVC.view.isUserInteractionEnabled = false
             tabVC.view.alpha = 0
+            tabVC.view.transform = .identity
             tabVC.view.isHidden = true
             dockView?.isUserInteractionEnabled = false
             dockView?.alpha = 0
+            dockView?.transform = .identity
             dockView?.isHidden = true
             syncOverlayVisibility()
             return
@@ -4398,11 +4563,14 @@ private final class NativeTabBarCoordinator: NSObject, UITabBarControllerDelegat
             tabVC.view.layer.removeAllAnimations()
             tabVC.view.isUserInteractionEnabled = false
             tabVC.view.alpha = 0
+            tabVC.view.transform = .identity
             tabVC.view.isHidden = true
 
             if let dockView = dockView {
+                dockView.layer.removeAllAnimations()
                 dockView.isHidden = false
                 dockView.isUserInteractionEnabled = true
+                dockView.transform = .identity
                 if animated && dockView.alpha < 0.05 {
                     dockView.alpha = 0
                     UIView.animate(
@@ -4411,6 +4579,22 @@ private final class NativeTabBarCoordinator: NSObject, UITabBarControllerDelegat
                         options: [.beginFromCurrentState, .curveEaseOut, .allowUserInteraction]
                     ) {
                         dockView.alpha = 1
+                    } completion: { [weak self] _ in
+                        guard let self = self,
+                              self.visibilityTransitionToken == activeToken,
+                              self.isTabBarVisible,
+                              self.isUsingVerticalDock else {
+                            return
+                        }
+                        dockView.alpha = 1
+                        dockView.isHidden = false
+                        dockView.isUserInteractionEnabled = true
+                        dockView.transform = .identity
+                        if let overlay = self.tabBarOverlayView {
+                            overlay.isHidden = false
+                            overlay.alpha = 1
+                            overlay.isUserInteractionEnabled = true
+                        }
                     }
                 } else {
                     dockView.alpha = 1
@@ -4420,10 +4604,20 @@ private final class NativeTabBarCoordinator: NSObject, UITabBarControllerDelegat
             dockView?.layer.removeAllAnimations()
             dockView?.isUserInteractionEnabled = false
             dockView?.alpha = 0
+            dockView?.transform = .identity
             dockView?.isHidden = true
 
+            tabVC.view.layer.removeAllAnimations()
             tabVC.view.isHidden = false
             tabVC.view.isUserInteractionEnabled = true
+            tabVC.view.transform = .identity
+            tabVC.tabBar.isHidden = false
+            tabVC.tabBar.alpha = 1
+            if let overlay = tabBarOverlayView {
+                overlay.isHidden = false
+                overlay.alpha = 1
+                overlay.isUserInteractionEnabled = true
+            }
             if animated && tabVC.view.alpha < 0.05 {
                 tabVC.view.alpha = 0
                 UIView.animate(
@@ -4432,6 +4626,24 @@ private final class NativeTabBarCoordinator: NSObject, UITabBarControllerDelegat
                     options: [.beginFromCurrentState, .curveEaseOut, .allowUserInteraction]
                 ) {
                     tabVC.view.alpha = 1
+                } completion: { [weak self] _ in
+                    guard let self = self,
+                          self.visibilityTransitionToken == activeToken,
+                          self.isTabBarVisible,
+                          !self.isUsingVerticalDock else {
+                        return
+                    }
+                    tabVC.view.alpha = 1
+                    tabVC.view.isHidden = false
+                    tabVC.view.isUserInteractionEnabled = true
+                    tabVC.tabBar.isHidden = false
+                    tabVC.tabBar.alpha = 1
+                    tabVC.view.transform = .identity
+                    if let overlay = self.tabBarOverlayView {
+                        overlay.isHidden = false
+                        overlay.alpha = 1
+                        overlay.isUserInteractionEnabled = true
+                    }
                 }
             } else {
                 tabVC.view.alpha = 1
@@ -4491,6 +4703,7 @@ private final class NativeTabBarCoordinator: NSObject, UITabBarControllerDelegat
         currentVerticalBarEdge = .none
         currentVerticalBarInsetPt = 0
         currentTopBarSnapshot = nil
+        lastTopBarCenterSuppressed = false
         readyTabs.removeAll()
         cachedTopBarByTab.removeAll()
         suppressTopBarAnimationUntil = 0
@@ -4527,12 +4740,17 @@ private final class NativeTabBarCoordinator: NSObject, UITabBarControllerDelegat
             superview.bringSubviewToFront(overlay)
         }
 
+        let dockView = verticalDockHostController?.view
+        tabVC.view.layer.removeAllAnimations()
+        dockView?.layer.removeAllAnimations()
+
         visibilityTransitionToken += 1
-        let activeBarView: UIView? = isUsingVerticalDock ? verticalDockHostController?.view : tabVC.view
+        let token = visibilityTransitionToken
+        let activeBarView: UIView? = isUsingVerticalDock ? dockView : tabVC.view
         let wasHidden = !isTabBarVisible || (activeBarView?.isHidden ?? true) || ((activeBarView?.alpha ?? 0) < 0.05)
         isTabBarVisible = true
 
-        syncTabBarPresentationMode(animated: wasHidden)
+        syncTabBarPresentationMode(animated: wasHidden, token: token)
 
         // 若悬浮操作栏已挂载，同步将其底部锚点按当前 Dock 模式刷新
         if let barView = floatingBarHostController?.view {
@@ -4637,7 +4855,7 @@ private final class NativeTabBarCoordinator: NSObject, UITabBarControllerDelegat
         }
 
         let hasLeft = !leftItems.isEmpty
-        let hasCenter = !centerTitle.isEmpty || !centerBadge.isEmpty
+        let rawHasCenter = !centerTitle.isEmpty || !centerBadge.isEmpty
         let hasRight = !rightItems.isEmpty
 
         if snapshot.isEmpty {
@@ -4648,18 +4866,44 @@ private final class NativeTabBarCoordinator: NSObject, UITabBarControllerDelegat
         ensureMounted(in: parentVC)
         ensureTopBarMounted(in: parentVC)
 
-        // 若切 Tab 时原生已同步展示完全相同的缓存态，跳过冗余重排，防止无谓闪烁
-        if isTopBarVisible && currentTopBarSnapshot == snapshot {
-            if let overlay = tabBarOverlayView, let superview = overlay.superview {
-                superview.bringSubviewToFront(overlay)
-            }
-            return
-        }
-
         guard let overlay = tabBarOverlayView,
               let leftView = topLeftHostController?.view,
               let centerView = topCenterHostController?.view,
               let rightView = topRightHostController?.view else {
+            return
+        }
+
+        // 依据当前安全区宽度预估中间标题胶囊可用空间，避免窄屏或右侧按钮 ≥3 个时挤压成「...」死胶囊
+        let safeWidth: CGFloat = {
+            let guideWidth = overlay.safeAreaLayoutGuide.layoutFrame.width
+            if guideWidth > 0 { return guideWidth }
+            if overlay.bounds.width > 0 { return overlay.bounds.width }
+            return parentVC.view.bounds.width
+        }()
+        let estimateClusterWidth: ([NativeTopBarItemSpec], CGFloat) -> CGFloat = { items, textItemWidth in
+            guard !items.isEmpty else { return 0 }
+            let widths = items.reduce(CGFloat(0)) { acc, item in
+                acc + (item.title.isEmpty ? 44 : textItemWidth)
+            }
+            let spacing = CGFloat(max(0, items.count - 1)) * 6
+            return widths + spacing + 8
+        }
+        let horizontalPadding: CGFloat = 32
+        let availableCenterWidth = safeWidth
+            - horizontalPadding
+            - estimateClusterWidth(leftItems, 76)
+            - estimateClusterWidth(rightItems, 84)
+        let shouldSuppressCenter = rawHasCenter && (
+            (safeWidth > 0 && rightItems.count >= 3 && safeWidth < 460)
+                || (safeWidth > 0 && availableCenterWidth < 72)
+        )
+        let hasCenter = rawHasCenter && !shouldSuppressCenter
+
+        // 若切 Tab 时原生已同步展示完全相同的缓存态且标题显隐状态未变，跳过冗余重排，防止无谓闪烁
+        if isTopBarVisible && currentTopBarSnapshot == snapshot && lastTopBarCenterSuppressed == shouldSuppressCenter {
+            if let superview = overlay.superview {
+                superview.bringSubviewToFront(overlay)
+            }
             return
         }
 
@@ -4668,10 +4912,11 @@ private final class NativeTabBarCoordinator: NSObject, UITabBarControllerDelegat
 
         let updateModelsAndLayout = {
             self.topLeftModel.items = leftItems
-            self.topCenterModel.title = centerTitle
-            self.topCenterModel.badge = centerBadge
+            self.topCenterModel.title = hasCenter ? centerTitle : ""
+            self.topCenterModel.badge = hasCenter ? centerBadge : ""
             self.topRightModel.items = rightItems
             self.currentTopBarSnapshot = snapshot
+            self.lastTopBarCenterSuppressed = shouldSuppressCenter
 
             self.activateTopBarConstraints(overlay: overlay, hasLeft: hasLeft, hasRight: hasRight)
 
@@ -4769,6 +5014,7 @@ private final class NativeTabBarCoordinator: NSObject, UITabBarControllerDelegat
         }
 
         currentTopBarSnapshot = nil
+        lastTopBarCenterSuppressed = false
 
         let views = [
             topLeftHostController?.view,
@@ -4916,11 +5162,11 @@ private final class NativeTabBarCoordinator: NSObject, UITabBarControllerDelegat
 
         leftView.setContentCompressionResistancePriority(.required, for: .horizontal)
         rightView.setContentCompressionResistancePriority(.required, for: .horizontal)
-        centerView.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        centerView.setContentCompressionResistancePriority(.defaultHigh, for: .horizontal)
 
         let safeGuide = overlay.safeAreaLayoutGuide
         let centerXConstraint = centerView.centerXAnchor.constraint(equalTo: safeGuide.centerXAnchor)
-        centerXConstraint.priority = UILayoutPriority(750)
+        centerXConstraint.priority = .defaultLow
 
         var constraints: [NSLayoutConstraint] = [
             leftView.topAnchor.constraint(equalTo: safeGuide.topAnchor, constant: 4),
@@ -5084,7 +5330,7 @@ private final class NativeTabBarCoordinator: NSObject, UITabBarControllerDelegat
         }
     }
 
-    // 父容器可见性与底栏/顶栏/悬浮操作栏完全解耦：任一可见即保持父层显示与透传交互
+    // 父容器可见性与底栏/顶栏/悬浮操作栏完全解耦：严格依据目标布尔状态决定父层显隐，避免动画期间旧 isHidden 误隐藏
     private func syncOverlayVisibility() {
         guard let overlay = tabBarOverlayView else { return }
         let anyVisible = isTabBarVisible || isFloatingBarVisible || isTopBarVisible
@@ -5094,15 +5340,7 @@ private final class NativeTabBarCoordinator: NSObject, UITabBarControllerDelegat
             overlay.isUserInteractionEnabled = true
         } else {
             overlay.isUserInteractionEnabled = false
-            let tabHidden = tabBarController?.view.isHidden ?? true
-            let verticalDockHidden = verticalDockHostController?.view.isHidden ?? true
-            let floatingHidden = floatingBarHostController?.view.isHidden ?? true
-            let topLeftHidden = topLeftHostController?.view.isHidden ?? true
-            let topCenterHidden = topCenterHostController?.view.isHidden ?? true
-            let topRightHidden = topRightHostController?.view.isHidden ?? true
-            if tabHidden && verticalDockHidden && floatingHidden && topLeftHidden && topCenterHidden && topRightHidden {
-                overlay.isHidden = true
-            }
+            overlay.isHidden = true
         }
     }
 

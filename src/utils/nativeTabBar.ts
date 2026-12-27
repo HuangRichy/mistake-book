@@ -1,6 +1,12 @@
 import { useEffect, useSyncExternalStore } from 'react';
-import { isNativeIOSPlatform, NativeIOSKit } from 'native-ios-kit';
+import {
+  isNativeIOSPlatform,
+  NativeIOSKit,
+  type ResetAllOverlaysOptions,
+} from 'native-ios-kit';
 import { useIsTabActive } from './tabActive';
+
+export type { ResetAllOverlaysOptions };
 
 /**
  * 原生与网页底部 Tab 栏的引用计数协调器：
@@ -37,8 +43,9 @@ export function resetTabBarLocks(): void {
 
 /**
  * 无条件重置 JS 锁计数、通知订阅者、清理 JS 浮层去重缓存并调用原生 NativeIOSKit.resetAllOverlays()
+ * 当 options.preserveTabBar 为 true（常规主 Tab 切换）时，仅清理顶栏/悬浮栏/弹窗与顶栏缓存并保持底栏可见。
  */
-export function resetAllOverlays(): Promise<void> {
+export function resetAllOverlays(options?: ResetAllOverlaysOptions): Promise<void> {
   modalOverlayLockCount = 0;
   subpageTabBarLockCount = 0;
   emit();
@@ -50,7 +57,11 @@ export function resetAllOverlays(): Promise<void> {
     }
   });
   if (isNativeIOSPlatform()) {
-    return NativeIOSKit.resetAllOverlays().catch(() => undefined);
+    const payload =
+      options && typeof options.preserveTabBar === 'boolean'
+        ? { preserveTabBar: options.preserveTabBar }
+        : undefined;
+    return NativeIOSKit.resetAllOverlays(payload).catch(() => undefined);
   }
   return Promise.resolve();
 }
@@ -92,8 +103,9 @@ export function useHideNativeTabBar(active = true): void {
       emit();
     }
     return () => {
-      modalOverlayLockCount = Math.max(0, modalOverlayLockCount - 1);
-      if (modalOverlayLockCount === 0) {
+      const prev = modalOverlayLockCount;
+      modalOverlayLockCount = Math.max(0, prev - 1);
+      if (prev > 0 && modalOverlayLockCount === 0) {
         emit();
       }
     };
@@ -110,8 +122,9 @@ export function useHideTabBarForSubpage(active = true): void {
       emit();
     }
     return () => {
-      subpageTabBarLockCount = Math.max(0, subpageTabBarLockCount - 1);
-      if (subpageTabBarLockCount === 0) {
+      const prev = subpageTabBarLockCount;
+      subpageTabBarLockCount = Math.max(0, prev - 1);
+      if (prev > 0 && subpageTabBarLockCount === 0) {
         emit();
       }
     };

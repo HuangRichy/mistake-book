@@ -11,6 +11,15 @@ export interface SystemGlassPreferences {
   increaseContrast: boolean;
 }
 
+export interface ResetAllOverlaysOptions {
+  preserveTabBar?: boolean;
+}
+
+export interface OverlaysResetEvent {
+  preserveTabBar: boolean;
+  reason: string;
+}
+
 export interface ShowTabBarOptions {
   activeIndex: number;
   glassStyle?: NativeGlassStyle;
@@ -572,7 +581,7 @@ export interface NativeIOSKitPlugin {
   setActiveTab(options: SetActiveTabOptions): Promise<void>;
   setGlassStyle(options: SetGlassStyleOptions): Promise<void>;
   getSystemGlassPreferences(): Promise<SystemGlassPreferences>;
-  resetAllOverlays(): Promise<void>;
+  resetAllOverlays(options?: ResetAllOverlaysOptions): Promise<void>;
   getVerticalBarEdge(): Promise<VerticalBarEdgeEvent>;
   setSecureSecret(options: SetSecureSecretOptions): Promise<SecureSecretResult>;
   getSecureSecret(options: SecureSecretKeyOptions): Promise<SecureSecretResult>;
@@ -616,6 +625,10 @@ export interface NativeIOSKitPlugin {
   addListener(
     eventName: 'tabSelected',
     listenerFunc: (event: TabSelectedEvent) => void,
+  ): Promise<PluginListenerHandle>;
+  addListener(
+    eventName: 'overlaysReset',
+    listenerFunc: (event: OverlaysResetEvent) => void,
   ): Promise<PluginListenerHandle>;
   addListener(
     eventName: 'systemGlassPreferencesChanged',

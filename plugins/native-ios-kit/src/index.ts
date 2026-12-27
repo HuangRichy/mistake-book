@@ -36,6 +36,7 @@ import type {
   RecognizeTextLayoutOptions,
   RecognizeTextLayoutResult,
   RenewCachedThirdPartyAppOptions,
+  ResetAllOverlaysOptions,
   ScheduleExpiryReminderOptions,
   ScheduleExpiryReminderResult,
   SecureSecretKeyOptions,
@@ -90,7 +91,7 @@ class NativeIOSKitWeb extends WebPlugin implements NativeIOSKitPlugin {
     };
   }
 
-  async resetAllOverlays(): Promise<void> {
+  async resetAllOverlays(_options?: ResetAllOverlaysOptions): Promise<void> {
     // Web / 非 iOS 平台静默降级
   }
 
