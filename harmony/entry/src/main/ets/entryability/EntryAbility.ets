@@ -5,18 +5,38 @@ import {
   UIAbility,
   Want,
 } from '@kit.AbilityKit';
-import { hilog } from '@kit.PerformanceAnalysisKit';
-import { KeyboardAvoidMode, window } from '@kit.ArkUI';
+import { util } from '@kit.ArkTS';
+import { display, KeyboardAvoidMode, window } from '@kit.ArkUI';
 import { webview } from '@kit.ArkWeb';
 import { BusinessError } from '@kit.BasicServicesKit';
-import { applySystemBarStyle, PENDING_SYSTEM_BAR_DARK_KEY } from '../bridge/NativeHarmonyBridge';
-import { resolveWidthBreakpoint } from '../shell/HarmonyShellTypes';
+import { hilog } from '@kit.PerformanceAnalysisKit';
+import { systemShare } from '@kit.ShareKit';
+import {
+  applySystemBarStyle,
+  copyImageUriToSandboxSubdir,
+  inferImageMimeType,
+  PENDING_SYSTEM_BAR_DARK_KEY,
+  readCurrentFoldCreaseInfo,
+} from '../bridge/NativeHarmonyBridge';
+import {
+  APP_STORAGE_FOLD_CREASE_JSON,
+  APP_STORAGE_PENDING_SHARED_JSON,
+  APP_STORAGE_PENDING_SHARED_SEQ,
+  HarmonySharedImageItem,
+  resolveWidthBreakpoint,
+  SHARED_INCOMING_SUBDIR,
+} from '../shell/HarmonyShellTypes';
 
 const LOG_DOMAIN = 0x0000;
 const LOG_TAG = 'MistakeBookAbility';
+const MAX_SHARED_IMAGES_PER_WANT = 20;
 
 export default class EntryAbility extends UIAbility {
   private mainWindow: window.Window | null = null;
+  private foldListenerBound: boolean = false;
+  private readonly foldStatusChangeHandler = (_status: display.FoldStatus): void => {
+    this.syncFoldCreaseInfo();
+  };
 
   onCreate(want: Want, launchParam: AbilityConstant.LaunchParam): void {
     try {
@@ -30,10 +50,21 @@ export default class EntryAbility extends UIAbility {
     }
     AppStorage.setOrCreate('abilityContext', this.context);
     AppStorage.setOrCreate('isAppForeground', true);
+    AppStorage.setOrCreate(APP_STORAGE_PENDING_SHARED_JSON, '[]');
+    AppStorage.setOrCreate(APP_STORAGE_PENDING_SHARED_SEQ, 0);
     const isDarkMode =
       this.context.config.colorMode === ConfigurationConstant.ColorMode.COLOR_MODE_DARK;
     AppStorage.setOrCreate('isSystemDark', isDarkMode);
+    this.syncFoldCreaseInfo();
+    this.bindFoldStatusListener();
     hilog.info(LOG_DOMAIN, LOG_TAG, 'EntryAbility onCreate: %{public}s', want.abilityName ?? '');
+    void this.handleIncomingWant(want);
+    void launchParam;
+  }
+
+  onNewWant(want: Want, launchParam: AbilityConstant.LaunchParam): void {
+    hilog.info(LOG_DOMAIN, LOG_TAG, 'EntryAbility onNewWant: %{public}s', want.action ?? '');
+    void this.handleIncomingWant(want);
     void launchParam;
   }
 
@@ -47,6 +78,7 @@ export default class EntryAbility extends UIAbility {
 
   onForeground(): void {
     AppStorage.setOrCreate('isAppForeground', true);
+    this.syncFoldCreaseInfo();
   }
 
   onBackground(): void {
@@ -106,6 +138,7 @@ export default class EntryAbility extends UIAbility {
 
       this.syncAvoidArea(win);
       this.syncWindowMetricsFromWindow(win);
+      this.syncFoldCreaseInfo();
 
       win.on('avoidAreaChange', (data: window.AvoidAreaOptions) => {
         if (data.type === window.AvoidAreaType.TYPE_KEYBOARD) {
@@ -125,10 +158,173 @@ export default class EntryAbility extends UIAbility {
       win.on('windowSizeChange', (size: window.Size) => {
         this.syncWindowMetrics(size.width, size.height);
         this.syncAvoidArea(win);
+        this.syncFoldCreaseInfo();
       });
 
       loadIndexContent();
     });
+  }
+
+  private bindFoldStatusListener(): void {
+    if (this.foldListenerBound) {
+      return;
+    }
+    if (!canIUse('SystemCapability.WindowManager.WindowManager.Core')) {
+      return;
+    }
+    try {
+      if (display.isFoldable()) {
+        display.on('foldStatusChange', this.foldStatusChangeHandler);
+        this.foldListenerBound = true;
+      }
+    } catch (err) {
+      const e = err as BusinessError;
+      hilog.debug(
+        LOG_DOMAIN,
+        LOG_TAG,
+        'bindFoldStatusListener skipped: %{public}s',
+        e.message ?? String(err),
+      );
+    }
+  }
+
+  private unbindFoldStatusListener(): void {
+    if (!this.foldListenerBound) {
+      return;
+    }
+    try {
+      display.off('foldStatusChange', this.foldStatusChangeHandler);
+    } catch (_e) {
+      // 忽略销毁阶段解绑异常
+    }
+    this.foldListenerBound = false;
+  }
+
+  private syncFoldCreaseInfo(): void {
+    const info = readCurrentFoldCreaseInfo();
+    const json = JSON.stringify(info);
+    const prev = AppStorage.get<string>(APP_STORAGE_FOLD_CREASE_JSON);
+    if (prev !== json) {
+      AppStorage.setOrCreate(APP_STORAGE_FOLD_CREASE_JSON, json);
+    }
+  }
+
+  private isImageUtdOrUri(utdStr: string | undefined, uriStr: string): boolean {
+    const normalizedUtd = (utdStr ?? '').toLowerCase();
+    if (
+      normalizedUtd.startsWith('general.image') ||
+      normalizedUtd === 'general.jpeg' ||
+      normalizedUtd === 'general.png' ||
+      normalizedUtd === 'general.webp' ||
+      normalizedUtd === 'general.heic' ||
+      normalizedUtd === 'general.heif' ||
+      normalizedUtd === 'general.gif' ||
+      normalizedUtd === 'general.bmp'
+    ) {
+      return true;
+    }
+    return /\.(jpe?g|png|webp|heic|heif|gif|bmp)(\?.*|#.*)?$/i.test(uriStr);
+  }
+
+  private async handleIncomingWant(want: Want): Promise<void> {
+    if (!want) {
+      return;
+    }
+    const action = want.action ?? '';
+    const hasUri = typeof want.uri === 'string' && want.uri.trim().length > 0;
+    if (action !== 'ohos.want.action.sendData' && !hasUri) {
+      return;
+    }
+
+    const collectedUris: string[] = [];
+    try {
+      const sharedData: systemShare.SharedData = await systemShare.getSharedData(want);
+      const records: systemShare.SharedRecord[] = sharedData.getRecords();
+      for (const rec of records) {
+        if (collectedUris.length >= MAX_SHARED_IMAGES_PER_WANT) {
+          break;
+        }
+        const recUri = rec.uri ?? '';
+        if (!recUri || !this.isImageUtdOrUri(rec.utd, recUri)) {
+          continue;
+        }
+        collectedUris.push(recUri);
+      }
+    } catch (_shareErr) {
+      // 非 ShareKit 封装的普通 sendData Want，回退读取 want.uri
+    }
+
+    if (collectedUris.length === 0 && hasUri && want.uri) {
+      const directUri = want.uri.trim();
+      const wantType = (want.type ?? '').toLowerCase();
+      if (wantType.startsWith('image/') || this.isImageUtdOrUri(undefined, directUri)) {
+        collectedUris.push(directUri);
+      }
+    }
+
+    if (collectedUris.length === 0) {
+      return;
+    }
+
+    let batchId = `share-${Date.now()}`;
+    try {
+      const uuid = util.generateRandomUUID(true).replace(/[^a-zA-Z0-9-]/g, '');
+      if (uuid.length >= 8) {
+        batchId = uuid;
+      }
+    } catch (_uuidErr) {
+      // 保留时间戳批次 ID
+    }
+
+    const nowMs = Date.now();
+    const added: HarmonySharedImageItem[] = [];
+    for (let i = 0; i < collectedUris.length; i += 1) {
+      const uri = collectedUris[i];
+      const copied = copyImageUriToSandboxSubdir(
+        this.context,
+        SHARED_INCOMING_SUBDIR,
+        batchId,
+        uri,
+        i,
+        inferImageMimeType(uri),
+      );
+      if (copied !== null) {
+        const sharedItem: HarmonySharedImageItem = {
+          filePath: copied.filePath,
+          mimeType: copied.mimeType,
+          fileName: copied.fileName,
+          receivedAt: nowMs,
+        };
+        added.push(sharedItem);
+      }
+    }
+
+    if (added.length === 0) {
+      return;
+    }
+
+    let existing: HarmonySharedImageItem[] = [];
+    const prevRaw = AppStorage.get<string>(APP_STORAGE_PENDING_SHARED_JSON) ?? '[]';
+    try {
+      const parsed: Object | null = JSON.parse(prevRaw) as Object | null;
+      if (Array.isArray(parsed)) {
+        existing = parsed as HarmonySharedImageItem[];
+      }
+    } catch (_parseErr) {
+      existing = [];
+    }
+
+    const merged: HarmonySharedImageItem[] = [];
+    for (const oldItem of existing) {
+      merged.push(oldItem);
+    }
+    for (const newItem of added) {
+      merged.push(newItem);
+    }
+    AppStorage.setOrCreate(APP_STORAGE_PENDING_SHARED_JSON, JSON.stringify(merged));
+    const prevSeq = AppStorage.get<number>(APP_STORAGE_PENDING_SHARED_SEQ) ?? 0;
+    AppStorage.setOrCreate(APP_STORAGE_PENDING_SHARED_SEQ, prevSeq + 1);
+    hilog.info(LOG_DOMAIN, LOG_TAG, 'Queued %{public}d incoming shared image(s)', added.length);
   }
 
   private syncAvoidArea(win: window.Window): void {
@@ -200,6 +396,7 @@ export default class EntryAbility extends UIAbility {
   }
 
   onDestroy(): void {
+    this.unbindFoldStatusListener();
     AppStorage.setOrCreate('isAppForeground', false);
     AppStorage.delete('abilityContext');
   }
