@@ -14,10 +14,11 @@ import type {
   SyncManifest,
   SyncManifestWithMeta,
   SyncProvider,
+  SyncPushManifestOptions,
+  SyncPushManifestResult,
 } from '../../types/schema';
 import { appLogger } from '../../utils/appLogger';
 import { isValidBlobKey } from '../../utils/id';
-import { SupabaseSyncProvider } from './supabaseAdapter';
 import {
   computeManifestHash,
   isSyncConflictError,
@@ -672,6 +673,77 @@ export function createDexieLocalSyncStore(): LocalSyncStore {
   };
 }
 
+class LazySupabaseSyncProvider implements ExtendedSyncProvider {
+  readonly id = 'supabase';
+  private providerPromise: Promise<ExtendedSyncProvider> | null = null;
+  private readonly config: NonNullable<SyncConfig['supabase']>;
+
+  constructor(config: NonNullable<SyncConfig['supabase']>) {
+    this.config = config;
+  }
+
+  private getProvider(): Promise<ExtendedSyncProvider> {
+    if (!this.providerPromise) {
+      this.providerPromise = import('./supabaseAdapter').then(
+        ({ SupabaseSyncProvider }) => new SupabaseSyncProvider(this.config),
+      );
+    }
+    return this.providerPromise;
+  }
+
+  async testConnection(): Promise<{ ok: boolean; message: string }> {
+    return (await this.getProvider()).testConnection();
+  }
+
+  async pullManifest(): Promise<SyncManifest | null> {
+    return (await this.getProvider()).pullManifest();
+  }
+
+  async pullManifestWithMeta(): Promise<SyncManifestWithMeta | null> {
+    const provider = await this.getProvider();
+    if (provider.pullManifestWithMeta) {
+      return provider.pullManifestWithMeta();
+    }
+    const manifest = await provider.pullManifest();
+    if (!manifest) return null;
+    return {
+      manifest,
+      etag: computeManifestHash(JSON.stringify(manifest)),
+      revision:
+        typeof manifest.revision === 'number' && Number.isFinite(manifest.revision)
+          ? Math.max(0, Math.floor(manifest.revision))
+          : 0,
+    };
+  }
+
+  async pushManifest(
+    manifest: SyncManifest,
+    options?: SyncPushManifestOptions,
+  ): Promise<SyncPushManifestResult | void> {
+    return (await this.getProvider()).pushManifest(manifest, options);
+  }
+
+  async uploadBlob(key: string, blob: Blob): Promise<void> {
+    return (await this.getProvider()).uploadBlob(key, blob);
+  }
+
+  async downloadBlob(key: string): Promise<Blob | null> {
+    return (await this.getProvider()).downloadBlob(key);
+  }
+
+  async listRemoteBlobs(): Promise<Set<string> | null> {
+    const provider = await this.getProvider();
+    return provider.listRemoteBlobs ? provider.listRemoteBlobs() : null;
+  }
+
+  async hasBlob(key: string): Promise<boolean> {
+    const provider = await this.getProvider();
+    if (provider.hasBlob) return provider.hasBlob(key);
+    const blob = await provider.downloadBlob(key);
+    return blob !== null && blob.size > 0;
+  }
+}
+
 /**
  * 根据同步配置实例化对应的 SyncProvider
  */
@@ -682,7 +754,7 @@ export function createSyncProvider(
     return new WebDavSyncProvider(config.webdav);
   }
   if (config.activeProvider === 'supabase' && config.supabase) {
-    return new SupabaseSyncProvider(config.supabase);
+    return new LazySupabaseSyncProvider(config.supabase);
   }
   return null;
 }

@@ -1206,6 +1206,7 @@ export function AiModelsSubpage({
                       <div className="flex shrink-0 items-center gap-1.5">
                         <button
                           type="button"
+                          aria-pressed={model.supportsVision}
                           title={t('aiModels.visionToggleTitle')}
                           onClick={() => {
                             void haptics.selection();
@@ -1219,7 +1220,7 @@ export function AiModelsSubpage({
                             }));
                           }}
                           data-tone={model.supportsVision ? 'accent' : undefined}
-                          className="lg-tag h-7 rounded-full px-2.5 text-[11px] active:scale-95"
+                          className="lg-tag min-h-[44px] rounded-full px-3 text-[11px] active:scale-95"
                         >
                           {model.supportsVision
                             ? t('aiModels.tagVision')
@@ -1230,12 +1231,12 @@ export function AiModelsSubpage({
                           type="button"
                           disabled={testingModelId !== null}
                           onClick={() => void handleTestDraftModel(model)}
-                          className="lg-pill-btn h-7 px-2.5 text-[12px] font-medium"
+                          className="lg-pill-btn min-h-[44px] px-3 text-[12px] font-medium"
                         >
                           {isTestingThis ? (
-                            <Loader2 className="h-3 w-3 animate-spin text-[var(--lg-accent)]" />
+                            <Loader2 className="h-3.5 w-3.5 animate-spin text-[var(--lg-accent)]" />
                           ) : (
-                            <PlugZap className="h-3 w-3 text-[var(--lg-accent)]" />
+                            <PlugZap className="h-3.5 w-3.5 text-[var(--lg-accent)]" />
                           )}
                           <span>{t('aiModels.testBtn')}</span>
                         </button>
@@ -1276,9 +1277,9 @@ export function AiModelsSubpage({
                               models: prev.models.filter((m) => m.id !== model.id),
                             }));
                           }}
-                          className="lg-icon-btn h-7 w-7 bg-transparent text-[var(--lg-text-tertiary)] active:bg-[var(--lg-red-soft)] active:text-[var(--lg-red)]"
+                          className="lg-icon-btn min-h-[44px] min-w-[44px] bg-transparent text-[var(--lg-text-tertiary)] active:bg-[var(--lg-red-soft)] active:text-[var(--lg-red)]"
                         >
-                          <Trash2 className="h-3.5 w-3.5" />
+                          <Trash2 className="h-4 w-4" />
                         </button>
                       </div>
                     </div>
@@ -1301,7 +1302,7 @@ export function AiModelsSubpage({
                     }
                   }}
                   placeholder={t('aiModels.modelIdPlaceholder')}
-                  className="lg-input h-9 px-3 text-[14px]"
+                  className="lg-input h-10 px-3 text-[14px]"
                 />
                 <div className="flex items-center gap-2">
                   <input
@@ -1310,15 +1311,16 @@ export function AiModelsSubpage({
                     value={newModelLabel}
                     onChange={(e) => setNewModelLabel(e.target.value)}
                     placeholder={t('aiModels.modelAliasPlaceholder')}
-                    className="lg-input h-9 min-w-0 flex-1 px-3 text-[14px]"
+                    className="lg-input h-10 min-w-0 flex-1 px-3 text-[14px]"
                   />
                   <button
                     type="button"
+                    aria-pressed={newModelVision}
                     onClick={() => {
                       void haptics.selection();
                       setNewModelVision((v) => !v);
                     }}
-                    className={`h-9 shrink-0 rounded-[10px] px-2.5 text-[12px] font-semibold transition-colors ${
+                    className={`min-h-[44px] shrink-0 rounded-[10px] px-3 text-[12px] font-semibold transition-colors ${
                       newModelVision
                         ? 'bg-[var(--lg-accent-soft)] text-[var(--lg-accent)]'
                         : 'bg-[var(--lg-surface-secondary)] text-[var(--lg-text-secondary)]'
@@ -1332,7 +1334,7 @@ export function AiModelsSubpage({
                     type="button"
                     disabled={!newModelId.trim()}
                     onClick={handleAddManualModel}
-                    className="lg-pill-btn h-9 shrink-0 px-3 text-[13px] font-medium text-[var(--lg-accent)]"
+                    className="lg-pill-btn min-h-[44px] shrink-0 px-3 text-[13px] font-medium text-[var(--lg-accent)]"
                   >
                     <Plus className="h-3.5 w-3.5" />
                     <span>{t('common.add')}</span>
@@ -1351,7 +1353,7 @@ export function AiModelsSubpage({
                   <button
                     type="button"
                     onClick={() => setFetchedModelIds(null)}
-                    className="lg-icon-btn h-7 w-7"
+                    className="lg-icon-btn min-h-[44px] min-w-[44px]"
                     aria-label={t('aiModels.closeFetchedAria')}
                   >
                     <X className="h-3.5 w-3.5" />

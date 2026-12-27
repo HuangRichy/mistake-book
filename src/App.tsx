@@ -1,14 +1,11 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { App as CapacitorApp } from '@capacitor/app';
 import { Capacitor } from '@capacitor/core';
 import { BookOpen, Camera, PanelLeftClose, PanelLeftOpen, Settings } from 'lucide-react';
 import { isNativeIOSPlatform, NativeIOSKit } from 'native-ios-kit';
-import { CapturePage } from './features/capture/CapturePage';
+import { TopScrollEdge } from './components/TopScrollEdge';
 import { useHasCapturePages } from './features/capture/captureStore';
 import { LibraryPage } from './features/library/LibraryPage';
-import { PrintPage } from './features/print/PrintPage';
-import { SettingsPage } from './features/settings/SettingsPage';
-import { SelfSigningGlobalOverlays } from './components/SelfSigningGlobalOverlays';
 import { useViewportMode } from './hooks/useViewportMode';
 import { buildNativeLocaleConfig, useI18n } from './i18n';
 import {
@@ -17,7 +14,6 @@ import {
   startAutoUpdateWatcher,
   useAutoUpdateState,
 } from './services/update/autoUpdateChecker';
-import { maybeRunAutoPrepareOnForeground } from './services/update/selfSigningService';
 import { dispatchBackPress } from './utils/androidBack';
 import {
   harmonyHideTopBar,
@@ -40,8 +36,24 @@ import {
 } from './utils/nativeIOSKit';
 import { useIsNativeTabBarSuppressed, useIsTabBarHidden } from './utils/nativeTabBar';
 import { useIsAndroidM3, useIsHarmonyDesign } from './utils/platform';
+import { usePlatformCapabilities } from './utils/platformCapabilities';
 import { TabActiveProvider } from './utils/tabActive';
 import { useGlassPreferences, useThemeMode } from './utils/theme';
+
+const CapturePage = lazy(() =>
+  import('./features/capture/CapturePage').then((m) => ({ default: m.CapturePage })),
+);
+const PrintPage = lazy(() =>
+  import('./features/print/PrintPage').then((m) => ({ default: m.PrintPage })),
+);
+const SettingsPage = lazy(() =>
+  import('./features/settings/SettingsPage').then((m) => ({ default: m.SettingsPage })),
+);
+const SelfSigningGlobalOverlays = lazy(() =>
+  import('./components/SelfSigningGlobalOverlays').then((m) => ({
+    default: m.SelfSigningGlobalOverlays,
+  })),
+);
 
 type TabKey = 'capture' | 'library' | 'print' | 'settings';
 type NavTabKey = Exclude<TabKey, 'print'>;
@@ -129,8 +141,9 @@ export function App() {
   );
 
   const [activeTab, setActiveTab] = useState<TabKey>('capture');
-  // 首帧绘制后静默预热并常驻挂载 3 个一级主 Tab，确保首次切入「错题本」也能与原生顶栏同帧切换
+  // 首帧绘制后静默预热「错题本」Tab；设置页仅在首次访问时懒加载挂载
   const [warmedTabs, setWarmedTabs] = useState(false);
+  const [settingsVisited, setSettingsVisited] = useState(false);
   const [selectedPrintIds, setSelectedPrintIds] = useState<string[]>([]);
   const [printFolderId, setPrintFolderId] = useState<string | null>(null);
   const [isScrolled, setIsScrolled] = useState(false);
@@ -140,9 +153,16 @@ export function App() {
   const autoUpdateState = useAutoUpdateState();
   const isOverlayOpen = useIsNativeTabBarSuppressed();
   const isTabBarHidden = useIsTabBarHidden();
+  const caps = usePlatformCapabilities();
   const isNativeIOS = isNativeIOSPlatform();
   const isNativeHarmonyShell = hasHarmonyNativeShell();
   const hasNativeChrome = hasNativeShellChrome();
+
+  useEffect(() => {
+    if (activeTab === 'settings') {
+      setSettingsVisited(true);
+    }
+  }, [activeTab]);
 
   useEffect(() => {
     return startAutoUpdateWatcher();
@@ -564,15 +584,21 @@ export function App() {
 
   // iOS 原生端：挂载应用启动与回到前台时的端内续签静默准备监听（单一 appStateChange 触发源，绝不自动强杀覆盖安装）
   useEffect(() => {
-    if (!isNativeIOS) return;
+    if (!caps.supportsIosSelfSigning) return;
 
-    void maybeRunAutoPrepareOnForeground();
+    const triggerAutoPrepare = () => {
+      void import('./services/update/selfSigningService')
+        .then(({ maybeRunAutoPrepareOnForeground }) => maybeRunAutoPrepareOnForeground())
+        .catch(() => undefined);
+    };
+
+    triggerAutoPrepare();
 
     let disposed = false;
     let removeStateListener: (() => Promise<void>) | null = null;
     void CapacitorApp.addListener('appStateChange', ({ isActive }) => {
       if (isActive) {
-        void maybeRunAutoPrepareOnForeground();
+        triggerAutoPrepare();
       }
     })
       .then((handle) => {
@@ -590,7 +616,7 @@ export function App() {
         void removeStateListener().catch(() => undefined);
       }
     };
-  }, [isNativeIOS]);
+  }, [caps.supportsIosSelfSigning]);
 
   // iOS 原生端：监听灵动岛 / 锁屏实时活动 / 降级通知点击触发的 mistakebook://capture 深链，冷/热启动直达拍题核对页
   useEffect(() => {
@@ -698,8 +724,7 @@ export function App() {
         <>
           {!isHarmonyDesign && (
             <>
-              <div
-                aria-hidden="true"
+              <TopScrollEdge
                 ref={topScrollEdgeRef}
                 style={{ opacity: 0 }}
                 className={`${isNativeIOS ? 'ios-scroll-edge-top' : 'lg-fade-top'} no-print`}
@@ -796,16 +821,18 @@ export function App() {
             </div>
           )}
 
-        {/* 3 个一级主 Tab 首帧绘制后静默预热并常驻保活，切 Tab 或折叠屏开合零卸载延迟、保留在途队列与草稿 */}
+        {/* 首帧绘制后静默预热拍题与错题本 Tab 并常驻保活；设置页与打印页按需懒加载 */}
         {(warmedTabs || activeTab === 'capture') && (
           <TabActiveProvider active={activeTab === 'capture'}>
             <div className={activeTab === 'capture' ? '' : 'hidden no-print'}>
-              <CapturePage
-                isScrolled={activeTab === 'capture' ? isScrolled : false}
-                viewport={viewport}
-                onSaved={handleSaved}
-                onOpenSettings={handleOpenSettings}
-              />
+              <Suspense fallback={null}>
+                <CapturePage
+                  isScrolled={activeTab === 'capture' ? isScrolled : false}
+                  viewport={viewport}
+                  onSaved={handleSaved}
+                  onOpenSettings={handleOpenSettings}
+                />
+              </Suspense>
             </div>
           </TabActiveProvider>
         )}
@@ -824,17 +851,21 @@ export function App() {
           </TabActiveProvider>
         )}
         {activeTab === 'print' && (
-          <PrintPage
-            questionIds={selectedPrintIds}
-            initialFolderId={printFolderId}
-            viewport={viewport}
-            onBack={handleBackFromPrint}
-          />
+          <Suspense fallback={null}>
+            <PrintPage
+              questionIds={selectedPrintIds}
+              initialFolderId={printFolderId}
+              viewport={viewport}
+              onBack={handleBackFromPrint}
+            />
+          </Suspense>
         )}
-        {(warmedTabs || activeTab === 'settings') && (
+        {(settingsVisited || activeTab === 'settings') && (
           <TabActiveProvider active={activeTab === 'settings'}>
             <div className={activeTab === 'settings' ? '' : 'hidden no-print'}>
-              <SettingsPage viewport={viewport} />
+              <Suspense fallback={null}>
+                <SettingsPage viewport={viewport} />
+              </Suspense>
             </div>
           </TabActiveProvider>
         )}
@@ -1124,7 +1155,11 @@ export function App() {
       )}
 
       {/* iOS 自签名全局 2FA 弹窗与 DeepLink 配对确认浮层 */}
-      <SelfSigningGlobalOverlays />
+      {caps.supportsIosSelfSigning && (
+        <Suspense fallback={null}>
+          <SelfSigningGlobalOverlays />
+        </Suspense>
+      )}
     </div>
   );
 }

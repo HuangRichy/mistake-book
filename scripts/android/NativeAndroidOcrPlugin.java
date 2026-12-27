@@ -172,6 +172,7 @@ public class NativeAndroidOcrPlugin extends Plugin {
     private static final int DEFAULT_MAX_PICK_PHOTOS = 20;
     private static final int COPY_BUFFER_BYTES = 16 * 1024;
     private static final String PICKED_PHOTOS_DIR = "picked-photos";
+    private static final long PICKED_PHOTOS_MAX_AGE_MS = 30L * 60L * 1000L;
     private int activePickMaxCount = DEFAULT_MAX_PICK_PHOTOS;
 
     private static boolean isSystemPhotoPickerAvailable() {
@@ -294,11 +295,24 @@ public class NativeAndroidOcrPlugin extends Plugin {
                     return;
                 }
                 JSArray images = new JSArray();
-                File outDir = new File(appContext.getCacheDir(), PICKED_PHOTOS_DIR);
-                clearDirectory(outDir);
+                File rootDir = new File(appContext.getCacheDir(), PICKED_PHOTOS_DIR);
+                if (!rootDir.exists()) {
+                    //noinspection ResultOfMethodCallIgnored
+                    rootDir.mkdirs();
+                }
+                if (!rootDir.isDirectory()) {
+                    rejectOnce(call, callState, "无法创建临时图片目录，请检查设备存储空间后重试");
+                    return;
+                }
+                sweepStaleEntries(rootDir, PICKED_PHOTOS_MAX_AGE_MS);
+                File outDir = new File(rootDir, UUID.randomUUID().toString());
                 if (!outDir.exists()) {
                     //noinspection ResultOfMethodCallIgnored
                     outDir.mkdirs();
+                }
+                if (!outDir.isDirectory()) {
+                    rejectOnce(call, callState, "无法创建临时图片批次目录，请检查设备存储空间后重试");
+                    return;
                 }
 
                 ContentResolver resolver = appContext.getContentResolver();
@@ -369,6 +383,23 @@ public class NativeAndroidOcrPlugin extends Plugin {
         }
     }
 
+    private static void sweepStaleEntries(File rootDir, long maxAgeMs) {
+        if (rootDir == null || !rootDir.isDirectory()) return;
+        long cutoffMs = System.currentTimeMillis() - maxAgeMs;
+        File[] children = rootDir.listFiles();
+        if (children == null) return;
+        for (File child : children) {
+            long lastModified = child.lastModified();
+            if (lastModified > 0L && lastModified <= cutoffMs) {
+                if (child.isDirectory()) {
+                    clearDirectory(child);
+                }
+                //noinspection ResultOfMethodCallIgnored
+                child.delete();
+            }
+        }
+    }
+
     private static void clearDirectory(File dir) {
         if (dir == null || !dir.exists()) return;
         File[] children = dir.listFiles();
@@ -413,6 +444,17 @@ public class NativeAndroidOcrPlugin extends Plugin {
             pendingCalls.remove(call);
             try {
                 call.resolve(payload);
+            } catch (Exception ignored) {
+                // Ignore if bridge already torn down
+            }
+        }
+    }
+
+    private void rejectOnce(PluginCall call, PendingCallState state, String message) {
+        if (state.resolved.compareAndSet(false, true)) {
+            pendingCalls.remove(call);
+            try {
+                call.reject(message);
             } catch (Exception ignored) {
                 // Ignore if bridge already torn down
             }

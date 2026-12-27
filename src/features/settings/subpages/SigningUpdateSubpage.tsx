@@ -1062,7 +1062,7 @@ export function SigningUpdateSubpage({ onBack }: SigningUpdateSubpageProps) {
           type="button"
           onClick={handleRefreshAll}
           disabled={checkingRelease || statusLoading}
-          className="inline-flex h-8 w-8 items-center justify-center rounded-full text-[var(--lg-accent)] active:opacity-65 disabled:opacity-40"
+          className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-full text-[var(--lg-accent)] active:opacity-65 disabled:opacity-40"
           aria-label={t('signing.refreshAria')}
         >
           <RefreshCw className={`h-4 w-4 ${checkingRelease || statusLoading ? 'animate-spin' : ''}`} />
@@ -1100,7 +1100,7 @@ export function SigningUpdateSubpage({ onBack }: SigningUpdateSubpageProps) {
               type="button"
               disabled={isBusy}
               onClick={() => setAppIdLimitFallback(null)}
-              className="lg-pill-btn min-h-[34px] px-3 text-[12.5px] font-medium"
+              className="lg-pill-btn min-h-[44px] px-3.5 text-[12.5px] font-medium"
             >
               {t('common.cancel')}
             </button>
@@ -1108,7 +1108,7 @@ export function SigningUpdateSubpage({ onBack }: SigningUpdateSubpageProps) {
               type="button"
               disabled={isBusy}
               onClick={() => void handleRetryWithoutExtensions()}
-              className="lg-primary-pill min-h-[34px] px-3.5 text-[12.5px] font-semibold"
+              className="lg-primary-pill min-h-[44px] px-4 text-[12.5px] font-semibold"
             >
               <RefreshCw className="h-3.5 w-3.5 shrink-0" />
               <span>{t('signing.appIdFallbackRetryBtn')}</span>
@@ -1633,7 +1633,7 @@ export function SigningUpdateSubpage({ onBack }: SigningUpdateSubpageProps) {
                       type="button"
                       disabled={!isNativeIOS || isBusy}
                       onClick={() => void handleRenewThirdPartyApp(app)}
-                      className="lg-pill-btn min-h-[32px] px-3 text-[12px] font-semibold text-[var(--lg-accent)]"
+                      className="lg-pill-btn min-h-[44px] px-3.5 text-[12px] font-semibold text-[var(--lg-accent)]"
                     >
                       {isRenewingThis ? (
                         <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -1679,7 +1679,7 @@ export function SigningUpdateSubpage({ onBack }: SigningUpdateSubpageProps) {
                   type="button"
                   disabled={isBusy}
                   onClick={() => void handleSignOut()}
-                  className="inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[13px] font-medium text-[var(--lg-red)] active:opacity-70 disabled:opacity-40"
+                  className="inline-flex min-h-[44px] items-center gap-1 rounded-full px-3 text-[13px] font-medium text-[var(--lg-red)] active:opacity-70 disabled:opacity-40"
                 >
                   <LogOut className="h-3.5 w-3.5" />
                   <span>{t('signing.signOut')}</span>
@@ -1932,7 +1932,7 @@ export function SigningUpdateSubpage({ onBack }: SigningUpdateSubpageProps) {
                     type="button"
                     disabled={loopbackChecking}
                     onClick={() => void handleCheckLoopback()}
-                    className="lg-pill-btn min-h-[32px] px-3 text-[12px] font-semibold text-[var(--lg-accent)]"
+                    className="lg-pill-btn min-h-[44px] px-3.5 text-[12px] font-semibold text-[var(--lg-accent)]"
                   >
                     {loopbackChecking ? (
                       <Loader2 className="h-3.5 w-3.5 animate-spin" />

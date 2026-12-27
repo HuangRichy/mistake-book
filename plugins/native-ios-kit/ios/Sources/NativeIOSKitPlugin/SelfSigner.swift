@@ -17,6 +17,29 @@ import MistakeBookSigner
 
 // MARK: - Keychain Persistence (Zero Plaintext Disk / Zero Logging)
 
+private struct SelfSignerKeychainError: LocalizedError, Sendable {
+    let status: OSStatus
+    let operation: String
+
+    var isLocked: Bool {
+        status == errSecInteractionNotAllowed
+    }
+
+    var errorCode: String {
+        isLocked ? "KEYCHAIN_LOCKED" : "keychain_error"
+    }
+
+    var errorDescription: String? {
+        if isLocked {
+            return "KEYCHAIN_LOCKED: 设备钥匙串当前处于锁定状态（操作：\(operation)，状态码：\(status)），请解锁设备后重试。"
+        }
+        if let secMsg = SecCopyErrorMessageString(status, nil) as String?, !secMsg.isEmpty {
+            return "钥匙串操作失败（操作：\(operation)，状态码：\(status)：\(secMsg)）。"
+        }
+        return "钥匙串操作失败（操作：\(operation)，状态码：\(status)）。"
+    }
+}
+
 private enum SelfSignerKeychain {
     private static let lock = NSLock()
     private static let signerService = "com.local.mistakebook.selfsigner.store"
@@ -31,8 +54,8 @@ private enum SelfSignerKeychain {
         return kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
     }
 
-    private static func setValueUnlocked(_ value: String, forKey key: String, service: String) -> Bool {
-        guard let data = value.data(using: .utf8) else { return false }
+    private static func setValueUnlocked(_ value: String, forKey key: String, service: String) -> OSStatus {
+        guard let data = value.data(using: .utf8) else { return errSecParam }
         let accessible = accessibility(forService: service, key: key)
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
@@ -45,15 +68,15 @@ private enum SelfSignerKeychain {
         ]
         let updateStatus = SecItemUpdate(query as CFDictionary, attributesToUpdate as CFDictionary)
         if updateStatus == errSecSuccess {
-            return true
+            return errSecSuccess
         }
         if updateStatus == errSecItemNotFound {
             var addQuery = query
             addQuery[kSecValueData as String] = data
             addQuery[kSecAttrAccessible as String] = accessible
-            return SecItemAdd(addQuery as CFDictionary, nil) == errSecSuccess
+            return SecItemAdd(addQuery as CFDictionary, nil)
         }
-        return false
+        return updateStatus
     }
 
     private static func getValueUnlocked(forKey key: String, service: String) -> String? {
@@ -73,20 +96,20 @@ private enum SelfSignerKeychain {
     }
 
     @discardableResult
-    private static func deleteValueUnlocked(forKey key: String, service: String) -> Bool {
+    private static func deleteValueUnlocked(forKey key: String, service: String) -> OSStatus {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
             kSecAttrAccount as String: key
         ]
         let status = SecItemDelete(query as CFDictionary)
-        return status == errSecSuccess || status == errSecItemNotFound
+        return status == errSecItemNotFound ? errSecSuccess : status
     }
 
     static func setValue(_ value: String, forKey key: String, service: String = signerService) -> Bool {
         lock.lock()
         defer { lock.unlock() }
-        return setValueUnlocked(value, forKey: key, service: service)
+        return setValueUnlocked(value, forKey: key, service: service) == errSecSuccess
     }
 
     static func getValue(forKey key: String, service: String = signerService) -> String? {
@@ -99,18 +122,39 @@ private enum SelfSignerKeychain {
     static func deleteValue(forKey key: String, service: String = signerService) -> Bool {
         lock.lock()
         defer { lock.unlock() }
-        return deleteValueUnlocked(forKey: key, service: service)
+        return deleteValueUnlocked(forKey: key, service: service) == errSecSuccess
     }
 
-    static func saveAccountCredentials(appleId: String, password: String?) {
+    static func saveAccountCredentials(appleId: String, password: String?) throws {
         lock.lock()
         defer { lock.unlock() }
-        _ = setValueUnlocked(appleId, forKey: appleIdAccountKey, service: credentialService)
+        let previousAppleId = getValueUnlocked(forKey: appleIdAccountKey, service: credentialService)
+        let idStatus = setValueUnlocked(appleId, forKey: appleIdAccountKey, service: credentialService)
+        if idStatus != errSecSuccess {
+            throw SelfSignerKeychainError(status: idStatus, operation: "save_apple_id")
+        }
+
+        let rollbackAppleId = {
+            if let previousAppleId {
+                _ = setValueUnlocked(previousAppleId, forKey: appleIdAccountKey, service: credentialService)
+            } else {
+                _ = deleteValueUnlocked(forKey: appleIdAccountKey, service: credentialService)
+            }
+        }
+
         if let password, !password.isEmpty {
-            _ = setValueUnlocked(password, forKey: passwordAccountKey, service: credentialService)
+            let pwStatus = setValueUnlocked(password, forKey: passwordAccountKey, service: credentialService)
+            if pwStatus != errSecSuccess {
+                rollbackAppleId()
+                throw SelfSignerKeychainError(status: pwStatus, operation: "save_apple_password")
+            }
         } else {
             // 未勾选保存密码时显式清除旧密码，防止账号与旧密码错配
-            _ = deleteValueUnlocked(forKey: passwordAccountKey, service: credentialService)
+            let delStatus = deleteValueUnlocked(forKey: passwordAccountKey, service: credentialService)
+            if delStatus != errSecSuccess {
+                rollbackAppleId()
+                throw SelfSignerKeychainError(status: delStatus, operation: "delete_apple_password")
+            }
         }
     }
 
@@ -130,16 +174,31 @@ private enum SelfSignerKeychain {
         return (appleId, password)
     }
 
-    static func clearAllAccountCredentials() {
+    static func clearAllAccountCredentials() throws {
         lock.lock()
         defer { lock.unlock() }
-        _ = deleteValueUnlocked(forKey: appleIdAccountKey, service: credentialService)
-        _ = deleteValueUnlocked(forKey: passwordAccountKey, service: credentialService)
+        var firstFailure: SelfSignerKeychainError?
+        let recordFailure: (OSStatus, String) -> Void = { status, operation in
+            guard status != errSecSuccess else { return }
+            let err = SelfSignerKeychainError(status: status, operation: operation)
+            if firstFailure == nil || (err.isLocked && !(firstFailure?.isLocked ?? false)) {
+                firstFailure = err
+            }
+        }
+
+        recordFailure(deleteValueUnlocked(forKey: appleIdAccountKey, service: credentialService), "delete_apple_id")
+        recordFailure(deleteValueUnlocked(forKey: passwordAccountKey, service: credentialService), "delete_apple_password")
         let purgeSignerQuery: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: signerService
         ]
-        SecItemDelete(purgeSignerQuery as CFDictionary)
+        let purgeStatusRaw = SecItemDelete(purgeSignerQuery as CFDictionary)
+        let purgeStatus: OSStatus = purgeStatusRaw == errSecItemNotFound ? errSecSuccess : purgeStatusRaw
+        recordFailure(purgeStatus, "purge_signer_store")
+
+        if let firstFailure {
+            throw firstFailure
+        }
     }
 }
 
@@ -300,19 +359,40 @@ private enum PairingFileStore {
         return (defaultRelativeDisplayPath, udid)
     }
 
+    private static let staleTempMaxAge: TimeInterval = 30 * 60
+
+    private static func isItemStale(_ url: URL, now: Date) -> Bool {
+        if let values = try? url.resourceValues(forKeys: [.contentModificationDateKey, .creationDateKey]),
+           let timestamp = values.contentModificationDate ?? values.creationDate {
+            return now.timeIntervalSince(timestamp) >= staleTempMaxAge
+        }
+        if let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
+           let timestamp = (attrs[.modificationDate] as? Date) ?? (attrs[.creationDate] as? Date) {
+            return now.timeIntervalSince(timestamp) >= staleTempMaxAge
+        }
+        return false
+    }
+
     static func cleanupStaleTempFiles() {
         let fm = FileManager.default
+        let now = Date()
         let stagingDir = LocalIpaStore.stagingDirectory
-        if let items = try? fm.contentsOfDirectory(at: stagingDir, includingPropertiesForKeys: nil) {
-            for item in items {
+        if let items = try? fm.contentsOfDirectory(
+            at: stagingDir,
+            includingPropertiesForKeys: [.contentModificationDateKey, .creationDateKey]
+        ) {
+            for item in items where isItemStale(item, now: now) {
                 try? fm.removeItem(at: item)
             }
         }
         let cacheDir = cacheDirectory
-        if let items = try? fm.contentsOfDirectory(at: cacheDir, includingPropertiesForKeys: nil) {
+        if let items = try? fm.contentsOfDirectory(
+            at: cacheDir,
+            includingPropertiesForKeys: [.contentModificationDateKey, .creationDateKey]
+        ) {
             for item in items {
                 let name = item.lastPathComponent
-                if name.hasPrefix("download-") || name.hasPrefix("renew-copy-") {
+                if (name.hasPrefix("download-") || name.hasPrefix("renew-copy-")) && isItemStale(item, now: now) {
                     try? fm.removeItem(at: item)
                 }
             }
@@ -1081,9 +1161,7 @@ final class SelfSignerRuntime: @unchecked Sendable {
         )
         mb_signer_init(callbacks)
         #endif
-        workerQueue.async {
-            PairingFileStore.cleanupStaleTempFiles()
-        }
+        PairingFileStore.cleanupStaleTempFiles()
     }
 
     /// Decodes a Rust FFI JSON envelope and returns the serialized JSON `Data` of `envelope.data`.
@@ -1270,7 +1348,7 @@ final class SelfSignerRuntime: @unchecked Sendable {
             }
             return try self.decodeEnvelopeData(ptr)
         }
-        SelfSignerKeychain.saveAccountCredentials(
+        try SelfSignerKeychain.saveAccountCredentials(
             appleId: cleanEmail,
             password: saveCredentials ? password : nil
         )
@@ -1302,14 +1380,30 @@ final class SelfSignerRuntime: @unchecked Sendable {
 
     func appleSignOut() async throws {
         ensureInitialized()
-        defer { SelfSignerKeychain.clearAllAccountCredentials() }
+        var rustError: Error?
         #if canImport(MistakeBookSigner)
-        _ = try await runOnWorker { () -> Bool in
-            let ptr = mb_signer_sign_out()
-            _ = try self.decodeEnvelopeData(ptr)
-            return true
+        do {
+            _ = try await runOnWorker { () -> Bool in
+                let ptr = mb_signer_sign_out()
+                _ = try self.decodeEnvelopeData(ptr)
+                return true
+            }
+        } catch {
+            rustError = error
         }
         #endif
+        var keychainError: Error?
+        do {
+            try SelfSignerKeychain.clearAllAccountCredentials()
+        } catch {
+            keychainError = error
+        }
+        if let keychainError {
+            throw keychainError
+        }
+        if let rustError {
+            throw rustError
+        }
     }
 
     func clearPreparedPackage() async throws {
@@ -1562,6 +1656,7 @@ final class SelfSignerRuntime: @unchecked Sendable {
     }
 
     func stageAndInspectPickedIpaJsonData(pickedURL: URL) async throws -> Data {
+        ensureInitialized()
         let stagedURL = try await runOnWorker { () -> URL in
             try LocalIpaStore.copySecurityScopedIpaToStaging(pickedURL)
         }
@@ -1718,10 +1813,55 @@ final class SelfSignerRuntime: @unchecked Sendable {
         #endif
     }
 
+    static func resolveAppBundle(in dir: URL) -> URL? {
+        let fm = FileManager.default
+        let isValidAppBundle: (URL) -> Bool = { url in
+            guard url.pathExtension.lowercased() == "app" else { return false }
+            let infoPlist = url.appendingPathComponent("Info.plist", isDirectory: false)
+            return fm.fileExists(atPath: infoPlist.path)
+        }
+
+        if isValidAppBundle(dir) {
+            return dir
+        }
+
+        let payloadDir = dir.appendingPathComponent("Payload", isDirectory: true)
+        if let payloadChildren = try? fm.contentsOfDirectory(at: payloadDir, includingPropertiesForKeys: nil) {
+            if let match = payloadChildren
+                .sorted(by: { $0.lastPathComponent < $1.lastPathComponent })
+                .first(where: isValidAppBundle) {
+                return match
+            }
+        }
+
+        if let directChildren = try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) {
+            if let match = directChildren
+                .sorted(by: { $0.lastPathComponent < $1.lastPathComponent })
+                .first(where: isValidAppBundle) {
+                return match
+            }
+        }
+
+        return nil
+    }
+
     private func copyCurrentBundleForRenewal(into cacheDir: URL) throws -> URL {
-        let srcBundle = Bundle.main.bundleURL
+        guard let srcBundle = Self.resolveAppBundle(in: Bundle.main.bundleURL) else {
+            throw SelfSignerError.bridgeFailure("未能在当前安装包中定位有效的 .app 目录（缺少 Info.plist）。")
+        }
         let workRoot = cacheDir.appendingPathComponent("renew-copy-\(UUID().uuidString)", isDirectory: true)
-        let appName = srcBundle.lastPathComponent.isEmpty ? "App.app" : srcBundle.lastPathComponent
+        let appName: String
+        if srcBundle.pathExtension.lowercased() == "app", !srcBundle.lastPathComponent.isEmpty {
+            appName = srcBundle.lastPathComponent
+        } else if let execName = (Bundle.main.infoDictionary?["CFBundleExecutable"] as? String)?
+            .trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty {
+            appName = execName.hasSuffix(".app") ? execName : "\(execName).app"
+        } else if let bundleName = (Bundle.main.infoDictionary?["CFBundleName"] as? String)?
+            .trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty {
+            appName = bundleName.hasSuffix(".app") ? bundleName : "\(bundleName).app"
+        } else {
+            throw SelfSignerError.bridgeFailure("无法确定当前应用 .app 包名。")
+        }
         let dstBundle = workRoot.appendingPathComponent(appName, isDirectory: true)
 
         try FileManager.default.createDirectory(at: dstBundle, withIntermediateDirectories: true)
@@ -1734,9 +1874,13 @@ final class SelfSignerRuntime: @unchecked Sendable {
             let dstItem = dstBundle.appendingPathComponent(item.lastPathComponent)
             try FileManager.default.copyItem(at: item, to: dstItem)
         }
+        guard let resolvedDst = Self.resolveAppBundle(in: workRoot) else {
+            try? FileManager.default.removeItem(at: workRoot)
+            throw SelfSignerError.bridgeFailure("复制后的续签应用包缺少有效 Info.plist。")
+        }
         // 同步清理嵌入式扩展（如 PlugIns/MistakeBookLiveActivity.appex）中的旧签名文件，避免残留旧描述文件干扰重签
-        Self.stripNestedSignatureArtifacts(in: dstBundle, skipNames: skipNames)
-        return dstBundle
+        Self.stripNestedSignatureArtifacts(in: resolvedDst, skipNames: skipNames)
+        return resolvedDst
     }
 
     private static func stripNestedSignatureArtifacts(in appBundle: URL, skipNames: Set<String>) {
@@ -2043,6 +2187,8 @@ extension NativeIOSKitPlugin {
     private static func rejectCall(_ call: CAPPluginCall, error: Error) {
         if let signerError = error as? SelfSignerError {
             call.reject(signerError.localizedDescription, signerError.errorCode, signerError)
+        } else if let keychainError = error as? SelfSignerKeychainError {
+            call.reject(keychainError.localizedDescription, keychainError.errorCode, keychainError)
         } else {
             call.reject(error.localizedDescription, "unknown_error", error)
         }

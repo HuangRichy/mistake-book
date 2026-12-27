@@ -2,6 +2,7 @@ import { Check, Droplets, Laptop, Layers, Moon, Sun } from 'lucide-react';
 import { LiquidSegmented } from '../../../components/LiquidSegmented';
 import { LOCALE_PREFERENCES, useI18n, type LocalePreference } from '../../../i18n';
 import { haptics } from '../../../utils/haptics';
+import { usePlatformCapabilities } from '../../../utils/platformCapabilities';
 import { useIsAndroidM3, useIsHarmonyDesign } from '../../../utils/platform';
 import type { GlassStyle, ThemeMode } from '../../../utils/theme';
 import { SubpageShell } from './shared';
@@ -26,6 +27,8 @@ export function AppearanceSubpage({
   const { t, preference, locale, setPreference, getLocaleLabel } = useI18n();
   const isAndroidM3 = useIsAndroidM3();
   const isHarmonyDesign = useIsHarmonyDesign();
+  const caps = usePlatformCapabilities();
+  const isWebPlatform = caps.platform === 'web';
 
   const handleSelectLanguage = (nextPref: LocalePreference) => {
     void haptics.selection();
@@ -137,8 +140,8 @@ export function AppearanceSubpage({
 
           <p className="lg-group-footer">
             {reduceTransparency
-              ? t('appearance.glassFooterReduced')
-              : t('appearance.glassFooterNormal')}
+              ? t(isWebPlatform ? 'appearance.glassFooterReducedWeb' : 'appearance.glassFooterReduced')
+              : t(isWebPlatform ? 'appearance.glassFooterWeb' : 'appearance.glassFooterNormal')}
           </p>
         </section>
       )}

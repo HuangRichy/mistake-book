@@ -8,6 +8,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
+import { ModalShell } from '../../components/ModalShell';
 import {
   createFolder,
   createFolderAndMoveQuestions,
@@ -142,27 +143,24 @@ export function FolderManageSheet({
   };
 
   return (
-    <div
-      className={`no-print lg-animate-backdrop fixed inset-0 z-50 flex items-end justify-center ${
+    <ModalShell
+      open
+      ariaLabel={t('folderSheet.manageTitle')}
+      closeOnBackdropClick={!busy}
+      onClose={() => {
+        if (busy) return;
+        void haptics.impactLight();
+        onClose();
+      }}
+      backdropClassName={`no-print lg-animate-backdrop fixed inset-0 z-50 flex items-end justify-center ${
         isAndroidM3
           ? 'm3-sheet-backdrop'
           : 'bg-black/45 p-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] backdrop-blur-[3px]'
       }`}
-      role="dialog"
-      aria-modal="true"
-      aria-label={t('folderSheet.manageTitle')}
-      onClick={(e) => {
-        if (e.target === e.currentTarget && !busy) {
-          void haptics.impactLight();
-          onClose();
-        }
-      }}
+      className={`lg-sheet lg-animate-sheet flex max-h-[84dvh] w-full flex-col overflow-hidden ${
+        isAndroidM3 ? 'm3-sheet-container' : 'max-w-md'
+      }`}
     >
-      <div
-        className={`lg-sheet lg-animate-sheet flex max-h-[84dvh] w-full flex-col overflow-hidden ${
-          isAndroidM3 ? 'm3-sheet-container' : 'max-w-md'
-        }`}
-      >
         <div className="shrink-0 border-b border-[var(--lg-separator)] px-4 pb-3 pt-2.5">
           <span className="lg-sheet-grabber mb-2.5" aria-hidden="true" />
           <div className="flex items-center justify-between gap-2">
@@ -420,8 +418,7 @@ export function FolderManageSheet({
             </p>
           </section>
         </div>
-      </div>
-    </div>
+    </ModalShell>
   );
 }
 
@@ -508,27 +505,24 @@ export function BatchMoveFolderSheet({
   };
 
   return (
-    <div
-      className={`no-print lg-animate-backdrop fixed inset-0 z-50 flex items-end justify-center ${
+    <ModalShell
+      open
+      ariaLabel={t('folderSheet.batchMoveTitle', { count: selectedIds.length })}
+      closeOnBackdropClick={!busy}
+      onClose={() => {
+        if (busy) return;
+        void haptics.impactLight();
+        onClose();
+      }}
+      backdropClassName={`no-print lg-animate-backdrop fixed inset-0 z-50 flex items-end justify-center ${
         isAndroidM3
           ? 'm3-sheet-backdrop'
           : 'bg-black/45 p-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] backdrop-blur-[3px]'
       }`}
-      role="dialog"
-      aria-modal="true"
-      aria-label={t('folderSheet.batchMoveTitle', { count: selectedIds.length })}
-      onClick={(e) => {
-        if (e.target === e.currentTarget && !busy) {
-          void haptics.impactLight();
-          onClose();
-        }
-      }}
+      className={`lg-sheet lg-animate-sheet flex max-h-[78dvh] w-full flex-col overflow-hidden ${
+        isAndroidM3 ? 'm3-sheet-container' : 'max-w-md'
+      }`}
     >
-      <div
-        className={`lg-sheet lg-animate-sheet flex max-h-[78dvh] w-full flex-col overflow-hidden ${
-          isAndroidM3 ? 'm3-sheet-container' : 'max-w-md'
-        }`}
-      >
         <div className="shrink-0 border-b border-[var(--lg-separator)] px-4 pb-3 pt-2.5">
           <span className="lg-sheet-grabber mb-2.5" aria-hidden="true" />
           <div className="flex items-center justify-between gap-2">
@@ -632,7 +626,6 @@ export function BatchMoveFolderSheet({
             ))}
           </div>
         </div>
-      </div>
-    </div>
+    </ModalShell>
   );
 }

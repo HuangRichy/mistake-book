@@ -34,7 +34,9 @@ const SK_KEY_RE = /\bsk-[A-Za-z0-9_-]+/gi;
 const BEARER_RE = /\b(Bearer)\s+(?!\[REDACTED\])[A-Za-z0-9._~+/=-]+/gi;
 const BASIC_RE = /\b(Basic)\s+(?!\[REDACTED\])[A-Za-z0-9+/=]+/gi;
 const X_APPLE_HEADER_RE =
-  /(\b(?:x-apple-[a-z0-9-]+|set-cookie|cookie|dsid)\s*[=:]\s*)(?!\[REDACTED\])([^\r\n;]+)/gi;
+  /(\b(?:x-apple-[a-z0-9-]+|dsid)\s*[=:]\s*)(?!\[REDACTED\])([^\r\n;]+)/gi;
+const COOKIE_HEADER_RE =
+  /(\b(?:set-cookie|cookie)\s*[=:]\s*)(?!\[REDACTED\])([^\r\n]+)/gi;
 const JSON_SECRET_RE =
   /("(?:[A-Za-z0-9_-]*(?:api[_-]?key|password|token|secret|cookie|dsid|x-apple-[A-Za-z0-9-]+))"\s*:\s*")((?!\[REDACTED\])[^"]*)(")/gi;
 const KV_SECRET_QUOTED_RE =
@@ -45,7 +47,8 @@ const KV_SECRET_RE =
   /(\b(?:[A-Za-z0-9_-]*(?:api[_-]?key|password|token|secret|cookie|dsid))\s*[=:]\s*)(?!\[REDACTED\]|["']\[REDACTED\]["'])(["']?)([^\s&"',;}\]]+)(\2)/gi;
 const EMAIL_RE = /\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g;
 const HOME_DIR_POSIX_RE = /\/(Users|home)\/[^/\s"'`<>()]+/g;
-const HOME_DIR_WIN_RE = /([A-Za-z]:\\Users\\)[^\\\s"'`<>()]+/gi;
+const HOME_DIR_WIN_RE =
+  /([A-Za-z]:(?:\\{1,2}|\/)Users(?:\\{1,2}|\/))[^\\/\s"'`<>()]+/gi;
 const BUILD_PATH_RE =
   /(?:[A-Za-z]:\\(?:Users\\runneradmin|a)\\[^\s"'`<>()]*|\/(?:home|Users)\/runner\/[^\s"'`<>()]*|(?:~\/)?\.cargo[\\/]registry[\\/][^\s"'`<>()]*)/gi;
 
@@ -75,6 +78,7 @@ export function redactSensitiveErrorText(raw: string): string {
   text = text.replace(BEARER_RE, '$1 [REDACTED]');
   text = text.replace(BASIC_RE, '$1 [REDACTED]');
   text = text.replace(JSON_SECRET_RE, '$1[REDACTED]$3');
+  text = text.replace(COOKIE_HEADER_RE, '$1[REDACTED]');
   text = text.replace(X_APPLE_HEADER_RE, '$1[REDACTED]');
   text = text.replace(KV_SECRET_QUOTED_RE, '$1$2[REDACTED]$4');
   text = text.replace(KV_SECRET_UNQUOTED_PASSWORD_RE, '$1[REDACTED]');

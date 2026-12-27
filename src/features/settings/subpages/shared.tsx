@@ -10,6 +10,7 @@ import {
 import { useIsAndroidM3, useIsHarmonyDesign } from '../../../utils/platform';
 import { useHideTabBarForSubpage } from '../../../utils/nativeTabBar';
 import { FriendlyErrorBanner } from '../../../components/FriendlyErrorBanner';
+import { TopScrollEdge } from '../../../components/TopScrollEdge';
 import { formatFriendlyError } from '../../../utils/friendlyError';
 
 export const SettingsDualPaneContext = createContext(false);
@@ -253,9 +254,10 @@ export function SubpageShell({
       aria-label={title}
     >
       {hasNativeChrome && isNativeIOS && (
-        <div
-          aria-hidden="true"
+        <TopScrollEdge
           ref={subpageTopEdgeRef}
+          position="absolute"
+          zIndexClass="z-30"
           style={{ opacity: 0 }}
           className="ios-subpage-scroll-edge-top no-print"
         />

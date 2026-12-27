@@ -27,6 +27,7 @@ import {
   X,
 } from 'lucide-react';
 import { FriendlyErrorBanner } from '../../components/FriendlyErrorBanner';
+import { ModalShell } from '../../components/ModalShell';
 import { createFolder, db, FOLDER_COLOR_PRESETS } from '../../db';
 import { useI18n } from '../../i18n';
 import type { FolderItem } from '../../types/schema';
@@ -43,6 +44,7 @@ import {
 } from '../../utils/nativeIOSKit';
 import { useHideNativeTabBar } from '../../utils/nativeTabBar';
 import { useIsAndroidM3 } from '../../utils/platform';
+import { usePlatformCapabilities } from '../../utils/platformCapabilities';
 import { useIsTabActive } from '../../utils/tabActive';
 import { BBoxEditor } from './BBoxEditor';
 import { CaptureEmptyState } from './CaptureEmptyState';
@@ -98,6 +100,7 @@ export function CapturePage({
   onOpenSettings,
 }: CapturePageProps) {
   const { t } = useI18n();
+  const caps = usePlatformCapabilities();
   const isTabActive = useIsTabActive();
   const isAndroidM3 = useIsAndroidM3();
   const {
@@ -1384,20 +1387,25 @@ export function CapturePage({
 
                     {activePage.status === 'ready' &&
                       !activePageStreaming &&
-                      ((activePage.nativeOcrEngine && activePage.nativeOcrEngine !== 'none') ||
+                      ((caps.supportsNativeOcr &&
+                        activePage.nativeOcrEngine &&
+                        activePage.nativeOcrEngine !== 'none') ||
                         (advancedConfig.enableOnnxLayout &&
                           activePage.onnxLayoutStatus &&
                           activePage.onnxLayoutStatus !== 'disabled')) && (() => {
                         const ocrPart =
-                          activePage.nativeOcrEngine && activePage.nativeOcrEngine !== 'none'
-                            ? t(
-                                activePage.nativeOcrEngine === 'apple-vision'
-                                  ? 'capture.ocr.vision'
-                                  : activePage.nativeOcrEngine === 'android-mlkit'
-                                    ? 'capture.ocr.mlkit'
-                                    : 'capture.ocr.corevision',
-                                { ms: activePage.nativeOcrDurationMs ?? 0 },
-                              )
+                          caps.supportsNativeOcr &&
+                          activePage.nativeOcrEngine &&
+                          activePage.nativeOcrEngine !== 'none'
+                            ? caps.nativeOcrDisplayMode === 'apple-vision'
+                              ? t('capture.ocr.vision', {
+                                  ms: activePage.nativeOcrDurationMs ?? 0,
+                                })
+                              : caps.nativeOcrDisplayMode === 'local-offline'
+                                ? t('capture.ocr.localOffline', {
+                                    ms: activePage.nativeOcrDurationMs ?? 0,
+                                  })
+                                : ''
                             : '';
                         const hasOnnxBadge =
                           advancedConfig.enableOnnxLayout &&
@@ -1749,29 +1757,25 @@ export function CapturePage({
       )}
 
       {/* 来源文件夹选择抽屉（iOS Inset Grouped / Android M3 Modal Bottom Sheet） */}
-      {folderPickerOpen && (
-        <div
-          className={`no-print lg-animate-backdrop fixed inset-0 z-50 flex items-end justify-center ${
-            isAndroidM3
-              ? 'm3-sheet-backdrop'
-              : 'bg-black/45 p-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] backdrop-blur-[3px]'
-          }`}
-          role="dialog"
-          aria-modal="true"
-          aria-label={t('capture.folderPicker.ariaLabel')}
-          onClick={(e) => {
-            if (e.target === e.currentTarget && !saving) {
-              void haptics.impactLight();
-              setFolderPickerOpen(false);
-              setCreatingFolder(false);
-            }
-          }}
-        >
-          <div
-            className={`lg-sheet lg-animate-sheet flex max-h-[75dvh] w-full flex-col overflow-hidden ${
-              isAndroidM3 ? 'm3-sheet-container' : 'max-w-md'
-            }`}
-          >
+      <ModalShell
+        open={folderPickerOpen}
+        ariaLabel={t('capture.folderPicker.ariaLabel')}
+        closeOnBackdropClick={!saving}
+        onClose={() => {
+          if (saving) return;
+          void haptics.impactLight();
+          setFolderPickerOpen(false);
+          setCreatingFolder(false);
+        }}
+        backdropClassName={`no-print lg-animate-backdrop fixed inset-0 z-50 flex items-end justify-center ${
+          isAndroidM3
+            ? 'm3-sheet-backdrop'
+            : 'bg-black/45 p-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] backdrop-blur-[3px]'
+        }`}
+        className={`lg-sheet lg-animate-sheet flex max-h-[75dvh] w-full flex-col overflow-hidden ${
+          isAndroidM3 ? 'm3-sheet-container' : 'max-w-md'
+        }`}
+      >
             <div className="shrink-0 border-b border-[var(--lg-separator)] px-4 pb-3 pt-2.5">
               <span className="lg-sheet-grabber mb-2.5" aria-hidden="true" />
               <div className="flex items-center justify-between">
@@ -1919,9 +1923,7 @@ export function CapturePage({
                 )}
               </div>
             </div>
-          </div>
-        </div>
-      )}
+      </ModalShell>
     </div>
   );
 }

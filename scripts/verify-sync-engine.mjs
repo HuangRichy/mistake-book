@@ -279,8 +279,12 @@ try {
   const {
     importBackupZipWithStore,
     validateBackupQuestion,
+    readZipEntryBounded,
     MAX_ZIP_ENTRIES,
+    MAX_ZIP_ARCHIVE_BYTES,
+    MAX_MANIFEST_BYTES,
     MAX_SINGLE_BLOB_BYTES,
+    MAX_TOTAL_UNCOMPRESSED_BYTES,
   } = zipMod;
   const {
     withBlobGcSuspended,
@@ -874,8 +878,215 @@ try {
     assert.equal(isAllowedWebDavUrl('ftp://example.com/dav'), false);
   }
 
+  // 16. P1-01 流式 Zip Bomb 防护：原始包 > 256MB 在 loadAsync 前阻断；伪造 _data.uncompressedSize = 10 时通过 internalStream 中止
+  {
+    const dummyStore = {
+      getQuestions: async () => [],
+      getFolders: async () => [],
+      getBlob: async () => undefined,
+      runRestoreTransaction: async (fn) => fn({
+        getQuestions: async () => [],
+        getFolders: async () => [],
+        getBlob: async () => undefined,
+        saveBlob: async () => {},
+        putFolders: async () => {},
+        putQuestions: async () => {},
+      }),
+    };
+
+    // 16a. 原始输入 > MAX_ZIP_ARCHIVE_BYTES (256 MB) 必须在 JSZip.loadAsync 调用前拒绝
+    const origLoadAsync = JSZip.loadAsync;
+    let loadAsyncCalled = false;
+    JSZip.loadAsync = async (...args) => {
+      loadAsyncCalled = true;
+      return origLoadAsync.apply(JSZip, args);
+    };
+    try {
+      const oversizedBlob = Object.create(Blob.prototype);
+      Object.defineProperty(oversizedBlob, 'size', { value: MAX_ZIP_ARCHIVE_BYTES + 1 });
+      await assert.rejects(
+        () => importBackupZipWithStore(oversizedBlob, dummyStore),
+        /256 MB/,
+        '超过 256 MB 的原始 ZIP 必须在 JSZip.loadAsync 前直接拒绝',
+      );
+      assert.equal(loadAsyncCalled, false, '超过 256 MB 时严禁调用 JSZip.loadAsync');
+    } finally {
+      JSZip.loadAsync = origLoadAsync;
+    }
+
+    // Helper: 构造带 internalStream 的伪造压缩炸弹条目（header 声称 uncompressedSize = 10）
+    const makeSpoofedEntry = (name, chunkSizes) => {
+      let paused = false;
+      let emittedChunks = 0;
+      return {
+        name,
+        _data: { uncompressedSize: 10 },
+        get paused() {
+          return paused;
+        },
+        get emittedChunks() {
+          return emittedChunks;
+        },
+        internalStream() {
+          const handlers = {};
+          const helper = {
+            on(ev, cb) {
+              handlers[ev] = cb;
+              return helper;
+            },
+            pause() {
+              paused = true;
+              return helper;
+            },
+            resume() {
+              queueMicrotask(() => {
+                for (const sz of chunkSizes) {
+                  if (paused) break;
+                  emittedChunks += 1;
+                  handlers.data?.(new Uint8Array(sz));
+                }
+                if (!paused) {
+                  handlers.end?.();
+                }
+              });
+              return helper;
+            },
+          };
+          return helper;
+        },
+        async() {
+          throw new Error('严禁回退到非流式 entry.async()');
+        },
+      };
+    };
+
+    // 16b. readZipEntryBounded 单文件 manifest 超过 MAX_MANIFEST_BYTES 立即 pause() 并拒绝
+    const manifestBomb = makeSpoofedEntry('manifest.json', [
+      12 * 1024 * 1024,
+      10 * 1024 * 1024,
+      4 * 1024 * 1024,
+    ]);
+    await assert.rejects(
+      () =>
+        readZipEntryBounded(
+          manifestBomb,
+          MAX_MANIFEST_BYTES,
+          { bytes: 0 },
+          MAX_TOTAL_UNCOMPRESSED_BYTES,
+          'manifest.json',
+        ),
+      /manifest\.json.*20 MB/,
+      '伪造 uncompressedSize 的超限 manifest.json 必须被流式中止',
+    );
+    assert.equal(manifestBomb.paused, true, '超限后必须立即 pause() 流');
+    assert.equal(manifestBomb.emittedChunks, 2, '超限后的第 3 个分片不得继续读取');
+
+    // 16c. readZipEntryBounded 单张图片超过 MAX_SINGLE_BLOB_BYTES 立即 pause() 并拒绝
+    const blobBomb = makeSpoofedEntry('blobs/evil.png', [
+      15 * 1024 * 1024,
+      11 * 1024 * 1024,
+      5 * 1024 * 1024,
+    ]);
+    await assert.rejects(
+      () =>
+        readZipEntryBounded(
+          blobBomb,
+          MAX_SINGLE_BLOB_BYTES,
+          { bytes: 0 },
+          MAX_TOTAL_UNCOMPRESSED_BYTES,
+          'evil.png',
+        ),
+      /evil\.png.*25 MB/,
+      '伪造 uncompressedSize 的超限图片必须被流式中止',
+    );
+    assert.equal(blobBomb.paused, true, '图片超限后必须立即 pause() 流');
+    assert.equal(blobBomb.emittedChunks, 2, '图片超限后的第 3 个分片不得继续读取');
+
+    // 16d. readZipEntryBounded 累计体积超过 MAX_TOTAL_UNCOMPRESSED_BYTES 立即 pause() 并拒绝
+    const totalTracker = { bytes: MAX_TOTAL_UNCOMPRESSED_BYTES - 1024 };
+    const totalBomb = makeSpoofedEntry('blobs/overflow.png', [2048, 2048]);
+    await assert.rejects(
+      () =>
+        readZipEntryBounded(
+          totalBomb,
+          MAX_SINGLE_BLOB_BYTES,
+          totalTracker,
+          MAX_TOTAL_UNCOMPRESSED_BYTES,
+          'overflow.png',
+        ),
+      /512 MB/,
+      '累计解压体积超限时必须立即流式中止',
+    );
+    assert.equal(totalBomb.paused, true);
+    assert.equal(totalBomb.emittedChunks, 1);
+
+    // 16e. 通过 importBackupZipWithStore 端到端验证伪造 _data.uncompressedSize = 10 的 manifest.json 走 internalStream 并被拦截
+    const origLoadAsync2 = JSZip.loadAsync;
+    try {
+      const spoofedManifest = makeSpoofedEntry('manifest.json', [
+        15 * 1024 * 1024,
+        10 * 1024 * 1024,
+      ]);
+      JSZip.loadAsync = async () => ({
+        files: { 'manifest.json': spoofedManifest },
+        file: (q) => (q === 'manifest.json' ? spoofedManifest : null),
+      });
+      await assert.rejects(
+        () => importBackupZipWithStore(new Uint8Array([0x50, 0x4b, 0x05, 0x06]), dummyStore),
+        /manifest\.json.*20 MB/,
+      );
+      assert.equal(spoofedManifest.paused, true);
+    } finally {
+      JSZip.loadAsync = origLoadAsync2;
+    }
+
+    // 16f. 端到端验证伪造 _data.uncompressedSize = 10 的图片 blob 走 internalStream 并被拦截
+    const qSpoof = makeQuestion('q_spoof', 2000, { sourceBlobKey: 'spoof.png' });
+    const goodManifestBytes = new TextEncoder().encode(
+      JSON.stringify({ version: 1, updatedAt: 2000, questions: [qSpoof], folders: [] }),
+    );
+    const origLoadAsync3 = JSZip.loadAsync;
+    try {
+      const okManifestEntry = makeSpoofedEntry('manifest.json', [goodManifestBytes.byteLength]);
+      okManifestEntry.internalStream = () => {
+        const handlers = {};
+        const helper = {
+          on(ev, cb) { handlers[ev] = cb; return helper; },
+          pause() { return helper; },
+          resume() {
+            queueMicrotask(() => {
+              handlers.data?.(goodManifestBytes);
+              handlers.end?.();
+            });
+            return helper;
+          },
+        };
+        return helper;
+      };
+      const spoofedBlobEntry = makeSpoofedEntry('blobs/spoof.png', [
+        16 * 1024 * 1024,
+        12 * 1024 * 1024,
+      ]);
+      JSZip.loadAsync = async () => ({
+        files: { 'manifest.json': okManifestEntry, 'blobs/spoof.png': spoofedBlobEntry },
+        file: (q) => {
+          if (q === 'manifest.json') return okManifestEntry;
+          if (q === 'blobs/spoof.png') return spoofedBlobEntry;
+          return null;
+        },
+      });
+      await assert.rejects(
+        () => importBackupZipWithStore(new Uint8Array([0x50, 0x4b, 0x05, 0x06]), dummyStore),
+        /spoof\.png.*25 MB/,
+      );
+      assert.equal(spoofedBlobEntry.paused, true);
+    } finally {
+      JSZip.loadAsync = origLoadAsync3;
+    }
+  }
+
   console.log(
-    '✅ Sync engine & ZIP backup integration tests passed (first sync/zero secrets, incremental sync & idempotency, soft-delete propagation, 412 conflict retry & exhaustion, round-1 failed upload retry & partial status, GC mutex guard & soft-delete protection, ZIP missing/zero-byte preflight, ZIP in-tx re-read protection, equal-timestamp deterministic convergence, Zip Bomb & whitelist, atomic tx rollback, Captive Portal & SHA-256 guard, GC 10-min grace period, WebDAV HTTPS guard).',
+    '✅ Sync engine & ZIP backup integration tests passed (first sync/zero secrets, incremental sync & idempotency, soft-delete propagation, 412 conflict retry & exhaustion, round-1 failed upload retry & partial status, GC mutex guard & soft-delete protection, ZIP missing/zero-byte preflight, ZIP in-tx re-read protection, equal-timestamp deterministic convergence, Zip Bomb & whitelist, atomic tx rollback, Captive Portal & SHA-256 guard, GC 10-min grace period, WebDAV HTTPS guard, streaming Zip Bomb >256MB & spoofed header guard).',
   );
 } finally {
   fs.rmSync(tmpDir, { recursive: true, force: true });

@@ -12,7 +12,8 @@
     "test:sync": "node scripts/verify-sync-engine.mjs",
     "test": "npm run test:i18n && npm run test:algorithms && npm run test:sync",
     "harmony:sync": "node scripts/sync-harmony-web.mjs",
-    "harmony:build": "npm run build && npm run harmony:sync"
+    "harmony:build": "npm run build && npm run harmony:sync",
+    "lint": "eslint src scripts"
   },
   "dependencies": {
     "@capacitor/android": "^8.6.3",
@@ -40,13 +41,17 @@
   "devDependencies": {
     "@capacitor/cli": "^8.0.0",
     "@capacitor/ios": "^8.0.0",
+    "@eslint/js": "^10.0.1",
     "@types/react": "^18.3.18",
     "@types/react-dom": "^18.3.5",
     "@vitejs/plugin-react": "^4.3.4",
     "autoprefixer": "^10.4.20",
+    "eslint": "^10.17.0",
+    "eslint-plugin-react-hooks": "^7.1.1",
     "postcss": "^8.4.49",
     "tailwindcss": "^3.4.17",
     "typescript": "^5.7.2",
+    "typescript-eslint": "^8.77.0",
     "vite": "^6.0.7"
   }
 }

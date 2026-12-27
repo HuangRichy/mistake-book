@@ -17,6 +17,7 @@ import {
   X,
 } from 'lucide-react';
 import { LiquidSegmented } from '../../components/LiquidSegmented';
+import { ModalShell } from '../../components/ModalShell';
 import {
   db,
   FOLDER_COLOR_PRESETS,
@@ -867,26 +868,7 @@ export function QuestionEditSheet({
     ? resolvedBlobUrlMap[croppedQuestionBlobKey]
     : undefined;
 
-  return (
-    <div
-      className={
-        embedded
-          ? 'no-print flex h-full w-full flex-col'
-          : `no-print lg-animate-backdrop fixed inset-0 z-50 flex items-end justify-center ${
-              isAndroidM3
-                ? 'm3-sheet-backdrop'
-                : 'bg-black/45 p-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] backdrop-blur-[3px]'
-            }`
-      }
-      role={embedded ? 'region' : 'dialog'}
-      aria-modal={embedded ? undefined : 'true'}
-      aria-label={t('editSheet.title')}
-      onClick={(e) => {
-        if (!embedded && e.target === e.currentTarget && !isBusy) {
-          requestClose();
-        }
-      }}
-    >
+  const sheetBody = (
       <div
         className={
           embedded
@@ -1641,6 +1623,38 @@ export function QuestionEditSheet({
           </div>
         </div>
       </div>
-    </div>
+  );
+
+  if (embedded) {
+    return (
+      <div
+        className="no-print flex h-full w-full flex-col"
+        role="region"
+        aria-label={t('editSheet.title')}
+      >
+        {sheetBody}
+      </div>
+    );
+  }
+
+  return (
+    <ModalShell
+      open
+      ariaLabel={t('editSheet.title')}
+      closeOnBackdropClick={!isBusy}
+      onClose={() => {
+        if (!isBusy) {
+          requestClose();
+        }
+      }}
+      backdropClassName={`no-print lg-animate-backdrop fixed inset-0 z-50 flex items-end justify-center ${
+        isAndroidM3
+          ? 'm3-sheet-backdrop'
+          : 'bg-black/45 p-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] backdrop-blur-[3px]'
+      }`}
+      className="flex w-full justify-center"
+    >
+      {sheetBody}
+    </ModalShell>
   );
 }

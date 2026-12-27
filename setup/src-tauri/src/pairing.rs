@@ -33,28 +33,26 @@ pub async fn build_device_pairing_bytes(
     // 尽量开启 iPhone 无线调试标记，便于后续端内通过 10.7.0.1（LocalDevVPN / Karing）建立本机回环会话
     if let Ok(Ok(mut lc)) =
         tokio::time::timeout(RPC_TIMEOUT, LockdownClient::connect(provider)).await
-    {
-        if tokio::time::timeout(RPC_TIMEOUT, lc.start_session(&pairing))
+        && tokio::time::timeout(RPC_TIMEOUT, lc.start_session(&pairing))
             .await
             .is_ok_and(|r| r.is_ok())
+    {
+        match tokio::time::timeout(
+            RPC_TIMEOUT,
+            lc.set_value(
+                "EnableWifiDebugging",
+                true.into(),
+                Some("com.apple.mobile.wireless_lockdown"),
+            ),
+        )
+        .await
         {
-            match tokio::time::timeout(
-                RPC_TIMEOUT,
-                lc.set_value(
-                    "EnableWifiDebugging",
-                    true.into(),
-                    Some("com.apple.mobile.wireless_lockdown"),
-                ),
-            )
-            .await
-            {
-                Ok(Ok(_)) => {}
-                Ok(Err(e)) => {
-                    log::warn!("Failed to set EnableWifiDebugging on {udid} (non-fatal): {e}");
-                }
-                Err(_) => {
-                    log::warn!("Timed out setting EnableWifiDebugging on {udid} (non-fatal)");
-                }
+            Ok(Ok(_)) => {}
+            Ok(Err(e)) => {
+                log::warn!("Failed to set EnableWifiDebugging on {udid} (non-fatal): {e}");
+            }
+            Err(_) => {
+                log::warn!("Timed out setting EnableWifiDebugging on {udid} (non-fatal)");
             }
         }
     }
@@ -92,10 +90,10 @@ pub async fn resolve_installed_mistakebook_bundle_id(
         .map_err(|_| "查询 iPhone 已安装应用超时，请稍后重试。".to_string())?
         .map_err(|e| format!("查询 iPhone 已安装应用失败：{e}"))?;
 
-    if let Some(ref target) = preferred {
-        if apps.contains_key(target) {
-            return Ok(target.clone());
-        }
+    if let Some(ref target) = preferred
+        && apps.contains_key(target)
+    {
+        return Ok(target.clone());
     }
 
     let prefix_with_dot = format!("{BUNDLE_ID}.");
@@ -223,8 +221,11 @@ async fn open_sandbox_afc(
         .map_err(|e| format!("连接 House Arrest 沙盒服务失败：{e}"))?;
 
     // 自签应用带有 get-task-allow，优先使用 vend_container 访问完整沙盒容器（无需开启 UIFileSharingEnabled）
-    match tokio::time::timeout(RPC_TIMEOUT, house_arrest.vend_container(bundle_id.to_string()))
-        .await
+    match tokio::time::timeout(
+        RPC_TIMEOUT,
+        house_arrest.vend_container(bundle_id.to_string()),
+    )
+    .await
     {
         Ok(Ok(afc)) => Ok(afc),
         Ok(Err(container_err)) => {
@@ -278,11 +279,13 @@ async fn try_inject_once(
     let _ = tokio::time::timeout(RPC_TIMEOUT, afc.mk_dir(SANDBOX_PAIRING_DIR)).await;
 
     // 先写入临时文件，再通过 AFC rename 原子替换目标 pairingFile.plist，避免半写损坏
-    let mut remote_file =
-        tokio::time::timeout(RPC_TIMEOUT, afc.open(SANDBOX_PAIRING_TMP_PATH, AfcFopenMode::Wr))
-            .await
-            .map_err(|_| "在沙盒内创建临时配对文件超时。".to_string())?
-            .map_err(|e| format!("在沙盒内创建临时配对文件失败：{e}"))?;
+    let mut remote_file = tokio::time::timeout(
+        RPC_TIMEOUT,
+        afc.open(SANDBOX_PAIRING_TMP_PATH, AfcFopenMode::Wr),
+    )
+    .await
+    .map_err(|_| "在沙盒内创建临时配对文件超时。".to_string())?
+    .map_err(|e| format!("在沙盒内创建临时配对文件失败：{e}"))?;
 
     if let Err(e) = tokio::time::timeout(AFC_IO_TIMEOUT, remote_file.write_entire(pairing_bytes))
         .await
@@ -321,13 +324,13 @@ pub fn build_pairing_scheme_url(pairing_bytes: &[u8]) -> String {
     use std::io::Write;
 
     let mut encoder = DeflateEncoder::new(Vec::new(), Compression::best());
-    if encoder.write_all(pairing_bytes).is_ok() {
-        if let Ok(compressed) = encoder.finish() {
-            if !compressed.is_empty() && compressed.len() < pairing_bytes.len() {
-                let encoded = URL_SAFE_NO_PAD.encode(&compressed);
-                return format!("mistakebook://pairing?enc=deflate&data={encoded}");
-            }
-        }
+    if encoder.write_all(pairing_bytes).is_ok()
+        && let Ok(compressed) = encoder.finish()
+        && !compressed.is_empty()
+        && compressed.len() < pairing_bytes.len()
+    {
+        let encoded = URL_SAFE_NO_PAD.encode(&compressed);
+        return format!("mistakebook://pairing?enc=deflate&data={encoded}");
     }
     let encoded = URL_SAFE_NO_PAD.encode(pairing_bytes);
     format!("{PAIRING_SCHEME_PREFIX}{encoded}")

@@ -179,7 +179,8 @@ pub fn humanize_apple_error(raw: &str) -> String {
         || lower.contains("3 active")
         || lower.contains("max installed apps")
     {
-        return "免费 Apple ID 最多同时激活 3 个自签名应用，请先卸载一个旧的自签名应用后再试。".into();
+        return "免费 Apple ID 最多同时激活 3 个自签名应用，请先卸载一个旧的自签名应用后再试。"
+            .into();
     }
     if lower.contains("maximum number of registered app ids")
         || lower.contains("10 app ids")
@@ -193,7 +194,8 @@ pub fn humanize_apple_error(raw: &str) -> String {
         return "该 Apple ID 的个人开发证书已达上限（最多 2 个）。为避免误吊销 SideStore/AltStore 等其他工具证书，请前往桌面端安装助手或苹果开发者后台管理旧证书后重试。".into();
     }
     if lower.contains("-20209") || lower.contains("account has been locked") {
-        return "Apple 账号已被临时锁定，请前往 iforgot.apple.com 解锁后再试，切勿短时间重复尝试。".into();
+        return "Apple 账号已被临时锁定，请前往 iforgot.apple.com 解锁后再试，切勿短时间重复尝试。"
+            .into();
     }
     if lower.contains("-20970")
         || lower.contains("-22406")
@@ -234,7 +236,10 @@ pub fn validate_anisette_url(raw: &str) -> Result<String, String> {
     match parsed.scheme() {
         "https" => Ok(trimmed.trim_end_matches('/').to_string()),
         "http" if is_local => Ok(trimmed.trim_end_matches('/').to_string()),
-        _ => Err("Anisette 服务器地址必须使用 https://（仅本地 localhost / 127.0.0.1 允许 http://）。".into()),
+        _ => Err(
+            "Anisette 服务器地址必须使用 https://（仅本地 localhost / 127.0.0.1 允许 http://）。"
+                .into(),
+        ),
     }
 }
 
@@ -256,12 +261,11 @@ fn is_valid_anisette_probe_json(val: &serde_json::Value) -> bool {
 
 pub async fn select_healthy_anisette(configured: Option<&str>) -> String {
     let mut candidates = Vec::new();
-    if let Some(raw) = configured {
-        if let Ok(valid) = validate_anisette_url(raw) {
-            if !valid.is_empty() {
-                candidates.push(valid);
-            }
-        }
+    if let Some(raw) = configured
+        && let Ok(valid) = validate_anisette_url(raw)
+        && !valid.is_empty()
+    {
+        candidates.push(valid);
     }
     for &node in DEFAULT_ANISETTE_NODES {
         let norm = node.trim_end_matches('/');
@@ -326,7 +330,11 @@ where
         return Err("请输入完整的 Apple ID 与密码。".into());
     }
 
-    let validated_anisette = match anisette_url.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+    let validated_anisette = match anisette_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
         Some(raw) => Some(validate_anisette_url(raw)?),
         None => None,
     };
@@ -401,35 +409,31 @@ where
     .map_err(|_| "获取 Apple 开发者会话超时，请检查网络连接后重试。".to_string())?
     .map_err(|e| humanize_apple_error(&format!("获取 Apple 开发者会话失败：{e}")))?;
 
-    let (team_id, team_name, paid_team) = match tokio::time::timeout(
-        APPLE_API_TIMEOUT,
-        dev_session.list_teams(),
-    )
-    .await
-    {
-        Ok(Ok(teams)) => {
-            if let Some(first) = teams.first() {
-                let is_paid = first
-                    .r#type
-                    .as_deref()
-                    .map(|ty| !ty.is_empty() && !ty.eq_ignore_ascii_case("free"))
-                    .unwrap_or(false);
-                (
-                    Some(first.team_id.clone()),
-                    first
-                        .name
+    let (team_id, team_name, paid_team) =
+        match tokio::time::timeout(APPLE_API_TIMEOUT, dev_session.list_teams()).await {
+            Ok(Ok(teams)) => {
+                if let Some(first) = teams.first() {
+                    let is_paid = first
+                        .r#type
                         .as_deref()
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                        .map(str::to_string),
-                    is_paid,
-                )
-            } else {
-                (None, None, false)
+                        .map(|ty| !ty.is_empty() && !ty.eq_ignore_ascii_case("free"))
+                        .unwrap_or(false);
+                    (
+                        Some(first.team_id.clone()),
+                        first
+                            .name
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_string),
+                        is_paid,
+                    )
+                } else {
+                    (None, None, false)
+                }
             }
-        }
-        Ok(Err(_)) | Err(_) => (None, None, false),
-    };
+            Ok(Err(_)) | Err(_) => (None, None, false),
+        };
 
     // 默认绝不静默吊销第三方（如 SideStore/AltStore）开发证书；
     // 当应用保留扩展（含错题本自身扩展 / Live Activity）时使用 ExtensionsBehavior::RegisterAll 独立注册扩展 App ID，
@@ -487,9 +491,7 @@ pub async fn submit_2fa(
         "devices" => TwoFactorCallbackResponse::SendToDevices,
         "sms" => TwoFactorCallbackResponse::SendSms(number_id.unwrap_or(1)),
         "cancel" => TwoFactorCallbackResponse::Abort,
-        _ => TwoFactorCallbackResponse::SubmitCode(
-            code.unwrap_or_default().trim().to_string(),
-        ),
+        _ => TwoFactorCallbackResponse::SubmitCode(code.unwrap_or_default().trim().to_string()),
     };
     let _ = tx.send(resp);
     Ok(())

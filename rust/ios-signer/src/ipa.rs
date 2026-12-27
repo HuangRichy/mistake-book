@@ -49,7 +49,9 @@ pub fn validate_zip_entry_path(raw_name: &str) -> Result<PathBuf, String> {
         return Err("IPA 压缩包包含空路径或非法空字符条目，已拒绝处理。".into());
     }
     if raw_name.starts_with('/') || raw_name.starts_with('\\') || raw_name.contains('\\') {
-        return Err(format!("IPA 压缩包包含非法路径条目（{raw_name}），疑似路径穿越攻击。"));
+        return Err(format!(
+            "IPA 压缩包包含非法路径条目（{raw_name}），疑似路径穿越攻击。"
+        ));
     }
     let path = Path::new(raw_name);
     let mut normalized = PathBuf::new();
@@ -58,7 +60,9 @@ pub fn validate_zip_entry_path(raw_name: &str) -> Result<PathBuf, String> {
             Component::Normal(seg) => {
                 let s = seg.to_string_lossy();
                 if s.contains(':') {
-                    return Err(format!("IPA 压缩包包含非法路径条目（{raw_name}），已拒绝处理。"));
+                    return Err(format!(
+                        "IPA 压缩包包含非法路径条目（{raw_name}），已拒绝处理。"
+                    ));
                 }
                 normalized.push(seg);
             }
@@ -247,8 +251,8 @@ pub fn inspect_ipa(
 
     let app_dir_name = main_app_dir_name
         .ok_or_else(|| "IPA 压缩包内未找到 Payload/*.app 应用目录。".to_string())?;
-    let info_idx = main_info_index
-        .ok_or_else(|| "IPA 应用包内缺少主 Info.plist 文件。".to_string())?;
+    let info_idx =
+        main_info_index.ok_or_else(|| "IPA 应用包内缺少主 Info.plist 文件。".to_string())?;
 
     let info_bytes = {
         let mut entry = archive
@@ -316,30 +320,29 @@ pub fn inspect_ipa(
     let mut resolved_extensions: BTreeSet<String> = BTreeSet::new();
     let mut handled_ext_dirs: BTreeSet<String> = BTreeSet::new();
     for (ext_dir, idx) in extension_plist_indices {
-        if let Ok(mut entry) = archive.by_index(idx) {
-            if let Ok(bytes) = read_bounded_zip_entry(&mut entry, MAX_INFO_PLIST_BYTES) {
-                if let Ok(plist::Value::Dictionary(ed)) = plist::from_bytes(&bytes) {
-                    let ext_id = ed
-                        .get("CFBundleIdentifier")
-                        .and_then(|v| v.as_string())
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty());
-                    let ext_name = ed
-                        .get("CFBundleDisplayName")
-                        .or_else(|| ed.get("CFBundleName"))
-                        .and_then(|v| v.as_string())
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty());
-                    let label = match (ext_name, ext_id) {
-                        (Some(n), Some(id)) => format!("{n} ({id})"),
-                        (None, Some(id)) => id.to_string(),
-                        (Some(n), None) => format!("{n} ({ext_dir})"),
-                        (None, None) => ext_dir.clone(),
-                    };
-                    resolved_extensions.insert(label);
-                    handled_ext_dirs.insert(ext_dir);
-                }
-            }
+        if let Ok(mut entry) = archive.by_index(idx)
+            && let Ok(bytes) = read_bounded_zip_entry(&mut entry, MAX_INFO_PLIST_BYTES)
+            && let Ok(plist::Value::Dictionary(ed)) = plist::from_bytes(&bytes)
+        {
+            let ext_id = ed
+                .get("CFBundleIdentifier")
+                .and_then(|v| v.as_string())
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let ext_name = ed
+                .get("CFBundleDisplayName")
+                .or_else(|| ed.get("CFBundleName"))
+                .and_then(|v| v.as_string())
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let label = match (ext_name, ext_id) {
+                (Some(n), Some(id)) => format!("{n} ({id})"),
+                (None, Some(id)) => id.to_string(),
+                (Some(n), None) => format!("{n} ({ext_dir})"),
+                (None, None) => ext_dir.clone(),
+            };
+            resolved_extensions.insert(label);
+            handled_ext_dirs.insert(ext_dir);
         }
     }
     for ext_dir in extension_names {
@@ -368,8 +371,7 @@ pub fn extract_ipa_streaming(
     dest_dir: &Path,
     skip_extensions: bool,
 ) -> Result<PathBuf, String> {
-    std::fs::create_dir_all(dest_dir)
-        .map_err(|e| format!("创建解压工作目录失败：{e}"))?;
+    std::fs::create_dir_all(dest_dir).map_err(|e| format!("创建解压工作目录失败：{e}"))?;
 
     let file = File::open(ipa_path).map_err(|e| format!("打开 IPA 压缩包失败：{e}"))?;
     let mut archive = ZipArchive::new(file).map_err(|e| format!("解析 IPA ZIP 失败：{e}"))?;
@@ -437,8 +439,7 @@ pub fn extract_ipa_streaming(
                 continue;
             }
             if let Some(parent) = out_path.parent() {
-                std::fs::create_dir_all(parent)
-                    .map_err(|e| format!("创建父目录失败：{e}"))?;
+                std::fs::create_dir_all(parent).map_err(|e| format!("创建父目录失败：{e}"))?;
             }
             #[cfg(unix)]
             {
@@ -450,8 +451,7 @@ pub fn extract_ipa_streaming(
             }
         } else {
             if let Some(parent) = out_path.parent() {
-                std::fs::create_dir_all(parent)
-                    .map_err(|e| format!("创建父目录失败：{e}"))?;
+                std::fs::create_dir_all(parent).map_err(|e| format!("创建父目录失败：{e}"))?;
             }
             let mut out_file = File::create(&out_path)
                 .map_err(|e| format!("创建文件 {} 失败：{e}", out_path.display()))?;
@@ -464,7 +464,9 @@ pub fn extract_ipa_streaming(
                 }
                 total_extracted = total_extracted.saturating_add(n as u64);
                 if total_extracted > MAX_EXTRACTED_BYTES {
-                    return Err("IPA 解压后总体积超过 3 GB 安全上限（疑似压缩炸弹），已中止解压。".into());
+                    return Err(
+                        "IPA 解压后总体积超过 3 GB 安全上限（疑似压缩炸弹），已中止解压。".into(),
+                    );
                 }
                 std::io::Write::write_all(&mut out_file, &copy_buf[..n])
                     .map_err(|e| format!("写入解压文件 {} 失败：{e}", out_path.display()))?;

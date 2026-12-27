@@ -53,9 +53,7 @@ pub fn data_dir() -> PathBuf {
         .or_else(|| {
             directories::BaseDirs::new().map(|b| b.data_local_dir().join("MistakeBookSetup"))
         })
-        .or_else(|| {
-            directories::UserDirs::new().map(|u| u.home_dir().join(".mistakebook-setup"))
-        })
+        .or_else(|| directories::UserDirs::new().map(|u| u.home_dir().join(".mistakebook-setup")))
         .unwrap_or_else(|| {
             std::env::current_dir()
                 .unwrap_or_else(|_| PathBuf::from("."))
@@ -88,8 +86,16 @@ fn win32_replace_file(from: &Path, to: &Path) -> std::io::Result<()> {
         ) -> i32;
     }
 
-    let from_wide: Vec<u16> = from.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
-    let to_wide: Vec<u16> = to.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
+    let from_wide: Vec<u16> = from
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let to_wide: Vec<u16> = to
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
     let ok = unsafe {
         MoveFileExW(
             from_wide.as_ptr(),
@@ -165,7 +171,22 @@ pub fn atomic_write_private(path: &Path, data: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
-fn is_disallowed_mirror_host(host: &str) -> bool {
+fn is_disallowed_ipv4(v4: std::net::Ipv4Addr) -> bool {
+    let oct = v4.octets();
+    v4.is_loopback()
+        || v4.is_private()
+        || v4.is_link_local()
+        || v4.is_broadcast()
+        || v4.is_multicast()
+        || v4.is_unspecified()
+        || oct[0] == 0 // "This network" 0.0.0.0/8
+        || (oct[0] == 100 && (oct[1] & 0b1100_0000) == 64) // CGNAT 100.64.0.0/10
+        || (oct[0] == 192 && oct[1] == 0 && oct[2] == 0) // IETF protocol 192.0.0.0/24
+        || (oct[0] == 198 && (oct[1] == 18 || oct[1] == 19)) // Benchmarking 198.18.0.0/15
+        || oct[0] >= 240 // Reserved 240.0.0.0/4
+}
+
+pub(crate) fn is_disallowed_mirror_host(host: &str) -> bool {
     let trimmed = host.trim().trim_end_matches('.');
     if trimmed.is_empty() {
         return true;
@@ -185,18 +206,7 @@ fn is_disallowed_mirror_host(host: &str) -> bool {
         .unwrap_or(&lower);
     if let Ok(ip) = ip_str.parse::<std::net::IpAddr>() {
         return match ip {
-            std::net::IpAddr::V4(v4) => {
-                let oct = v4.octets();
-                v4.is_loopback()
-                    || v4.is_private()
-                    || v4.is_link_local()
-                    || v4.is_broadcast()
-                    || v4.is_multicast()
-                    || v4.is_unspecified()
-                    || (oct[0] == 100 && (oct[1] & 0b1100_0000) == 64) // CGNAT 100.64.0.0/10
-                    || (oct[0] == 192 && oct[1] == 0 && oct[2] == 0) // IETF protocol 192.0.0.0/24
-                    || (oct[0] == 198 && (oct[1] == 18 || oct[1] == 19)) // Benchmarking 198.18.0.0/15
-            }
+            std::net::IpAddr::V4(v4) => is_disallowed_ipv4(v4),
             std::net::IpAddr::V6(v6) => {
                 let seg0 = v6.segments()[0];
                 v6.is_loopback()
@@ -204,16 +214,8 @@ fn is_disallowed_mirror_host(host: &str) -> bool {
                     || v6.is_multicast()
                     || (seg0 & 0xfe00) == 0xfc00 // Unique local fc00::/7
                     || (seg0 & 0xffc0) == 0xfe80 // Link-local fe80::/10
-                    || v6.to_ipv4_mapped().is_some_and(|v4| {
-                        let oct = v4.octets();
-                        v4.is_loopback()
-                            || v4.is_private()
-                            || v4.is_link_local()
-                            || v4.is_broadcast()
-                            || v4.is_multicast()
-                            || v4.is_unspecified()
-                            || (oct[0] == 100 && (oct[1] & 0b1100_0000) == 64)
-                    })
+                    || v6.to_ipv4_mapped().is_some_and(is_disallowed_ipv4)
+                    || v6.to_ipv4().is_some_and(is_disallowed_ipv4)
             }
         };
     }
@@ -225,8 +227,9 @@ pub fn validate_https_mirror(raw: &str) -> Result<String, String> {
     if trimmed.is_empty() {
         return Ok(String::new());
     }
-    let parsed = url::Url::parse(trimmed)
-        .map_err(|_| "GitHub 镜像地址格式无效，请填写完整的 https:// 网址（或留空）。".to_string())?;
+    let parsed = url::Url::parse(trimmed).map_err(|_| {
+        "GitHub 镜像地址格式无效，请填写完整的 https:// 网址（或留空）。".to_string()
+    })?;
     if parsed.scheme() != "https" {
         return Err("为防止中间人篡改安装包，GitHub 镜像仅支持 https:// 地址。".into());
     }
@@ -265,7 +268,10 @@ pub fn validate_anisette_url(raw: &str) -> Result<String, String> {
     match parsed.scheme() {
         "https" => Ok(trimmed.trim_end_matches('/').to_string()),
         "http" if is_local => Ok(trimmed.trim_end_matches('/').to_string()),
-        _ => Err("Anisette 服务器地址必须使用 https://（仅本地 localhost / 127.0.0.1 允许 http://）。".into()),
+        _ => Err(
+            "Anisette 服务器地址必须使用 https://（仅本地 localhost / 127.0.0.1 允许 http://）。"
+                .into(),
+        ),
     }
 }
 
@@ -441,6 +447,8 @@ pub struct AuthSession {
     pub sideloader: Sideloader<MaxCertsCallbackBox, ExtensionsBehaviorCallbackBox>,
 }
 
+type CertRevokePending = (u64, oneshot::Sender<Option<Vec<String>>>);
+
 pub struct AppState {
     pub auth: Arc<Mutex<Option<AuthSession>>>,
     pub signed_in_apple_id: RwLock<Option<String>>,
@@ -448,7 +456,7 @@ pub struct AppState {
     pub active_op: StdMutex<Option<ActiveOperation>>,
     pub twofa_tx: Mutex<Option<(u64, oneshot::Sender<TwoFactorCallbackResponse>)>>,
     pub twofa_nonce: AtomicU64,
-    pub cert_revoke_tx: Mutex<Option<(u64, oneshot::Sender<Option<Vec<String>>>)>>,
+    pub cert_revoke_tx: Mutex<Option<CertRevokePending>>,
     pub cert_revoke_nonce: AtomicU64,
     pub clipboard_op_lock: Mutex<()>,
     pub clipboard_sync_lock: StdMutex<()>,
@@ -502,5 +510,12 @@ mod tests {
         assert!(validate_https_mirror("https://[fc00::1]").is_err());
         assert!(validate_https_mirror("https://[fe80::1]").is_err());
         assert!(validate_https_mirror("https://[::ffff:127.0.0.1]").is_err());
+        assert!(validate_https_mirror("https://[::ffff:192.0.0.1]").is_err());
+        assert!(validate_https_mirror("https://[::ffff:198.18.0.1]").is_err());
+        assert!(validate_https_mirror("https://[::ffff:0.0.0.1]").is_err());
+        assert!(validate_https_mirror("https://[::ffff:240.0.0.1]").is_err());
+        assert!(validate_https_mirror("https://[::127.0.0.1]").is_err());
+        assert!(validate_https_mirror("https://0.0.0.1").is_err());
+        assert!(validate_https_mirror("https://240.0.0.1").is_err());
     }
 }
