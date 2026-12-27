@@ -6,6 +6,7 @@ import {
   ArrowLeft,
   ArrowUp,
   ChevronDown,
+  ChevronLeft,
   ChevronUp,
   Columns2,
   FileDown,
@@ -1506,21 +1507,23 @@ export function PrintPage({ questionIds, initialFolderId = null, onBack }: Print
         </header>
       ) : (
         <header
-          className="no-print pointer-events-none fixed inset-x-0 top-0 z-30 flex justify-center px-3"
-          style={{ paddingTop: 'calc(var(--safe-top) + 10px)' }}
+          className="no-print pointer-events-none fixed inset-x-0 top-0 z-30 flex justify-center px-4"
+          style={{ paddingTop: 'calc(var(--safe-top) + 8px)' }}
         >
-          <div className="lg-bar pointer-events-auto flex w-full max-w-2xl items-center justify-between gap-2 rounded-full px-2 py-1.5">
+          {/* iOS 26+ 悬浮玻璃按钮组：返回 | 纸张·页数 | 排版 · PDF · 打印 */}
+          <div className="pointer-events-auto flex w-full max-w-2xl items-center justify-between gap-2">
             <button
               type="button"
               onClick={onBack}
               aria-label={t('common.back')}
-              className="lg-pill-btn h-9 shrink-0 px-3 text-[13px] font-medium"
+              title={t('common.back')}
+              data-shape="circle"
+              className="lg-glass-btn"
             >
-              <ArrowLeft className="h-4 w-4" />
-              <span className="inline">{t('common.back')}</span>
+              <ChevronLeft className="h-[22px] w-[22px] -translate-x-px" strokeWidth={2.2} />
             </button>
 
-            <div className="flex min-w-0 items-center gap-1.5 px-1 text-[13px] text-[var(--lg-text)]">
+            <div className="lg-glass-btn pointer-events-none min-w-0 gap-1.5 px-3.5 text-[13px] font-medium">
               <span className="truncate font-semibold">{localizedPaperLabel}</span>
               <span className="text-[var(--lg-text-tertiary)]" aria-hidden="true">·</span>
               <span className="shrink-0 tabular-nums text-[var(--lg-text-secondary)]">
@@ -1530,7 +1533,7 @@ export function PrintPage({ questionIds, initialFolderId = null, onBack }: Print
               </span>
             </div>
 
-            <div className="flex shrink-0 items-center gap-1.5">
+            <div className="flex shrink-0 items-center gap-2">
               <button
                 type="button"
                 onClick={() => {
@@ -1538,14 +1541,12 @@ export function PrintPage({ questionIds, initialFolderId = null, onBack }: Print
                   setControlsOpen((v) => !v);
                 }}
                 aria-expanded={controlsOpen}
-                className={`lg-pill-btn h-9 whitespace-nowrap px-3 text-[13px] font-medium ${
-                  controlsOpen
-                    ? 'bg-[var(--lg-accent-soft)] text-[var(--lg-accent)]'
-                    : ''
-                }`}
+                aria-label={t('print.layoutBtnShort')}
+                title={t('print.layoutBtnShort')}
+                data-shape="circle"
+                className={`lg-glass-btn ${controlsOpen ? 'text-[var(--lg-accent)]' : ''}`}
               >
-                <SlidersHorizontal className="h-3.5 w-3.5 shrink-0" />
-                <span>{t('print.layoutBtnShort')}</span>
+                <SlidersHorizontal className="h-[18px] w-[18px]" strokeWidth={1.9} />
               </button>
 
               <button
@@ -1558,29 +1559,23 @@ export function PrintPage({ questionIds, initialFolderId = null, onBack }: Print
                     : t('print.exportPdf')
                 }
                 aria-label={t('print.exportPdf')}
-                className="lg-pill-btn h-9 whitespace-nowrap px-2.5 text-[13px] font-medium text-[var(--lg-accent)] sm:px-3"
+                data-shape="circle"
+                className="lg-glass-btn"
               >
                 {isExportingPdf ? (
-                  <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" />
+                  <Loader2 className="h-[18px] w-[18px] animate-spin" />
                 ) : (
-                  <FileDown className="h-3.5 w-3.5 shrink-0" />
+                  <FileDown className="h-[18px] w-[18px]" strokeWidth={1.9} />
                 )}
-                <span className="hidden sm:inline">
-                  {isExportingPdf ? t('print.exportingShort') : 'PDF'}
-                </span>
               </button>
 
               <button
                 type="button"
                 disabled={printQuestions.length === 0 || isPrinting || isExportingPdf}
                 onClick={handlePrint}
-                className="lg-primary-pill h-9 whitespace-nowrap px-3.5 text-[13px] font-semibold"
+                className="lg-primary-pill h-11 whitespace-nowrap px-4 text-[15px] font-semibold"
               >
-                {isPrinting ? (
-                  <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" />
-                ) : (
-                  <Printer className="h-3.5 w-3.5 shrink-0" />
-                )}
+                {isPrinting && <Loader2 className="h-4 w-4 shrink-0 animate-spin" />}
                 <span>{t('common.print')}</span>
               </button>
             </div>

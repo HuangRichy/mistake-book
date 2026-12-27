@@ -806,7 +806,7 @@ export function LibraryPage({
           className="no-print px-5 pb-3 transition-[opacity,transform] duration-200"
           style={{
             paddingTop: 'calc(var(--safe-top) + 20px)',
-            opacity: isScrolled ? 0.18 : 1,
+            opacity: isScrolled ? 0 : 1,
             transform: isScrolled ? 'translateY(-4px) scale(0.985)' : 'translateY(0) scale(1)',
             transformOrigin: 'left center',
           }}
@@ -850,9 +850,10 @@ export function LibraryPage({
                 onClick={() => onGoPrint([], activePrintFolderId)}
                 title={t('library.printLayout')}
                 aria-label={t('library.printLayout')}
-                className="lg-pill-btn flex h-9 w-9 shrink-0 items-center justify-center text-[var(--lg-accent)]"
+                data-shape="circle"
+                className="lg-glass-btn"
               >
-                <Printer className="h-[18px] w-[18px]" />
+                <Printer className="h-[19px] w-[19px]" strokeWidth={1.9} />
               </button>
             )}
           </div>
@@ -896,8 +897,8 @@ export function LibraryPage({
                     setActiveFolder(FOLDER_FILTER_ALL);
                     closeFolderMenu(true);
                   }}
-                  className={`flex w-full items-center justify-between gap-2 rounded-[12px] px-3 py-2 text-left text-[14px] font-medium text-[var(--lg-text)] hover:bg-[var(--lg-surface-secondary)] focus-visible:bg-[var(--lg-surface-secondary)] focus-visible:outline-none active:bg-[var(--lg-surface-secondary)] ${
-                    isAndroidM3 ? 'min-h-[48px]' : 'min-h-[40px]'
+                  className={`flex w-full items-center justify-between gap-2 rounded-[14px] px-3 py-2 text-left text-[15px] font-medium text-[var(--lg-text)] hover:bg-[var(--lg-surface-secondary)] focus-visible:bg-[var(--lg-surface-secondary)] focus-visible:outline-none active:bg-[var(--lg-surface-secondary)] ${
+                    isAndroidM3 ? 'min-h-[48px]' : 'min-h-[44px]'
                   }`}
                 >
                   <span className="truncate">{t('library.allQuestions')}</span>
@@ -918,8 +919,8 @@ export function LibraryPage({
                     setActiveFolder(FOLDER_FILTER_UNCATEGORIZED);
                     closeFolderMenu(true);
                   }}
-                  className={`flex w-full items-center justify-between gap-2 rounded-[12px] px-3 py-2 text-left text-[14px] font-medium text-[var(--lg-text)] hover:bg-[var(--lg-surface-secondary)] focus-visible:bg-[var(--lg-surface-secondary)] focus-visible:outline-none active:bg-[var(--lg-surface-secondary)] ${
-                    isAndroidM3 ? 'min-h-[48px]' : 'min-h-[40px]'
+                  className={`flex w-full items-center justify-between gap-2 rounded-[14px] px-3 py-2 text-left text-[15px] font-medium text-[var(--lg-text)] hover:bg-[var(--lg-surface-secondary)] focus-visible:bg-[var(--lg-surface-secondary)] focus-visible:outline-none active:bg-[var(--lg-surface-secondary)] ${
+                    isAndroidM3 ? 'min-h-[48px]' : 'min-h-[44px]'
                   }`}
                 >
                   <span className="inline-flex min-w-0 items-center gap-2">
@@ -948,8 +949,8 @@ export function LibraryPage({
                         setActiveFolder(folder.id);
                         closeFolderMenu(true);
                       }}
-                      className={`flex w-full items-center justify-between gap-2 rounded-[12px] px-3 py-2 text-left text-[14px] font-medium text-[var(--lg-text)] hover:bg-[var(--lg-surface-secondary)] focus-visible:bg-[var(--lg-surface-secondary)] focus-visible:outline-none active:bg-[var(--lg-surface-secondary)] ${
-                        isAndroidM3 ? 'min-h-[48px]' : 'min-h-[40px]'
+                      className={`flex w-full items-center justify-between gap-2 rounded-[14px] px-3 py-2 text-left text-[15px] font-medium text-[var(--lg-text)] hover:bg-[var(--lg-surface-secondary)] focus-visible:bg-[var(--lg-surface-secondary)] focus-visible:outline-none active:bg-[var(--lg-surface-secondary)] ${
+                        isAndroidM3 ? 'min-h-[48px]' : 'min-h-[44px]'
                       }`}
                     >
                       <span className="inline-flex min-w-0 items-center gap-2">
@@ -981,8 +982,8 @@ export function LibraryPage({
                     closeFolderMenu(false);
                     setFolderManageOpen(true);
                   }}
-                  className={`flex w-full items-center gap-2 rounded-[12px] px-3 py-2 text-left text-[14px] font-medium text-[var(--lg-accent)] hover:bg-[var(--lg-surface-secondary)] focus-visible:bg-[var(--lg-surface-secondary)] focus-visible:outline-none active:bg-[var(--lg-surface-secondary)] ${
-                    isAndroidM3 ? 'min-h-[48px]' : 'min-h-[40px]'
+                  className={`flex w-full items-center gap-2 rounded-[14px] px-3 py-2 text-left text-[15px] font-medium text-[var(--lg-accent)] hover:bg-[var(--lg-surface-secondary)] focus-visible:bg-[var(--lg-surface-secondary)] focus-visible:outline-none active:bg-[var(--lg-surface-secondary)] ${
+                    isAndroidM3 ? 'min-h-[48px]' : 'min-h-[44px]'
                   }`}
                 >
                   <FolderCog className="h-4 w-4 shrink-0" />
@@ -1168,8 +1169,9 @@ export function LibraryPage({
                 className={
                   isAndroidM3
                     ? 'm3-filter-chip shrink-0'
-                    : 'lg-chip h-8 shrink-0 px-3 text-[13px] font-medium'
+                    : 'lg-chip h-8 shrink-0 px-3.5 text-[13px] font-medium'
                 }
+                data-variant={isAndroidM3 ? undefined : 'plain'}
               >
                 {isAndroidM3 && isActive && (
                   <Check className="h-3.5 w-3.5 shrink-0" strokeWidth={2.5} />
@@ -1181,8 +1183,8 @@ export function LibraryPage({
                       isAndroidM3
                         ? 'opacity-80'
                         : isActive
-                          ? 'text-white/85'
-                          : 'text-[var(--lg-text-secondary)]'
+                          ? 'opacity-60'
+                          : 'text-[var(--lg-text-tertiary)]'
                     }`}
                   >
                     {count}
@@ -1266,16 +1268,14 @@ export function LibraryPage({
             ))}
           </div>
         ) : allQuestions.length === 0 ? (
-          <div className="flex flex-col items-center justify-center px-6 py-20 text-center">
-            <BookOpen
-              className="mb-4 h-11 w-11 text-[var(--lg-text-tertiary)]"
-              strokeWidth={1.3}
-              aria-hidden="true"
-            />
-            <h3 className="text-[18px] font-semibold tracking-[-0.015em] text-[var(--lg-text)]">
+          <div className="lg-animate-fade-in flex flex-col items-center justify-center px-6 py-20 text-center">
+            <span className="lg-hero-glyph mb-6" aria-hidden="true">
+              <BookOpen className="h-9 w-9" strokeWidth={1.6} />
+            </span>
+            <h3 className="text-[22px] font-semibold tracking-[-0.02em] text-[var(--lg-text)]">
               {t('library.emptyAllTitle')}
             </h3>
-            <p className="mt-1.5 text-[14px] text-[var(--lg-text-secondary)]">
+            <p className="mt-2 max-w-[260px] text-[15px] leading-relaxed text-[var(--lg-text-secondary)]">
               {t('library.emptyAllDesc')}
             </p>
           </div>
@@ -1383,18 +1383,22 @@ export function LibraryPage({
           </div>
         ) : (
           <div
-            className="no-print lg-animate-spring-up fixed left-3 right-3 z-30 mx-auto max-w-md"
-            style={{ bottom: 'calc(84px + env(safe-area-inset-bottom))' }}
+            className="no-print lg-animate-spring-up fixed left-6 right-6 z-30 mx-auto max-w-[360px]"
+            style={{ bottom: 'calc(80px + var(--safe-bottom))' }}
           >
-            <div className="lg-capsule flex items-center justify-between gap-1.5 p-1.5">
+            {/* iOS 26+ 悬浮工具条：次级操作仅保留图标，主操作承载数量 */}
+            <div
+              className="lg-capsule flex items-center gap-1 p-1.5"
+              style={{ background: 'var(--lg-glass-bg-strong)' }}
+            >
               <button
                 type="button"
                 onClick={handleClearSelection}
                 aria-label={t('library.clearSelection')}
                 title={t('library.clearSelection')}
-                className="lg-icon-btn h-10 w-10"
+                className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-[var(--lg-text-secondary)] transition active:scale-90 active:bg-[var(--lg-surface-secondary)]"
               >
-                <X className="h-4 w-4" />
+                <X className="h-[18px] w-[18px]" strokeWidth={2} />
               </button>
 
               <button
@@ -1403,25 +1407,27 @@ export function LibraryPage({
                   void haptics.impactLight();
                   setBatchMoveOpen(true);
                 }}
-                className="lg-pill-btn h-10 shrink-0 whitespace-nowrap px-3 text-[13px] font-medium text-[var(--lg-text)]"
+                aria-label={t('common.move')}
+                title={t('common.move')}
+                className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-[var(--lg-text)] transition active:scale-90 active:bg-[var(--lg-surface-secondary)]"
               >
-                <FolderInput className="h-4 w-4 text-[var(--lg-accent)]" />
-                <span>{t('common.move')}</span>
+                <FolderInput className="h-[19px] w-[19px]" strokeWidth={1.8} />
               </button>
 
               <button
                 type="button"
                 onClick={handleRequestBatchDelete}
-                className="inline-flex h-10 shrink-0 items-center gap-1 whitespace-nowrap rounded-full bg-[var(--lg-red-soft)] px-3 text-[13px] font-semibold tabular-nums text-[var(--lg-red)] transition active:scale-95"
+                aria-label={t('library.deleteCount', { count: validSelectedIds.length })}
+                title={t('library.deleteCount', { count: validSelectedIds.length })}
+                className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-[var(--lg-red)] transition active:scale-90 active:bg-[var(--lg-red-soft)]"
               >
-                <Trash2 className="h-4 w-4 shrink-0" />
-                <span>{t('library.deleteCount', { count: validSelectedIds.length })}</span>
+                <Trash2 className="h-[19px] w-[19px]" strokeWidth={1.8} />
               </button>
 
               <button
                 type="button"
                 onClick={() => onGoPrint(validSelectedIds, activePrintFolderId)}
-                className="lg-primary-pill h-10 min-w-0 flex-1 whitespace-nowrap px-3.5 text-[13px] font-semibold tabular-nums"
+                className="lg-primary-pill ml-1 h-11 min-w-0 flex-1 whitespace-nowrap px-4 text-[15px] font-semibold tabular-nums"
               >
                 <Printer className="h-4 w-4 shrink-0" />
                 <span className="truncate">{t('library.printCount', { count: validSelectedIds.length })}</span>
@@ -1496,10 +1502,10 @@ export function LibraryPage({
               </div>
             ) : (
               <div
-                className="lg-popover w-full max-w-[300px] overflow-hidden"
+                className="lg-popover lg-alert w-full max-w-[300px] overflow-hidden"
                 onClick={(e) => e.stopPropagation()}
               >
-                <div className="space-y-2 px-5 pb-4 pt-5 text-center">
+                <div className="space-y-2 px-5 pb-4 pt-6 text-center">
                   <h3
                     id="batch-delete-dialog-title"
                     className="text-[17px] font-semibold text-[var(--lg-text)]"
@@ -1515,7 +1521,7 @@ export function LibraryPage({
                     </div>
                   )}
                 </div>
-                <div className="grid grid-cols-2 border-t border-[var(--lg-separator)]">
+                <div className="lg-alert-actions">
                   <button
                     type="button"
                     disabled={batchDeleting}
@@ -1524,7 +1530,7 @@ export function LibraryPage({
                       setBatchDeleteOpen(false);
                       setBatchDeleteError(null);
                     }}
-                    className="min-h-[48px] border-r border-[var(--lg-separator)] text-[16px] font-medium text-[var(--lg-accent)] active:bg-[var(--lg-surface-secondary)] disabled:opacity-45"
+                    className="lg-alert-btn"
                   >
                     {t('common.cancel')}
                   </button>
@@ -1532,7 +1538,8 @@ export function LibraryPage({
                     type="button"
                     disabled={batchDeleting}
                     onClick={() => void handleConfirmBatchDelete()}
-                    className="inline-flex min-h-[48px] items-center justify-center gap-1.5 text-[16px] font-semibold text-[var(--lg-red)] active:bg-[var(--lg-red-soft)] disabled:opacity-45"
+                    data-tone="destructive"
+                    className="lg-alert-btn"
                   >
                     {batchDeleting && <Loader2 className="h-4 w-4 animate-spin" />}
                     <span>{t('common.delete')}</span>

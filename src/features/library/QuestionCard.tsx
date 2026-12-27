@@ -135,10 +135,11 @@ export const QuestionCard = memo(function QuestionCard({
         }
       }}
       style={m3SelectedStyle}
+      data-selected={!isAndroidM3 && selected ? 'true' : undefined}
       className={`${
         isAndroidM3
           ? `${selected ? 'm3-card-elevated ring-2 ring-[var(--md-sys-color-primary)]' : 'lg-card'} m3-state-layer`
-          : `lg-card active:scale-[0.992] ${selected ? 'ring-[1.5px] ring-[var(--lg-accent)]' : ''}`
+          : 'lg-card active:scale-[0.985]'
       } group relative cursor-pointer p-4 transition-all duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--lg-accent)]`}
     >
       {/* 极简顶行：勾选圈 + 微字学科/来源 + 日期 */}
@@ -221,7 +222,7 @@ export const QuestionCard = memo(function QuestionCard({
 
       {/* 左侧细竖线用户手记（Apple Notes 极简留白） */}
       {userNote && (
-        <div className="mt-3.5 border-t border-[var(--lg-separator)] pt-3">
+        <div className="mt-3">
           <p className="lg-note line-clamp-2">{userNote}</p>
         </div>
       )}

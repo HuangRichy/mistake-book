@@ -689,10 +689,10 @@ export function App() {
             </>
           )}
 
-          {/* 顶部悬浮动态收敛导航栏：下滑后中央浮现紧凑标题胶囊（拍题工作台与原生错题本顶栏态自动避让） */}
+          {/* 顶部动态收敛导航栏：下滑后大标题收敛为居中紧凑标题，依托顶部柔化层无需胶囊底（拍题工作台与原生错题本顶栏态自动避让） */}
           <header
             className="no-print pointer-events-none fixed left-1/2 top-0 z-[26] flex w-full max-w-md -translate-x-1/2 items-center justify-center px-4"
-            style={{ paddingTop: 'calc(var(--safe-top) + 10px)' }}
+            style={{ paddingTop: 'calc(var(--safe-top) + 8px)' }}
           >
             <button
               type="button"
@@ -702,14 +702,10 @@ export function App() {
               }}
               aria-hidden={!showFloatingTitle}
               tabIndex={showFloatingTitle ? 0 : -1}
-              className={`lg-capsule min-h-[34px] px-4 py-1.5 transition-all duration-300 ${
-                showFloatingTitle
-                  ? 'pointer-events-auto translate-y-0 scale-100 opacity-100'
-                  : 'pointer-events-none -translate-y-2 scale-90 opacity-0'
+              data-visible={showFloatingTitle ? 'true' : 'false'}
+              className={`lg-inline-title flex min-h-[44px] items-center px-4 ${
+                showFloatingTitle ? 'pointer-events-auto' : 'pointer-events-none'
               }`}
-              style={{
-                transitionTimingFunction: 'var(--lg-spring)',
-              }}
             >
               <span className="lg-nav-title block whitespace-nowrap">
                 {currentTabMeta.pageTitle}
@@ -755,7 +751,7 @@ export function App() {
               className="no-print px-5 pb-3 transition-[opacity,transform] duration-200"
               style={{
                 paddingTop: 'calc(var(--safe-top) + 20px)',
-                opacity: isScrolled ? 0.18 : 1,
+                opacity: isScrolled ? 0 : 1,
                 transform: isScrolled ? 'translateY(-4px) scale(0.985)' : 'translateY(0) scale(1)',
                 transformOrigin: 'left center',
               }}
@@ -889,26 +885,26 @@ export function App() {
         </nav>
       )}
 
-      {/* 悬浮液态玻璃胶囊底栏：iOS / HarmonyOS 原生端由原生 Tab Bar 接管，Web 保留 HTML 胶囊 */}
+      {/* 悬浮液态玻璃胶囊底栏：iOS / HarmonyOS 原生端由原生 Tab Bar 接管，Web 保留 HTML 胶囊（紧凑居中 + 选中项强调色实心图标） */}
       {!isPrintPreview && !hasNativeChrome && !isAndroidM3 && !isHarmonyDesign && (
         <nav
           aria-label={t('app.nav.ariaLabel')}
-          className="no-print fixed left-1/2 z-30 w-[calc(100%-24px)] max-w-[424px] -translate-x-1/2"
-          style={{ bottom: 'calc(12px + var(--safe-bottom))' }}
+          className="no-print fixed left-1/2 z-30 w-[calc(100%-48px)] max-w-[340px] -translate-x-1/2"
+          style={{ bottom: 'calc(10px + var(--safe-bottom))' }}
         >
-          <div className="lg-capsule relative p-[5px]">
-            {/* 液态滑动玻璃透镜滑块（3-Tab 等分宽度与偏移） */}
+          <div className="lg-capsule relative p-1">
+            {/* 选中透镜滑块（3-Tab 等分宽度与偏移） */}
             <span
               aria-hidden="true"
               className="lg-tab-lens"
               style={{
-                width: 'calc((100% - 10px) / 3)',
+                width: 'calc((100% - 8px) / 3)',
                 transform: `translateX(${activeTabIndex * 100}%)`,
               }}
             />
 
-            <div className="relative z-10 grid h-[52px] grid-cols-3">
-              {navTabs.map(({ key, label, icon: Icon }) => {
+            <div className="relative z-10 grid h-[54px] grid-cols-3">
+              {navTabs.map(({ key, label }) => {
                 const isActive = activeTab === key;
                 return (
                   <button
@@ -916,20 +912,11 @@ export function App() {
                     type="button"
                     onClick={() => switchTab(key)}
                     aria-current={isActive ? 'page' : undefined}
-                    className={`relative flex flex-col items-center justify-center gap-0.5 rounded-full transition-transform duration-200 active:scale-[0.92] ${
-                      isActive
-                        ? 'text-[var(--lg-lens-text)]'
-                        : 'text-[var(--lg-text-secondary)]'
-                    }`}
-                    style={{ transitionTimingFunction: 'var(--lg-spring)' }}
+                    data-active={isActive ? 'true' : 'false'}
+                    className="lg-tabbar-item"
                   >
-                    <Icon
-                      className="h-[22px] w-[22px] transition-transform duration-200"
-                      strokeWidth={isActive ? 2.2 : 1.8}
-                    />
-                    <span className="text-[11px] font-medium leading-none tracking-[0.01em]">
-                      {label}
-                    </span>
+                    <M3NavIcon tab={key} active={isActive} />
+                    <span className="lg-tabbar-label">{label}</span>
                   </button>
                 );
               })}

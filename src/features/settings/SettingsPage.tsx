@@ -171,10 +171,21 @@ interface SettingsIndexRowProps {
   onClick: () => void;
 }
 
+/** 设置首页「打印与导出」摘要使用的占位符本地化词 */
+const PDF_TOKEN_SUMMARY_KEYS = {
+  folder: 'print.filename.token.folder',
+  title: 'print.filename.token.title',
+  subject: 'print.filename.token.subject',
+  date: 'print.filename.token.date',
+  dateCompact: 'print.filename.token.dateCompact',
+  count: 'print.filename.token.count',
+} as const satisfies Record<string, TranslationKey>;
+
 /**
  * 设置一级索引行：
  * - Android 端呈现 Material 3 两行列表项（40dp 色调圆标 + 主标题 + 副标题摘要 + 轻指引箭头）
- * - iOS / Web / 鸿蒙端保持原样 29pt 彩色圆角图标 + 标题 + 右侧短摘要 + 「›」
+ * - iOS / Web 端：着色浅底圆角图标 + 标题 + 右侧短摘要 + 「›」
+ * - 鸿蒙端保持原样实心彩色圆角图标
  */
 function SettingsIndexRow({
   title,
@@ -184,6 +195,7 @@ function SettingsIndexRow({
   onClick,
 }: SettingsIndexRowProps) {
   const isAndroidM3 = useIsAndroidM3();
+  const isHarmonyDesign = useIsHarmonyDesign();
 
   if (isAndroidM3) {
     return (
@@ -218,12 +230,14 @@ function SettingsIndexRow({
       type="button"
       onClick={onClick}
       data-has-icon="true"
-      className="lg-list-row lg-settings-index-row min-h-[50px] py-2.5"
+      className="lg-list-row lg-settings-index-row min-h-[52px] py-2.5"
     >
+      {/* iOS / Web：着色浅底图标（克制、不抢标题）；鸿蒙保留实心彩色图标 */}
       <span
         aria-hidden="true"
         className="lg-row-icon"
-        style={{ background: iconColor }}
+        data-tone={isHarmonyDesign ? undefined : 'tinted'}
+        style={isHarmonyDesign ? { background: iconColor } : { color: iconColor }}
       >
         <Icon className="h-[17px] w-[17px]" strokeWidth={2.1} />
       </span>
@@ -1092,6 +1106,12 @@ export function SettingsPage() {
       : t('advanced.pipeline.singlePass');
 
   const hideIosSigning = isAndroidM3 || isHarmonyDesign;
+  // 设置首页摘要：将文件名模板占位符替换为本地化词，避免直接露出 {folder} 等原始语法
+  const printExportSummary = pdfFilenameTemplate.replace(/\{(\w+)\}/g, (raw, key: string) =>
+    key in PDF_TOKEN_SUMMARY_KEYS
+      ? t(PDF_TOKEN_SUMMARY_KEYS[key as keyof typeof PDF_TOKEN_SUMMARY_KEYS])
+      : raw,
+  );
   const currentAppVersion = normalizeVersionTag(
     typeof __APP_VERSION__ === 'string' ? __APP_VERSION__ : '0.3.2',
   );
@@ -1201,7 +1221,7 @@ export function SettingsPage() {
           />
           <SettingsIndexRow
             title={t('settings.row.printExport')}
-            value={pdfFilenameTemplate}
+            value={printExportSummary}
             icon={Printer}
             iconColor="var(--lg-icon-orange)"
             onClick={() => handleOpenSubpage('print_export')}
@@ -1272,6 +1292,13 @@ export function SettingsPage() {
           )}
         </div>
       </section>
+
+      {/* 页脚：应用名与版本号，安静收尾 */}
+      {!isAndroidM3 && (
+        <p className="lg-meta pt-2 text-center text-[var(--lg-text-tertiary)]">
+          {t('app.name')} · v{currentAppVersion}
+        </p>
+      )}
 
       {/* ==================== 原生风格二级子页 ==================== */}
       {activeSubpage === 'appearance' && (
