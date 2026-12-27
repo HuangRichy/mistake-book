@@ -9,6 +9,14 @@ import { LibraryPage } from './features/library/LibraryPage';
 import { useViewportMode } from './hooks/useViewportMode';
 import { buildNativeLocaleConfig, useI18n } from './i18n';
 import {
+  cancelAndroidUpdate,
+  isNativeAndroidUpdaterAvailable,
+  requestUnknownSourcesAndInstall,
+  retryAndroidUpdate,
+  startAndroidInAppUpdate,
+  useAndroidUpdateState,
+} from './services/update/androidAutoUpdater';
+import {
   dismissUpdateBanner,
   ignoreAvailableUpdate,
   startAutoUpdateWatcher,
@@ -35,6 +43,7 @@ import {
   resetAllOverlays,
   setNativeOverlaysSuppressed,
   subscribeCaptureDeepLink,
+  subscribeNativeOverlaysReset,
   syncNativeLocaleConfig,
 } from './utils/nativeIOSKit';
 import { useIsNativeTabBarSuppressed, useIsTabBarHidden } from './utils/nativeTabBar';
@@ -154,6 +163,9 @@ export function App() {
   const [exitToastVisible, setExitToastVisible] = useState(false);
   const hasCapturePages = useHasCapturePages();
   const autoUpdateState = useAutoUpdateState();
+  const androidUpdateState = useAndroidUpdateState();
+  const androidUpdaterAvailable = useMemo(() => isNativeAndroidUpdaterAvailable(), []);
+  const [nativeOverlayResetSeq, setNativeOverlayResetSeq] = useState(0);
   const isOverlayOpen = useIsNativeTabBarSuppressed();
   const isTabBarHidden = useIsTabBarHidden();
   const caps = usePlatformCapabilities();
@@ -178,10 +190,15 @@ export function App() {
     return () => window.cancelAnimationFrame(rafId);
   }, []);
 
-  // iOS 原生端：首帧无条件复位所有原生浮层与锁计数，根治后台挂起后 WKWebView 重载导致的串页残留
+  // iOS 原生端：首帧无条件复位所有原生浮层与锁计数，根治后台挂起后 WKWebView 重载导致的串页残留；监听原生崩溃复位以重新下发底栏可见态
   useLayoutEffect(() => {
     if (!isNativeIOS) return;
     resetAllOverlays();
+    const unsub = subscribeNativeOverlaysReset(() => {
+      lastSyncedNativeTabRef.current = null;
+      setNativeOverlayResetSeq((n) => n + 1);
+    });
+    return unsub;
   }, [isNativeIOS]);
 
   // iOS 原生端：挂载自动本地快照调度器，并检测 Documents/AutoBackup/pending-restore.zip
@@ -356,7 +373,7 @@ export function App() {
         void haptics.selection();
       }
       if (activeTab === 'library' && nextTab !== 'library' && isNativeIOS) {
-        resetAllOverlays();
+        resetAllOverlays({ preserveTabBar: true });
       }
       const nextNavIdx = NAV_TAB_KEYS.indexOf(nextTab as NavTabKey);
       if (nextNavIdx >= 0) {
@@ -524,7 +541,7 @@ export function App() {
     };
   }, [hasNativeChrome, isNativeIOS, isNativeHarmonyShell]);
 
-  // iOS / HarmonyOS 原生端：仅在显隐状态变化时切换底栏显隐，切 Tab 仅走 setActiveTab 保留原生过渡动效
+  // iOS / HarmonyOS 原生端：在显隐状态变化、切回主 Tab 根页或原生重载复位后显式对账底栏显隐，确保主 Tab 根页底栏 100% 可见
   useLayoutEffect(() => {
     if (!hasNativeChrome) return;
 
@@ -546,15 +563,23 @@ export function App() {
     if (shouldHideNativeTabBar) {
       lastSyncedNativeTabRef.current = null;
       void NativeIOSKit.hideTabBar().catch(() => undefined);
-    } else {
-      const idx = activeTabIndexRef.current;
+    } else if (activeTab === 'capture' || activeTab === 'library' || activeTab === 'settings') {
+      const idx = activeTabIndex;
       lastSyncedNativeTabRef.current = idx;
       void NativeIOSKit.showTabBar({
         activeIndex: idx,
         glassStyle: glassStyleRef.current,
       }).catch(() => undefined);
     }
-  }, [hasNativeChrome, isNativeIOS, isNativeHarmonyShell, shouldHideNativeTabBar]);
+  }, [
+    hasNativeChrome,
+    isNativeIOS,
+    isNativeHarmonyShell,
+    shouldHideNativeTabBar,
+    activeTab,
+    activeTabIndex,
+    nativeOverlayResetSeq,
+  ]);
 
   useLayoutEffect(() => {
     if (!hasNativeChrome || shouldHideNativeTabBar) return;
@@ -1203,26 +1228,96 @@ export function App() {
               )}
             </div>
             <div className="flex shrink-0 items-center gap-1.5">
-              <button
-                type="button"
-                onClick={() => {
-                  dismissUpdateBanner();
-                  switchTab('settings');
-                  window.setTimeout(() => {
-                    window.dispatchEvent(new CustomEvent('mistake-book:open-update-target'));
-                  }, 40);
-                }}
-                className="lg-primary-pill min-h-[30px] px-3 text-[12px] font-semibold"
-              >
-                {t('autoUpdate.banner.goUpdate')}
-              </button>
-              <button
-                type="button"
-                onClick={() => void ignoreAvailableUpdate()}
-                className="lg-pill-btn min-h-[30px] px-2.5 text-[12px] font-medium text-[var(--lg-text-secondary)]"
-              >
-                {t('autoUpdate.banner.ignoreVersion')}
-              </button>
+              {androidUpdaterAvailable ? (
+                androidUpdateState.phase === 'downloading' ||
+                androidUpdateState.phase === 'verifying' ? (
+                  <>
+                    <span className="text-[12px] font-medium text-[var(--lg-text-secondary)]">
+                      {androidUpdateState.phase === 'verifying'
+                        ? t('androidUpdate.verifying')
+                        : `${androidUpdateState.percent}%`}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => void cancelAndroidUpdate()}
+                      className="lg-pill-btn min-h-[30px] px-2.5 text-[12px] font-medium text-[var(--lg-text-secondary)]"
+                    >
+                      {t('androidUpdate.cancel')}
+                    </button>
+                  </>
+                ) : androidUpdateState.phase === 'permission_required' ? (
+                  <button
+                    type="button"
+                    onClick={() => void requestUnknownSourcesAndInstall()}
+                    className="lg-primary-pill min-h-[30px] px-3 text-[12px] font-semibold"
+                  >
+                    {t('androidUpdate.authorizeAndInstall')}
+                  </button>
+                ) : androidUpdateState.phase === 'error' ||
+                  androidUpdateState.phase === 'cancelled' ? (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => void retryAndroidUpdate()}
+                      className="lg-primary-pill min-h-[30px] px-3 text-[12px] font-semibold"
+                    >
+                      {t('androidUpdate.retry')}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => dismissUpdateBanner()}
+                      className="lg-pill-btn min-h-[30px] px-2.5 text-[12px] font-medium text-[var(--lg-text-secondary)]"
+                    >
+                      {t('common.cancel')}
+                    </button>
+                  </>
+                ) : (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const rel = autoUpdateState.availableRelease;
+                        if (rel) {
+                          void startAndroidInAppUpdate(rel);
+                        }
+                      }}
+                      className="lg-primary-pill min-h-[30px] px-3 text-[12px] font-semibold"
+                    >
+                      {t('androidUpdate.updateNow')}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void ignoreAvailableUpdate()}
+                      className="lg-pill-btn min-h-[30px] px-2.5 text-[12px] font-medium text-[var(--lg-text-secondary)]"
+                    >
+                      {t('autoUpdate.banner.ignoreVersion')}
+                    </button>
+                  </>
+                )
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      dismissUpdateBanner();
+                      switchTab('settings');
+                      window.setTimeout(() => {
+                        window.dispatchEvent(new CustomEvent('mistake-book:open-update-target'));
+                      }, 40);
+                    }}
+                    className="lg-primary-pill min-h-[30px] px-3 text-[12px] font-semibold"
+                  >
+                    {t('autoUpdate.banner.goUpdate')}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void ignoreAvailableUpdate()}
+                    className="lg-pill-btn min-h-[30px] px-2.5 text-[12px] font-medium text-[var(--lg-text-secondary)]"
+                  >
+                    {t('autoUpdate.banner.ignoreVersion')}
+                  </button>
+                </>
+              )}
             </div>
           </div>
         </div>
