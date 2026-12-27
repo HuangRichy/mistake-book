@@ -339,6 +339,7 @@ pub struct ConnectionTestResult {
 }
 
 #[derive(Debug, Clone, thiserror::Error, uniffi::Error)]
+#[uniffi(flat_error)]
 pub enum CoreError {
     #[error("{message}")]
     Database { message: String },

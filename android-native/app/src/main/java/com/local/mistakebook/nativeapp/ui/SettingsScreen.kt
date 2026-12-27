@@ -139,7 +139,7 @@ fun SettingsScreen(
             Gemma4Model.entries.forEach { model ->
                 val spec = state.gemmaCatalog.firstOrNull { it.model == model }
                 val title = spec?.displayName ?: defaultGemmaDisplayName(model)
-                val subtitle = spec?.let { "${it.totalParams} · 建议内存 ${it.recommendedRamGb}GB · ${it.contextWindowTokens / 1024}K" }
+                val subtitle = spec?.let { "${it.totalParams} · 建议内存 ${it.recommendedRamGb}GB · ${it.contextWindowTokens / 1024u}K" }
                     ?: defaultGemmaSubtitle(model)
                 MochiListRow(
                     title = title,
@@ -461,7 +461,10 @@ fun OnnxModelsScreen(
                                 downloaded -> MochiButton(
                                     onClick = { onDeleteTier(tier) },
                                     style = MochiButtonStyle.Text,
-                                    colors = ui.feice.mochi.basic.MochiButtonDefaults.destructiveColors(MochiButtonStyle.Text),
+                                    colors = ui.feice.mochi.basic.MochiButtonDefaults.colors(MochiButtonStyle.Text).copy(
+                                        content = cs.error,
+                                        pressedContainer = cs.error.copy(alpha = 0.12f),
+                                    ),
                                     minHeight = 34.dp,
                                 ) { Text("删除") }
                                 else -> MochiButton(
