@@ -16,14 +16,18 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
 import com.local.mistakebook.core.Gemma4Model
 import com.local.mistakebook.core.SyncProviderKind
+import com.local.mistakebook.nativeapp.BuildConfig
+import com.local.mistakebook.nativeapp.R
 import com.local.mistakebook.nativeapp.onnx.OnnxDownloadSource
 import com.local.mistakebook.nativeapp.onnx.OnnxLayoutTier
 import com.local.mistakebook.nativeapp.security.AndroidKeyStoreVault
 import com.local.mistakebook.nativeapp.state.MainUiState
+import com.local.mistakebook.nativeapp.update.UpdateChannel
 import kotlinx.collections.immutable.persistentListOf
 import ui.feice.mochi.basic.MochiButton
 import ui.feice.mochi.basic.MochiButtonStyle
@@ -46,6 +50,7 @@ import ui.feice.mochi.navigation.MochiBackButton
 import ui.feice.mochi.navigation.MochiCompactTitleScaffold
 import ui.feice.mochi.theme.MochiTheme
 import java.io.File
+import java.util.Locale
 
 @Composable
 fun SettingsScreen(
@@ -58,12 +63,19 @@ fun SettingsScreen(
     onRunCloudSync: () -> Unit,
     onExportBackup: (onReady: (File) -> Unit) -> Unit,
     onImportBackupUri: (android.net.Uri) -> Unit,
+    onSelectUpdateChannel: (UpdateChannel) -> Unit,
+    onSaveUpdateMirror: (String) -> Unit,
+    onCheckForUpdate: () -> Unit,
+    onStartUpdateDownload: () -> Unit,
+    onCancelUpdateDownload: () -> Unit,
+    onInstallReadyApk: (File) -> Unit,
 ) {
     val context = LocalContext.current
     val cs = MochiTheme.colorScheme
     var editingVaultKey by remember { mutableStateOf<String?>(null) }
     var editingKeyLabel by remember { mutableStateOf("") }
     var keyDraft by remember { mutableStateOf("") }
+    var mirrorDraft by remember(state.updateMirrorUrl) { mutableStateOf(state.updateMirrorUrl) }
 
     val importPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument(),
@@ -190,6 +202,178 @@ fun SettingsScreen(
             )
         }
 
+        val stableLabel = stringResource(R.string.update_channel_stable)
+        val snapshotLabel = stringResource(R.string.update_channel_snapshot)
+        MochiListSection(
+            header = stringResource(R.string.update_section_title),
+            footer = stringResource(R.string.update_footer),
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                MochiSegmentedControl(
+                    selectedIndex = if (state.updateChannel == UpdateChannel.STABLE) 0 else 1,
+                    onSelect = { idx ->
+                        onSelectUpdateChannel(if (idx == 0) UpdateChannel.STABLE else UpdateChannel.SNAPSHOT)
+                    },
+                    items = persistentListOf(stableLabel, snapshotLabel),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+            MochiListTextFieldRow(
+                value = mirrorDraft,
+                onValueChange = { mirrorDraft = it },
+                label = stringResource(R.string.update_mirror_label),
+                placeholder = stringResource(R.string.update_mirror_placeholder),
+            )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                MochiButton(
+                    onClick = { onSaveUpdateMirror(mirrorDraft) },
+                    style = MochiButtonStyle.Tonal,
+                    enabled = !state.isDownloadingUpdate,
+                    minHeight = 34.dp,
+                ) {
+                    Text(stringResource(R.string.update_mirror_save))
+                }
+                MochiButton(
+                    onClick = onCheckForUpdate,
+                    style = MochiButtonStyle.Filled,
+                    enabled = !state.isCheckingUpdate && !state.isDownloadingUpdate,
+                    minHeight = 34.dp,
+                ) {
+                    Text(
+                        if (state.isCheckingUpdate) {
+                            stringResource(R.string.update_checking)
+                        } else {
+                            stringResource(R.string.update_check_button)
+                        },
+                    )
+                }
+            }
+
+            if (state.updateUpToDate && state.availableUpdate == null && state.updateErrorMessage == null) {
+                Text(
+                    text = stringResource(R.string.update_up_to_date),
+                    style = MochiTheme.textStyles.footnote,
+                    color = cs.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+                )
+            }
+
+            val release = state.availableUpdate
+            if (release != null) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    val sizeLabel = if (release.sizeBytes > 0L) " · ${formatMb(release.sizeBytes)}" else ""
+                    Text(
+                        text = stringResource(R.string.update_available_title, release.tag) + sizeLabel,
+                        style = MochiTheme.textStyles.subhead,
+                        color = cs.onSurface,
+                    )
+                    val notesSummary = release.notes.trim().lineSequence().take(5).joinToString("\n").take(260)
+                    if (notesSummary.isNotEmpty()) {
+                        Text(
+                            text = notesSummary,
+                            style = MochiTheme.textStyles.footnote,
+                            color = cs.onSurfaceVariant,
+                        )
+                    }
+
+                    if (state.isDownloadingUpdate) {
+                        MochiProgressBar(progress = (state.updateDownloadPercent / 100f).coerceIn(0f, 1f))
+                        val totalText = if (state.updateTotalBytes > 0L) formatMb(state.updateTotalBytes) else "?"
+                        Text(
+                            text = stringResource(
+                                R.string.update_downloading,
+                                state.updateDownloadPercent,
+                                formatMb(state.updateDownloadedBytes),
+                                totalText,
+                            ),
+                            style = MochiTheme.textStyles.footnote,
+                            color = cs.onSurfaceVariant,
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.End,
+                        ) {
+                            MochiButton(
+                                onClick = onCancelUpdateDownload,
+                                style = MochiButtonStyle.Outlined,
+                                minHeight = 34.dp,
+                            ) {
+                                Text(stringResource(R.string.update_cancel_button))
+                            }
+                        }
+                    } else {
+                        val readyApk = state.readyUpdateApkPath?.let { File(it) }?.takeIf { it.exists() }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            if (readyApk != null) {
+                                MochiButton(
+                                    onClick = { onInstallReadyApk(readyApk) },
+                                    style = MochiButtonStyle.Filled,
+                                    minHeight = 34.dp,
+                                ) {
+                                    Text(
+                                        if (state.updateNeedsPermission) {
+                                            stringResource(R.string.update_grant_permission)
+                                        } else {
+                                            stringResource(R.string.update_install_button)
+                                        },
+                                    )
+                                }
+                            } else {
+                                MochiButton(
+                                    onClick = onStartUpdateDownload,
+                                    style = MochiButtonStyle.Filled,
+                                    minHeight = 34.dp,
+                                ) {
+                                    Text(
+                                        if (state.updateErrorMessage != null) {
+                                            stringResource(R.string.update_retry_button)
+                                        } else {
+                                            stringResource(R.string.update_now_button)
+                                        },
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (!state.updateStatusMessage.isNullOrBlank()) {
+                Text(
+                    text = state.updateStatusMessage,
+                    style = MochiTheme.textStyles.footnote,
+                    color = cs.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+                )
+            }
+            if (!state.updateErrorMessage.isNullOrBlank()) {
+                Text(
+                    text = state.updateErrorMessage,
+                    style = MochiTheme.textStyles.footnote,
+                    color = cs.error,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+                )
+            }
+        }
+
         MochiListSection(header = "外观与关于") {
             MochiListRow(
                 title = "液态玻璃材质",
@@ -202,7 +386,7 @@ fun SettingsScreen(
                 },
             )
             MochiListRow(title = "当前端侧规格", value = gemmaLabel)
-            MochiListRow(title = "应用版本", value = "0.4.2-beta.1")
+            MochiListRow(title = "应用版本", value = BuildConfig.VERSION_NAME)
             MochiListRow(title = "Rust 核心引擎", value = state.coreVersion)
         }
     }
@@ -377,3 +561,6 @@ private fun defaultGemmaSubtitle(model: Gemma4Model): String = when (model) {
     Gemma4Model.SIZE26B_MOE -> "26B MoE / 4B 激活 · 256K 上下文"
     Gemma4Model.SIZE31B -> "31B 稠密 · 256K 上下文 · 旗舰设备"
 }
+
+private fun formatMb(bytes: Long): String =
+    String.format(Locale.US, "%.1f MB", bytes.coerceAtLeast(0L) / (1024.0 * 1024.0))

@@ -42,10 +42,10 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro",
             )
-            signingConfig = if (signingStore != null) {
-                signingConfigs.getByName("release")
-            } else {
-                signingConfigs.getByName("debug")
+            signingConfig = when {
+                signingStore != null -> signingConfigs.getByName("release")
+                System.getenv("ANDROID_UNSIGNED_RELEASE") == "true" -> null
+                else -> signingConfigs.getByName("debug")
             }
         }
         debug {

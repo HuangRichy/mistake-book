@@ -15,6 +15,8 @@ import com.local.mistakebook.core.SupabaseSyncSettings
 import com.local.mistakebook.core.SyncProviderKind
 import com.local.mistakebook.core.SyncSettings
 import com.local.mistakebook.core.WebDavSyncSettings
+import com.local.mistakebook.nativeapp.BuildConfig
+import com.local.mistakebook.nativeapp.R
 import com.local.mistakebook.nativeapp.core.MistakeCoreRepository
 import com.local.mistakebook.nativeapp.notify.CaptureNotificationHelper
 import com.local.mistakebook.nativeapp.ocr.MlKitChineseOcr
@@ -24,7 +26,14 @@ import com.local.mistakebook.nativeapp.onnx.OnnxLayoutBlock
 import com.local.mistakebook.nativeapp.onnx.OnnxLayoutEngine
 import com.local.mistakebook.nativeapp.onnx.OnnxLayoutTier
 import com.local.mistakebook.nativeapp.security.AndroidKeyStoreVault
+import com.local.mistakebook.nativeapp.update.AndroidAppUpdater
+import com.local.mistakebook.nativeapp.update.NativeUpdateRelease
+import com.local.mistakebook.nativeapp.update.UpdateCancelledException
+import com.local.mistakebook.nativeapp.update.UpdateChannel
+import com.local.mistakebook.nativeapp.update.UpdateCheckResult
+import com.local.mistakebook.nativeapp.update.UpdateIntegrityException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -34,6 +43,7 @@ import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicBoolean
 
 data class EditableBox(
     val id: String = UUID.randomUUID().toString(),
@@ -94,7 +104,20 @@ data class MainUiState(
         supabase = null,
         lastSyncAt = null,
     ),
-    val coreVersion: String = "0.4.2-beta.1",
+    val updateChannel: UpdateChannel = UpdateChannel.SNAPSHOT,
+    val updateMirrorUrl: String = "",
+    val isCheckingUpdate: Boolean = false,
+    val availableUpdate: NativeUpdateRelease? = null,
+    val isDownloadingUpdate: Boolean = false,
+    val updateDownloadPercent: Int = 0,
+    val updateDownloadedBytes: Long = 0L,
+    val updateTotalBytes: Long = 0L,
+    val readyUpdateApkPath: String? = null,
+    val updateStatusMessage: String? = null,
+    val updateErrorMessage: String? = null,
+    val updateNeedsPermission: Boolean = false,
+    val updateUpToDate: Boolean = false,
+    val coreVersion: String = BuildConfig.VERSION_NAME,
     val lastMessage: String? = null,
 )
 
@@ -105,6 +128,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private val ocr = MlKitChineseOcr(application)
     private val onnx = OnnxLayoutEngine(application)
     private val notifier = CaptureNotificationHelper(application)
+
+    private var hasRunInitialUpdateCheck = false
+    private var updateDownloadJob: Job? = null
+    private val updateCancelFlag = AtomicBoolean(false)
+    private var pendingInstallApk: File? = null
 
     private val _uiState = MutableStateFlow(MainUiState())
     val uiState: StateFlow<MainUiState> = _uiState.asStateFlow()
@@ -127,6 +155,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             val savedTierId = runCatching { repo.getMeta(META_ONNX_TIER) }.getOrNull()
             val savedGlass = runCatching { repo.getMeta(META_LIQUID_GLASS) }.getOrNull()
             val savedGemma = runCatching { repo.getMeta(META_GEMMA_MODEL) }.getOrNull()
+            val savedChannel = UpdateChannel.fromId(runCatching { repo.getMeta(META_UPDATE_CHANNEL) }.getOrNull())
+            val savedMirror = runCatching { repo.getMeta(META_UPDATE_MIRROR) }.getOrNull().orEmpty()
 
             _uiState.update { state ->
                 state.copy(
@@ -142,8 +172,15 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     openaiKeySaved = openaiSet,
                     vaultAvailable = vaultOk,
                     syncSettings = sync,
+                    updateChannel = savedChannel,
+                    updateMirrorUrl = savedMirror,
                     coreVersion = repo.getCoreVersion(),
                 )
+            }
+
+            if (!hasRunInitialUpdateCheck) {
+                hasRunInitialUpdateCheck = true
+                checkForUpdate(manual = false)
             }
         }
     }
@@ -628,6 +665,288 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         )
     }
 
+    fun setUpdateChannel(channel: UpdateChannel) {
+        if (_uiState.value.updateChannel == channel) return
+        _uiState.update {
+            it.copy(
+                updateChannel = channel,
+                availableUpdate = null,
+                readyUpdateApkPath = null,
+                updateStatusMessage = null,
+                updateErrorMessage = null,
+                updateNeedsPermission = false,
+                updateUpToDate = false,
+            )
+        }
+        viewModelScope.launch {
+            runCatching { repo.setMeta(META_UPDATE_CHANNEL, channel.id) }
+            checkForUpdate(manual = false)
+        }
+    }
+
+    fun saveUpdateMirrorUrl(rawUrl: String, onMessage: (String) -> Unit) {
+        val app = getApplication<Application>()
+        viewModelScope.launch {
+            val validated = withContext(Dispatchers.IO) {
+                AndroidAppUpdater.validateMirrorBaseUrl(rawUrl)
+            }
+            if (validated == null) {
+                val msg = app.getString(R.string.update_mirror_invalid)
+                _uiState.update { it.copy(updateErrorMessage = msg) }
+                onMessage(msg)
+                return@launch
+            }
+            runCatching { repo.setMeta(META_UPDATE_MIRROR, validated) }
+            _uiState.update {
+                it.copy(
+                    updateMirrorUrl = validated,
+                    updateErrorMessage = null,
+                )
+            }
+            onMessage(app.getString(R.string.update_mirror_saved))
+        }
+    }
+
+    fun checkForUpdate(manual: Boolean, onMessage: ((String) -> Unit)? = null) {
+        if (_uiState.value.isCheckingUpdate || _uiState.value.isDownloadingUpdate) return
+        val app = getApplication<Application>()
+        val channel = _uiState.value.updateChannel
+        val mirror = _uiState.value.updateMirrorUrl
+
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    isCheckingUpdate = true,
+                    updateErrorMessage = if (manual) null else it.updateErrorMessage,
+                    updateStatusMessage = if (manual) app.getString(R.string.update_checking) else it.updateStatusMessage,
+                    updateUpToDate = false,
+                )
+            }
+
+            when (val result = AndroidAppUpdater.checkForUpdate(channel = channel, mirrorBaseUrl = mirror)) {
+                is UpdateCheckResult.UpdateAvailable -> {
+                    _uiState.update {
+                        it.copy(
+                            isCheckingUpdate = false,
+                            availableUpdate = result.release,
+                            updateUpToDate = false,
+                            updateStatusMessage = null,
+                            updateErrorMessage = null,
+                        )
+                    }
+                    if (manual) {
+                        onMessage?.invoke(app.getString(R.string.update_available_title, result.release.tag))
+                    }
+                }
+                is UpdateCheckResult.UpToDate -> {
+                    val msg = app.getString(R.string.update_up_to_date)
+                    _uiState.update {
+                        it.copy(
+                            isCheckingUpdate = false,
+                            availableUpdate = null,
+                            readyUpdateApkPath = null,
+                            updateUpToDate = true,
+                            updateStatusMessage = null,
+                            updateErrorMessage = null,
+                        )
+                    }
+                    if (manual) {
+                        onMessage?.invoke(msg)
+                    }
+                }
+                is UpdateCheckResult.Failed -> {
+                    if (manual) {
+                        val msg = if (result.isHashError) {
+                            app.getString(R.string.update_hash_missing)
+                        } else {
+                            result.message
+                        }
+                        _uiState.update {
+                            it.copy(
+                                isCheckingUpdate = false,
+                                availableUpdate = null,
+                                updateStatusMessage = null,
+                                updateErrorMessage = msg,
+                            )
+                        }
+                        onMessage?.invoke(msg)
+                    } else {
+                        // Silent check never interrupts the user with errors
+                        _uiState.update { it.copy(isCheckingUpdate = false) }
+                    }
+                }
+            }
+        }
+    }
+
+    fun startUpdateDownload(
+        onReadyToInstall: (File) -> Unit,
+        onMessage: (String) -> Unit,
+    ) {
+        val release = _uiState.value.availableUpdate ?: return
+        if (_uiState.value.isDownloadingUpdate) return
+
+        val app = getApplication<Application>()
+        val mirror = _uiState.value.updateMirrorUrl
+        updateCancelFlag.set(false)
+
+        updateDownloadJob?.cancel()
+        updateDownloadJob = viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    isDownloadingUpdate = true,
+                    updateDownloadPercent = 0,
+                    updateDownloadedBytes = 0L,
+                    updateTotalBytes = release.sizeBytes,
+                    readyUpdateApkPath = null,
+                    updateStatusMessage = null,
+                    updateErrorMessage = null,
+                    updateNeedsPermission = false,
+                )
+            }
+
+            runCatching {
+                AndroidAppUpdater.downloadAndVerify(
+                    context = app,
+                    release = release,
+                    mirrorBaseUrl = mirror,
+                    isCancelled = { updateCancelFlag.get() },
+                    onProgress = { progress ->
+                        _uiState.update {
+                            it.copy(
+                                updateDownloadPercent = progress.percent,
+                                updateDownloadedBytes = progress.downloadedBytes,
+                                updateTotalBytes = progress.totalBytes,
+                            )
+                        }
+                    },
+                )
+            }.onSuccess { apkFile ->
+                _uiState.update {
+                    it.copy(
+                        isDownloadingUpdate = false,
+                        updateDownloadPercent = 100,
+                        readyUpdateApkPath = apkFile.absolutePath,
+                        updateStatusMessage = app.getString(R.string.update_verifying_done),
+                        updateErrorMessage = null,
+                    )
+                }
+                onReadyToInstall(apkFile)
+            }.onFailure { err ->
+                when (err) {
+                    is UpdateCancelledException, is kotlinx.coroutines.CancellationException -> {
+                        val msg = app.getString(R.string.update_cancelled)
+                        _uiState.update {
+                            it.copy(
+                                isDownloadingUpdate = false,
+                                updateDownloadPercent = 0,
+                                updateDownloadedBytes = 0L,
+                                updateStatusMessage = msg,
+                                updateErrorMessage = null,
+                            )
+                        }
+                        onMessage(msg)
+                    }
+                    is UpdateIntegrityException -> {
+                        val msg = app.getString(R.string.update_hash_failed)
+                        _uiState.update {
+                            it.copy(
+                                isDownloadingUpdate = false,
+                                updateDownloadPercent = 0,
+                                updateDownloadedBytes = 0L,
+                                readyUpdateApkPath = null,
+                                updateStatusMessage = null,
+                                updateErrorMessage = msg,
+                            )
+                        }
+                        onMessage(msg)
+                    }
+                    else -> {
+                        val msg = app.getString(R.string.update_download_failed, err.message ?: "Network error")
+                        _uiState.update {
+                            it.copy(
+                                isDownloadingUpdate = false,
+                                readyUpdateApkPath = null,
+                                updateStatusMessage = null,
+                                updateErrorMessage = msg,
+                            )
+                        }
+                        onMessage(msg)
+                    }
+                }
+            }
+        }
+    }
+
+    fun cancelUpdateDownload(onMessage: (String) -> Unit) {
+        updateCancelFlag.set(true)
+        updateDownloadJob?.cancel()
+        updateDownloadJob = null
+        val msg = getApplication<Application>().getString(R.string.update_cancelled)
+        _uiState.update {
+            it.copy(
+                isDownloadingUpdate = false,
+                updateDownloadPercent = 0,
+                updateDownloadedBytes = 0L,
+                updateStatusMessage = msg,
+                updateErrorMessage = null,
+            )
+        }
+        onMessage(msg)
+    }
+
+    fun setPendingInstallApk(file: File?) {
+        pendingInstallApk = file
+        _uiState.update {
+            it.copy(
+                readyUpdateApkPath = file?.absolutePath ?: it.readyUpdateApkPath,
+                updateNeedsPermission = file != null,
+                updateStatusMessage = if (file != null) {
+                    getApplication<Application>().getString(R.string.update_permission_needed)
+                } else {
+                    it.updateStatusMessage
+                },
+            )
+        }
+    }
+
+    fun consumePendingInstallApk(): File? {
+        val file = pendingInstallApk
+        pendingInstallApk = null
+        return file
+    }
+
+    fun onInstallPermissionResult(granted: Boolean, apkFile: File?, launched: Boolean) {
+        val app = getApplication<Application>()
+        if (granted && launched) {
+            _uiState.update {
+                it.copy(
+                    readyUpdateApkPath = apkFile?.absolutePath,
+                    updateNeedsPermission = false,
+                    updateStatusMessage = app.getString(R.string.update_verifying_done),
+                    updateErrorMessage = null,
+                )
+            }
+        } else if (!granted) {
+            _uiState.update {
+                it.copy(
+                    readyUpdateApkPath = apkFile?.absolutePath,
+                    updateNeedsPermission = true,
+                    updateStatusMessage = null,
+                    updateErrorMessage = app.getString(R.string.update_permission_denied),
+                )
+            }
+        } else {
+            _uiState.update {
+                it.copy(
+                    readyUpdateApkPath = apkFile?.absolutePath,
+                    updateNeedsPermission = false,
+                    updateErrorMessage = app.getString(R.string.update_download_failed, "Unable to open installer"),
+                )
+            }
+        }
+    }
+
     private fun readUriBytes(uri: Uri): ByteArray {
         val out = ByteArrayOutputStream()
         getApplication<Application>().contentResolver.openInputStream(uri)?.use { input ->
@@ -637,6 +956,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     override fun onCleared() {
+        updateCancelFlag.set(true)
+        updateDownloadJob?.cancel()
         ocr.close()
         onnx.close()
         super.onCleared()
@@ -646,5 +967,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         private const val META_ONNX_TIER = "native.onnx.tier"
         private const val META_LIQUID_GLASS = "native.ui.liquidGlass"
         private const val META_GEMMA_MODEL = "native.ai.gemma4"
+        private const val META_UPDATE_CHANNEL = "native.update.channel"
+        private const val META_UPDATE_MIRROR = "native.update.mirror"
     }
 }

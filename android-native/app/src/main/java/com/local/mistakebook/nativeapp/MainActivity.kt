@@ -6,6 +6,7 @@ import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -35,6 +36,7 @@ import com.local.mistakebook.nativeapp.ui.OnnxModelsScreen
 import com.local.mistakebook.nativeapp.ui.QuestionDetailScreen
 import com.local.mistakebook.nativeapp.ui.SettingsScreen
 import com.local.mistakebook.nativeapp.ui.SyncSettingsScreen
+import com.local.mistakebook.nativeapp.update.AndroidAppUpdater
 import kotlinx.collections.immutable.persistentListOf
 import ui.feice.mochi.basic.MochiTabItem
 import ui.feice.mochi.basic.MochiToastHost
@@ -52,10 +54,25 @@ import ui.feice.mochi.theme.MochiTheme
 import ui.feice.mochi.theme.ThemeController
 import ui.feice.mochi.theme.mochiGlassMaterials
 import ui.feice.mochi.utils.mochiEnableEdgeToEdge
+import java.io.File
 
 class MainActivity : ComponentActivity() {
 
     private val viewModel: AppViewModel by viewModels()
+
+    private val unknownSourcesLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult(),
+    ) {
+        val pendingApk = viewModel.consumePendingInstallApk()
+        if (pendingApk != null) {
+            if (AndroidAppUpdater.canRequestPackageInstalls(this)) {
+                val launched = AndroidAppUpdater.launchApkInstaller(this, pendingApk)
+                viewModel.onInstallPermissionResult(granted = true, apkFile = pendingApk, launched = launched)
+            } else {
+                viewModel.onInstallPermissionResult(granted = false, apkFile = pendingApk, launched = false)
+            }
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         mochiEnableEdgeToEdge()
@@ -70,7 +87,28 @@ class MainActivity : ComponentActivity() {
                 state = state,
                 foldState = foldState,
                 viewModel = viewModel,
+                onRequestInstallApk = { apkFile, showToast ->
+                    requestInstallApk(apkFile, showToast)
+                },
             )
+        }
+    }
+
+    private fun requestInstallApk(apkFile: File, showToast: (String) -> Unit) {
+        if (AndroidAppUpdater.canRequestPackageInstalls(this)) {
+            val launched = AndroidAppUpdater.launchApkInstaller(this, apkFile)
+            viewModel.onInstallPermissionResult(granted = true, apkFile = apkFile, launched = launched)
+            if (launched) {
+                showToast(getString(R.string.update_verifying_done))
+            }
+        } else {
+            viewModel.setPendingInstallApk(apkFile)
+            showToast(getString(R.string.update_permission_needed))
+            runCatching {
+                unknownSourcesLauncher.launch(AndroidAppUpdater.buildUnknownSourcesIntent(this))
+            }.onFailure {
+                viewModel.onInstallPermissionResult(granted = false, apkFile = apkFile, launched = false)
+            }
         }
     }
 
@@ -118,6 +156,7 @@ private fun MistakeBookRootApp(
     state: com.local.mistakebook.nativeapp.state.MainUiState,
     foldState: FoldCreaseState,
     viewModel: AppViewModel,
+    onRequestInstallApk: (File, (String) -> Unit) -> Unit,
 ) {
     val controller = remember { ThemeController(ColorSchemeMode.MonetSystem) }
     val materials = remember(state.liquidGlassEnabled) {
@@ -208,6 +247,27 @@ private fun MistakeBookRootApp(
                                     },
                                     onImportBackupUri = { uri ->
                                         viewModel.importBackupUri(uri) { toast.show(it) }
+                                    },
+                                    onSelectUpdateChannel = viewModel::setUpdateChannel,
+                                    onSaveUpdateMirror = { url ->
+                                        viewModel.saveUpdateMirrorUrl(url) { toast.show(it) }
+                                    },
+                                    onCheckForUpdate = {
+                                        viewModel.checkForUpdate(manual = true) { toast.show(it) }
+                                    },
+                                    onStartUpdateDownload = {
+                                        viewModel.startUpdateDownload(
+                                            onReadyToInstall = { apkFile ->
+                                                onRequestInstallApk(apkFile) { toast.show(it) }
+                                            },
+                                            onMessage = { toast.show(it) },
+                                        )
+                                    },
+                                    onCancelUpdateDownload = {
+                                        viewModel.cancelUpdateDownload { toast.show(it) }
+                                    },
+                                    onInstallReadyApk = { apkFile ->
+                                        onRequestInstallApk(apkFile) { toast.show(it) }
                                     },
                                 )
                             }

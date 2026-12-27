@@ -4,4 +4,5 @@
     <files-path name="blobs" path="blobs/" />
     <cache-path name="shared_incoming" path="shared-incoming/" />
     <cache-path name="exports" path="exports/" />
+    <cache-path name="apk_updates" path="updates/" />
 </paths>

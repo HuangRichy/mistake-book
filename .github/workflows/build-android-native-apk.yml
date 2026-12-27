@@ -9,6 +9,16 @@ on:
       - 'v*'
   pull_request:
   workflow_dispatch:
+    inputs:
+      build_mode:
+        description: 'Build mode: auto (v* tags require release signing; branches sign with 4/4 secrets or fall back to debug), release (Fail-Closed), debug (debug keystore fallback)'
+        required: false
+        default: 'auto'
+        type: choice
+        options:
+          - auto
+          - release
+          - debug
 
 permissions:
   contents: read
@@ -19,6 +29,58 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
+      - name: Determine build & signing mode (Fail-Closed for release)
+        id: signing-mode
+        env:
+          BUILD_MODE_INPUT: ${{ inputs.build_mode || 'auto' }}
+          ANDROID_SIGNING_KEY: ${{ secrets.ANDROID_SIGNING_KEY }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+
+          IS_RELEASE_TRIGGER="false"
+          if [ "${GITHUB_REF_TYPE:-}" = "tag" ] && [[ "${GITHUB_REF_NAME:-}" == v* ]]; then
+            IS_RELEASE_TRIGGER="true"
+          fi
+          if [ "${GITHUB_EVENT_NAME:-}" = "release" ] || [ "$BUILD_MODE_INPUT" = "release" ]; then
+            IS_RELEASE_TRIGGER="true"
+          fi
+
+          MISSING=()
+          PRESENT_COUNT=0
+          for VAR in ANDROID_SIGNING_KEY ANDROID_KEY_ALIAS ANDROID_KEYSTORE_PASSWORD ANDROID_KEY_PASSWORD; do
+            if [ -n "${!VAR:-}" ]; then
+              PRESENT_COUNT=$((PRESENT_COUNT + 1))
+            else
+              MISSING+=("$VAR")
+            fi
+          done
+
+          if [ "$IS_RELEASE_TRIGGER" = "true" ]; then
+            if [ "$PRESENT_COUNT" -ne 4 ]; then
+              echo "::error::Release signing check failed (Fail-Closed): missing required GitHub Secrets: ${MISSING[*]}"
+              exit 1
+            fi
+            MODE="release-signed"
+            echo "Release signing mode enabled (4/4 secrets present; signing with zipalign + apksigner)"
+          elif [ "$BUILD_MODE_INPUT" = "debug" ]; then
+            MODE="debug"
+            echo "Explicit build_mode=debug; falling back to Android debug keystore"
+          elif [ "$PRESENT_COUNT" -eq 4 ]; then
+            MODE="release-signed"
+            echo "Detected 4/4 Android signing secrets; enabling release signing mode"
+          elif [ "$PRESENT_COUNT" -eq 0 ]; then
+            MODE="debug"
+            echo "No Android signing secrets configured (0/4); falling back to Android debug keystore"
+          else
+            echo "::error::Incomplete Android signing secrets (${PRESENT_COUNT}/4); missing: ${MISSING[*]}. Configure all 4 or clear all to use debug fallback."
+            exit 1
+          fi
+
+          echo "mode=${MODE}" >> "$GITHUB_OUTPUT"
+
       - name: Checkout repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
@@ -80,15 +142,15 @@ jobs:
           test -s ../../android-native/app/src/main/jniLibs/arm64-v8a/libmistake_core.so
 
       - name: Generate UniFFI Kotlin bindings
+        working-directory: rust/mistake-core
         run: |
-          cargo build --manifest-path rust/mistake-core/Cargo.toml --features bindgen-cli --bin uniffi_bindgen --release
-          ./rust/mistake-core/target/release/uniffi_bindgen generate \
-            --library android-native/app/src/main/jniLibs/arm64-v8a/libmistake_core.so \
+          cargo build --features bindgen-cli --bin uniffi_bindgen --release
+          ./target/release/uniffi_bindgen generate \
+            --library ../../android-native/app/src/main/jniLibs/arm64-v8a/libmistake_core.so \
             --language kotlin \
-            --out-dir android-native/app/src/main/java \
-            --config rust/mistake-core/uniffi.toml
-          test -d android-native/app/src/main/java/com/local/mistakebook/core
-          ls -la android-native/app/src/main/java/com/local/mistakebook/core
+            --out-dir ../../android-native/app/src/main/java
+          test -d ../../android-native/app/src/main/java/com/local/mistakebook/core
+          ls -la ../../android-native/app/src/main/java/com/local/mistakebook/core
 
       - name: Sync versionName and versionCode from package.json
         run: |
@@ -104,7 +166,12 @@ jobs:
           ')
           APP_VERSION="$PKG_VERSION"
           if [ "${GITHUB_REF_TYPE:-}" = "tag" ] && [[ "${GITHUB_REF_NAME:-}" == v* ]]; then
-            APP_VERSION="${GITHUB_REF_NAME#v}"
+            TAG_VERSION="${GITHUB_REF_NAME#v}"
+            if [ "$TAG_VERSION" != "$PKG_VERSION" ]; then
+              echo "::error::Git Tag (${GITHUB_REF_NAME}) does not match package.json version (${PKG_VERSION})"
+              exit 1
+            fi
+            APP_VERSION="$TAG_VERSION"
           fi
           BUILD_NUMBER=$(node scripts/version-code.mjs "$APP_VERSION" --format=android)
           echo "APP_VERSION=$APP_VERSION" >> "$GITHUB_ENV"
@@ -120,50 +187,152 @@ jobs:
             console.log(`Synced android-native versionName="${process.env.APP_VERSION}", versionCode=${process.env.BUILD_NUMBER}`);
           '
 
-      - name: Assemble Release APK (signed with release keystore or debug fallback)
+      - name: Assemble Release APK (unsigned for release signing or debug fallback)
         id: build-apk
         working-directory: android-native
         env:
-          ANDROID_SIGNING_KEY_B64: ${{ secrets.ANDROID_SIGNING_KEY }}
-          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
-          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          SIGNING_MODE: ${{ steps.signing-mode.outputs.mode }}
         run: |
           set -euo pipefail
           chmod +x gradlew
-          KEYSTORE_PATH=""
-          cleanup() {
-            if [ -n "$KEYSTORE_PATH" ] && [ -f "$KEYSTORE_PATH" ]; then
-              rm -f "$KEYSTORE_PATH"
-            fi
-          }
-          trap cleanup EXIT
 
-          if [ -n "${ANDROID_SIGNING_KEY_B64:-}" ] && [ -n "${ANDROID_KEYSTORE_PASSWORD:-}" ] && [ -n "${ANDROID_KEY_ALIAS:-}" ] && [ -n "${ANDROID_KEY_PASSWORD:-}" ]; then
-            KEYSTORE_PATH="$RUNNER_TEMP/mistakebook-native-release.keystore"
-            printf '%s' "$ANDROID_SIGNING_KEY_B64" | tr -d '\r\n' | base64 -d > "$KEYSTORE_PATH"
-            export ANDROID_SIGNING_KEY="$KEYSTORE_PATH"
-            echo "Building with configured release signing keystore"
+          if [ "$SIGNING_MODE" = "release-signed" ]; then
+            echo "Release signing mode: assembling unsigned Release APK for zipalign + apksigner"
+            ANDROID_UNSIGNED_RELEASE=true gradle :app:assembleRelease --no-daemon
+
+            APK_SRC="app/build/outputs/apk/release/app-release-unsigned.apk"
+            if [ ! -f "$APK_SRC" ]; then
+              echo "::error::Unsigned Release APK not found at $APK_SRC"
+              exit 1
+            fi
+            echo "unsigned_apk=android-native/$APK_SRC" >> "$GITHUB_OUTPUT"
+            ls -lh "$APK_SRC"
           else
-            echo "Signing secrets not configured; falling back to Android debug keystore so APK installs directly"
+            echo "Debug fallback mode: assembling Release APK signed with Android debug keystore"
+            gradle :app:assembleRelease --no-daemon
+
+            APK_SRC="app/build/outputs/apk/release/app-release.apk"
+            if [ ! -f "$APK_SRC" ]; then
+              echo "::error::APK output not found at $APK_SRC"
+              exit 1
+            fi
+
+            APK_OUT="../MistakeBook-v${APP_VERSION}-android-native-arm64.apk"
+            cp "$APK_SRC" "$APK_OUT"
+            echo "apk_path=MistakeBook-v${APP_VERSION}-android-native-arm64.apk" >> "$GITHUB_OUTPUT"
+            echo "artifact_name=MistakeBook-android-native-apk" >> "$GITHUB_OUTPUT"
+            ls -lh "$APK_OUT"
           fi
 
-          gradle :app:assembleRelease --no-daemon
+      - name: Sign & verify Release APK with zipalign + apksigner
+        id: sign-apk
+        if: steps.signing-mode.outputs.mode == 'release-signed'
+        env:
+          ANDROID_SIGNING_KEY: ${{ secrets.ANDROID_SIGNING_KEY }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          RAW_UNSIGNED_APK: ${{ steps.build-apk.outputs.unsigned_apk }}
+        run: |
+          set -euo pipefail
+          umask 077
 
-          APK_SRC="app/build/outputs/apk/release/app-release.apk"
-          if [ ! -f "$APK_SRC" ]; then
-            echo "::error::APK output not found at $APK_SRC"
+          for VAR in ANDROID_SIGNING_KEY ANDROID_KEY_ALIAS ANDROID_KEYSTORE_PASSWORD ANDROID_KEY_PASSWORD; do
+            if [ -z "${!VAR:-}" ]; then
+              echo "::error::Missing required signing secret during sign step: $VAR"
+              exit 1
+            fi
+          done
+
+          if [ -z "${RAW_UNSIGNED_APK:-}" ] || [ ! -s "$RAW_UNSIGNED_APK" ]; then
+            echo "::error::Valid unsigned Release APK not found: ${RAW_UNSIGNED_APK:-<empty>}"
             exit 1
           fi
 
-          APK_OUT="../MistakeBook-v${APP_VERSION}-android-native-arm64.apk"
-          cp "$APK_SRC" "$APK_OUT"
-          echo "apk_path=MistakeBook-v${APP_VERSION}-android-native-arm64.apk" >> "$GITHUB_OUTPUT"
-          ls -lh "$APK_OUT"
+          KEYSTORE_PATH="$RUNNER_TEMP/release-native.jks"
+          ALIGNED_APK="$RUNNER_TEMP/app-native-release-aligned.apk"
+          SIGNED_APK="MistakeBook-v${APP_VERSION}-android-native-arm64.apk"
+          ARTIFACT_NAME="MistakeBook-android-native-apk"
+          trap 'rm -f "$KEYSTORE_PATH" "$ALIGNED_APK"' EXIT
+
+          printf '%s' "$ANDROID_SIGNING_KEY" | tr -d '[:space:]' | base64 -d > "$KEYSTORE_PATH"
+          chmod 600 "$KEYSTORE_PATH"
+          if [ ! -s "$KEYSTORE_PATH" ]; then
+            echo "::error::Decoded keystore file is empty; check ANDROID_SIGNING_KEY secret"
+            exit 1
+          fi
+
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          BUILD_TOOLS_DIR=""
+          if [ -d "$SDK_ROOT/build-tools" ]; then
+            while IFS= read -r dir; do
+              if [ -x "$dir/zipalign" ] && [ -x "$dir/apksigner" ]; then
+                BUILD_TOOLS_DIR="$dir"
+              fi
+            done < <(find "$SDK_ROOT/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V)
+          fi
+          if [ -z "$BUILD_TOOLS_DIR" ]; then
+            echo "::error::No zipalign + apksigner found under ${SDK_ROOT}/build-tools"
+            exit 1
+          fi
+          ZIPALIGN="$BUILD_TOOLS_DIR/zipalign"
+          APKSIGNER="$BUILD_TOOLS_DIR/apksigner"
+          echo "Using Android Build-Tools: $BUILD_TOOLS_DIR"
+
+          "$ZIPALIGN" -p -f 4 "$RAW_UNSIGNED_APK" "$ALIGNED_APK"
+          "$APKSIGNER" sign \
+            --v1-signing-enabled true \
+            --v2-signing-enabled true \
+            --v3-signing-enabled true \
+            --ks "$KEYSTORE_PATH" \
+            --ks-key-alias "$ANDROID_KEY_ALIAS" \
+            --ks-pass env:ANDROID_KEYSTORE_PASSWORD \
+            --key-pass env:ANDROID_KEY_PASSWORD \
+            --out "$SIGNED_APK" \
+            "$ALIGNED_APK"
+
+          if [ ! -s "$SIGNED_APK" ]; then
+            echo "::error::Signed APK missing or empty: $SIGNED_APK"
+            exit 1
+          fi
+
+          if ! VERIFY_OUTPUT=$("$APKSIGNER" verify --verbose --print-certs "$SIGNED_APK" 2>&1); then
+            echo "$VERIFY_OUTPUT"
+            echo "::error::apksigner verify failed"
+            exit 1
+          fi
+          echo "$VERIFY_OUTPUT"
+
+          if ! grep -q "Verifies" <<< "$VERIFY_OUTPUT"; then
+            echo "::error::apksigner verify did not report Verifies"
+            exit 1
+          fi
+          if grep -Eqi "CN=Android Debug" <<< "$VERIFY_OUTPUT"; then
+            echo "::error::Debug certificate detected (CN=Android Debug); refusing to ship release APK"
+            exit 1
+          fi
+          if ! grep -qE "(Signer #[0-9]+|V[0-9.]+ Signer:)[[:space:]]+certificate DN:" <<< "$VERIFY_OUTPUT"; then
+            echo "::error::No valid signer certificate DN found in apksigner verify output"
+            exit 1
+          fi
+
+          echo "apk_path=$SIGNED_APK" >> "$GITHUB_OUTPUT"
+          echo "artifact_name=$ARTIFACT_NAME" >> "$GITHUB_OUTPUT"
+          ls -lh "$SIGNED_APK"
+
+      - name: Clean up temporary Android Keystore files
+        if: always()
+        run: |
+          rm -f "$RUNNER_TEMP/release-native.jks" "$RUNNER_TEMP/app-native-release-aligned.apk"
+          if [ -e "$RUNNER_TEMP/release-native.jks" ] || [ -e "$RUNNER_TEMP/app-native-release-aligned.apk" ]; then
+            echo "::error::Failed to remove temporary signing files"
+            exit 1
+          fi
+          echo "Confirmed removal of temporary signing files"
 
       - name: Upload native Android APK artifact
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: MistakeBook-android-native-apk
-          path: ${{ steps.build-apk.outputs.apk_path }}
+          name: ${{ steps.sign-apk.outputs.artifact_name || steps.build-apk.outputs.artifact_name }}
+          path: ${{ steps.sign-apk.outputs.apk_path || steps.build-apk.outputs.apk_path }}
           if-no-files-found: error
