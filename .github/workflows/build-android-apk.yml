@@ -8,6 +8,15 @@ on:
         required: false
         default: ''
         type: string
+      build_mode:
+        description: '构建模式：auto（v* Tag 强制正式签名，普通分支有完整 Secrets 则签名、无则降级 Debug）、release（强制正式签名 Fail-Closed）、debug（试编 Debug 包）'
+        required: false
+        default: 'auto'
+        type: choice
+        options:
+          - auto
+          - release
+          - debug
   push:
     tags:
       - 'v*'
@@ -20,6 +29,58 @@ jobs:
     name: 编译 Android APK
     runs-on: ubuntu-latest
     steps:
+      - name: 判定构建与签名模式（发版 Fail-Closed / 分支降级 Debug）
+        id: signing-mode
+        env:
+          BUILD_MODE_INPUT: ${{ inputs.build_mode || 'auto' }}
+          ANDROID_SIGNING_KEY: ${{ secrets.ANDROID_SIGNING_KEY }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+
+          IS_RELEASE_TRIGGER="false"
+          if [ "${GITHUB_REF_TYPE:-}" = "tag" ] && [[ "${GITHUB_REF_NAME:-}" == v* ]]; then
+            IS_RELEASE_TRIGGER="true"
+          fi
+          if [ "${GITHUB_EVENT_NAME:-}" = "release" ] || [ "$BUILD_MODE_INPUT" = "release" ]; then
+            IS_RELEASE_TRIGGER="true"
+          fi
+
+          MISSING=()
+          PRESENT_COUNT=0
+          for VAR in ANDROID_SIGNING_KEY ANDROID_KEY_ALIAS ANDROID_KEYSTORE_PASSWORD ANDROID_KEY_PASSWORD; do
+            if [ -n "${!VAR:-}" ]; then
+              PRESENT_COUNT=$((PRESENT_COUNT + 1))
+            else
+              MISSING+=("$VAR")
+            fi
+          done
+
+          if [ "$IS_RELEASE_TRIGGER" = "true" ]; then
+            if [ "$PRESENT_COUNT" -ne 4 ]; then
+              echo "::error::正式发版签名校验失败（Fail-Closed）：缺失必需的 GitHub Secrets：${MISSING[*]}"
+              exit 1
+            fi
+            MODE="release-signed"
+            echo "触发正式发版签名模式（4/4 Secrets 就绪，将使用 zipalign + apksigner 签名并验真）"
+          elif [ "$BUILD_MODE_INPUT" = "debug" ]; then
+            MODE="debug"
+            echo "显式指定 build_mode=debug，跳过签名并构建 Debug 试编包"
+          elif [ "$PRESENT_COUNT" -eq 4 ]; then
+            MODE="release-signed"
+            echo "检测到完整 4/4 Android 签名 Secrets，切换至 Release 正式签名模式"
+          elif [ "$PRESENT_COUNT" -eq 0 ]; then
+            MODE="debug"
+            echo "普通分支未配置 Android 签名 Secrets（0/4），自动回退构建 Debug 试编包"
+          else
+            echo "::error::Android 签名 Secrets 配置不完整（${PRESENT_COUNT}/4），缺失：${MISSING[*]}；请补齐全部 4 项或清空以回退 Debug 试编"
+            exit 1
+          fi
+
+          echo "mode=${MODE}" >> "$GITHUB_OUTPUT"
+
       - name: 拉取代码
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -606,97 +667,155 @@ jobs:
             }
           '
 
-      - name: 编译 Android APK（双模式：已配签名 Secrets 出正式 Release 包，未配置出可直接安装 Debug 包）
+      - name: 编译 Android APK（Release 未签名 / Debug 试编）
         id: build-apk
         env:
-          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
-          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
-          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          SIGNING_MODE: ${{ steps.signing-mode.outputs.mode }}
         run: |
+          set -euo pipefail
           chmod +x android/gradlew
 
-          if [ -n "$ANDROID_KEYSTORE_BASE64" ] && [ -n "$ANDROID_KEYSTORE_PASSWORD" ] && [ -n "$ANDROID_KEY_ALIAS" ] && [ -n "$ANDROID_KEY_PASSWORD" ]; then
-            echo "检测到完整签名 Secrets，切换至 Release 正式签名构建模式"
-            trap 'rm -f android/app/release.keystore' EXIT
-            printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d '\r\n' | base64 -d > android/app/release.keystore
-
-            node -e '
-              const fs = require("fs");
-              const gradlePath = "android/app/build.gradle";
-              let gradle = fs.readFileSync(gradlePath, "utf8");
-
-              const signingBlock = [
-                "    signingConfigs {",
-                "        release {",
-                "            storeFile file(\"release.keystore\")",
-                "            storePassword System.getenv(\"ANDROID_KEYSTORE_PASSWORD\")",
-                "            keyAlias System.getenv(\"ANDROID_KEY_ALIAS\")",
-                "            keyPassword System.getenv(\"ANDROID_KEY_PASSWORD\")",
-                "        }",
-                "    }",
-              ].join("\n");
-
-              // 1. 先检测并注入 signingConfigs { release { ... } } 定义块
-              if (!/signingConfigs\s*\{/.test(gradle)) {
-                if (!/buildTypes\s*\{/.test(gradle)) {
-                  console.error("::error::build.gradle 中未找到 buildTypes 块，无法注入 signingConfigs");
-                  process.exit(1);
-                }
-                gradle = gradle.replace(/^([ \t]*)buildTypes\s*\{/m, `${signingBlock}\n$1buildTypes {`);
-              }
-
-              // 2. 再向 buildTypes { ... release { ... } } 注入 signingConfig signingConfigs.release（兼容 debug 块或注释位于 release 之前）
-              if (!/signingConfig\s+signingConfigs\.release/.test(gradle)) {
-                gradle = gradle.replace(
-                  /(buildTypes\s*\{[\s\S]*?\brelease\s*\{)/,
-                  "$1\n            signingConfig signingConfigs.release"
-                );
-              }
-
-              // 3. 强断言两段签名配置均已完整写入，缺一即立即失败
-              const hasSigningDef = /signingConfigs\s*\{[\s\S]*?release\s*\{[\s\S]*?release\.keystore/.test(gradle);
-              const hasSigningRef = /buildTypes\s*\{[\s\S]*?\brelease\s*\{[\s\S]*?signingConfig\s+signingConfigs\.release/.test(gradle);
-              if (!hasSigningDef || !hasSigningRef) {
-                console.error("::error::Android Release 签名配置注入校验失败", {
-                  hasSigningDef,
-                  hasSigningRef,
-                });
-                process.exit(1);
-              }
-
-              fs.writeFileSync(gradlePath, gradle, "utf8");
-              console.log("已校验并写入 signingConfigs.release 定义与引用");
-            '
-
+          if [ "$SIGNING_MODE" = "release-signed" ]; then
+            echo "正式签名模式：执行 assembleRelease 生成未签名 Release APK（后续交由 zipalign + apksigner 签名）"
             (cd android && ./gradlew assembleRelease --no-daemon)
-            rm -f android/app/release.keystore
 
-            APK_SRC="android/app/build/outputs/apk/release/app-release.apk"
-            APK_OUT="MistakeBook-android-release.apk"
-            ARTIFACT_NAME="MistakeBook-android-release-apk"
+            APK_SRC="android/app/build/outputs/apk/release/app-release-unsigned.apk"
+            if [ ! -f "$APK_SRC" ]; then
+              echo "::error::未找到 Gradle 生成的未签名 Release APK：$APK_SRC"
+              exit 1
+            fi
+            echo "unsigned_apk=$APK_SRC" >> "$GITHUB_OUTPUT"
+            ls -lh "$APK_SRC"
           else
-            echo "未配置完整签名 Secrets，切换至零配置可直接安装 Debug 构建模式"
+            echo "Debug 试编模式：执行 assembleDebug 构建可直接安装的试编包"
             (cd android && ./gradlew assembleDebug --no-daemon)
 
             APK_SRC="android/app/build/outputs/apk/debug/app-debug.apk"
             APK_OUT="MistakeBook-android-debug.apk"
             ARTIFACT_NAME="MistakeBook-android-debug-apk"
+            if [ ! -f "$APK_SRC" ]; then
+              echo "::error::未找到生成的 APK 文件：$APK_SRC"
+              exit 1
+            fi
+            cp "$APK_SRC" "$APK_OUT"
+            echo "apk_path=$APK_OUT" >> "$GITHUB_OUTPUT"
+            echo "artifact_name=$ARTIFACT_NAME" >> "$GITHUB_OUTPUT"
+            ls -lh "$APK_OUT"
           fi
 
-          if [ ! -f "$APK_SRC" ]; then
-            echo "::error::未找到生成的 APK 文件：$APK_SRC"
+      - name: 使用 zipalign + apksigner 对 Release APK 签名并验真
+        id: sign-apk
+        if: steps.signing-mode.outputs.mode == 'release-signed'
+        env:
+          ANDROID_SIGNING_KEY: ${{ secrets.ANDROID_SIGNING_KEY }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          RAW_UNSIGNED_APK: ${{ steps.build-apk.outputs.unsigned_apk }}
+        run: |
+          set -euo pipefail
+          umask 077
+
+          for VAR in ANDROID_SIGNING_KEY ANDROID_KEY_ALIAS ANDROID_KEYSTORE_PASSWORD ANDROID_KEY_PASSWORD; do
+            if [ -z "${!VAR:-}" ]; then
+              echo "::error::正式签名阶段检测到缺失必需 Secret：$VAR"
+              exit 1
+            fi
+          done
+
+          if [ -z "${RAW_UNSIGNED_APK:-}" ] || [ ! -s "$RAW_UNSIGNED_APK" ]; then
+            echo "::error::未找到有效的未签名 Release APK：${RAW_UNSIGNED_APK:-<empty>}"
             exit 1
           fi
 
-          cp "$APK_SRC" "$APK_OUT"
-          echo "apk_path=$APK_OUT" >> "$GITHUB_OUTPUT"
+          KEYSTORE_PATH="$RUNNER_TEMP/release.jks"
+          ALIGNED_APK="$RUNNER_TEMP/app-release-aligned.apk"
+          SIGNED_APK="MistakeBook-android-release.apk"
+          ARTIFACT_NAME="MistakeBook-android-release-apk"
+          trap 'rm -f "$KEYSTORE_PATH" "$ALIGNED_APK"' EXIT
+
+          # 将单行 Base64 Keystore 解码至 Runner 临时目录并锁定仅当前用户可读写
+          printf '%s' "$ANDROID_SIGNING_KEY" | tr -d '[:space:]' | base64 -d > "$KEYSTORE_PATH"
+          chmod 600 "$KEYSTORE_PATH"
+          if [ ! -s "$KEYSTORE_PATH" ]; then
+            echo "::error::解码后的 Keystore 文件为空，请检查 ANDROID_SIGNING_KEY Secret"
+            exit 1
+          fi
+
+          # 定位同时包含 zipalign 与 apksigner 的最高版本 Android Build-Tools
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          BUILD_TOOLS_DIR=""
+          if [ -d "$SDK_ROOT/build-tools" ]; then
+            while IFS= read -r dir; do
+              if [ -x "$dir/zipalign" ] && [ -x "$dir/apksigner" ]; then
+                BUILD_TOOLS_DIR="$dir"
+              fi
+            done < <(find "$SDK_ROOT/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V)
+          fi
+          if [ -z "$BUILD_TOOLS_DIR" ]; then
+            echo "::error::未在 ${SDK_ROOT}/build-tools 中找到可用的 zipalign 与 apksigner"
+            exit 1
+          fi
+          ZIPALIGN="$BUILD_TOOLS_DIR/zipalign"
+          APKSIGNER="$BUILD_TOOLS_DIR/apksigner"
+          echo "使用 Android Build-Tools：$BUILD_TOOLS_DIR"
+
+          # 先执行 4 字节/页对齐，再使用 V1+V2+V3 签名（密码全程通过 env: 传递，绝不进入 CLI argv）
+          "$ZIPALIGN" -p -f 4 "$RAW_UNSIGNED_APK" "$ALIGNED_APK"
+          "$APKSIGNER" sign \
+            --v1-signing-enabled true \
+            --v2-signing-enabled true \
+            --v3-signing-enabled true \
+            --ks "$KEYSTORE_PATH" \
+            --ks-key-alias "$ANDROID_KEY_ALIAS" \
+            --ks-pass env:ANDROID_KEYSTORE_PASSWORD \
+            --key-pass env:ANDROID_KEY_PASSWORD \
+            --out "$SIGNED_APK" \
+            "$ALIGNED_APK"
+
+          if [ ! -s "$SIGNED_APK" ]; then
+            echo "::error::签名后 APK 文件不存在或为空：$SIGNED_APK"
+            exit 1
+          fi
+
+          # 签名验真并强断言非 Debug 调试证书
+          if ! VERIFY_OUTPUT=$("$APKSIGNER" verify --verbose --print-certs "$SIGNED_APK" 2>&1); then
+            echo "$VERIFY_OUTPUT"
+            echo "::error::apksigner verify 验真失败"
+            exit 1
+          fi
+          echo "$VERIFY_OUTPUT"
+
+          if ! grep -q "Verifies" <<< "$VERIFY_OUTPUT"; then
+            echo "::error::apksigner verify 未报告 Verifies，APK 签名无效"
+            exit 1
+          fi
+          if grep -Eqi "CN=Android Debug" <<< "$VERIFY_OUTPUT"; then
+            echo "::error::检测到 Debug 调试证书（CN=Android Debug），严禁发布正式 APK"
+            exit 1
+          fi
+          if ! grep -qE "Signer #[0-9]+ certificate DN:" <<< "$VERIFY_OUTPUT"; then
+            echo "::error::未在 apksigner verify 输出中检测到有效签名者证书 DN"
+            exit 1
+          fi
+
+          echo "apk_path=$SIGNED_APK" >> "$GITHUB_OUTPUT"
           echo "artifact_name=$ARTIFACT_NAME" >> "$GITHUB_OUTPUT"
-          ls -lh "$APK_OUT"
+          ls -lh "$SIGNED_APK"
+
+      - name: 清理临时 Android Keystore 文件
+        if: always()
+        run: |
+          rm -f "$RUNNER_TEMP/release.jks" "$RUNNER_TEMP/app-release-aligned.apk"
+          if [ -e "$RUNNER_TEMP/release.jks" ] || [ -e "$RUNNER_TEMP/app-release-aligned.apk" ]; then
+            echo "::error::临时签名文件未能彻底删除"
+            exit 1
+          fi
+          echo "已确认清理临时签名文件（release.jks / app-release-aligned.apk）"
 
       - name: 上传 Android APK 产物
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: ${{ steps.build-apk.outputs.artifact_name }}
-          path: ${{ steps.build-apk.outputs.apk_path }}
+          name: ${{ steps.sign-apk.outputs.artifact_name || steps.build-apk.outputs.artifact_name }}
+          path: ${{ steps.sign-apk.outputs.apk_path || steps.build-apk.outputs.apk_path }}
           if-no-files-found: error
