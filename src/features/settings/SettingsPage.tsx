@@ -17,6 +17,7 @@ import {
   Archive,
   ChevronRight,
   Cloud,
+  Download,
   ExternalLink,
   Loader2,
   Palette,
@@ -31,6 +32,16 @@ import { isNativeIOSPlatform } from 'native-ios-kit';
 import { LiquidSegmented } from '../../components/LiquidSegmented';
 import { ModalShell } from '../../components/ModalShell';
 import { PlatformSwitch } from '../../components/PlatformSwitch';
+import {
+  cancelAndroidUpdate,
+  isNativeAndroidUpdaterAvailable,
+  isReleaseReadyForAndroidInAppUpdate,
+  requestUnknownSourcesAndInstall,
+  resetAndroidUpdateState,
+  retryAndroidUpdate,
+  startAndroidInAppUpdate,
+  useAndroidUpdateState,
+} from '../../services/update/androidAutoUpdater';
 import {
   resetAutoUpdateOnChannelChange,
   setAutoCheckOnLaunch,
@@ -1221,6 +1232,8 @@ export function SettingsPage({ viewport }: SettingsPageProps = {}) {
   const [platformUpdateNotice, setPlatformUpdateNotice] = useState<StatusNotice | null>(null);
   const releaseReqIdRef = useRef(0);
   const autoUpdateState = useAutoUpdateState();
+  const androidUpdateState = useAndroidUpdateState();
+  const hasNativeAndroidUpdater = isNativeAndroidUpdaterAvailable();
 
   useEffect(() => {
     const handleOpenUpdateTarget = () => {
@@ -1291,7 +1304,7 @@ export function SettingsPage({ viewport }: SettingsPageProps = {}) {
         if (!mountedRef.current || releaseReqIdRef.current !== reqId) return;
         setLatestReleaseInfo(release);
         if (isNewerVersion(currentAppVersion, release.tag)) {
-          if (hasNativeShellChrome()) {
+          if (hasNativeShellChrome() && !hasNativeAndroidUpdater) {
             const actionId = await presentNativeAlert({
               title: i18nT('settings.harmonyUpdate.dialogTitle', { tag: release.tag }),
               message: i18nT('settings.harmonyUpdate.dialogMessage', {
@@ -1340,6 +1353,7 @@ export function SettingsPage({ viewport }: SettingsPageProps = {}) {
       updateChannel,
       currentAppVersion,
       isInstalledPrerelease,
+      hasNativeAndroidUpdater,
       handleOpenReleaseDownload,
     ],
   );
@@ -1352,6 +1366,12 @@ export function SettingsPage({ viewport }: SettingsPageProps = {}) {
       setUpdateChannel(nextChannel);
       setLatestReleaseInfo(null);
       setPlatformUpdateNotice(null);
+      if (
+        androidUpdateState.phase !== 'downloading' &&
+        androidUpdateState.phase !== 'verifying'
+      ) {
+        resetAndroidUpdateState();
+      }
       try {
         await selfSigningService.saveUpdateChannel(nextChannel);
       } catch {
@@ -1360,15 +1380,27 @@ export function SettingsPage({ viewport }: SettingsPageProps = {}) {
       await resetAutoUpdateOnChannelChange();
       void handleCheckPlatformUpdate(nextChannel);
     },
-    [updateChannel, handleCheckPlatformUpdate],
+    [updateChannel, androidUpdateState.phase, handleCheckPlatformUpdate],
   );
+
+  const effectivePlatformRelease = useMemo(() => {
+    if (latestReleaseInfo) return latestReleaseInfo;
+    if (
+      autoUpdateState.availableRelease &&
+      isNewerVersion(currentAppVersion, autoUpdateState.availableRelease.tag)
+    ) {
+      return autoUpdateState.availableRelease;
+    }
+    return null;
+  }, [latestReleaseInfo, autoUpdateState.availableRelease, currentAppVersion]);
 
   const hasPlatformUpdate = useMemo(
     () =>
       Boolean(
-        latestReleaseInfo && isNewerVersion(currentAppVersion, latestReleaseInfo.tag),
+        effectivePlatformRelease &&
+          isNewerVersion(currentAppVersion, effectivePlatformRelease.tag),
       ),
-    [latestReleaseInfo, currentAppVersion],
+    [effectivePlatformRelease, currentAppVersion],
   );
 
   const platformSnapshotWaitingStable = useMemo(
@@ -1376,8 +1408,8 @@ export function SettingsPage({ viewport }: SettingsPageProps = {}) {
       isInstalledPrerelease &&
       updateChannel === 'stable' &&
       !hasPlatformUpdate &&
-      Boolean(latestReleaseInfo),
-    [isInstalledPrerelease, updateChannel, hasPlatformUpdate, latestReleaseInfo],
+      Boolean(effectivePlatformRelease),
+    [isInstalledPrerelease, updateChannel, hasPlatformUpdate, effectivePlatformRelease],
   );
 
   useEffect(() => {
@@ -1593,36 +1625,313 @@ export function SettingsPage({ viewport }: SettingsPageProps = {}) {
                   />
                 </div>
 
-                {/* 检测到更新结果（带快照版标签与跳转下载页入口） */}
-                {latestReleaseInfo && hasPlatformUpdate && (
-                  <div className="lg-list-row flex-col items-stretch gap-2.5 py-3.5">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <span className="font-mono text-[14px] font-semibold text-[var(--lg-text)]">
-                          {latestReleaseInfo.tag}
-                        </span>
-                        <span className="lg-tag" data-tone="accent">
-                          <Sparkles className="h-3 w-3" />
-                          {t('signing.tagNew')}
-                        </span>
-                        {latestReleaseInfo.isPrerelease && (
-                          <span className="inline-flex items-center rounded-full bg-[var(--lg-orange-soft)] px-2 py-0.5 text-[11px] font-semibold text-[var(--lg-orange)]">
-                            {t('updateChannel.snapshotBadge')}
-                          </span>
+                {/* 检测到更新结果（Android 原生支持应用内安全下载安装；其他端跳转官方发布页） */}
+                {effectivePlatformRelease && hasPlatformUpdate && (() => {
+                  const release = effectivePlatformRelease;
+                  const sizeMb = release.size > 0 ? (release.size / (1024 * 1024)).toFixed(1) : null;
+                  const isActiveForRelease =
+                    hasNativeAndroidUpdater &&
+                    androidUpdateState.targetRelease?.tag === release.tag &&
+                    androidUpdateState.phase !== 'idle';
+                  const readyForInApp = isReleaseReadyForAndroidInAppUpdate(release);
+                  const downloadedMb = (androidUpdateState.downloadedBytes / (1024 * 1024)).toFixed(1);
+                  const totalMb =
+                    androidUpdateState.totalBytes > 0
+                      ? (androidUpdateState.totalBytes / (1024 * 1024)).toFixed(1)
+                      : sizeMb;
+
+                  return (
+                    <div className="lg-list-row flex-col items-stretch gap-3 py-3.5">
+                      <div className="flex flex-wrap items-start justify-between gap-2.5">
+                        <div className="min-w-0 space-y-1">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="font-mono text-[14px] font-semibold text-[var(--lg-text)]">
+                              {release.tag}
+                            </span>
+                            <span className="lg-tag" data-tone="accent">
+                              <Sparkles className="h-3 w-3" />
+                              {t('signing.tagNew')}
+                            </span>
+                            {release.isPrerelease && (
+                              <span className="inline-flex items-center rounded-full bg-[var(--lg-orange-soft)] px-2 py-0.5 text-[11px] font-semibold text-[var(--lg-orange)]">
+                                {t('updateChannel.snapshotBadge')}
+                              </span>
+                            )}
+                          </div>
+                          <p className="text-[12.5px] leading-snug text-[var(--lg-text-secondary)] tabular-nums">
+                            {sizeMb
+                              ? t('androidUpdate.releaseSummary', { tag: release.tag, size: sizeMb })
+                              : t('androidUpdate.releaseSummaryNoSize', { tag: release.tag })}
+                          </p>
+                        </div>
+
+                        {!hasNativeAndroidUpdater && (
+                          <button
+                            type="button"
+                            disabled={checkingUpdate}
+                            onClick={() => handleOpenReleaseDownload(release)}
+                            className="lg-primary-pill min-h-[44px] shrink-0 px-3.5 text-[13px] font-semibold"
+                          >
+                            <ExternalLink className="h-3.5 w-3.5" />
+                            <span>{t('settings.harmonyUpdate.openReleases')}</span>
+                          </button>
                         )}
                       </div>
-                      <button
-                        type="button"
-                        disabled={checkingUpdate}
-                        onClick={() => handleOpenReleaseDownload(latestReleaseInfo)}
-                        className="lg-primary-pill min-h-[44px] px-3.5 text-[13px] font-semibold"
-                      >
-                        <ExternalLink className="h-3.5 w-3.5" />
-                        <span>{t('settings.harmonyUpdate.openReleases')}</span>
-                      </button>
+
+                      {hasNativeAndroidUpdater && (
+                        <div className="space-y-2.5">
+                          {(!isActiveForRelease || androidUpdateState.phase === 'cancelled') && (
+                            <>
+                              {isActiveForRelease && androidUpdateState.phase === 'cancelled' && (
+                                <p className="text-[12.5px] text-[var(--lg-text-secondary)]">
+                                  {t('androidUpdate.cancelled')}
+                                </p>
+                              )}
+                              {!readyForInApp ? (
+                                <div className="space-y-2">
+                                  <NoticeBanner
+                                    notice={{ type: 'error', text: t('androidUpdate.missingChecksum') }}
+                                  />
+                                  <button
+                                    type="button"
+                                    onClick={() => handleOpenReleaseDownload(release)}
+                                    className={
+                                      isAndroidM3
+                                        ? 'm3-btn-text min-h-[44px]'
+                                        : 'lg-pill-btn min-h-[44px] px-3.5 text-[13px] font-semibold text-[var(--lg-accent)]'
+                                    }
+                                  >
+                                    <ExternalLink className="h-3.5 w-3.5" />
+                                    <span>{t('settings.harmonyUpdate.openReleases')}</span>
+                                  </button>
+                                </div>
+                              ) : (
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <button
+                                    type="button"
+                                    disabled={checkingUpdate}
+                                    onClick={() => {
+                                      void haptics.impactMedium();
+                                      void startAndroidInAppUpdate(release);
+                                    }}
+                                    className={
+                                      isAndroidM3
+                                        ? 'm3-btn-filled min-h-[44px] px-4'
+                                        : 'lg-primary-pill min-h-[44px] px-4 text-[13px] font-semibold'
+                                    }
+                                  >
+                                    <Download className="h-4 w-4" />
+                                    <span>{t('androidUpdate.updateNow')}</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleOpenReleaseDownload(release)}
+                                    className={
+                                      isAndroidM3
+                                        ? 'm3-btn-text min-h-[44px]'
+                                        : 'lg-pill-btn min-h-[44px] px-3 text-[12.5px] font-medium text-[var(--lg-text-secondary)]'
+                                    }
+                                  >
+                                    <ExternalLink className="h-3.5 w-3.5" />
+                                    <span>{t('settings.harmonyUpdate.openReleases')}</span>
+                                  </button>
+                                </div>
+                              )}
+                            </>
+                          )}
+
+                          {isActiveForRelease &&
+                            (androidUpdateState.phase === 'downloading' ||
+                              androidUpdateState.phase === 'verifying') && (
+                              <div className="space-y-2">
+                                <div className="flex items-center justify-between gap-2 text-[12.5px] tabular-nums">
+                                  <span className="font-medium text-[var(--lg-text)]">
+                                    {androidUpdateState.phase === 'verifying'
+                                      ? t('androidUpdate.verifying')
+                                      : t('androidUpdate.downloading', {
+                                          percent: androidUpdateState.percent,
+                                        })}
+                                  </span>
+                                  <span className="text-[var(--lg-text-secondary)]">
+                                    {totalMb
+                                      ? t('androidUpdate.progressBytes', {
+                                          downloaded: downloadedMb,
+                                          total: totalMb,
+                                        })
+                                      : t('androidUpdate.downloadedOnly', {
+                                          downloaded: downloadedMb,
+                                        })}
+                                  </span>
+                                </div>
+                                <div
+                                  role="progressbar"
+                                  aria-valuenow={androidUpdateState.percent}
+                                  aria-valuemin={0}
+                                  aria-valuemax={100}
+                                  aria-label={t('androidUpdate.downloading', {
+                                    percent: androidUpdateState.percent,
+                                  })}
+                                  className="h-2 w-full overflow-hidden rounded-full bg-[var(--lg-surface-secondary)]"
+                                >
+                                  <div
+                                    className="h-full rounded-full bg-[var(--lg-accent)] transition-[width] duration-150"
+                                    style={{
+                                      width: `${Math.max(
+                                        androidUpdateState.phase === 'verifying' ? 100 : 2,
+                                        Math.min(100, androidUpdateState.percent),
+                                      )}%`,
+                                    }}
+                                  />
+                                </div>
+                                <div className="flex justify-end">
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      void haptics.impactLight();
+                                      void cancelAndroidUpdate();
+                                    }}
+                                    className={
+                                      isAndroidM3
+                                        ? 'm3-btn-text min-h-[40px]'
+                                        : 'lg-pill-btn min-h-[40px] px-3 text-[12.5px] font-medium text-[var(--lg-text-secondary)]'
+                                    }
+                                  >
+                                    {t('androidUpdate.cancel')}
+                                  </button>
+                                </div>
+                              </div>
+                            )}
+
+                          {isActiveForRelease && androidUpdateState.phase === 'permission_required' && (
+                            <div className="space-y-2.5">
+                              <p className="text-[13px] font-semibold text-[var(--lg-text)]">
+                                {t('androidUpdate.permissionRequiredTitle')}
+                              </p>
+                              <NoticeBanner
+                                notice={{
+                                  type: 'info',
+                                  text:
+                                    androidUpdateState.errorMessage ||
+                                    t('androidUpdate.permissionRequiredDesc'),
+                                }}
+                              />
+                              <div className="flex flex-wrap items-center gap-2">
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    void haptics.impactMedium();
+                                    void requestUnknownSourcesAndInstall();
+                                  }}
+                                  className={
+                                    isAndroidM3
+                                      ? 'm3-btn-filled min-h-[44px] px-4'
+                                      : 'lg-primary-pill min-h-[44px] px-4 text-[13px] font-semibold'
+                                  }
+                                >
+                                  {t('androidUpdate.authorizeAndInstall')}
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    void haptics.impactLight();
+                                    resetAndroidUpdateState();
+                                  }}
+                                  className={
+                                    isAndroidM3
+                                      ? 'm3-btn-text min-h-[44px]'
+                                      : 'lg-pill-btn min-h-[44px] px-3 text-[12.5px] font-medium text-[var(--lg-text-secondary)]'
+                                  }
+                                >
+                                  {t('androidUpdate.cancel')}
+                                </button>
+                              </div>
+                            </div>
+                          )}
+
+                          {isActiveForRelease && androidUpdateState.phase === 'installing' && (
+                            <div className="space-y-2.5">
+                              <NoticeBanner
+                                notice={{ type: 'success', text: t('androidUpdate.installing') }}
+                              />
+                              <div className="flex flex-wrap items-center gap-2">
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    void haptics.impactLight();
+                                    void requestUnknownSourcesAndInstall();
+                                  }}
+                                  className={
+                                    isAndroidM3
+                                      ? 'm3-btn-text min-h-[44px]'
+                                      : 'lg-pill-btn min-h-[44px] px-3.5 text-[13px] font-semibold text-[var(--lg-accent)]'
+                                  }
+                                >
+                                  {t('androidUpdate.openInstallerAgain')}
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleOpenReleaseDownload(release)}
+                                  className={
+                                    isAndroidM3
+                                      ? 'm3-btn-text min-h-[44px]'
+                                      : 'lg-pill-btn min-h-[44px] px-3 text-[12.5px] font-medium text-[var(--lg-text-secondary)]'
+                                  }
+                                >
+                                  <ExternalLink className="h-3.5 w-3.5" />
+                                  <span>{t('settings.harmonyUpdate.openReleases')}</span>
+                                </button>
+                              </div>
+                            </div>
+                          )}
+
+                          {isActiveForRelease && androidUpdateState.phase === 'error' && (
+                            <div className="space-y-2.5">
+                              <NoticeBanner
+                                notice={{
+                                  type: 'error',
+                                  text:
+                                    androidUpdateState.errorMessage ||
+                                    t('androidUpdate.downloadFailed'),
+                                }}
+                              />
+                              <div className="flex flex-wrap items-center gap-2">
+                                {readyForInApp && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      void haptics.impactMedium();
+                                      void retryAndroidUpdate();
+                                    }}
+                                    className={
+                                      isAndroidM3
+                                        ? 'm3-btn-filled min-h-[44px] px-4'
+                                        : 'lg-primary-pill min-h-[44px] px-4 text-[13px] font-semibold'
+                                    }
+                                  >
+                                    <RefreshCw className="h-3.5 w-3.5" />
+                                    <span>{t('androidUpdate.retry')}</span>
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  onClick={() => handleOpenReleaseDownload(release)}
+                                  className={
+                                    isAndroidM3
+                                      ? 'm3-btn-text min-h-[44px]'
+                                      : 'lg-pill-btn min-h-[44px] px-3 text-[12.5px] font-medium text-[var(--lg-text-secondary)]'
+                                  }
+                                >
+                                  <ExternalLink className="h-3.5 w-3.5" />
+                                  <span>{t('settings.harmonyUpdate.openReleases')}</span>
+                                </button>
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                      )}
                     </div>
-                  </div>
-                )}
+                  );
+                })()}
 
                 {/* 当前运行快照版且切回正式版通道、暂无更高正式版时的明确提示 */}
                 {platformSnapshotWaitingStable && (

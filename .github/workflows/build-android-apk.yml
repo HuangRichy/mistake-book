@@ -272,6 +272,10 @@ jobs:
                 check: "android.permission.READ_EXTERNAL_STORAGE",
                 tag: "    <uses-permission android:name=\"android.permission.READ_EXTERNAL_STORAGE\" android:maxSdkVersion=\"32\" />",
               },
+              {
+                check: "android.permission.REQUEST_INSTALL_PACKAGES",
+                tag: "    <uses-permission android:name=\"android.permission.REQUEST_INSTALL_PACKAGES\" />",
+              },
             ];
 
             const toInsert = entries
@@ -284,7 +288,31 @@ jobs:
             }
 
             fs.writeFileSync(manifestPath, manifestXml, "utf8");
-            console.log("已更新 strings.xml、network_security_config.xml 与 AndroidManifest.xml");
+
+            // 4. 确保 res/xml/file_paths.xml 仅向 FileProvider 暴露 updates/ 子目录用于 APK 应用内安装
+            const filePathsPath = path.join(mainXmlDir, "file_paths.xml");
+            const apkCachePathEntry = "    <cache-path name=\"apk_updates\" path=\"updates/\" />";
+            if (fs.existsSync(filePathsPath)) {
+              let filePathsXml = fs.readFileSync(filePathsPath, "utf8");
+              if (!filePathsXml.includes("path=\"updates/\"")) {
+                if (!filePathsXml.includes("</paths>")) {
+                  console.error("::error::file_paths.xml 缺少 </paths> 闭合标签");
+                  process.exit(1);
+                }
+                filePathsXml = filePathsXml.replace("</paths>", `${apkCachePathEntry}\n</paths>`);
+                fs.writeFileSync(filePathsPath, filePathsXml, "utf8");
+              }
+            } else {
+              const newFilePathsXml = [
+                "<?xml version=\"1.0\" encoding=\"utf-8\"?>",
+                "<paths xmlns:android=\"http://schemas.android.com/apk/res/android\">",
+                apkCachePathEntry,
+                "</paths>",
+                "",
+              ].join("\n");
+              fs.writeFileSync(filePathsPath, newFilePathsXml, "utf8");
+            }
+            console.log("已更新 strings.xml、network_security_config.xml、file_paths.xml 与 AndroidManifest.xml");
           '
 
       - name: 适配 Android 11–16（含 Android 15+ 强制 Edge-to-Edge）沉浸式状态栏与手势条
@@ -448,6 +476,7 @@ jobs:
               "    @Override",
               "    protected void onCreate(Bundle savedInstanceState) {",
               "        registerPlugin(NativeAndroidOcrPlugin.class);",
+              "        registerPlugin(NativeAndroidUpdaterPlugin.class);",
               "        super.onCreate(savedInstanceState);",
               "        configureEdgeToEdge();",
               "    }",
@@ -521,7 +550,7 @@ jobs:
 
             fs.writeFileSync(mainActivityPath, patchedMainActivity, "utf8");
 
-            // 3.5 注入离线内置 ML Kit 中文 OCR 插件（零 GMS 依赖）
+            // 3.5 注入离线内置 ML Kit 中文 OCR 插件（零 GMS 依赖）与原生应用内更新插件
             const ocrSrcPath = "scripts/android/NativeAndroidOcrPlugin.java";
             if (!fs.existsSync(ocrSrcPath)) {
               console.error("::error::未找到", ocrSrcPath);
@@ -532,6 +561,17 @@ jobs:
               .readFileSync(ocrSrcPath, "utf8")
               .replace("__ANDROID_APP_PACKAGE__", pkgName);
             fs.writeFileSync(ocrTargetPath, ocrJava, "utf8");
+
+            const updaterSrcPath = "scripts/android/NativeAndroidUpdaterPlugin.java";
+            if (!fs.existsSync(updaterSrcPath)) {
+              console.error("::error::未找到", updaterSrcPath);
+              process.exit(1);
+            }
+            const updaterTargetPath = path.join(path.dirname(mainActivityPath), "NativeAndroidUpdaterPlugin.java");
+            const updaterJava = fs
+              .readFileSync(updaterSrcPath, "utf8")
+              .replace("__ANDROID_APP_PACKAGE__", pkgName);
+            fs.writeFileSync(updaterTargetPath, updaterJava, "utf8");
 
             const appGradlePath = "android/app/build.gradle";
             let appGradle = fs.readFileSync(appGradlePath, "utf8");
@@ -572,9 +612,10 @@ jobs:
             }
             fs.writeFileSync(appGradlePath, appGradle, "utf8");
 
-            // 3.5c 补齐 ML Kit 中文 OCR ProGuard / R8 -keep 规则
+            // 3.5c 补齐 ML Kit 中文 OCR 与原生应用内更新插件 ProGuard / R8 -keep 规则
             const proguardPath = "android/app/proguard-rules.pro";
             let proguard = fs.existsSync(proguardPath) ? fs.readFileSync(proguardPath, "utf8") : "";
+            let proguardChanged = false;
             const mlKitProguardRules = [
               "# ML Kit 中文离线 OCR & 原生 Photo Picker keep rules",
               "-keep class **.NativeAndroidOcrPlugin { *; }",
@@ -586,11 +627,22 @@ jobs:
             ];
             if (!proguard.includes("com.google.mlkit.vision.text.**") || !proguard.includes("NativeAndroidOcrPlugin")) {
               proguard = `${proguard.trimEnd()}\n\n${mlKitProguardRules.join("\n")}\n`;
+              proguardChanged = true;
+            }
+            if (!proguard.includes("NativeAndroidUpdaterPlugin")) {
+              proguard = `${proguard.trimEnd()}\n\n# 原生应用内更新插件 keep rules\n-keep class **.NativeAndroidUpdaterPlugin { *; }\n`;
+              proguardChanged = true;
+            }
+            if (proguardChanged) {
               fs.writeFileSync(proguardPath, proguard, "utf8");
             }
 
-            // 4. 强断言校验 Edge-to-Edge、arm64-v8a 瘦身、ProGuard 与离线 ML Kit OCR / Photo Picker 关键配置已完整落盘
+            // 4. 强断言校验 Edge-to-Edge、arm64-v8a 瘦身、ProGuard、离线 ML Kit OCR / Photo Picker 与应用内更新插件关键配置已完整落盘
             const finalManifest = fs.readFileSync(manifestPath, "utf8");
+            const finalFilePathsPath = "android/app/src/main/res/xml/file_paths.xml";
+            const finalFilePaths = fs.existsSync(finalFilePathsPath)
+              ? fs.readFileSync(finalFilePathsPath, "utf8")
+              : "";
             const finalLight = fs.readFileSync(lightStylesPath, "utf8");
             const finalNight = fs.readFileSync(nightStylesPath, "utf8");
             const finalMain = fs.readFileSync(mainActivityPath, "utf8");
@@ -598,25 +650,31 @@ jobs:
             const finalProguard = fs.readFileSync(proguardPath, "utf8");
             if (
               !finalManifest.includes("adjustResize") ||
+              !finalManifest.includes("android.permission.REQUEST_INSTALL_PACKAGES") ||
+              !finalFilePaths.includes("path=\"updates/\"") ||
               !finalLight.includes("#F8F9FF") ||
               !finalNight.includes("#111318") ||
               !finalMain.includes("WindowCompat.setDecorFitsSystemWindows(window, false)") ||
               !finalMain.includes("WindowInsetsCompat.Type.ime()") ||
               !finalMain.includes("registerPlugin(NativeAndroidOcrPlugin.class)") ||
+              !finalMain.includes("registerPlugin(NativeAndroidUpdaterPlugin.class)") ||
               !fs.existsSync(ocrTargetPath) ||
+              !fs.existsSync(updaterTargetPath) ||
               !ocrJava.includes("handlePickPhotosResult") ||
+              !updaterJava.includes("downloadAndVerifyApk") ||
               !finalGradle.includes("abiFilters \x27arm64-v8a\x27") ||
               !finalGradle.includes("text-recognition:16.0.1") ||
               !finalGradle.includes("text-recognition-chinese:16.0.1") ||
               !finalGradle.includes("exifinterface:1.3.7") ||
               !finalProguard.includes("NativeAndroidOcrPlugin") ||
+              !finalProguard.includes("NativeAndroidUpdaterPlugin") ||
               !finalProguard.includes("com.google.mlkit.vision.text.**") ||
               !finalProguard.includes("mlkit_vision_text_chinese.**")
             ) {
-              console.error("::error::Android Edge-to-Edge / arm64-v8a / ProGuard / ML Kit OCR / Photo Picker 适配校验失败");
+              console.error("::error::Android Edge-to-Edge / arm64-v8a / ProGuard / ML Kit OCR / Photo Picker / NativeAndroidUpdater 适配校验失败");
               process.exit(1);
             }
-            console.log(`已完成 Android 11–16 Edge-to-Edge、arm64-v8a 瘦身与离线 ML Kit OCR 适配：${mainActivityPath}`);
+            console.log(`已完成 Android 11–16 Edge-to-Edge、arm64-v8a 瘦身、离线 ML Kit OCR 与应用内更新插件适配：${mainActivityPath}`);
           '
 
       - name: 校验原生插件已正确链接到 Android 工程

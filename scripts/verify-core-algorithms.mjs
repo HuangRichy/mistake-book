@@ -2984,8 +2984,101 @@ try {
     __setVaultAdapterForTesting(undefined);
   }
 
+  // 48. v0.4.2 回归：Capacitor Android APK 资产筛选（排除 *-android-native-*.apk）与应用内更新 SHA-256 Fail-Closed 门禁
+  {
+    const {
+      isCapacitorAndroidApkAssetName,
+      selectPlatformAssetFromList,
+    } = await loadTsModule('src/services/update/selfSigningService.ts');
+    const {
+      getAndroidUpdateState,
+      hasValidOfficialSha256,
+      isReleaseReadyForAndroidInAppUpdate,
+      resetAndroidUpdateState,
+      startAndroidInAppUpdate,
+    } = await loadTsModule('src/services/update/androidAutoUpdater.ts');
+
+    assert.equal(isCapacitorAndroidApkAssetName('MistakeBook-v0.4.2-android.apk'), true);
+    assert.equal(isCapacitorAndroidApkAssetName('MistakeBook-v0.4.2-android-native-arm64.apk'), false);
+    assert.equal(isCapacitorAndroidApkAssetName('MistakeBook-v0.4.2-native-arm64.apk'), false);
+    assert.equal(isCapacitorAndroidApkAssetName('MistakeBook-v0.4.2-android-native.apk'), false);
+    assert.equal(isCapacitorAndroidApkAssetName('MistakeBook-v0.4.2-android.ipa'), false);
+
+    // 原生 APK 排在前面时仍必须优先选择 Capacitor Android 包
+    const selected = selectPlatformAssetFromList(
+      [
+        { name: 'MistakeBook-v0.4.2-android-native-arm64.apk' },
+        { name: 'MistakeBook-v0.4.2-native-arm64.apk' },
+        { name: 'MistakeBook-v0.4.2-android-debug.apk' },
+        { name: 'MistakeBook-v0.4.2-android.apk' },
+        { name: 'MistakeBook-unsigned.ipa' },
+      ],
+      'android',
+    );
+    assert.equal(selected?.name, 'MistakeBook-v0.4.2-android.apk');
+
+    // 仅存在原生 Android 包时必须返回 null，绝不误装错架构/原生包
+    const onlyNative = selectPlatformAssetFromList(
+      [
+        { name: 'MistakeBook-v0.4.2-android-native-arm64.apk' },
+        { name: 'MistakeBook-v0.4.2-native-arm64.apk' },
+        { name: 'MistakeBook-unsigned.ipa' },
+      ],
+      'android',
+    );
+    assert.equal(onlyNative, null);
+
+    // Fail-Closed SHA-256 校验
+    const validSha = 'a'.repeat(64);
+    const baseRelease = {
+      tag: 'v0.4.2',
+      version: '0.4.2',
+      name: 'MistakeBook v0.4.2',
+      assetName: 'MistakeBook-v0.4.2-android.apk',
+      downloadUrl: 'https://github.com/HuangRichy/mistake-book/releases/download/v0.4.2/MistakeBook-v0.4.2-android.apk',
+      releaseUrl: 'https://github.com/HuangRichy/mistake-book/releases/tag/v0.4.2',
+      size: 25 * 1024 * 1024,
+      publishedAt: '2026-12-27T00:00:00Z',
+      sha256: validSha,
+      sha256Official: true,
+      sha256SumsUrl: 'https://github.com/HuangRichy/mistake-book/releases/download/v0.4.2/SHA256SUMS.txt',
+      checkedAt: Date.now(),
+      isPrerelease: false,
+      channel: 'stable',
+    };
+    assert.equal(hasValidOfficialSha256(baseRelease), true);
+    assert.equal(hasValidOfficialSha256({ sha256: null, sha256Official: true }), false);
+    assert.equal(hasValidOfficialSha256({ sha256: validSha, sha256Official: false }), false);
+    assert.equal(hasValidOfficialSha256({ sha256: 'abc123', sha256Official: true }), false);
+    assert.equal(hasValidOfficialSha256({ sha256: 'z'.repeat(64), sha256Official: true }), false);
+    assert.equal(isReleaseReadyForAndroidInAppUpdate(baseRelease), true);
+    assert.equal(
+      isReleaseReadyForAndroidInAppUpdate({
+        ...baseRelease,
+        assetName: 'MistakeBook-v0.4.2-android-native-arm64.apk',
+      }),
+      false,
+    );
+    assert.equal(
+      isReleaseReadyForAndroidInAppUpdate({
+        ...baseRelease,
+        downloadUrl: 'https://evil.example.com/MistakeBook-v0.4.2-android.apk',
+      }),
+      false,
+    );
+
+    // 缺乏官方 SHA-256 时 startAndroidInAppUpdate 必须 Fail-Closed 直接进入 error 状态
+    resetAndroidUpdateState();
+    await startAndroidInAppUpdate({ ...baseRelease, sha256: null, sha256Official: false });
+    const rejectedState = getAndroidUpdateState();
+    assert.equal(rejectedState.phase, 'error');
+    assert.ok(rejectedState.errorMessage && rejectedState.errorMessage.includes('SHA-256'));
+    resetAndroidUpdateState();
+    assert.equal(getAndroidUpdateState().phase, 'idle');
+  }
+
   console.log(
-    '✅ Core algorithm verification passed (filename template/UTF-8/Windows, Markdown prototype guard, Seeded CC Grouping ROI-whitened crop/Otsu/bridge/ruled-line/white-gap wall/inward option trim/heteroatom & reaction-arrow hard-stop/2-hop cap, local background division white-paper cleaner & bw_enhance color diagram guard, print layout anti-collapse & oversized page vertical slicing, Stage-1/2 non-overlapping figures merge protection, choice anti-split, i18n ICU plural, question bbox ink snap & dangling digit 1 rescue, XY-Cut sort & edge-stub filter, dual-page seam split & merge, SemVer 2.0 prerelease & channel selection, ONNX PP-DocLayout decode/NMS/fusion, hard exclusion zone & anti-self-whitening guardrail, stream reconcile ONNX preserve, SHA-256 Fail-Closed & redirect guard, official GitHub URL/port guard, staged prerelease versionCode slots, same-col overlap capstone fusion, guarded dropFigureIds, cross-page question merge & undo, continuation heuristic, wide synthesis-route diagram protection, Vision coord convert, native OCR snap/CJK edge trim, pure diagram+subquestion fusion, Stage-2 thin edge-stub fake FIG rejection, removeFigureFromQuestion renumber/undo, smiles-drawer SVG validation, wide diagram anti-truncation & (1) bottom hard-stop, Stage-2 ID collision sentinel rename, 4-tier ONNX plus-L/L-INT8 decode & hardware recommend, tri-state viewport & fold crease protection, nativePhotoPicker routing/ordering/cancel/fallback, SSE finalizeStreamReader ordering, Cookie/Windows path redaction & Keychain locked rule, KaTeX batched read/write phases, v0.4.2 Gemma 4 catalog/verticalBarEdge/foldCreaseRect/Verify-Before-Wipe vault).',
+    '✅ Core algorithm verification passed (filename template/UTF-8/Windows, Markdown prototype guard, Seeded CC Grouping ROI-whitened crop/Otsu/bridge/ruled-line/white-gap wall/inward option trim/heteroatom & reaction-arrow hard-stop/2-hop cap, local background division white-paper cleaner & bw_enhance color diagram guard, print layout anti-collapse & oversized page vertical slicing, Stage-1/2 non-overlapping figures merge protection, choice anti-split, i18n ICU plural, question bbox ink snap & dangling digit 1 rescue, XY-Cut sort & edge-stub filter, dual-page seam split & merge, SemVer 2.0 prerelease & channel selection, ONNX PP-DocLayout decode/NMS/fusion, hard exclusion zone & anti-self-whitening guardrail, stream reconcile ONNX preserve, SHA-256 Fail-Closed & redirect guard, official GitHub URL/port guard, staged prerelease versionCode slots, same-col overlap capstone fusion, guarded dropFigureIds, cross-page question merge & undo, continuation heuristic, wide synthesis-route diagram protection, Vision coord convert, native OCR snap/CJK edge trim, pure diagram+subquestion fusion, Stage-2 thin edge-stub fake FIG rejection, removeFigureFromQuestion renumber/undo, smiles-drawer SVG validation, wide diagram anti-truncation & (1) bottom hard-stop, Stage-2 ID collision sentinel rename, 4-tier ONNX plus-L/L-INT8 decode & hardware recommend, tri-state viewport & fold crease protection, nativePhotoPicker routing/ordering/cancel/fallback, SSE finalizeStreamReader ordering, Cookie/Windows path redaction & Keychain locked rule, KaTeX batched read/write phases, v0.4.2 Gemma 4 catalog/verticalBarEdge/foldCreaseRect/Verify-Before-Wipe vault, Capacitor Android APK selection & Fail-Closed SHA-256 updater).',
   );
 } finally {
   fs.rmSync(tmpDir, { recursive: true, force: true });
