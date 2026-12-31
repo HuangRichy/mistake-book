@@ -24,6 +24,11 @@ on:
         required: false
         default: ''
         type: string
+      android_native_run_id:
+        description: 'Build Android Native APK (Mochi + Rust) 的 Run ID（可选）'
+        required: false
+        default: ''
+        type: string
       set_latest:
         description: '是否将该 Release 设为仓库 Latest（默认否，避免补传旧版误覆盖最新版）'
         required: false
@@ -53,6 +58,7 @@ jobs:
           ANDROID_RUN_ID: ${{ inputs.android_run_id }}
           SETUP_RUN_ID: ${{ inputs.setup_run_id }}
           HARMONY_RUN_ID: ${{ inputs.harmony_run_id }}
+          ANDROID_NATIVE_RUN_ID: ${{ inputs.android_native_run_id }}
           SET_LATEST: ${{ inputs.set_latest }}
           ALLOW_OVERWRITE: ${{ inputs.allow_overwrite }}
         run: |
@@ -76,6 +82,10 @@ jobs:
           done
           if [ -n "$HARMONY_RUN_ID" ] && ! [[ "$HARMONY_RUN_ID" =~ ^[0-9]+$ ]]; then
             echo "::error::非法 HARMONY_RUN_ID 格式：${HARMONY_RUN_ID}（仅允许纯数字 Run ID）"
+            exit 1
+          fi
+          if [ -n "$ANDROID_NATIVE_RUN_ID" ] && ! [[ "$ANDROID_NATIVE_RUN_ID" =~ ^[0-9]+$ ]]; then
+            echo "::error::非法 ANDROID_NATIVE_RUN_ID 格式：${ANDROID_NATIVE_RUN_ID}（仅允许纯数字 Run ID）"
             exit 1
           fi
 
@@ -119,10 +129,17 @@ jobs:
               echo "::error::鸿蒙构建产物与其他端来自不同提交（iOS=${IOS_SHA}, Harmony=${HARMONY_SHA}），已中止上传"
               exit 1
             fi
-            echo "已校验四端构建 Run 均成功且 headSha 一致：${IOS_SHA}"
-          else
-            echo "已校验三端构建 Run 均成功且 headSha 一致：${IOS_SHA}"
+            echo "已校验鸿蒙构建 Run 成功且 headSha 一致：${IOS_SHA}"
           fi
+          if [ -n "$ANDROID_NATIVE_RUN_ID" ]; then
+            ANDROID_NATIVE_SHA=$(verify_run "$ANDROID_NATIVE_RUN_ID" "Build Android Native APK (Mochi + Rust)")
+            if [ "$IOS_SHA" != "$ANDROID_NATIVE_SHA" ]; then
+              echo "::error::原生 Android 构建产物与其他端来自不同提交（iOS=${IOS_SHA}, AndroidNative=${ANDROID_NATIVE_SHA}），已中止上传"
+              exit 1
+            fi
+            echo "已校验原生 Android 构建 Run 成功且 headSha 一致：${IOS_SHA}"
+          fi
+          echo "已校验全部指定构建 Run 均成功且 headSha 一致：${IOS_SHA}"
 
           # 3. 严格通过 git/ref/tags/<tag> 解析标签对象，自动解包 annotated tag 获取真实 commit SHA
           TAG_REF_JSON=$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/${TARGET_TAG}")
@@ -191,6 +208,20 @@ jobs:
               echo "::error::已指定 HARMONY_RUN_ID=${HARMONY_RUN_ID} 但未在产物中找到 release 鸿蒙 HAP（禁止发布 debug 构建包）"
               exit 1
             fi
+          fi
+
+          if [ -n "$ANDROID_NATIVE_RUN_ID" ]; then
+            mkdir -p dl/android-native
+            gh run download "$ANDROID_NATIVE_RUN_ID" -n MistakeBook-android-native-apk -D dl/android-native
+            NATIVE_APK_SRC=$(find dl/android-native -type f -name '*.apk' -print -quit)
+            if [ -z "$NATIVE_APK_SRC" ] || [ ! -f "$NATIVE_APK_SRC" ]; then
+              echo "::error::已指定 ANDROID_NATIVE_RUN_ID=${ANDROID_NATIVE_RUN_ID} 但未在产物中找到 *.apk"
+              exit 1
+            fi
+            NATIVE_APK_OUT="MistakeBook-${TARGET_TAG}-android-native-arm64.apk"
+            cp "$NATIVE_APK_SRC" "final/${NATIVE_APK_OUT}"
+            EXTRA_ASSETS+=("${NATIVE_APK_OUT}")
+            echo "已归档原生 Android APK：${NATIVE_APK_OUT}（来源：${NATIVE_APK_SRC}）"
           fi
 
           (

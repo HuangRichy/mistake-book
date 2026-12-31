@@ -769,6 +769,7 @@ jobs:
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          ANDROID_SIGNING_CERT_SHA256: ${{ vars.ANDROID_SIGNING_CERT_SHA256 }}
           RAW_UNSIGNED_APK: ${{ steps.build-apk.outputs.unsigned_apk }}
         run: |
           set -euo pipefail
@@ -855,6 +856,41 @@ jobs:
           if ! grep -qE "(Signer #[0-9]+|V[0-9.]+ Signer:)[[:space:]]+certificate DN:" <<< "$VERIFY_OUTPUT"; then
             echo "::error::未在 apksigner verify 输出中检测到有效签名者证书 DN"
             exit 1
+          fi
+          if ! grep -qE "Verified using v2 scheme.*: true" <<< "$VERIFY_OUTPUT"; then
+            echo "::error::APK 未通过 v2 签名方案校验（Verified using v2 scheme != true）"
+            exit 1
+          fi
+          if ! grep -qE "Verified using v3 scheme.*: true" <<< "$VERIFY_OUTPUT"; then
+            echo "::error::APK 未通过 v3 签名方案校验（Verified using v3 scheme != true）"
+            exit 1
+          fi
+
+          EXPECTED_SHA256=""
+          if [ -n "${ANDROID_SIGNING_CERT_SHA256:-}" ]; then
+            EXPECTED_SHA256=$(printf '%s' "$ANDROID_SIGNING_CERT_SHA256" | tr -d '[:space:]:' | tr '[:upper:]' '[:lower:]')
+          fi
+          SIGNER_SHA256=""
+          while IFS= read -r line; do
+            if [[ "$line" =~ (Signer\ #[0-9]+|V[0-9.]+\ Signer:)[[:space:]]+certificate\ SHA-256\ digest:[[:space:]]*([0-9a-fA-F]{64}) ]]; then
+              CUR_SHA256=$(printf '%s' "${BASH_REMATCH[2]}" | tr '[:upper:]' '[:lower:]')
+              if [ -z "$SIGNER_SHA256" ]; then
+                SIGNER_SHA256="$CUR_SHA256"
+              fi
+              if [ -n "$EXPECTED_SHA256" ] && [ "$CUR_SHA256" != "$EXPECTED_SHA256" ]; then
+                echo "::error::APK 签名证书 SHA-256 指纹不匹配（期望：${EXPECTED_SHA256}，实际：${CUR_SHA256}）"
+                exit 1
+              fi
+            fi
+          done <<< "$VERIFY_OUTPUT"
+          if [ -z "$SIGNER_SHA256" ]; then
+            echo "::error::未在 apksigner verify 输出中检测到有效签名者证书 SHA-256 指纹"
+            exit 1
+          fi
+          if [ -n "$EXPECTED_SHA256" ]; then
+            echo "已校验 APK 签名证书 SHA-256 指纹一致：${SIGNER_SHA256}"
+          else
+            echo "::notice::未配置 ANDROID_SIGNING_CERT_SHA256 变量，跳过证书指纹钉扎比对（当前签名 SHA-256：${SIGNER_SHA256}）"
           fi
 
           echo "apk_path=$SIGNED_APK" >> "$GITHUB_OUTPUT"

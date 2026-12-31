@@ -272,6 +272,11 @@ pub fn validate_https_mirror(raw: &str) -> Result<String, String> {
     if parsed.scheme() != "https" {
         return Err("为防止中间人篡改安装包，GitHub 镜像仅支持 https:// 地址。".into());
     }
+    if let Some(port) = parsed.port()
+        && port != 443
+    {
+        return Err("GitHub 镜像地址仅支持默认 HTTPS 端口（443）。".into());
+    }
     let Some(host) = parsed.host_str() else {
         return Err("GitHub 镜像地址缺少有效域名。".into());
     };
@@ -686,6 +691,9 @@ mod tests {
         assert!(validate_https_mirror("https://[::127.0.0.1]").is_err());
         assert!(validate_https_mirror("https://0.0.0.1").is_err());
         assert!(validate_https_mirror("https://240.0.0.1").is_err());
+        assert!(validate_https_mirror("https://gh-proxy.com:443").is_ok());
+        assert!(validate_https_mirror("https://gh-proxy.com:8443").is_err());
+        assert!(validate_https_mirror("https://mirror.example.org:8080/prefix").is_err());
     }
 
     #[test]

@@ -1,6 +1,7 @@
 use crate::state::{
-    AppState, GITHUB_REPO, apply_file_permissions, ensure_dir, is_disallowed_mirror_host_with_dns,
-    is_setup_tag, load_settings, rename_with_retry, validate_https_mirror, validate_update_channel,
+    AppState, GITHUB_REPO, apply_file_permissions, ensure_dir, is_disallowed_ip,
+    is_disallowed_mirror_host, is_disallowed_mirror_host_with_dns, is_setup_tag, load_settings,
+    rename_with_retry, validate_https_mirror, validate_update_channel,
 };
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
@@ -9,7 +10,7 @@ use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant};
 use tokio::sync::Mutex;
 
@@ -192,12 +193,76 @@ fn is_allowed_safe_https_redirect_url(url: &url::Url) -> bool {
     if url.scheme() != "https" {
         return false;
     }
+    if let Some(port) = url.port()
+        && port != 443
+    {
+        return false;
+    }
     if !url.username().is_empty() || url.password().is_some() {
         return false;
     }
     let port = url.port_or_known_default().unwrap_or(443);
     url.host_str()
         .is_some_and(|h| !is_disallowed_mirror_host_with_dns(h, port))
+}
+
+fn validate_resolved_socket_addrs(
+    addrs: Vec<std::net::SocketAddr>,
+) -> std::io::Result<Vec<std::net::SocketAddr>> {
+    if addrs.is_empty() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "DNS 未返回任何可用的公网地址，已拦截连接。",
+        ));
+    }
+    for addr in &addrs {
+        if is_disallowed_ip(addr.ip()) {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "目标域名解析到本机或内网保留地址，已拦截连接。",
+            ));
+        }
+    }
+    Ok(addrs)
+}
+
+struct SafePublicDnsResolver;
+
+impl reqwest::dns::Resolve for SafePublicDnsResolver {
+    fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
+        let host = name.as_str().to_string();
+        Box::pin(async move {
+            if is_disallowed_mirror_host(&host) {
+                return Err(Box::new(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    "目标主机属于本机或内网保留域名，已拦截连接。",
+                ))
+                    as Box<dyn std::error::Error + Send + Sync>);
+            }
+            let clean = host
+                .trim()
+                .trim_end_matches('.')
+                .trim_start_matches('[')
+                .trim_end_matches(']')
+                .to_string();
+            let addrs = tokio::task::spawn_blocking(
+                move || -> std::io::Result<Vec<std::net::SocketAddr>> {
+                    use std::net::ToSocketAddrs;
+                    let resolved: Vec<std::net::SocketAddr> =
+                        (clean.as_str(), 0u16).to_socket_addrs()?.collect();
+                    validate_resolved_socket_addrs(resolved)
+                },
+            )
+            .await
+            .map_err(|e| {
+                Box::new(std::io::Error::other(format!("DNS 解析任务异常中断：{e}")))
+                    as Box<dyn std::error::Error + Send + Sync>
+            })?
+            .map_err(|e| Box::new(e) as Box<dyn std::error::Error + Send + Sync>)?;
+
+            Ok(Box::new(addrs.into_iter()) as reqwest::dns::Addrs)
+        })
+    }
 }
 
 fn safe_https_redirect_policy(max_hops: usize) -> reqwest::redirect::Policy {
@@ -217,6 +282,7 @@ fn metadata_client() -> Result<reqwest::Client, String> {
     reqwest::Client::builder()
         .user_agent(concat!("MistakeBookSetup/", env!("CARGO_PKG_VERSION")))
         .https_only(true)
+        .dns_resolver(Arc::new(SafePublicDnsResolver))
         .redirect(safe_https_redirect_policy(5))
         .connect_timeout(Duration::from_secs(10))
         .timeout(Duration::from_secs(20))
@@ -281,6 +347,7 @@ fn no_redirect_metadata_client() -> Result<reqwest::Client, String> {
     reqwest::Client::builder()
         .user_agent(concat!("MistakeBookSetup/", env!("CARGO_PKG_VERSION")))
         .https_only(true)
+        .dns_resolver(Arc::new(SafePublicDnsResolver))
         .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(Duration::from_secs(10))
         .timeout(Duration::from_secs(15))
@@ -292,6 +359,7 @@ fn download_client() -> Result<reqwest::Client, String> {
     reqwest::Client::builder()
         .user_agent(concat!("MistakeBookSetup/", env!("CARGO_PKG_VERSION")))
         .https_only(true)
+        .dns_resolver(Arc::new(SafePublicDnsResolver))
         .redirect(safe_https_redirect_policy(5))
         .connect_timeout(Duration::from_secs(15))
         .read_timeout(Duration::from_secs(30))
@@ -1631,6 +1699,7 @@ pub async fn check_dual_updates(
     let client = reqwest::Client::builder()
         .user_agent(concat!("MistakeBookSetup/", env!("CARGO_PKG_VERSION")))
         .https_only(true)
+        .dns_resolver(Arc::new(SafePublicDnsResolver))
         .redirect(safe_https_redirect_policy(5))
         .connect_timeout(connect_timeout)
         .timeout(total_timeout)
@@ -1879,6 +1948,78 @@ mod tests {
         assert!(!is_allowed_safe_https_redirect_url(
             &url::Url::parse("https://printer.local/a").unwrap()
         ));
+        assert!(!is_allowed_safe_https_redirect_url(
+            &url::Url::parse("https://gh-proxy.com:8443/a").unwrap()
+        ));
+        assert!(!is_allowed_safe_https_redirect_url(
+            &url::Url::parse("https://gh-proxy.com:8080/a").unwrap()
+        ));
+    }
+
+    #[test]
+    fn dns_resolver_validation_rejects_empty_or_any_disallowed_ip() {
+        use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+
+        let public = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(93, 184, 216, 34)), 0);
+        let loopback_v4 = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(127, 0, 0, 1)), 0);
+        let private_v4 = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(10, 0, 0, 1)), 0);
+        let link_local_v4 = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(169, 254, 169, 254)), 0);
+        let cgnat_v4 = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(100, 64, 0, 1)), 0);
+        let ula_v6 = SocketAddr::new(IpAddr::V6(Ipv6Addr::new(0xfc00, 0, 0, 0, 0, 0, 0, 1)), 0);
+        let mapped_v4 = SocketAddr::new(
+            IpAddr::V6(Ipv4Addr::new(192, 168, 1, 1).to_ipv6_mapped()),
+            0,
+        );
+
+        assert_eq!(
+            validate_resolved_socket_addrs(vec![public]).unwrap(),
+            vec![public]
+        );
+        assert_eq!(
+            validate_resolved_socket_addrs(vec![]).unwrap_err().kind(),
+            std::io::ErrorKind::PermissionDenied
+        );
+        for bad in [
+            loopback_v4,
+            private_v4,
+            link_local_v4,
+            cgnat_v4,
+            ula_v6,
+            mapped_v4,
+        ] {
+            let err = validate_resolved_socket_addrs(vec![public, bad]).unwrap_err();
+            assert_eq!(err.kind(), std::io::ErrorKind::PermissionDenied);
+        }
+    }
+
+    #[tokio::test]
+    async fn safe_public_dns_resolver_blocks_disallowed_hosts_before_connect() {
+        use reqwest::dns::Resolve;
+        use std::str::FromStr;
+
+        let resolver = SafePublicDnsResolver;
+        for host in [
+            "localhost",
+            "sub.localhost",
+            "printer.local",
+            "internal.home.arpa",
+            "127.0.0.1",
+            "10.0.0.1",
+            "169.254.169.254",
+            "::1",
+            "::ffff:127.0.0.1",
+        ] {
+            let name = reqwest::dns::Name::from_str(host).unwrap();
+            let err = resolver.resolve(name).await.err().expect("expected error");
+            let io_err = err
+                .downcast_ref::<std::io::Error>()
+                .expect("expected io::Error");
+            assert_eq!(
+                io_err.kind(),
+                std::io::ErrorKind::PermissionDenied,
+                "host={host}"
+            );
+        }
     }
 
     #[test]

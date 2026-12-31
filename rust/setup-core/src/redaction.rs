@@ -377,11 +377,18 @@ mod tests {
 
     #[test]
     fn redacts_build_paths_with_forward_and_back_slashes() {
-        let raw = "at C:/Users/runneradmin/work/mistake-book/src/main.rs:42:5 and /home/runner/.cargo/registry/src/foo.rs";
+        let raw = r"at C:/Users/runneradmin/work/mistake-book/src/main.rs:42:5 and C:/a/mistake-book/mistake-book/src/lib.rs:10 and C:\a\repo\mod.rs:3 and /home/runner/.cargo/registry/src/foo.rs";
         let out = redact_sensitive_text(raw);
-        assert!(!out.contains("runneradmin"));
-        assert!(!out.contains("/home/runner/"));
-        assert!(out.contains("[BUILD_PATH]/main.rs:42:5"));
+        assert!(!out.contains("runneradmin"), "output was: {out}");
+        assert!(!out.contains("C:/a/"), "output was: {out}");
+        assert!(!out.contains(r"C:\a\"), "output was: {out}");
+        assert!(!out.contains("/home/runner/"), "output was: {out}");
+        assert!(
+            out.contains("[BUILD_PATH]/main.rs:42:5"),
+            "output was: {out}"
+        );
+        assert!(out.contains("[BUILD_PATH]/lib.rs:10"), "output was: {out}");
+        assert!(out.contains("[BUILD_PATH]/mod.rs:3"), "output was: {out}");
     }
 
     #[test]
