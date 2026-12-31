@@ -132,14 +132,17 @@ CORE_HEADERS_DIR="$WORK_DIR/headers-mistake-core"
 SIGNER_HEADERS_DIR="$WORK_DIR/headers-ios-signer"
 mkdir -p "$BINDINGS_DIR" "$CORE_HEADERS_DIR" "$SIGNER_HEADERS_DIR" "$OUT_SWIFT_DIR" "$OUT_FRAMEWORKS_DIR"
 
-"$BINDGEN_BIN" \
-  --swift-sources \
-  --headers \
-  --modulemap \
-  --module-name MistakeCoreFFI \
-  --modulemap-filename module.modulemap \
-  "$CORE_DEV_RAW" \
-  "$BINDINGS_DIR"
+(
+  cd "$CORE_DIR"
+  "$BINDGEN_BIN" \
+    --swift-sources \
+    --headers \
+    --modulemap \
+    --module-name MistakeCoreFFI \
+    --modulemap-filename module.modulemap \
+    "$CORE_DEV_RAW" \
+    "$BINDINGS_DIR"
+)
 
 for required in mistake_core.swift MistakeCoreFFI.h module.modulemap; do
   if [[ ! -f "$BINDINGS_DIR/$required" ]]; then
