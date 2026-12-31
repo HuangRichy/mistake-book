@@ -297,7 +297,7 @@ export function SelfSigningGlobalOverlays() {
             type="button"
             disabled={anyTwofaBusy}
             onClick={() => void handleSubmit2FA('resend')}
-            className="lg-pill-btn min-h-[38px] px-2 text-[13px] font-medium"
+            className="lg-pill-btn min-h-[44px] px-2 text-[13px] font-medium"
           >
             {twofaResending ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : t('signingOverlay.twofaResend')}
           </button>
@@ -310,7 +310,7 @@ export function SelfSigningGlobalOverlays() {
                 selectedSmsNumberId || twofaEvent.numbers?.[0]?.id || 1,
               )
             }
-            className="lg-pill-btn min-h-[38px] px-2 text-[13px] font-medium"
+            className="lg-pill-btn min-h-[44px] px-2 text-[13px] font-medium"
           >
             {t('signingOverlay.twofaSmsBtn')}
           </button>
@@ -318,7 +318,7 @@ export function SelfSigningGlobalOverlays() {
             type="button"
             disabled={anyTwofaBusy}
             onClick={() => void handleSubmit2FA('cancel')}
-            className="lg-pill-btn min-h-[38px] px-2 text-[13px] font-medium text-[var(--lg-red)]"
+            className="lg-pill-btn min-h-[44px] px-2 text-[13px] font-medium text-[var(--lg-red)]"
           >
             {t('common.cancel')}
           </button>

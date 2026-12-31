@@ -1,4 +1,8 @@
 using System.Diagnostics;
+using System.IO;
+using System.Security.AccessControl;
+using System.Security.Cryptography;
+using System.Security.Principal;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using MistakeBook.Setup.Backdrop;
@@ -265,13 +269,18 @@ public sealed partial class SettingsPage : Page
                 string.IsNullOrWhiteSpace(_settings.GithubMirror) ? null : _settings.GithubMirror
             );
 
-            DesktopUpdateProgressBar.Value = 100;
-            DesktopUpdateProgressText.Text = "100% · 校验通过，正在启动安装向导…";
-
-            Process.Start(new ProcessStartInfo(result.FilePath)
+            var verifiedCanonicalPath = VerifyAndHardenInstallerPath(result.FilePath, _desktopUpdate.Sha256, out var lockedStream);
+            using (lockedStream)
             {
-                UseShellExecute = true
-            });
+                DesktopUpdateProgressBar.Value = 100;
+                DesktopUpdateProgressText.Text = "100% · 校验通过，正在启动安装向导…";
+
+                Process.Start(new ProcessStartInfo(verifiedCanonicalPath)
+                {
+                    UseShellExecute = true,
+                    WorkingDirectory = Path.GetDirectoryName(verifiedCanonicalPath)
+                });
+            }
             Application.Current.Exit();
         }
         catch (Exception ex)
@@ -287,6 +296,128 @@ public sealed partial class SettingsPage : Page
             DownloadInstallUpdateBtn.IsEnabled = _desktopUpdate?.Sha256Official == true &&
                                                  !string.IsNullOrWhiteSpace(_desktopUpdate.Sha256);
         }
+    }
+
+    private static string VerifyAndHardenInstallerPath(
+        string candidatePath,
+        string expectedSha256Hex,
+        out FileStream lockedReadStream)
+    {
+        if (string.IsNullOrWhiteSpace(candidatePath))
+        {
+            throw new InvalidOperationException("更新安装包路径为空。");
+        }
+
+        var canonicalPath = Path.GetFullPath(candidatePath);
+        if (!string.Equals(Path.GetExtension(canonicalPath), ".exe", StringComparison.OrdinalIgnoreCase))
+        {
+            throw new InvalidOperationException("更新安装包扩展名非法（仅允许 .exe）。");
+        }
+
+        var allowedRoots = new[]
+        {
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "MistakeBook", "Setup", "data", "cache", "desktop-updates"),
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "MistakeBook", "Setup", "data", "cache", "desktop-updates"),
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "MistakeBook", "Setup", "cache", "desktop-updates"),
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "MistakeBook", "Setup", "cache", "desktop-updates"),
+        }
+        .Where(r => !string.IsNullOrWhiteSpace(r))
+        .Select(r => Path.GetFullPath(r).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar))
+        .Distinct(StringComparer.OrdinalIgnoreCase)
+        .ToArray();
+
+        var parentDir = Path.GetDirectoryName(canonicalPath);
+        if (string.IsNullOrWhiteSpace(parentDir))
+        {
+            throw new InvalidOperationException("无法解析更新安装包目录。");
+        }
+
+        var inAllowedCache = allowedRoots.Any(root =>
+            canonicalPath.StartsWith(root + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase));
+        if (!inAllowedCache)
+        {
+            throw new InvalidOperationException("更新安装包位于非受信任目录，已拒绝执行。");
+        }
+
+        var dirInfo = new DirectoryInfo(parentDir);
+        if (!dirInfo.Exists)
+        {
+            throw new InvalidOperationException("更新缓存目录不存在。");
+        }
+        if ((dirInfo.Attributes & FileAttributes.ReparsePoint) != 0)
+        {
+            throw new InvalidOperationException("更新缓存目录不能是符号链接或重解析点。");
+        }
+
+        var fileInfo = new FileInfo(canonicalPath);
+        if (!fileInfo.Exists)
+        {
+            throw new InvalidOperationException("未找到已下载的更新安装包。");
+        }
+        if ((fileInfo.Attributes & FileAttributes.ReparsePoint) != 0)
+        {
+            throw new InvalidOperationException("更新安装包不能是符号链接或重解析点。");
+        }
+
+        HardenWindowsDirectoryAcl(dirInfo);
+        HardenWindowsFileAcl(fileInfo);
+
+        var expectedBytes = Convert.FromHexString(expectedSha256Hex.Trim());
+        if (expectedBytes.Length != 32)
+        {
+            throw new InvalidOperationException("官方 SHA-256 校验值格式无效。");
+        }
+
+        // Open with FileShare.Read to prevent concurrent writers during hash check and Process.Start (TOCTOU mitigation).
+        var stream = new FileStream(canonicalPath, FileMode.Open, FileAccess.Read, FileShare.Read);
+        try
+        {
+            using var hasher = SHA256.Create();
+            var actualBytes = hasher.ComputeHash(stream);
+            if (!CryptographicOperations.FixedTimeEquals(actualBytes, expectedBytes))
+            {
+                throw new InvalidOperationException("更新安装包 SHA-256 二次校验失败，已阻止启动。");
+            }
+            stream.Position = 0;
+            lockedReadStream = stream;
+            return canonicalPath;
+        }
+        catch
+        {
+            stream.Dispose();
+            throw;
+        }
+    }
+
+    private static void HardenWindowsDirectoryAcl(DirectoryInfo directory)
+    {
+        var currentUser = WindowsIdentity.GetCurrent().User
+            ?? throw new InvalidOperationException("无法获取当前 Windows 用户身份。");
+        var systemSid = new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null);
+        var adminsSid = new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null);
+
+        var security = new DirectorySecurity();
+        security.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
+        const InheritanceFlags inherit = InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit;
+        security.AddAccessRule(new FileSystemAccessRule(currentUser, FileSystemRights.FullControl, inherit, PropagationFlags.None, AccessControlType.Allow));
+        security.AddAccessRule(new FileSystemAccessRule(systemSid, FileSystemRights.FullControl, inherit, PropagationFlags.None, AccessControlType.Allow));
+        security.AddAccessRule(new FileSystemAccessRule(adminsSid, FileSystemRights.FullControl, inherit, PropagationFlags.None, AccessControlType.Allow));
+        directory.SetAccessControl(security);
+    }
+
+    private static void HardenWindowsFileAcl(FileInfo file)
+    {
+        var currentUser = WindowsIdentity.GetCurrent().User
+            ?? throw new InvalidOperationException("无法获取当前 Windows 用户身份。");
+        var systemSid = new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null);
+        var adminsSid = new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null);
+
+        var security = new FileSecurity();
+        security.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
+        security.AddAccessRule(new FileSystemAccessRule(currentUser, FileSystemRights.FullControl, AccessControlType.Allow));
+        security.AddAccessRule(new FileSystemAccessRule(systemSid, FileSystemRights.FullControl, AccessControlType.Allow));
+        security.AddAccessRule(new FileSystemAccessRule(adminsSid, FileSystemRights.FullControl, AccessControlType.Allow));
+        file.SetAccessControl(security);
     }
 
     private async void CancelDesktopUpdateBtn_Click(object sender, RoutedEventArgs e)

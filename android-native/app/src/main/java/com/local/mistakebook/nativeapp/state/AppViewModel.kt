@@ -149,9 +149,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             val openaiSet = withContext(Dispatchers.IO) { !vault.getSecret(AndroidKeyStoreVault.KEY_OPENAI_API).isNullOrBlank() }
             val questions = runCatching { repo.listQuestions(false) }.getOrDefault(emptyList())
             val folders = runCatching { repo.listFolders(false) }.getOrDefault(emptyList())
-            val sync = runCatching { repo.getSyncSettings() }.getOrElse {
-                SyncSettings(SyncProviderKind.NONE, null, null, null)
-            }
+            val sync = sanitizeSyncSettingsForState(
+                runCatching { repo.getSyncSettings() }.getOrElse {
+                    SyncSettings(SyncProviderKind.NONE, null, null, null)
+                },
+            )
             val savedTierId = runCatching { repo.getMeta(META_ONNX_TIER) }.getOrNull()
             val savedGlass = runCatching { repo.getMeta(META_LIQUID_GLASS) }.getOrNull()
             val savedGemma = runCatching { repo.getMeta(META_GEMMA_MODEL) }.getOrNull()
@@ -528,6 +530,22 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         onMessage("已删除 ${tier.id}")
     }
 
+    private fun sanitizeSyncSettingsForState(settings: SyncSettings): SyncSettings =
+        settings.copy(
+            webdav = settings.webdav?.copy(password = ""),
+            supabase = settings.supabase?.copy(anonKey = ""),
+        )
+
+    private suspend fun hydrateSyncCredentials(base: SyncSettings): SyncSettings =
+        withContext(Dispatchers.IO) {
+            val webdavPassword = vault.getSecret(AndroidKeyStoreVault.KEY_WEBDAV_PASSWORD).orEmpty()
+            val supabaseKey = vault.getSecret(AndroidKeyStoreVault.KEY_SUPABASE_ANON).orEmpty()
+            base.copy(
+                webdav = base.webdav?.copy(password = webdavPassword),
+                supabase = base.supabase?.copy(anonKey = supabaseKey),
+            )
+        }
+
     fun saveWebDavSettings(url: String, username: String, password: String, remoteDir: String, onMessage: (String) -> Unit) {
         if (url.isNotBlank() && !repo.checkSyncUrlAllowed(url)) {
             onMessage("同步地址需使用 HTTPS（本地或局域网除外）")
@@ -535,16 +553,17 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
         viewModelScope.launch {
             withContext(Dispatchers.IO) {
-                if (password.isNotBlank()) {
+                if (url.isBlank()) {
+                    vault.deleteSecret(AndroidKeyStoreVault.KEY_WEBDAV_PASSWORD)
+                } else if (password.isNotBlank()) {
                     vault.setSecret(AndroidKeyStoreVault.KEY_WEBDAV_PASSWORD, password)
                 }
             }
-            val effectivePassword = password.ifBlank {
-                withContext(Dispatchers.IO) { vault.getSecret(AndroidKeyStoreVault.KEY_WEBDAV_PASSWORD).orEmpty() }
-            }
-            val next = _uiState.value.syncSettings.copy(
-                activeProvider = if (url.isBlank()) SyncProviderKind.NONE else SyncProviderKind.WEB_DAV,
-                webdav = if (url.isBlank()) null else WebDavSyncSettings(url.trim(), username.trim(), effectivePassword, remoteDir.trim().ifEmpty { "/mistake-book" }),
+            val next = sanitizeSyncSettingsForState(
+                _uiState.value.syncSettings.copy(
+                    activeProvider = if (url.isBlank()) SyncProviderKind.NONE else SyncProviderKind.WEB_DAV,
+                    webdav = if (url.isBlank()) null else WebDavSyncSettings(url.trim(), username.trim(), "", remoteDir.trim().ifEmpty { "/mistake-book" }),
+                ),
             )
             runCatching { repo.saveSyncSettings(next) }
                 .onSuccess {
@@ -562,16 +581,17 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
         viewModelScope.launch {
             withContext(Dispatchers.IO) {
-                if (anonKey.isNotBlank()) {
+                if (url.isBlank()) {
+                    vault.deleteSecret(AndroidKeyStoreVault.KEY_SUPABASE_ANON)
+                } else if (anonKey.isNotBlank()) {
                     vault.setSecret(AndroidKeyStoreVault.KEY_SUPABASE_ANON, anonKey)
                 }
             }
-            val effectiveKey = anonKey.ifBlank {
-                withContext(Dispatchers.IO) { vault.getSecret(AndroidKeyStoreVault.KEY_SUPABASE_ANON).orEmpty() }
-            }
-            val next = _uiState.value.syncSettings.copy(
-                activeProvider = if (url.isBlank()) SyncProviderKind.NONE else SyncProviderKind.SUPABASE,
-                supabase = if (url.isBlank()) null else SupabaseSyncSettings(url.trim(), effectiveKey, bucket.trim().ifEmpty { "mistake-book" }),
+            val next = sanitizeSyncSettingsForState(
+                _uiState.value.syncSettings.copy(
+                    activeProvider = if (url.isBlank()) SyncProviderKind.NONE else SyncProviderKind.SUPABASE,
+                    supabase = if (url.isBlank()) null else SupabaseSyncSettings(url.trim(), "", bucket.trim().ifEmpty { "mistake-book" }),
+                ),
             )
             runCatching { repo.saveSyncSettings(next) }
                 .onSuccess {
@@ -584,11 +604,12 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     fun runCloudSync(onMessage: (String) -> Unit) {
         viewModelScope.launch {
-            val settings = _uiState.value.syncSettings
-            if (settings.activeProvider == SyncProviderKind.NONE) {
+            val baseSettings = _uiState.value.syncSettings
+            if (baseSettings.activeProvider == SyncProviderKind.NONE) {
                 onMessage("请先配置同步服务")
                 return@launch
             }
+            val settings = hydrateSyncCredentials(baseSettings)
             runCatching { repo.runCloudSync(settings) }
                 .onSuccess { report ->
                     refreshAll()

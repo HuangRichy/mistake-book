@@ -33,13 +33,13 @@
      WCAG AA：secondary 在 #FFFFFF ≈ 5.6:1、在 #F2F2F7 ≈ 5.0:1；tertiary 在 #FFFFFF ≈ 4.6:1 */
   --lg-text: #1D1D1F;
   --lg-text-secondary: rgba(60, 60, 67, 0.78);
-  --lg-text-tertiary: rgba(60, 60, 67, 0.70);
+  --lg-text-tertiary: rgba(60, 60, 67, 0.73);
   --lg-text-quaternary: rgba(60, 60, 67, 0.26);
   --lg-separator: rgba(60, 60, 67, 0.13);
   --lg-separator-opaque: #D1D1D6;
 
   /* 强调色与语义色（浅色端文字与白字按钮均 >= 4.5:1） */
-  --lg-accent: #0071E3;
+  --lg-accent: #0066CC;
   --lg-accent-hover: #0062C4;
   --lg-accent-fill: #0071E3;
   --lg-accent-soft: rgba(0, 113, 227, 0.10);

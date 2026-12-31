@@ -1,3 +1,5 @@
+import org.gradle.api.GradleException
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.android)
@@ -5,7 +7,34 @@ plugins {
     alias(libs.plugins.kotlin.serialization)
 }
 
-val signingStore = System.getenv("ANDROID_SIGNING_KEY")?.let { file(it) }?.takeIf { it.exists() }
+val signingStorePath = System.getenv("ANDROID_SIGNING_KEY")
+val signingStorePassword = System.getenv("ANDROID_KEYSTORE_PASSWORD")
+val signingKeyAlias = System.getenv("ANDROID_KEY_ALIAS")
+val signingKeyPassword = System.getenv("ANDROID_KEY_PASSWORD")
+val hasAllReleaseSigningEnv =
+    !signingStorePath.isNullOrBlank() &&
+        file(signingStorePath).exists() &&
+        !signingStorePassword.isNullOrBlank() &&
+        !signingKeyAlias.isNullOrBlank() &&
+        !signingKeyPassword.isNullOrBlank()
+val signingStore = if (hasAllReleaseSigningEnv) file(signingStorePath!!) else null
+val allowUnsignedRelease = System.getenv("ANDROID_UNSIGNED_RELEASE") == "true"
+
+gradle.taskGraph.whenReady {
+    val requestsRelease = allTasks.any { task ->
+        task.project == project &&
+            (task.name.equals("assembleRelease", ignoreCase = true) ||
+                task.name.equals("bundleRelease", ignoreCase = true) ||
+                task.name.equals("packageRelease", ignoreCase = true))
+    }
+    if (requestsRelease && !hasAllReleaseSigningEnv && !allowUnsignedRelease) {
+        throw GradleException(
+            "Release build blocked: missing formal Android signing env vars " +
+                "(ANDROID_SIGNING_KEY, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS, ANDROID_KEY_PASSWORD). " +
+                "Set ANDROID_UNSIGNED_RELEASE=true only when explicitly assembling an unsigned APK for external signing."
+        )
+    }
+}
 
 android {
     namespace = "com.local.mistakebook.nativeapp"
@@ -27,9 +56,9 @@ android {
         if (signingStore != null) {
             create("release") {
                 storeFile = signingStore
-                storePassword = System.getenv("ANDROID_KEYSTORE_PASSWORD")
-                keyAlias = System.getenv("ANDROID_KEY_ALIAS")
-                keyPassword = System.getenv("ANDROID_KEY_PASSWORD")
+                storePassword = signingStorePassword
+                keyAlias = signingKeyAlias
+                keyPassword = signingKeyPassword
             }
         }
     }
@@ -44,8 +73,8 @@ android {
             )
             signingConfig = when {
                 signingStore != null -> signingConfigs.getByName("release")
-                System.getenv("ANDROID_UNSIGNED_RELEASE") == "true" -> null
-                else -> signingConfigs.getByName("debug")
+                allowUnsignedRelease -> null
+                else -> null
             }
         }
         debug {

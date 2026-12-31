@@ -14,6 +14,7 @@ pub const DEFAULT_GEMINI_MODEL: &str = "gemini-helium";
 pub const DEFAULT_GEMINI_BASE_URL: &str = "https://generativelanguage.googleapis.com";
 pub const DEFAULT_OPENAI_BASE_URL: &str = "https://api.openai.com/v1";
 pub const DEFAULT_MAX_RETRY_WAIT_MS: u64 = 30_000;
+pub const MAX_VLM_RESPONSE_BYTES: usize = 8 * 1024 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, uniffi::Enum)]
 #[serde(rename_all = "snake_case")]
@@ -30,7 +31,7 @@ pub struct FileSliceSpec {
     pub chunk_index: Option<u32>,
 }
 
-#[derive(Debug, Clone, uniffi::Record)]
+#[derive(Clone, uniffi::Record)]
 pub struct VlmRequestConfig {
     pub protocol: VlmProtocol,
     pub base_url: String,
@@ -39,6 +40,49 @@ pub struct VlmRequestConfig {
     pub max_concurrency: u32,
     pub timeout_secs: u32,
     pub max_retries: u32,
+}
+
+impl std::fmt::Debug for VlmRequestConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("VlmRequestConfig")
+            .field("protocol", &self.protocol)
+            .field("base_url", &self.base_url)
+            .field(
+                "api_key",
+                &if self.api_key.trim().is_empty() {
+                    "<empty>"
+                } else {
+                    "<redacted>"
+                },
+            )
+            .field("model", &self.model)
+            .field("max_concurrency", &self.max_concurrency)
+            .field("timeout_secs", &self.timeout_secs)
+            .field("max_retries", &self.max_retries)
+            .finish()
+    }
+}
+
+/// Validates a VLM model identifier against path traversal, query/fragment injection, and control chars.
+pub fn validate_vlm_model_name(model: &str) -> Result<(), CoreError> {
+    let trimmed = model.trim();
+    if trimmed.is_empty() {
+        return Ok(());
+    }
+    if trimmed.contains("..")
+        || trimmed.contains('?')
+        || trimmed.contains('#')
+        || trimmed.contains('\\')
+        || trimmed.contains("//")
+        || trimmed.starts_with('/')
+        || trimmed.ends_with('/')
+        || trimmed.chars().any(|c| c.is_whitespace() || c.is_control())
+    {
+        return Err(CoreError::Validation {
+            message: "Invalid VLM model name (must not contain '..', '?', '#', '\\\\', whitespace, or leading/trailing '/')".to_string(),
+        });
+    }
+    Ok(())
 }
 
 #[derive(Debug, Clone, uniffi::Record)]
@@ -196,35 +240,44 @@ pub fn parse_retry_after_header_ms(header_value: &str, now_epoch_ms_val: i64) ->
     None
 }
 
-/// Redacts API keys/tokens and URL query parameters from provider error text.
+/// Redacts all API keys/tokens (`x-goog-api-key`, `apikey`, `key=`, `Bearer`, `Basic`, `sk-`, `AIza`)
+/// and control characters from provider error text.
 pub fn redact_sensitive_detail(detail: &str) -> String {
-    let mut cleaned = detail.replace(['\r', '\n'], " ");
-    // Strip Google API key query fragments or Bearer tokens
-    if let Some(idx) = cleaned.find("key=") {
-        let end = cleaned[idx..]
-            .find(['&', ' ', '"', '\''])
-            .map(|o| idx + o)
-            .unwrap_or(cleaned.len());
-        cleaned.replace_range(idx..end, "key=<redacted>");
-    }
-    if let Some(idx) = cleaned.to_ascii_lowercase().find("bearer ") {
-        let start = idx + 7;
-        let end = cleaned[start..]
-            .find([' ', '"', '\'', ','])
-            .map(|o| start + o)
-            .unwrap_or(cleaned.len());
-        cleaned.replace_range(start..end, "<redacted>");
-    }
-    if let Some(idx) = cleaned.find("sk-") {
-        let end = cleaned[idx..]
-            .find(|c: char| !(c.is_ascii_alphanumeric() || c == '-' || c == '_'))
-            .map(|o| idx + o)
-            .unwrap_or(cleaned.len());
-        if end - idx >= 12 {
-            cleaned.replace_range(idx..end, "sk-<redacted>");
-        }
-    }
-    cleaned.chars().take(240).collect()
+    use std::sync::OnceLock;
+    static HEADER_OR_KV_RE: OnceLock<regex::Regex> = OnceLock::new();
+    static BEARER_RE: OnceLock<regex::Regex> = OnceLock::new();
+    static SK_RE: OnceLock<regex::Regex> = OnceLock::new();
+    static AIZA_RE: OnceLock<regex::Regex> = OnceLock::new();
+    static KEY_QUERY_RE: OnceLock<regex::Regex> = OnceLock::new();
+
+    let header_re = HEADER_OR_KV_RE.get_or_init(|| {
+        regex::Regex::new(
+            r#"(?i)(x-goog-api-key|apikey|api_key|authorization)(\s*[:=]\s*["']?)([^&"'\s,;}\]]+)"#,
+        )
+        .expect("valid header redaction regex")
+    });
+    let key_query_re = KEY_QUERY_RE.get_or_init(|| {
+        regex::Regex::new(r#"(?i)(\bkey=)([^&"'\s,;}\]]+)"#)
+            .expect("valid key query redaction regex")
+    });
+    let bearer_re = BEARER_RE.get_or_init(|| {
+        regex::Regex::new(r#"(?i)\b(bearer|basic)\s+([^"'\s,;}\]]+)"#)
+            .expect("valid bearer redaction regex")
+    });
+    let sk_re = SK_RE.get_or_init(|| {
+        regex::Regex::new(r"\bsk-[A-Za-z0-9_-]{9,}").expect("valid sk redaction regex")
+    });
+    let aiza_re = AIZA_RE.get_or_init(|| {
+        regex::Regex::new(r"\bAIza[A-Za-z0-9_-]{8,}").expect("valid AIza redaction regex")
+    });
+
+    let normalized = detail.replace(['\r', '\n'], " ");
+    let step1 = header_re.replace_all(&normalized, "${1}${2}<redacted>");
+    let step2 = key_query_re.replace_all(&step1, "${1}<redacted>");
+    let step3 = bearer_re.replace_all(&step2, "${1} <redacted>");
+    let step4 = sk_re.replace_all(&step3, "sk-<redacted>");
+    let step5 = aiza_re.replace_all(&step4, "AIza<redacted>");
+    step5.chars().take(240).collect()
 }
 
 /// Translates HTTP/VLM failures into calm, user-friendly redacted messages.
@@ -460,7 +513,29 @@ async fn execute_single_vlm_request(
             .and_then(|v| v.to_str().ok())
             .map(str::to_string);
 
-        let raw_body = resp.text().await.unwrap_or_default();
+        let raw_bytes = match crate::sync::read_response_bytes_bounded(
+            resp,
+            MAX_VLM_RESPONSE_BYTES,
+            "VLM response",
+        )
+        .await
+        {
+            Ok(bytes) => bytes,
+            Err(err) => {
+                return VlmBatchItemResult {
+                    request_id: req.request_id,
+                    ok: false,
+                    text: None,
+                    error_message: Some(format_friendly_vlm_error_message(
+                        Some(status),
+                        &err.to_string(),
+                    )),
+                    status_code: Some(status),
+                    duration_ms: start.elapsed().as_millis() as u64,
+                };
+            }
+        };
+        let raw_body = String::from_utf8_lossy(&raw_bytes);
         if (200..300).contains(&status) {
             let parsed_json: Result<serde_json::Value, _> = serde_json::from_str(&raw_body);
             let extracted = match parsed_json {
@@ -528,6 +603,7 @@ pub fn run_vlm_batch_blocking(
     config: &VlmRequestConfig,
     requests: Vec<VlmBatchImageRequest>,
 ) -> Result<Vec<VlmBatchItemResult>, CoreError> {
+    validate_vlm_model_name(&config.model)?;
     let base_url_check = if config.base_url.trim().is_empty() {
         match config.protocol {
             VlmProtocol::Gemini => DEFAULT_GEMINI_BASE_URL,
@@ -548,6 +624,7 @@ pub fn run_vlm_batch_blocking(
 
     let timeout_secs = config.timeout_secs.clamp(5, 180) as u64;
     let client = Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(Duration::from_secs(20))
         .timeout(Duration::from_secs(timeout_secs))
         .build()
@@ -564,7 +641,10 @@ pub fn run_vlm_batch_blocking(
             message: format!("Failed to initialize async runtime: {e}"),
         })?;
 
-    Ok(rt.block_on(async move {
+    let base_url_owned = base_url_check.to_string();
+    rt.block_on(async move {
+        crate::sync::validate_outbound_url_dns(&base_url_owned).await?;
+
         let sem = Arc::new(Semaphore::new(concurrency));
         let mut handles = Vec::with_capacity(requests.len());
 
@@ -584,6 +664,6 @@ pub fn run_vlm_batch_blocking(
                 results.push(res);
             }
         }
-        results
-    }))
+        Ok(results)
+    })
 }

@@ -596,7 +596,8 @@ function triggerWebBlobDownload(blob: Blob, fileName: string): void {
 }
 
 export interface BuiltBackupZipArchive {
-  zip: JSZip;
+  zipBytes: Uint8Array;
+  sizeBytes: number;
   fileName: string;
   totalQuestions: number;
   activeQuestions: number;
@@ -605,7 +606,7 @@ export interface BuiltBackupZipArchive {
 }
 
 /**
- * 构建不含任何密钥/凭据的错题备份 ZIP 归档对象（受互斥锁与 GC 挂起保护，供手动导出与 iOS 自动备份复用）
+ * 构建不含任何密钥/凭据的错题备份 ZIP 字节包（受互斥锁与 GC 挂起保护，供手动导出与 iOS 自动备份复用）
  */
 export async function buildBackupZipArchive(
   onProgress?: (message: string) => void,
@@ -651,9 +652,11 @@ export async function buildBackupZipArchive(
         blobCount += 1;
       }
 
+      const zipBytes = await zip.generateAsync({ type: 'uint8array' });
       const activeQuestions = questions.filter((q) => !q.deleted).length;
       return {
-        zip,
+        zipBytes,
+        sizeBytes: zipBytes.byteLength,
         fileName: buildBackupFileName(),
         totalQuestions: questions.length,
         activeQuestions,

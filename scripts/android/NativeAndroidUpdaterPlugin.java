@@ -3,6 +3,9 @@ package __ANDROID_APP_PACKAGE__;
 import android.content.ActivityNotFoundException;
 import android.content.Context;
 import android.content.Intent;
+import android.content.pm.PackageInfo;
+import android.content.pm.PackageManager;
+import android.content.pm.Signature;
 import android.net.Uri;
 import android.os.Build;
 import android.provider.Settings;
@@ -26,7 +29,9 @@ import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.util.HashSet;
 import java.util.Locale;
+import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
@@ -657,6 +662,13 @@ public class NativeAndroidUpdaterPlugin extends Plugin {
                 call.reject("APK file does not exist or is empty", ERR_INSTALL_FAILED);
                 return;
             }
+            if (!verifyApkArchiveIntegrity(ctx, targetFile)) {
+                call.reject(
+                    "APK verification failed (package, signing certificate, or version mismatch)",
+                    ERR_INSTALL_FAILED
+                );
+                return;
+            }
 
             Uri apkUri = FileProvider.getUriForFile(
                 ctx,
@@ -682,5 +694,71 @@ public class NativeAndroidUpdaterPlugin extends Plugin {
                 ERR_INSTALL_FAILED
             );
         }
+    }
+
+    @SuppressWarnings("deprecation")
+    private static boolean verifyApkArchiveIntegrity(Context ctx, File apkFile) {
+        try {
+            PackageManager pm = ctx.getPackageManager();
+            int flags = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P
+                ? PackageManager.GET_SIGNING_CERTIFICATES
+                : PackageManager.GET_SIGNATURES;
+            PackageInfo archiveInfo = pm.getPackageArchiveInfo(apkFile.getAbsolutePath(), flags);
+            if (archiveInfo == null || archiveInfo.packageName == null) {
+                return false;
+            }
+            if (!ctx.getPackageName().equals(archiveInfo.packageName)) {
+                return false;
+            }
+            PackageInfo installedInfo = pm.getPackageInfo(ctx.getPackageName(), flags);
+            long archiveVersion = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P
+                ? archiveInfo.getLongVersionCode()
+                : archiveInfo.versionCode;
+            long installedVersion = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P
+                ? installedInfo.getLongVersionCode()
+                : installedInfo.versionCode;
+            if (archiveVersion <= installedVersion) {
+                return false;
+            }
+            Set<String> archiveDigests = extractSigningCertSha256Set(archiveInfo);
+            Set<String> installedDigests = extractSigningCertSha256Set(installedInfo);
+            return !archiveDigests.isEmpty() && archiveDigests.equals(installedDigests);
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
+    @SuppressWarnings("deprecation")
+    private static Set<String> extractSigningCertSha256Set(PackageInfo info)
+        throws NoSuchAlgorithmException {
+        Set<String> out = new HashSet<>();
+        Signature[] signatures;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            if (info.signingInfo == null) {
+                return out;
+            }
+            signatures = info.signingInfo.hasMultipleSigners()
+                ? info.signingInfo.getApkContentsSigners()
+                : info.signingInfo.getSigningCertificateHistory();
+        } else {
+            signatures = info.signatures;
+        }
+        if (signatures == null || signatures.length == 0) {
+            return out;
+        }
+        MessageDigest digest = MessageDigest.getInstance("SHA-256");
+        for (Signature sig : signatures) {
+            if (sig == null) {
+                continue;
+            }
+            digest.reset();
+            byte[] hash = digest.digest(sig.toByteArray());
+            StringBuilder hex = new StringBuilder(hash.length * 2);
+            for (byte b : hash) {
+                hex.append(String.format(Locale.US, "%02x", b));
+            }
+            out.add(hex.toString());
+        }
+        return out;
     }
 }

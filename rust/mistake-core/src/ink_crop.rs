@@ -108,11 +108,17 @@ pub fn compute_otsu_threshold(gray: &[u8]) -> u8 {
     ((best_first + best_last) / 2) as u8
 }
 
+pub const MAX_INK_CROP_DIMENSION_PX: u32 = 16_384;
+pub const MAX_INK_CROP_RGBA_BYTES: usize = 128 * 1024 * 1024;
+
 /// Bridges 1-pixel horizontal/vertical breaks in anti-aliased printed strokes without fusing
 /// adjacent text rows separated by >= 2px white gaps.
 pub fn bridge_thin_stroke_gaps(mask: &[u8], width: usize, height: usize) -> Vec<u8> {
     let mut out = mask.to_vec();
-    if width < 3 || height < 3 || mask.len() < width * height {
+    let Some(pixel_count) = width.checked_mul(height) else {
+        return out;
+    };
+    if width < 3 || height < 3 || mask.len() < pixel_count {
         return out;
     }
     for y in 1..height - 1 {
@@ -192,8 +198,14 @@ fn rgb_to_hsv_simple(r: f32, g: f32, b: f32) -> (f32, f32, f32) {
 }
 
 fn box_blur_grid(src: &[f32], gw: usize, gh: usize, radius: usize) -> Vec<f32> {
-    let mut tmp = vec![0.0f32; gw * gh];
-    let mut dst = vec![0.0f32; gw * gh];
+    let Some(grid_len) = gw.checked_mul(gh) else {
+        return Vec::new();
+    };
+    if grid_len == 0 || src.len() < grid_len {
+        return Vec::new();
+    }
+    let mut tmp = vec![0.0f32; grid_len];
+    let mut dst = vec![0.0f32; grid_len];
     for y in 0..gh {
         let row = y * gw;
         for x in 0..gw {
@@ -229,22 +241,27 @@ fn build_whitened_roi_ink_mask(
     search_w: usize,
     search_h: usize,
 ) -> Vec<u8> {
-    let total = search_w * search_h;
-    let mut ink_mask = vec![0u8; total];
-    if total == 0 {
-        return ink_mask;
+    let Some(total) = search_w.checked_mul(search_h) else {
+        return Vec::new();
+    };
+    if total == 0 || total > MAX_INK_CROP_RGBA_BYTES / 4 {
+        return Vec::new();
     }
+    let mut ink_mask = vec![0u8; total];
 
     let ds = ((search_w.min(search_h) as f64) / 6.0)
         .round()
         .clamp(6.0, 28.0) as usize;
     let gw = ((search_w as f64) / ds as f64).ceil().clamp(2.0, 48.0) as usize;
     let gh = ((search_h as f64) / ds as f64).ceil().clamp(2.0, 48.0) as usize;
+    let Some(grid_len) = gw.checked_mul(gh) else {
+        return Vec::new();
+    };
 
-    let mut bg_luma = vec![240.0f32; gw * gh];
-    let mut bg_r = vec![240.0f32; gw * gh];
-    let mut bg_g = vec![240.0f32; gw * gh];
-    let mut bg_b = vec![240.0f32; gw * gh];
+    let mut bg_luma = vec![240.0f32; grid_len];
+    let mut bg_r = vec![240.0f32; grid_len];
+    let mut bg_g = vec![240.0f32; grid_len];
+    let mut bg_b = vec![240.0f32; grid_len];
     let mut hist = [0u32; 256];
     let block_half = ds.max((ds as f64 * 1.35).round() as usize);
 
@@ -878,7 +895,12 @@ fn extract_connected_components(
     search_w: usize,
     search_h: usize,
 ) -> Vec<ConnectedComponent> {
-    let total = search_w * search_h;
+    let Some(total) = search_w.checked_mul(search_h) else {
+        return Vec::new();
+    };
+    if total == 0 || total > MAX_INK_CROP_RGBA_BYTES / 4 || ink_mask.len() < total {
+        return Vec::new();
+    }
     let mut label_map = vec![0i32; total];
     let mut queue = VecDeque::new();
     let mut components = Vec::new();
@@ -1013,7 +1035,11 @@ pub fn compute_ink_aware_expanded_crop_rect(
     };
     let buf_w = buffer_width as usize;
     let buf_h = buffer_height as usize;
-    if buf_w == 0 || buf_h == 0 {
+    if buffer_width == 0
+        || buffer_height == 0
+        || buffer_width > MAX_INK_CROP_DIMENSION_PX
+        || buffer_height > MAX_INK_CROP_DIMENSION_PX
+    {
         return InkCropResult {
             rect: PixelRect {
                 x: 0,
@@ -1036,7 +1062,12 @@ pub fn compute_ink_aware_expanded_crop_rect(
     let norm_init_bottom = (initial_rect.y.saturating_add(raw_h))
         .clamp(norm_init_top as i32 + 1, buf_h as i32) as usize;
 
-    if rgba.len() < buf_w * buf_h * 4 {
+    let required_rgba_bytes = buf_w.checked_mul(buf_h).and_then(|px| px.checked_mul(4));
+    let invalid_buffer = match required_rgba_bytes {
+        Some(req) => req > MAX_INK_CROP_RGBA_BYTES || rgba.len() < req,
+        None => true,
+    };
+    if invalid_buffer {
         let w = (norm_init_right - norm_init_left).max(1) as i32;
         let h = (norm_init_bottom - norm_init_top).max(1) as i32;
         return InkCropResult {

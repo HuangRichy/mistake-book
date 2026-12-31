@@ -147,23 +147,107 @@ enum DesktopUpdaterHelper {
 
     private static func findValidAppBundle(in mountPoint: URL) throws -> URL {
         let fm = FileManager.default
+        let resolvedMountPath = mountPoint.standardizedFileURL.resolvingSymlinksInPath().path
         let items = try fm.contentsOfDirectory(
             at: mountPoint,
-            includingPropertiesForKeys: [.isDirectoryKey],
+            includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey],
             options: [.skipsHiddenFiles]
         )
         guard let appURL = items.first(where: { $0.pathExtension.lowercased() == "app" }) else {
             throw DesktopUpdaterError.appBundleNotFound
         }
+
+        // Reject symlinked .app bundles to prevent DMG traversal / substitution attacks.
+        try ensureNotSymlinkAndDirectory(at: appURL, label: "应用包 (.app)")
+        let resolvedAppPath = appURL.standardizedFileURL.resolvingSymlinksInPath().path
+        let mountPrefix = resolvedMountPath.hasSuffix("/") ? resolvedMountPath : resolvedMountPath + "/"
+        guard resolvedAppPath.hasPrefix(mountPrefix) else {
+            throw DesktopUpdaterError.appBundleInvalid("应用包路径超出镜像挂载目录")
+        }
+
         let infoPlistURL = appURL.appendingPathComponent(infoPlistRelativePath)
         let executableURL = appURL.appendingPathComponent(executableRelativePath)
         guard fm.fileExists(atPath: infoPlistURL.path) else {
             throw DesktopUpdaterError.appBundleInvalid("缺少 Contents/Info.plist")
         }
+        try ensureNotSymlinkFile(at: infoPlistURL, inside: resolvedAppPath, label: "Contents/Info.plist")
         guard fm.fileExists(atPath: executableURL.path) else {
             throw DesktopUpdaterError.appBundleInvalid("缺少 Contents/MacOS/MistakeBookSetup")
         }
+        try ensureNotSymlinkFile(at: executableURL, inside: resolvedAppPath, label: "Contents/MacOS/MistakeBookSetup")
+
+        // Verify CFBundleIdentifier matches the running app.
+        let expectedBundleID: String = {
+            if let currentID = Bundle.main.bundleIdentifier?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !currentID.isEmpty {
+                return currentID
+            }
+            return "com.huangrichy.mistakebook.setup"
+        }()
+        let plistData = try Data(contentsOf: infoPlistURL)
+        guard let plist = try PropertyListSerialization.propertyList(
+            from: plistData,
+            options: [],
+            format: nil
+        ) as? [String: Any],
+              let candidateBundleID = (plist["CFBundleIdentifier"] as? String)?
+                  .trimmingCharacters(in: .whitespacesAndNewlines),
+              !candidateBundleID.isEmpty else {
+            throw DesktopUpdaterError.appBundleInvalid("无法读取 Info.plist 中的 CFBundleIdentifier")
+        }
+        guard candidateBundleID == expectedBundleID else {
+            throw DesktopUpdaterError.appBundleInvalid(
+                "应用标识符不匹配（期望 \(expectedBundleID)，实际 \(candidateBundleID)）"
+            )
+        }
+
+        // Verify bundle structural integrity & signature (compatible with ad-hoc signing; no TeamID requirement).
+        try verifyCodesignIntegrity(appURL: appURL)
         return appURL
+    }
+
+    private static func ensureNotSymlinkAndDirectory(at url: URL, label: String) throws {
+        let attrs = try FileManager.default.attributesOfItem(atPath: url.path)
+        let fileType = attrs[.type] as? FileAttributeType
+        guard fileType != .typeSymbolicLink else {
+            throw DesktopUpdaterError.appBundleInvalid("\(label) 不能是符号链接")
+        }
+        guard fileType == .typeDirectory else {
+            throw DesktopUpdaterError.appBundleInvalid("\(label) 不是有效目录")
+        }
+    }
+
+    private static func ensureNotSymlinkFile(at url: URL, inside rootPath: String, label: String) throws {
+        let attrs = try FileManager.default.attributesOfItem(atPath: url.path)
+        let fileType = attrs[.type] as? FileAttributeType
+        guard fileType != .typeSymbolicLink else {
+            throw DesktopUpdaterError.appBundleInvalid("\(label) 不能是符号链接")
+        }
+        guard fileType == .typeRegular else {
+            throw DesktopUpdaterError.appBundleInvalid("\(label) 不是有效普通文件")
+        }
+        let resolvedPath = url.standardizedFileURL.resolvingSymlinksInPath().path
+        let rootPrefix = rootPath.hasSuffix("/") ? rootPath : rootPath + "/"
+        guard resolvedPath.hasPrefix(rootPrefix) else {
+            throw DesktopUpdaterError.appBundleInvalid("\(label) 路径超出应用包目录")
+        }
+    }
+
+    private static func verifyCodesignIntegrity(appURL: URL) throws {
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: "/usr/bin/codesign")
+        proc.arguments = ["--verify", "--deep", "--strict", appURL.path]
+        let stderrPipe = Pipe()
+        proc.standardOutput = Pipe()
+        proc.standardError = stderrPipe
+        try proc.run()
+        let errData = stderrPipe.fileHandleForReading.readDataToEndOfFile()
+        proc.waitUntilExit()
+        guard proc.terminationStatus == 0 else {
+            let errText = String(data: errData, encoding: .utf8)?
+                .trimmingCharacters(in: .whitespacesAndNewlines) ?? "codesign exit \(proc.terminationStatus)"
+            throw DesktopUpdaterError.appBundleInvalid("签名完整性校验未通过：\(errText)")
+        }
     }
 
     private static func replaceBundleAtomically(currentBundleURL: URL, newBundleURL: URL) throws {
@@ -193,6 +277,7 @@ enum DesktopUpdaterHelper {
                 .trimmingCharacters(in: .whitespacesAndNewlines) ?? "ditto failed"
             throw DesktopUpdaterError.replaceFailed(errText)
         }
+        try ensureNotSymlinkAndDirectory(at: stagedAppURL, label: "暂存应用包 (.app)")
 
         do {
             try fm.moveItem(at: currentBundleURL, to: backupAppURL)

@@ -18,8 +18,9 @@ use mistake_core::question_merge::{
     merge_selected_questions_on_page, post_process_layout_boxes, sort_layout_boxes_by_xy_cut,
 };
 use mistake_core::sync::{
-    canonical_question_fingerprint_str, is_allowed_sync_url_str, merge_question_lists,
-    parse_webdav_propfind_blob_keys, run_cloud_sync_blocking,
+    MAX_SYNC_LISTING_BYTES, canonical_question_fingerprint_str, is_allowed_sync_url_str,
+    merge_question_lists, parse_webdav_propfind_blob_keys, run_cloud_sync_blocking,
+    test_sync_connection_blocking,
 };
 use mistake_core::types::{
     BBox, CleanMode, CoreError, FigureItem, FigureRenderMode, FolderItem, MistakeQuestion,
@@ -28,9 +29,10 @@ use mistake_core::types::{
     validate_raster_image_bytes,
 };
 use mistake_core::vlm::{
-    DEFAULT_GEMINI_MODEL, FileSliceSpec, Gemma4Model, VlmBatchImageRequest, VlmProtocol,
-    VlmRequestConfig, build_gemini_endpoint, format_friendly_vlm_error_message, gemma4_model_spec,
-    list_gemma4_model_specs, parse_retry_after_header_ms, run_vlm_batch_blocking,
+    DEFAULT_GEMINI_MODEL, FileSliceSpec, Gemma4Model, MAX_VLM_RESPONSE_BYTES, VlmBatchImageRequest,
+    VlmProtocol, VlmRequestConfig, build_gemini_endpoint, format_friendly_vlm_error_message,
+    gemma4_model_spec, list_gemma4_model_specs, parse_retry_after_header_ms,
+    redact_sensitive_detail, run_vlm_batch_blocking, validate_vlm_model_name,
 };
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipWriter};
@@ -967,4 +969,310 @@ fn vlm_defaults_gemma4_specs_retry_after_and_batch_orchestrator() {
     assert!(results[0].ok);
     assert_eq!(results[0].text.as_deref(), Some("recognized text"));
     assert_eq!(calls.load(Ordering::SeqCst), 2);
+}
+
+#[test]
+fn security_url_ssrf_and_redirect_refusal() {
+    // Cloud metadata, unspecified, multicast, and embedded userinfo must be rejected
+    assert!(!is_allowed_sync_url_str(
+        "http://169.254.169.254/latest/meta-data/"
+    ));
+    assert!(!is_allowed_sync_url_str(
+        "https://169.254.169.254/latest/meta-data/"
+    ));
+    assert!(!is_allowed_sync_url_str(
+        "http://169.254.170.2/v2/credentials"
+    ));
+    assert!(!is_allowed_sync_url_str("http://0.0.0.0:8080/dav"));
+    assert!(!is_allowed_sync_url_str(
+        "https://user:pass@dav.example.com/dav/"
+    ));
+    assert!(!is_allowed_sync_url_str("http://[::ffff:169.254.169.254]/"));
+    // Legitimate self-hosted local/LAN & HTTPS remain allowed
+    assert!(is_allowed_sync_url_str("https://dav.jianguoyun.com/dav/"));
+    assert!(is_allowed_sync_url_str("http://127.0.0.1:9000/dav"));
+    assert!(is_allowed_sync_url_str("http://192.168.1.42:5244/dav"));
+
+    // Spawn a target server that MUST NOT receive any redirected request
+    let target_hits = Arc::new(AtomicUsize::new(0));
+    let target_hits_cl = Arc::clone(&target_hits);
+    let (target_url, _target_h) = spawn_mock_http_server(move |_m, _p, _h, _b| {
+        target_hits_cl.fetch_add(1, Ordering::SeqCst);
+        (200, vec![], "leaked".into())
+    });
+
+    // Spawn a redirector returning 302 Location: <target_url>
+    let redir_dest = target_url.clone();
+    let (redir_url, _redir_h) = spawn_mock_http_server(move |_m, _p, _h, _b| {
+        (
+            302,
+            vec![("Location".into(), redir_dest.clone())],
+            String::new(),
+        )
+    });
+
+    // 1. VLM must NOT follow 302 redirect
+    let vlm_cfg = VlmRequestConfig {
+        protocol: VlmProtocol::Gemini,
+        base_url: redir_url.clone(),
+        api_key: "super-secret-key".into(),
+        model: "gemini-helium".into(),
+        max_concurrency: 1,
+        timeout_secs: 5,
+        max_retries: 0,
+    };
+    let vlm_res = run_vlm_batch_blocking(
+        &vlm_cfg,
+        vec![VlmBatchImageRequest {
+            request_id: "redir-1".into(),
+            prompt: "test".into(),
+            image_bytes: sample_png(),
+            mime_type: "image/png".into(),
+            file_slice: None,
+        }],
+    )
+    .unwrap();
+    assert_eq!(vlm_res.len(), 1);
+    assert!(!vlm_res[0].ok);
+    assert_eq!(vlm_res[0].status_code, Some(302));
+    assert_eq!(target_hits.load(Ordering::SeqCst), 0);
+
+    // 2. WebDAV must NOT follow 302 redirect
+    let wd_settings = SyncSettings {
+        active_provider: SyncProviderKind::WebDav,
+        webdav: Some(WebDavSyncSettings {
+            url: redir_url.clone(),
+            username: "u".into(),
+            password: "p".into(),
+            remote_dir: "mistake-book".into(),
+        }),
+        supabase: None,
+        last_sync_at: None,
+    };
+    let wd_test = test_sync_connection_blocking(&wd_settings).unwrap();
+    assert!(!wd_test.ok);
+    assert_eq!(target_hits.load(Ordering::SeqCst), 0);
+
+    // 3. Supabase must NOT follow 302 redirect
+    let sb_settings = SyncSettings {
+        active_provider: SyncProviderKind::Supabase,
+        webdav: None,
+        supabase: Some(SupabaseSyncSettings {
+            url: redir_url,
+            anon_key: "sb-secret".into(),
+            bucket: "mistake-book".into(),
+        }),
+        last_sync_at: None,
+    };
+    let sb_test = test_sync_connection_blocking(&sb_settings).unwrap();
+    assert!(!sb_test.ok);
+    assert_eq!(target_hits.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn security_db_strips_secrets_and_sets_busy_timeout() {
+    let dir = tempfile::tempdir().unwrap();
+    let db_path = dir.path().join("mistake_book.db");
+    let blob_dir = dir.path().join("blobs");
+    let store = MistakeCoreStore::open(
+        db_path.to_str().unwrap().to_string(),
+        blob_dir.to_str().unwrap().to_string(),
+    )
+    .unwrap();
+
+    // P2-08: PRAGMA busy_timeout must be 5000ms on the open store connection
+    let busy_timeout: i64 = store
+        .with_conn(|conn| {
+            conn.query_row("PRAGMA busy_timeout", [], |row| row.get(0))
+                .map_err(|e| CoreError::Database {
+                    message: e.to_string(),
+                })
+        })
+        .unwrap();
+    assert_eq!(busy_timeout, 5000);
+
+    // P1-04: save_sync_settings must strip webdav.password & supabase.anon_key from SQLite meta
+    store
+        .save_sync_settings(SyncSettings {
+            active_provider: SyncProviderKind::WebDav,
+            webdav: Some(WebDavSyncSettings {
+                url: "https://dav.example.com/dav".into(),
+                username: "alice".into(),
+                password: "plaintext-webdav-password".into(),
+                remote_dir: "mb".into(),
+            }),
+            supabase: Some(SupabaseSyncSettings {
+                url: "https://proj.supabase.co".into(),
+                anon_key: "plaintext-supabase-anon-key".into(),
+                bucket: "mb".into(),
+            }),
+            last_sync_at: None,
+        })
+        .unwrap();
+
+    let loaded = store.get_sync_settings().unwrap();
+    assert_eq!(loaded.webdav.unwrap().password, "");
+    assert_eq!(loaded.supabase.unwrap().anon_key, "");
+
+    let raw_conn = rusqlite::Connection::open(&db_path).unwrap();
+    let raw_json: String = raw_conn
+        .query_row(
+            "SELECT value FROM meta WHERE key = 'sync_config'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(!raw_json.contains("plaintext-webdav-password"));
+    assert!(!raw_json.contains("plaintext-supabase-anon-key"));
+    assert!(raw_json.contains("dav.example.com"));
+    assert!(raw_json.contains("proj.supabase.co"));
+}
+
+#[test]
+fn security_ink_crop_checked_mul_and_dimension_caps() {
+    let opts = InkCropOptions::default();
+    let rect = PixelRect {
+        x: 0,
+        y: 0,
+        width: 10,
+        height: 10,
+    };
+    let fallback_unit = PixelRect {
+        x: 0,
+        y: 0,
+        width: 1,
+        height: 1,
+    };
+
+    // Dimensions exceeding MAX_INK_CROP_DIMENSION_PX (16_384) return safe 1x1 rect without panicking
+    let r1 = compute_ink_aware_expanded_crop_rect(&[], u32::MAX, u32::MAX, rect, &opts);
+    assert_eq!(r1.rect, fallback_unit);
+
+    let r2 = compute_ink_aware_expanded_crop_rect(&[], 20_000, 20_000, rect, &opts);
+    assert_eq!(r2.rect, fallback_unit);
+
+    // 16_384 x 16_384 RGBA = 1 GiB > 128 MiB cap returns normalized input rect cleanly
+    let r3 = compute_ink_aware_expanded_crop_rect(&[], 16_384, 16_384, rect, &opts);
+    assert_eq!(r3.rect, rect);
+}
+
+#[test]
+fn security_vlm_debug_redaction_model_validation_and_response_caps() {
+    // Manual Debug impl redacts api_key
+    let cfg = VlmRequestConfig {
+        protocol: VlmProtocol::Gemini,
+        base_url: "https://generativelanguage.googleapis.com".into(),
+        api_key: "AIzaSySecretTokenValue123456".into(),
+        model: "gemini-helium".into(),
+        max_concurrency: 2,
+        timeout_secs: 10,
+        max_retries: 0,
+    };
+    let dbg = format!("{cfg:?}");
+    assert!(!dbg.contains("AIzaSySecretTokenValue123456"));
+    assert!(dbg.contains("<redacted>"));
+
+    // Repeated sensitive headers/tokens must all be redacted
+    let messy = "err x-goog-api-key: foo123 and x-goog-api-key=bar456 apikey=baz789 key=qux000 Bearer tok12345 sk-abcdef123456 AIzaSyABCDEF123456";
+    let clean = redact_sensitive_detail(messy);
+    for secret in [
+        "foo123",
+        "bar456",
+        "baz789",
+        "qux000",
+        "tok12345",
+        "sk-abcdef123456",
+        "AIzaSyABCDEF123456",
+    ] {
+        assert!(!clean.contains(secret), "secret leaked in: {clean}");
+    }
+
+    // Invalid model names must be rejected
+    for bad_model in [
+        "../evil",
+        "gemini?key=x",
+        "gemini#frag",
+        "a\\b",
+        "a//b",
+        "/lead",
+        "trail/",
+        "has space",
+    ] {
+        assert!(
+            validate_vlm_model_name(bad_model).is_err(),
+            "expected err for {bad_model}"
+        );
+        let mut bad_cfg = cfg.clone();
+        bad_cfg.model = bad_model.into();
+        assert!(matches!(
+            run_vlm_batch_blocking(&bad_cfg, vec![]),
+            Err(CoreError::Validation { .. })
+        ));
+    }
+    assert!(validate_vlm_model_name("gemini-2.5-flash").is_ok());
+
+    // Oversized VLM response (> MAX_VLM_RESPONSE_BYTES) must fail cleanly
+    let oversized_vlm = "x".repeat(MAX_VLM_RESPONSE_BYTES + 128);
+    let (vlm_url, _vlm_h) = spawn_mock_http_server(move |_m, _p, _h, _b| {
+        (
+            200,
+            vec![("Content-Type".into(), "application/json".into())],
+            oversized_vlm.clone(),
+        )
+    });
+    let big_cfg = VlmRequestConfig {
+        base_url: vlm_url,
+        ..cfg
+    };
+    let res = run_vlm_batch_blocking(
+        &big_cfg,
+        vec![VlmBatchImageRequest {
+            request_id: "big-1".into(),
+            prompt: "test".into(),
+            image_bytes: sample_png(),
+            mime_type: "image/png".into(),
+            file_slice: None,
+        }],
+    )
+    .unwrap();
+    assert_eq!(res.len(), 1);
+    assert!(!res[0].ok);
+    assert!(
+        res[0]
+            .error_message
+            .as_deref()
+            .unwrap_or("")
+            .contains("limit")
+    );
+
+    // Oversized sync listing response (> MAX_SYNC_LISTING_BYTES) must fail cleanly via Validation
+    let oversized_listing = "a".repeat(MAX_SYNC_LISTING_BYTES + 64);
+    let (sync_url, _sync_h) = spawn_mock_http_server(move |_m, _p, _h, _b| {
+        (
+            207,
+            vec![("Content-Type".into(), "application/xml".into())],
+            oversized_listing.clone(),
+        )
+    });
+    let dir = tempfile::tempdir().unwrap();
+    let store = MistakeCoreStore::open(
+        dir.path().join("db.sqlite").to_string_lossy().into(),
+        dir.path().join("blobs").to_string_lossy().into(),
+    )
+    .unwrap();
+    let wd_big = SyncSettings {
+        active_provider: SyncProviderKind::WebDav,
+        webdav: Some(WebDavSyncSettings {
+            url: sync_url,
+            username: "u".into(),
+            password: "p".into(),
+            remote_dir: "mb".into(),
+        }),
+        supabase: None,
+        last_sync_at: None,
+    };
+    assert!(matches!(
+        run_cloud_sync_blocking(&store, &wd_big),
+        Err(CoreError::Validation { .. })
+    ));
 }

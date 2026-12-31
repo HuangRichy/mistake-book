@@ -516,6 +516,12 @@ impl MistakeCoreStore {
             Some(json) => serde_json::from_str::<SyncSettings>(&json).unwrap_or_default(),
             None => SyncSettings::default(),
         };
+        if let Some(wd) = settings.webdav.as_mut() {
+            wd.password.clear();
+        }
+        if let Some(sb) = settings.supabase.as_mut() {
+            sb.anon_key.clear();
+        }
         if let Some(ts_str) = self.get_meta(META_KEY_LAST_SYNC_AT.to_string())?
             && let Ok(ts) = ts_str.parse::<i64>()
         {
@@ -524,7 +530,13 @@ impl MistakeCoreStore {
         Ok(settings)
     }
 
-    pub fn save_sync_settings(&self, settings: SyncSettings) -> Result<(), CoreError> {
+    pub fn save_sync_settings(&self, mut settings: SyncSettings) -> Result<(), CoreError> {
+        if let Some(wd) = settings.webdav.as_mut() {
+            wd.password.clear();
+        }
+        if let Some(sb) = settings.supabase.as_mut() {
+            sb.anon_key.clear();
+        }
         let json = serde_json::to_string(&settings).map_err(|e| CoreError::Validation {
             message: format!("Failed to serialize sync settings: {e}"),
         })?;
@@ -655,6 +667,7 @@ pub fn collect_question_blob_refs(q: &MistakeQuestion, out: &mut HashSet<String>
 pub fn init_schema(conn: &Connection) -> Result<(), CoreError> {
     conn.execute_batch(
         "PRAGMA journal_mode = WAL;
+         PRAGMA busy_timeout = 5000;
          PRAGMA foreign_keys = ON;
 
          CREATE TABLE IF NOT EXISTS questions (

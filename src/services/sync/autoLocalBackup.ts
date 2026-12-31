@@ -91,7 +91,7 @@ export async function runAutoLocalBackupNow(): Promise<{
   backupInFlight = true;
   try {
     const archive = await buildBackupZipArchive();
-    const zipBytes = await archive.zip.generateAsync({ type: 'uint8array' });
+    const zipBytes = archive.zipBytes;
     const zipBase64 = uint8ArrayToBase64(zipBytes);
     const res = await bridge.writeAutoBackup({
       zipBase64,
@@ -100,7 +100,7 @@ export async function runAutoLocalBackupNow(): Promise<{
         activeQuestions: archive.activeQuestions,
         totalQuestions: archive.totalQuestions,
         blobCount: archive.blobCount,
-        sizeBytes: zipBytes.byteLength,
+        sizeBytes: archive.sizeBytes,
       },
     });
     if (res?.ok) {
@@ -110,7 +110,7 @@ export async function runAutoLocalBackupNow(): Promise<{
         {
           activeQuestions: archive.activeQuestions,
           blobCount: archive.blobCount,
-          sizeKb: Math.round(zipBytes.byteLength / 1024),
+          sizeKb: Math.round(archive.sizeBytes / 1024),
         },
         { alwaysRecord: true },
       );

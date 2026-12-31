@@ -110,9 +110,20 @@ class MistakeCoreRepository(context: Context) {
 
     suspend fun exportBackup(fileName: String = "mistake-book-backup.zip"): ExportBackupReport =
         withContext(Dispatchers.IO) {
+            val trimmed = fileName.trim()
+            require(
+                trimmed.matches(Regex("^[A-Za-z0-9._-]{1,128}\\.zip$")) &&
+                    !trimmed.contains("..") &&
+                    !trimmed.contains('/') &&
+                    !trimmed.contains('\\'),
+            ) { "Invalid backup file name" }
             backupDir.mkdirs()
-            val outFile = File(backupDir, fileName)
-            store().exportBackupZip(outFile.absolutePath)
+            val canonicalDir = backupDir.canonicalFile
+            val canonicalOut = File(canonicalDir, trimmed).canonicalFile
+            require(canonicalOut.parentFile == canonicalDir) {
+                "Backup file path escapes backup directory"
+            }
+            store().exportBackupZip(canonicalOut.absolutePath)
         }
 
     suspend fun importBackup(inputPath: String, allowPartialMissingBlobs: Boolean = true): ImportBackupReport =

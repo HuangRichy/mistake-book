@@ -26,12 +26,62 @@ pub const DEFAULT_HTTP_CONNECT_TIMEOUT_SECS: u64 = 20;
 pub const DEFAULT_HTTP_REQUEST_TIMEOUT_SECS: u64 = 60;
 pub const DEFAULT_MAX_CONFLICT_RETRIES: usize = 3;
 pub const DEFAULT_MAX_BLOB_RETRIES: usize = 2;
+pub const MAX_SYNC_MANIFEST_BYTES: usize = 20 * 1024 * 1024;
+pub const MAX_SYNC_LISTING_BYTES: usize = 10 * 1024 * 1024;
 
 const PROPFIND_XML_BODY: &str = r#"<?xml version="1.0" encoding="utf-8"?><d:propfind xmlns:d="DAV:"><d:prop><d:resourcetype/></d:prop></d:propfind>"#;
 
+fn unwrap_ipv4_mapped(ip: IpAddr) -> IpAddr {
+    match ip {
+        IpAddr::V6(v6) => match v6.to_ipv4_mapped() {
+            Some(v4) => IpAddr::V4(v4),
+            None => IpAddr::V6(v6),
+        },
+        other => other,
+    }
+}
+
+/// Rejects unspecified (`0.0.0.0`/`::`), multicast, broadcast, and cloud instance metadata IPs
+/// (`169.254.169.254`, `169.254.170.2`) across both IPv4 and IPv4-mapped IPv6 forms.
+pub fn is_cloud_metadata_or_reserved_ip(raw_ip: IpAddr) -> bool {
+    match unwrap_ipv4_mapped(raw_ip) {
+        IpAddr::V4(v4) => {
+            let oct = v4.octets();
+            v4.is_unspecified()
+                || v4.is_multicast()
+                || v4.is_broadcast()
+                || oct == [169, 254, 169, 254]
+                || oct == [169, 254, 170, 2]
+        }
+        IpAddr::V6(v6) => v6.is_unspecified() || v6.is_multicast(),
+    }
+}
+
+/// Returns true if the resolved IP is non-public (loopback, private RFC1918, link-local,
+/// CGNAT `100.64.0.0/10`, unspecified, multicast, broadcast, reserved, ULA, or metadata).
+pub fn is_non_public_ip(raw_ip: IpAddr) -> bool {
+    if is_cloud_metadata_or_reserved_ip(raw_ip) {
+        return true;
+    }
+    match unwrap_ipv4_mapped(raw_ip) {
+        IpAddr::V4(v4) => {
+            let oct = v4.octets();
+            let is_cgnat = oct[0] == 100 && (64..=127).contains(&oct[1]);
+            let is_reserved = oct[0] >= 240;
+            v4.is_loopback() || v4.is_private() || v4.is_link_local() || is_cgnat || is_reserved
+        }
+        IpAddr::V6(v6) => {
+            v6.is_loopback()
+                || (v6.segments()[0] & 0xfe00) == 0xfc00 // fc00::/7 ULA
+                || (v6.segments()[0] & 0xffc0) == 0xfe80 // fe80::/10 link-local
+        }
+    }
+}
+
 /// Shared URL security policy:
-/// - Always permits `https://` URLs with a non-empty host.
-/// - Permits `http://` ONLY for loopback (`localhost`, `127.0.0.1`, `::1`) or RFC1918/link-local LAN IPs.
+/// - Rejects embedded URL credentials (`user:pass@host`) and metadata/unspecified/multicast IPs.
+/// - Always permits `https://` URLs with a valid non-empty host.
+/// - Permits `http://` ONLY for loopback (`localhost`, `127.0.0.1`, `::1`) or RFC1918/non-metadata LAN IPs.
 /// - Rejects all other schemes and non-local plaintext `http://`.
 pub fn is_allowed_sync_url_str(raw: &str) -> bool {
     let trimmed = raw.trim();
@@ -41,9 +91,18 @@ pub fn is_allowed_sync_url_str(raw: &str) -> bool {
     let Ok(parsed) = Url::parse(trimmed) else {
         return false;
     };
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return false;
+    }
     let Some(host_str) = parsed.host_str() else {
         return false;
     };
+    let clean_host = host_str.trim_matches(|c| c == '[' || c == ']');
+    if let Ok(ip) = clean_host.parse::<IpAddr>()
+        && is_cloud_metadata_or_reserved_ip(ip)
+    {
+        return false;
+    }
     match parsed.scheme() {
         "https" => !host_str.is_empty(),
         "http" => is_local_or_lan_host(host_str),
@@ -59,7 +118,10 @@ pub fn is_local_or_lan_host(host_raw: &str) -> bool {
         return true;
     }
     if let Ok(ip) = host.parse::<IpAddr>() {
-        return match ip {
+        if is_cloud_metadata_or_reserved_ip(ip) {
+            return false;
+        }
+        return match unwrap_ipv4_mapped(ip) {
             IpAddr::V4(v4) => v4.is_loopback() || v4.is_private() || v4.is_link_local(),
             IpAddr::V6(v6) => {
                 v6.is_loopback()
@@ -69,6 +131,89 @@ pub fn is_local_or_lan_host(host_raw: &str) -> bool {
         };
     }
     false
+}
+
+/// Validates URL scheme/policy and checks resolved DNS addresses for external domain names
+/// against private/loopback/link-local/metadata ranges (anti DNS-rebinding SSRF guard).
+/// Explicit loopback/LAN hosts (e.g., user self-hosted WebDAV or local proxy) remain permitted.
+pub async fn validate_outbound_url_dns(raw: &str) -> Result<(), CoreError> {
+    if !is_allowed_sync_url_str(raw) {
+        return Err(CoreError::Security {
+            message: "Endpoint URL rejected by security policy (use https://, or http:// on localhost/LAN only)".to_string(),
+        });
+    }
+    let parsed = Url::parse(raw.trim()).map_err(|_| CoreError::Security {
+        message: "Invalid endpoint URL".to_string(),
+    })?;
+    let Some(host_raw) = parsed.host_str() else {
+        return Err(CoreError::Security {
+            message: "Endpoint URL is missing host".to_string(),
+        });
+    };
+    if is_local_or_lan_host(host_raw) {
+        return Ok(());
+    }
+    let clean_host = host_raw.trim_matches(|c| c == '[' || c == ']');
+    if let Ok(ip) = clean_host.parse::<IpAddr>() {
+        if is_cloud_metadata_or_reserved_ip(ip) {
+            return Err(CoreError::Security {
+                message: "Blocked metadata or reserved IP address".to_string(),
+            });
+        }
+        return Ok(());
+    }
+    let port = parsed.port_or_known_default().unwrap_or(443);
+    let addrs = tokio::net::lookup_host((clean_host, port))
+        .await
+        .map_err(|e| CoreError::Network {
+            message: format!("DNS resolution failed for {clean_host}: {e}"),
+        })?;
+    let mut resolved_any = false;
+    for sock in addrs {
+        resolved_any = true;
+        if is_non_public_ip(sock.ip()) {
+            return Err(CoreError::Security {
+                message: format!("External host {clean_host} resolved to disallowed non-public IP"),
+            });
+        }
+    }
+    if !resolved_any {
+        return Err(CoreError::Network {
+            message: format!("DNS resolution returned no addresses for {clean_host}"),
+        });
+    }
+    Ok(())
+}
+
+/// Streams an HTTP response body while enforcing a hard byte cap (`max_bytes`).
+pub async fn read_response_bytes_bounded(
+    mut resp: reqwest::Response,
+    max_bytes: usize,
+    label: &str,
+) -> Result<Vec<u8>, CoreError> {
+    if let Some(len) = resp.content_length()
+        && len > max_bytes as u64
+    {
+        return Err(CoreError::Validation {
+            message: format!("{label} exceeds size limit ({max_bytes} bytes)"),
+        });
+    }
+    let mut buf = Vec::new();
+    while let Some(chunk) = resp.chunk().await.map_err(map_net_err)? {
+        let next_len = buf
+            .len()
+            .checked_add(chunk.len())
+            .ok_or_else(|| CoreError::Validation {
+                message: format!("{label} size overflow"),
+            })?;
+        if next_len > max_bytes {
+            return Err(CoreError::Validation {
+                message: format!("{label} stream exceeded size limit ({max_bytes} bytes)"),
+            });
+        }
+        buf.extend_from_slice(&chunk);
+    }
+    Ok(buf)
 }
 
 /// Computes a stable FNV-1a manifest hash matching `src/services/sync/syncErrors.ts`.
@@ -467,6 +612,7 @@ fn validate_remote_manifest_blob_hashes(manifest: &SyncManifest) -> Result<(), C
 
 fn build_http_client() -> Result<Client, CoreError> {
     Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(Duration::from_secs(DEFAULT_HTTP_CONNECT_TIMEOUT_SECS))
         .timeout(Duration::from_secs(DEFAULT_HTTP_REQUEST_TIMEOUT_SECS))
         .build()
@@ -607,6 +753,11 @@ impl WebDavClient {
             {
                 continue;
             }
+            if code.is_redirection() {
+                return Err(CoreError::Security {
+                    message: format!("WebDAV MKCOL redirect rejected (HTTP {})", code.as_u16()),
+                });
+            }
             if code == StatusCode::UNAUTHORIZED || code == StatusCode::FORBIDDEN {
                 return Err(CoreError::Security {
                     message: format!("WebDAV MKCOL auth failed (HTTP {})", code.as_u16()),
@@ -622,6 +773,14 @@ impl WebDavClient {
             .await
             .map_err(map_net_err)?;
         let code = resp.status();
+        if code.is_redirection() {
+            return Err(CoreError::Security {
+                message: format!(
+                    "WebDAV blobs MKCOL redirect rejected (HTTP {})",
+                    code.as_u16()
+                ),
+            });
+        }
         if code == StatusCode::UNAUTHORIZED || code == StatusCode::FORBIDDEN {
             return Err(CoreError::Security {
                 message: format!("WebDAV blobs MKCOL auth failed (HTTP {})", code.as_u16()),
@@ -631,6 +790,12 @@ impl WebDavClient {
     }
 
     pub async fn test_connection(&self) -> ConnectionTestResult {
+        if let Err(e) = validate_outbound_url_dns(&self.base_url).await {
+            return ConnectionTestResult {
+                ok: false,
+                message: e.to_string(),
+            };
+        }
         let Ok(propfind) = Method::from_bytes(b"PROPFIND") else {
             return ConnectionTestResult {
                 ok: false,
@@ -663,12 +828,19 @@ impl WebDavClient {
                 message: format!("WebDAV authentication failed (HTTP {})", status.as_u16()),
             };
         }
-        if status.as_u16() >= 400 {
+        if status.is_redirection() {
             return ConnectionTestResult {
                 ok: false,
-                message: format!("WebDAV server returned HTTP {}", status.as_u16()),
+                message: format!("WebDAV redirect rejected (HTTP {})", status.as_u16()),
             };
         }
+        if !status.is_success() {
+            return ConnectionTestResult {
+                ok: false,
+                message: format!("WebDAV server returned unexpected HTTP {}", status.as_u16()),
+            };
+        }
+        drop(resp);
         if let Err(e) = self.ensure_dirs().await {
             return ConnectionTestResult {
                 ok: false,
@@ -683,6 +855,7 @@ impl WebDavClient {
 
     /// PROPFIND Depth:1 listing of `blobs/`. **Fails immediately on any HTTP or XML error.**
     pub async fn list_remote_blobs(&self) -> Result<HashSet<String>, CoreError> {
+        validate_outbound_url_dns(&self.base_url).await?;
         let propfind = Method::from_bytes(b"PROPFIND").map_err(|e| CoreError::Network {
             message: e.to_string(),
         })?;
@@ -707,11 +880,14 @@ impl WebDavClient {
                 message: format!("WebDAV PROPFIND listing failed (HTTP {})", status.as_u16()),
             });
         }
-        let body = resp.text().await.map_err(map_net_err)?;
+        let body_bytes =
+            read_response_bytes_bounded(resp, MAX_SYNC_LISTING_BYTES, "WebDAV listing").await?;
+        let body = String::from_utf8_lossy(&body_bytes);
         parse_webdav_propfind_blob_keys(&body)
     }
 
     pub async fn pull_manifest(&self) -> Result<Option<ManifestWithMeta>, CoreError> {
+        validate_outbound_url_dns(&self.base_url).await?;
         let url = self.build_url(&["manifest.json"], false);
         let resp = self
             .http
@@ -741,7 +917,11 @@ impl WebDavClient {
             .and_then(|v| v.to_str().ok())
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty());
-        let raw_text = resp.text().await.map_err(map_net_err)?;
+        let raw_bytes =
+            read_response_bytes_bounded(resp, MAX_SYNC_MANIFEST_BYTES, "WebDAV manifest").await?;
+        let raw_text = String::from_utf8(raw_bytes).map_err(|e| CoreError::Validation {
+            message: format!("WebDAV manifest is not valid UTF-8: {e}"),
+        })?;
         if raw_text.trim().is_empty() {
             return Ok(None);
         }
@@ -772,6 +952,7 @@ impl WebDavClient {
         manifest: &SyncManifest,
         options: &PushManifestOptions,
     ) -> Result<Option<String>, CoreError> {
+        validate_outbound_url_dns(&self.base_url).await?;
         self.ensure_dirs().await?;
         let url = self.build_url(&["manifest.json"], false);
         let mut headers = HeaderMap::new();
@@ -837,6 +1018,7 @@ impl WebDavClient {
                 message: format!("Invalid blob key: {key}"),
             });
         }
+        validate_outbound_url_dns(&self.base_url).await?;
         let url = self.build_url(&["blobs", key], false);
         let resp = self
             .http
@@ -864,6 +1046,7 @@ impl WebDavClient {
                 message: format!("Invalid blob key: {key}"),
             });
         }
+        validate_outbound_url_dns(&self.base_url).await?;
         let url = self.build_url(&["blobs", key], false);
         let resp = self
             .http
@@ -883,7 +1066,12 @@ impl WebDavClient {
                 ),
             });
         }
-        let bytes = resp.bytes().await.map_err(map_net_err)?.to_vec();
+        let bytes = read_response_bytes_bounded(
+            resp,
+            crate::db::MAX_SINGLE_BLOB_BYTES,
+            &format!("WebDAV blob {key}"),
+        )
+        .await?;
         if bytes.is_empty() {
             return Err(CoreError::Validation {
                 message: format!("Downloaded blob {key} is empty"),
@@ -967,6 +1155,12 @@ impl SupabaseClient {
     }
 
     pub async fn test_connection(&self) -> ConnectionTestResult {
+        if let Err(e) = validate_outbound_url_dns(&self.base_url).await {
+            return ConnectionTestResult {
+                ok: false,
+                message: e.to_string(),
+            };
+        }
         let headers = match self.auth_headers() {
             Ok(h) => h,
             Err(e) => {
@@ -1003,6 +1197,7 @@ impl SupabaseClient {
     /// Paginates `blobs/` with a hard cap of `SUPABASE_MAX_LIST_PAGES` (200) pages.
     /// Aborts immediately on any non-2xx/non-404 error or exceeding the page cap.
     pub async fn list_remote_blobs(&self) -> Result<HashSet<String>, CoreError> {
+        validate_outbound_url_dns(&self.base_url).await?;
         let mut existing = HashSet::new();
         let headers = self.auth_headers()?;
         let mut offset = 0usize;
@@ -1032,8 +1227,11 @@ impl SupabaseClient {
                 });
             }
 
+            let raw_bytes =
+                read_response_bytes_bounded(resp, MAX_SYNC_LISTING_BYTES, "Supabase listing")
+                    .await?;
             let items: Vec<SupabaseListEntry> =
-                resp.json().await.map_err(|e| CoreError::Network {
+                serde_json::from_slice(&raw_bytes).map_err(|e| CoreError::Network {
                     message: format!("Supabase list response JSON error: {e}"),
                 })?;
             let count = items.len();
@@ -1062,6 +1260,7 @@ impl SupabaseClient {
     }
 
     pub async fn pull_manifest(&self) -> Result<Option<ManifestWithMeta>, CoreError> {
+        validate_outbound_url_dns(&self.base_url).await?;
         let headers = self.auth_headers()?;
         let resp = self
             .http
@@ -1080,7 +1279,11 @@ impl SupabaseClient {
                 message: format!("Supabase pull manifest failed (HTTP {})", status.as_u16()),
             });
         }
-        let raw_text = resp.text().await.map_err(map_net_err)?;
+        let raw_bytes =
+            read_response_bytes_bounded(resp, MAX_SYNC_MANIFEST_BYTES, "Supabase manifest").await?;
+        let raw_text = String::from_utf8(raw_bytes).map_err(|e| CoreError::Validation {
+            message: format!("Supabase manifest is not valid UTF-8: {e}"),
+        })?;
         if raw_text.trim().is_empty() {
             return Ok(None);
         }
@@ -1112,6 +1315,7 @@ impl SupabaseClient {
         manifest: &SyncManifest,
         options: &PushManifestOptions,
     ) -> Result<Option<String>, CoreError> {
+        validate_outbound_url_dns(&self.base_url).await?;
         if options.create_only
             || options.expected_revision.is_some()
             || options.expected_etag.is_some()
@@ -1189,6 +1393,7 @@ impl SupabaseClient {
                 message: format!("Invalid blob key: {key}"),
             });
         }
+        validate_outbound_url_dns(&self.base_url).await?;
         let headers = self.auth_headers()?;
         let resp = self
             .http
@@ -1218,6 +1423,7 @@ impl SupabaseClient {
                 message: format!("Invalid blob key: {key}"),
             });
         }
+        validate_outbound_url_dns(&self.base_url).await?;
         let headers = self.auth_headers()?;
         let resp = self
             .http
@@ -1237,7 +1443,12 @@ impl SupabaseClient {
                 ),
             });
         }
-        let bytes = resp.bytes().await.map_err(map_net_err)?.to_vec();
+        let bytes = read_response_bytes_bounded(
+            resp,
+            crate::db::MAX_SINGLE_BLOB_BYTES,
+            &format!("Supabase blob {key}"),
+        )
+        .await?;
         if bytes.is_empty() {
             return Err(CoreError::Validation {
                 message: format!("Downloaded Supabase blob {key} is empty"),
@@ -1575,9 +1786,10 @@ fn map_net_err(err: reqwest::Error) -> CoreError {
 fn redact_url_error(err: &reqwest::Error) -> String {
     let raw = err.to_string();
     // Strip any query-string credentials/keys if present in error messages
-    if let Some(pos) = raw.find('?') {
+    let stripped = if let Some(pos) = raw.find('?') {
         format!("{}?<redacted>", &raw[..pos])
     } else {
         raw
-    }
+    };
+    crate::vlm::redact_sensitive_detail(&stripped)
 }

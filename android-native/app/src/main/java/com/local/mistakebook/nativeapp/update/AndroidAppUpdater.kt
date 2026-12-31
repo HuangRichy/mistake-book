@@ -2,6 +2,9 @@ package com.local.mistakebook.nativeapp.update
 
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageInfo
+import android.content.pm.PackageManager
+import android.content.pm.Signature
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
@@ -430,6 +433,7 @@ object AndroidAppUpdater {
         val canonicalDir = updatesDir(context).canonicalFile
         val canonicalApk = apkFile.canonicalFile
         if (!isContainedIn(canonicalDir, canonicalApk)) return false
+        if (!verifyApkMatchesInstalledApp(context, canonicalApk)) return false
 
         val uri = FileProvider.getUriForFile(
             context,
@@ -444,6 +448,58 @@ object AndroidAppUpdater {
             context.startActivity(intent)
             true
         }.getOrDefault(false)
+    }
+
+    @Suppress("DEPRECATION")
+    private fun verifyApkMatchesInstalledApp(context: Context, apkFile: File): Boolean {
+        return runCatching {
+            val pm = context.packageManager
+            val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                PackageManager.GET_SIGNING_CERTIFICATES
+            } else {
+                PackageManager.GET_SIGNATURES
+            }
+            val archiveInfo = pm.getPackageArchiveInfo(apkFile.absolutePath, flags) ?: return false
+            val installedInfo = pm.getPackageInfo(context.packageName, flags)
+
+            if (archiveInfo.packageName != context.packageName) return false
+
+            val archiveVersion = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                archiveInfo.longVersionCode
+            } else {
+                archiveInfo.versionCode.toLong()
+            }
+            val installedVersion = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                installedInfo.longVersionCode
+            } else {
+                installedInfo.versionCode.toLong()
+            }
+            if (archiveVersion <= installedVersion) return false
+
+            val archiveDigests = signingCertSha256Digests(archiveInfo)
+            val installedDigests = signingCertSha256Digests(installedInfo)
+            archiveDigests.isNotEmpty() && archiveDigests == installedDigests
+        }.getOrDefault(false)
+    }
+
+    @Suppress("DEPRECATION")
+    private fun signingCertSha256Digests(info: PackageInfo): Set<String> {
+        val signatures: Array<Signature> = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            val signingInfo = info.signingInfo ?: return emptySet()
+            if (signingInfo.hasMultipleSigners()) {
+                signingInfo.apkContentsSigners ?: emptyArray()
+            } else {
+                signingInfo.signingCertificateHistory ?: emptyArray()
+            }
+        } else {
+            info.signatures ?: emptyArray()
+        }
+        if (signatures.isEmpty()) return emptySet()
+        val digest = MessageDigest.getInstance("SHA-256")
+        return signatures.mapTo(mutableSetOf()) { sig ->
+            digest.reset()
+            digest.digest(sig.toByteArray()).joinToString("") { "%02x".format(it) }
+        }
     }
 
     private data class DownloadCandidate(
