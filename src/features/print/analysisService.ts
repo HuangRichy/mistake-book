@@ -281,7 +281,7 @@ function buildGeminiEndpoint(baseUrl: string, model: string): string {
   const cleanedBase = (
     baseUrl.trim() || 'https://generativelanguage.googleapis.com'
   ).replace(/\/+$/, '');
-  const trimmedModel = (model.trim() || 'gemini-2.5-flash').replace(/^\/+/, '');
+  const trimmedModel = (model.trim() || 'gemini-helium').replace(/^\/+/, '');
   const modelPath = trimmedModel.includes('/') ? trimmedModel : `models/${trimmedModel}`;
 
   if (cleanedBase.includes(':generateContent')) {

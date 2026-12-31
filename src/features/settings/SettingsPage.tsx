@@ -3,10 +3,14 @@ import {
   Suspense,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
   type ChangeEvent,
+  type MutableRefObject,
+  type Ref,
+  type UIEventHandler,
 } from 'react';
 import {
   getRuntimePlatform,
@@ -17,6 +21,8 @@ import {
   Archive,
   ChevronRight,
   Cloud,
+  Copy,
+  Download,
   ExternalLink,
   Loader2,
   Palette,
@@ -31,6 +37,17 @@ import { isNativeIOSPlatform } from 'native-ios-kit';
 import { LiquidSegmented } from '../../components/LiquidSegmented';
 import { ModalShell } from '../../components/ModalShell';
 import { PlatformSwitch } from '../../components/PlatformSwitch';
+import { SwipeBackUnderlayContext } from '../../components/SwipeBackContainer';
+import {
+  cancelAndroidUpdate,
+  isNativeAndroidUpdaterAvailable,
+  isReleaseReadyForAndroidInAppUpdate,
+  requestUnknownSourcesAndInstall,
+  resetAndroidUpdateState,
+  retryAndroidUpdate,
+  startAndroidInAppUpdate,
+  useAndroidUpdateState,
+} from '../../services/update/androidAutoUpdater';
 import {
   resetAutoUpdateOnChannelChange,
   setAutoCheckOnLaunch,
@@ -58,6 +75,7 @@ import {
   type SyncLogEntry,
   type ZipBackupPreflightReport,
 } from '../../services/sync';
+import { isOfficialGitHubUrl } from '../../services/update/githubUrlGuards';
 import {
   GITHUB_REPO,
   getCurrentAppVersion,
@@ -86,13 +104,12 @@ import {
 import { useBodyScrollLock } from '../../utils/bodyScrollLock';
 import { haptics } from '../../utils/haptics';
 import { hasNativeShellChrome, presentNativeAlert } from '../../utils/nativeIOSKit';
-import { useIsAndroidM3 } from '../../utils/platform';
+import { useIsAndroidM3, useIsHarmonyDesign } from '../../utils/platform';
 import { usePlatformCapabilities } from '../../utils/platformCapabilities';
 import { useIsTabActive } from '../../utils/tabActive';
 import { useGlassPreferences, useThemeMode } from '../../utils/theme';
 import { refreshCaptureVlmConfig } from '../capture/captureStore';
 import {
-  buildPdfExportFilename,
   loadPdfFilenameTemplate,
   subscribePdfFilenameTemplate,
 } from '../print/printFilename';
@@ -194,7 +211,22 @@ interface SettingsIndexRowProps {
   onClick: () => void;
 }
 
-/** 设置首页使用双行信息层级，避免窄屏上标题与摘要互相挤压。 */
+/** 设置首页「打印与导出」摘要使用的占位符本地化词 */
+const PDF_TOKEN_SUMMARY_KEYS = {
+  folder: 'print.filename.token.folder',
+  title: 'print.filename.token.title',
+  subject: 'print.filename.token.subject',
+  date: 'print.filename.token.date',
+  dateCompact: 'print.filename.token.dateCompact',
+  count: 'print.filename.token.count',
+} as const satisfies Record<string, TranslationKey>;
+
+/**
+ * 设置一级索引行：
+ * - Android 端呈现 Material 3 两行列表项（40dp 色调圆标 + 主标题 + 副标题摘要 + 轻指引箭头）
+ * - iOS / Web 端：着色浅底圆角图标 + 标题 + 右侧短摘要 + 「›」
+ * - 鸿蒙端保持实心彩色圆角图标
+ */
 function SettingsIndexRow({
   title,
   value,
@@ -203,25 +235,56 @@ function SettingsIndexRow({
   onClick,
 }: SettingsIndexRowProps) {
   const isAndroidM3 = useIsAndroidM3();
+  const isHarmonyDesign = useIsHarmonyDesign();
+
+  if (isAndroidM3) {
+    return (
+      <button
+        type="button"
+        onClick={onClick}
+        className="m3-list-item m3-state-layer flex min-h-[68px] w-full items-center gap-4 px-4 py-3 text-left"
+      >
+        <span
+          aria-hidden="true"
+          className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-[var(--md-sys-color-secondary-container)] text-[var(--md-sys-color-on-secondary-container)]"
+        >
+          <Icon className="h-5 w-5" strokeWidth={2} />
+        </span>
+        <span className="min-w-0 flex-1">
+          <span className="block truncate text-[16px] font-medium leading-6 text-[var(--md-sys-color-on-surface)]">
+            {title}
+          </span>
+          <span className="block truncate text-[14px] leading-5 text-[var(--md-sys-color-on-surface-variant)]">
+            {value}
+          </span>
+        </span>
+        <ChevronRight
+          aria-hidden="true"
+          className="h-5 w-5 shrink-0 text-[var(--md-sys-color-on-surface-variant)]"
+          strokeWidth={2}
+        />
+      </button>
+    );
+  }
 
   return (
     <button
       type="button"
       onClick={onClick}
       data-has-icon="true"
-      className={`lg-list-row lg-settings-index-row settings-index-row ${isAndroidM3 ? 'm3-state-layer' : ''}`}
+      className="lg-list-row lg-settings-index-row min-h-[52px] py-2.5"
     >
+      {/* iOS / Web：着色浅底图标（克制、不抢标题）；鸿蒙保留实心彩色图标 */}
       <span
         aria-hidden="true"
-        className="lg-row-icon settings-index-icon"
-        style={{ background: iconColor }}
+        className="lg-row-icon"
+        data-tone={isHarmonyDesign ? undefined : 'tinted'}
+        style={isHarmonyDesign ? { background: iconColor } : { color: iconColor }}
       >
-        <Icon className="h-[18px] w-[18px]" strokeWidth={2} />
+        <Icon className="h-[17px] w-[17px]" strokeWidth={2.1} />
       </span>
-      <span className="settings-index-copy">
-        <span className="settings-index-title">{title}</span>
-        <span className="settings-index-summary">{value}</span>
-      </span>
+      <span className="lg-row-title lg-settings-index-title">{title}</span>
+      <span className="lg-row-value">{value}</span>
       <ChevronRight
         aria-hidden="true"
         className="lg-row-chevron h-[18px] w-[18px]"
@@ -233,14 +296,53 @@ function SettingsIndexRow({
 
 export interface SettingsPageProps {
   viewport?: import('../../hooks/useViewportMode').ViewportState;
+  showLargeTitle?: boolean;
+  isScrolled?: boolean;
+  scrollContainerRef?: Ref<HTMLDivElement>;
+  onOverviewScroll?: UIEventHandler<HTMLDivElement>;
+  onSubpageOpenChange?: (open: boolean) => void;
 }
 
-export function SettingsPage({ viewport }: SettingsPageProps = {}) {
+export function SettingsPage({
+  viewport,
+  showLargeTitle = false,
+  isScrolled = false,
+  scrollContainerRef,
+  onOverviewScroll,
+  onSubpageOpenChange,
+}: SettingsPageProps = {}) {
   const { t } = useI18n();
   const isAndroidM3 = useIsAndroidM3();
+  const isHarmonyDesign = useIsHarmonyDesign();
   const caps = usePlatformCapabilities();
   const isTabActive = useIsTabActive();
   const isDualSettings = viewport?.mode === 'expanded-dual';
+  const overviewLayerRef = useRef<HTMLDivElement | null>(null);
+  const overviewScrimRef = useRef<HTMLDivElement | null>(null);
+  const assignScrollRef = useCallback(
+    (node: HTMLDivElement | null) => {
+      if (typeof scrollContainerRef === 'function') {
+        scrollContainerRef(node);
+      } else if (scrollContainerRef && 'current' in scrollContainerRef) {
+        (scrollContainerRef as MutableRefObject<HTMLDivElement | null>).current = node;
+      }
+    },
+    [scrollContainerRef],
+  );
+  const setOverviewNode = useCallback(
+    (node: HTMLDivElement | null) => {
+      overviewLayerRef.current = node;
+      assignScrollRef(node);
+    },
+    [assignScrollRef],
+  );
+  const swipeBackUnderlayCtx = useMemo(
+    () => ({
+      underlayLayerRef: overviewLayerRef,
+      scrimLayerRef: overviewScrimRef,
+    }),
+    [],
+  );
   const mountedRef = useRef(true);
   useEffect(() => {
     mountedRef.current = true;
@@ -255,6 +357,11 @@ export function SettingsPage({ viewport }: SettingsPageProps = {}) {
   const activeSubpage: SettingsSubpageId | null = isDualSettings
     ? dualPaneSelection
     : enteredSubpage;
+  const isSinglePaneSubpageOpen = !isDualSettings && enteredSubpage !== null;
+
+  useLayoutEffect(() => {
+    onSubpageOpenChange?.(isSinglePaneSubpageOpen);
+  }, [isSinglePaneSubpageOpen, onSubpageOpenChange]);
 
   const handleCloseSubpage = useCallback(() => {
     void haptics.impactLight();
@@ -272,11 +379,11 @@ export function SettingsPage({ viewport }: SettingsPageProps = {}) {
     [isDualSettings],
   );
 
-  useBackHandler(!isDualSettings && enteredSubpage !== null, () => {
+  useBackHandler(isSinglePaneSubpageOpen, () => {
     handleCloseSubpage();
     return true;
   });
-  useBodyScrollLock(!isDualSettings && enteredSubpage !== null);
+  useBodyScrollLock(isSinglePaneSubpageOpen);
 
   // ---------------- 0. 外观模式与液态玻璃质感 & PDF 导出文件名模板 ----------------
   const { mode: themeMode, setMode: setThemeMode } = useThemeMode();
@@ -1099,9 +1206,20 @@ export function SettingsPage({ viewport }: SettingsPageProps = {}) {
   );
 
   useEffect(() => {
-    if (!isTabActive || activeSubpage !== null) return;
-    void refreshStorageStats();
-  }, [isTabActive, activeSubpage, refreshStorageStats]);
+    if (!isTabActive || (!isDualSettings && enteredSubpage !== null)) return;
+    let innerRafId: number | null = null;
+    const outerRafId = window.requestAnimationFrame(() => {
+      innerRafId = window.requestAnimationFrame(() => {
+        void refreshStorageStats();
+      });
+    });
+    return () => {
+      window.cancelAnimationFrame(outerRafId);
+      if (innerRafId !== null) {
+        window.cancelAnimationFrame(innerRafId);
+      }
+    };
+  }, [isTabActive, isDualSettings, enteredSubpage, refreshStorageStats]);
 
   useEffect(() => {
     if (!caps.supportsIosSelfSigning) {
@@ -1221,6 +1339,8 @@ export function SettingsPage({ viewport }: SettingsPageProps = {}) {
   const [platformUpdateNotice, setPlatformUpdateNotice] = useState<StatusNotice | null>(null);
   const releaseReqIdRef = useRef(0);
   const autoUpdateState = useAutoUpdateState();
+  const androidUpdateState = useAndroidUpdateState();
+  const hasNativeAndroidUpdater = isNativeAndroidUpdaterAvailable();
 
   useEffect(() => {
     const handleOpenUpdateTarget = () => {
@@ -1268,6 +1388,45 @@ export function SettingsPage({ viewport }: SettingsPageProps = {}) {
     }
   }, []);
 
+  const handleOpenHarmonyHapDownload = useCallback((release: AppReleaseInfo) => {
+    const url = release.downloadUrl?.trim() ?? '';
+    if (!url || !isOfficialGitHubUrl(url)) {
+      handleOpenReleaseDownload(release);
+      return;
+    }
+    void haptics.selection();
+    if (isNativeHarmonyPlatform()) {
+      window.location.href = url;
+      return;
+    }
+    const opened = window.open(url, '_blank', 'noopener,noreferrer');
+    if (!opened) {
+      window.location.href = url;
+    }
+  }, [handleOpenReleaseDownload]);
+
+  const handleCopyReleaseSha256 = useCallback(async (sha256: string) => {
+    const cleaned = sha256.trim();
+    if (!cleaned) return;
+    void haptics.selection();
+    try {
+      await navigator.clipboard.writeText(cleaned);
+    } catch {
+      const ta = document.createElement('textarea');
+      ta.value = cleaned;
+      ta.setAttribute('readonly', '');
+      ta.style.cssText = 'position:fixed;opacity:0;pointer-events:none;';
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand('copy');
+      ta.remove();
+    }
+    const copiedMsg = i18nT('settings.harmonyUpdate.sha256Copied');
+    if (!(isNativeHarmonyPlatform() && harmonyShowToast(copiedMsg, 2000))) {
+      setPlatformUpdateNotice({ type: 'success', text: copiedMsg });
+    }
+  }, []);
+
   const handleCheckPlatformUpdate = useCallback(
     async (channelOverride?: UpdateChannel) => {
       if (!channelOverride && checkingUpdate) return;
@@ -1291,7 +1450,7 @@ export function SettingsPage({ viewport }: SettingsPageProps = {}) {
         if (!mountedRef.current || releaseReqIdRef.current !== reqId) return;
         setLatestReleaseInfo(release);
         if (isNewerVersion(currentAppVersion, release.tag)) {
-          if (hasNativeShellChrome()) {
+          if (hasNativeShellChrome() && !hasNativeAndroidUpdater) {
             const actionId = await presentNativeAlert({
               title: i18nT('settings.harmonyUpdate.dialogTitle', { tag: release.tag }),
               message: i18nT('settings.harmonyUpdate.dialogMessage', {
@@ -1340,6 +1499,7 @@ export function SettingsPage({ viewport }: SettingsPageProps = {}) {
       updateChannel,
       currentAppVersion,
       isInstalledPrerelease,
+      hasNativeAndroidUpdater,
       handleOpenReleaseDownload,
     ],
   );
@@ -1352,6 +1512,12 @@ export function SettingsPage({ viewport }: SettingsPageProps = {}) {
       setUpdateChannel(nextChannel);
       setLatestReleaseInfo(null);
       setPlatformUpdateNotice(null);
+      if (
+        androidUpdateState.phase !== 'downloading' &&
+        androidUpdateState.phase !== 'verifying'
+      ) {
+        resetAndroidUpdateState();
+      }
       try {
         await selfSigningService.saveUpdateChannel(nextChannel);
       } catch {
@@ -1360,15 +1526,27 @@ export function SettingsPage({ viewport }: SettingsPageProps = {}) {
       await resetAutoUpdateOnChannelChange();
       void handleCheckPlatformUpdate(nextChannel);
     },
-    [updateChannel, handleCheckPlatformUpdate],
+    [updateChannel, androidUpdateState.phase, handleCheckPlatformUpdate],
   );
+
+  const effectivePlatformRelease = useMemo(() => {
+    if (latestReleaseInfo) return latestReleaseInfo;
+    if (
+      autoUpdateState.availableRelease &&
+      isNewerVersion(currentAppVersion, autoUpdateState.availableRelease.tag)
+    ) {
+      return autoUpdateState.availableRelease;
+    }
+    return null;
+  }, [latestReleaseInfo, autoUpdateState.availableRelease, currentAppVersion]);
 
   const hasPlatformUpdate = useMemo(
     () =>
       Boolean(
-        latestReleaseInfo && isNewerVersion(currentAppVersion, latestReleaseInfo.tag),
+        effectivePlatformRelease &&
+          isNewerVersion(currentAppVersion, effectivePlatformRelease.tag),
       ),
-    [latestReleaseInfo, currentAppVersion],
+    [effectivePlatformRelease, currentAppVersion],
   );
 
   const platformSnapshotWaitingStable = useMemo(
@@ -1376,8 +1554,8 @@ export function SettingsPage({ viewport }: SettingsPageProps = {}) {
       isInstalledPrerelease &&
       updateChannel === 'stable' &&
       !hasPlatformUpdate &&
-      Boolean(latestReleaseInfo),
-    [isInstalledPrerelease, updateChannel, hasPlatformUpdate, latestReleaseInfo],
+      Boolean(effectivePlatformRelease),
+    [isInstalledPrerelease, updateChannel, hasPlatformUpdate, effectivePlatformRelease],
   );
 
   useEffect(() => {
@@ -1393,10 +1571,12 @@ export function SettingsPage({ viewport }: SettingsPageProps = {}) {
 
   return (
     <div
+      ref={isDualSettings ? assignScrollRef : undefined}
+      onScroll={isDualSettings ? onOverviewScroll : undefined}
       className={
         isDualSettings
-          ? 'settings-overview workbench-dual-grid px-4 pb-8 pt-1.5'
-          : 'settings-overview space-y-6 px-4 pb-8 pt-1.5'
+          ? 'settings-overview workbench-dual-grid h-full w-full overflow-y-auto overflow-x-hidden overscroll-y-contain bg-[var(--lg-page-bg)] px-4 pb-8 pt-1.5'
+          : 'relative h-full w-full overflow-hidden bg-[var(--lg-page-bg)]'
       }
       style={
         isDualSettings
@@ -1409,7 +1589,52 @@ export function SettingsPage({ viewport }: SettingsPageProps = {}) {
           : undefined
       }
     >
-      <div className={isDualSettings ? 'workbench-dual-pane space-y-6' : 'space-y-6'}>
+      <div
+        ref={isDualSettings ? undefined : setOverviewNode}
+        onScroll={isDualSettings ? undefined : onOverviewScroll}
+        aria-hidden={isSinglePaneSubpageOpen ? 'true' : undefined}
+        className={
+          isDualSettings
+            ? 'workbench-dual-pane space-y-6'
+            : `settings-overview absolute inset-0 z-[1] overflow-y-auto overflow-x-hidden overscroll-y-contain bg-[var(--lg-page-bg)] space-y-6 px-4 ${
+                isAndroidM3
+                  ? 'm3-main-content pb-8'
+                  : isHarmonyDesign
+                    ? 'hm-main-content pb-[calc(6rem+var(--safe-bottom))]'
+                    : 'pb-[calc(6.25rem+var(--safe-bottom))]'
+              } ${showLargeTitle && !isAndroidM3 ? 'pt-0' : 'pt-1.5'} ${
+                isSinglePaneSubpageOpen ? 'will-change-transform' : ''
+              }`
+        }
+        style={
+          isSinglePaneSubpageOpen
+            ? isAndroidM3
+              ? { display: 'block', opacity: 1, visibility: 'visible', pointerEvents: 'none' }
+              : {
+                  display: 'block',
+                  opacity: 1,
+                  visibility: 'visible',
+                  pointerEvents: 'none',
+                  transform: 'translate3d(-24%, 0, 0)',
+                }
+            : undefined
+        }
+      >
+      {showLargeTitle && !isAndroidM3 && (
+        <div
+          className={`no-print pb-3 transition-[opacity,transform] duration-200 ${
+            isDualSettings ? 'px-1' : '-mx-4 px-5'
+          }`}
+          style={{
+            paddingTop: 'calc(var(--safe-top) + 20px)',
+            opacity: isScrolled ? 0 : 1,
+            transform: isScrolled ? 'translateY(-4px) scale(0.985)' : 'translateY(0) scale(1)',
+            transformOrigin: 'left center',
+          }}
+        >
+          <h1 className="lg-large-title">{t('app.tab.settings')}</h1>
+        </div>
+      )}
       {configLoadError && (
         <div className="space-y-2.5">
           <NoticeBanner notice={{ type: 'error', text: configLoadError }} />
@@ -1437,11 +1662,11 @@ export function SettingsPage({ viewport }: SettingsPageProps = {}) {
           />
           <SettingsIndexRow
             title={t('settings.row.printExport')}
-            value={buildPdfExportFilename(pdfFilenameTemplate, {
-              folder: t('library.allQuestions'),
-              subject: t('subject.math'),
-              count: 12,
-            })}
+            value={pdfFilenameTemplate.replace(/\{(\w+)\}/g, (raw, key: string) =>
+              key in PDF_TOKEN_SUMMARY_KEYS
+                ? t(PDF_TOKEN_SUMMARY_KEYS[key as keyof typeof PDF_TOKEN_SUMMARY_KEYS])
+                : raw,
+            )}
             icon={Printer}
             iconColor="var(--lg-icon-orange)"
             onClick={() => handleOpenSubpage('print_export')}
@@ -1593,36 +1818,378 @@ export function SettingsPage({ viewport }: SettingsPageProps = {}) {
                   />
                 </div>
 
-                {/* 检测到更新结果（带快照版标签与跳转下载页入口） */}
-                {latestReleaseInfo && hasPlatformUpdate && (
-                  <div className="lg-list-row flex-col items-stretch gap-2.5 py-3.5">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <span className="font-mono text-[14px] font-semibold text-[var(--lg-text)]">
-                          {latestReleaseInfo.tag}
-                        </span>
-                        <span className="lg-tag" data-tone="accent">
-                          <Sparkles className="h-3 w-3" />
-                          {t('signing.tagNew')}
-                        </span>
-                        {latestReleaseInfo.isPrerelease && (
-                          <span className="inline-flex items-center rounded-full bg-[var(--lg-orange-soft)] px-2 py-0.5 text-[11px] font-semibold text-[var(--lg-orange)]">
-                            {t('updateChannel.snapshotBadge')}
-                          </span>
+                {/* 检测到更新结果（Android 原生支持应用内安全下载安装；其他端跳转官方发布页） */}
+                {effectivePlatformRelease && hasPlatformUpdate && (() => {
+                  const release = effectivePlatformRelease;
+                  const sizeMb = release.size > 0 ? (release.size / (1024 * 1024)).toFixed(1) : null;
+                  const isActiveForRelease =
+                    hasNativeAndroidUpdater &&
+                    androidUpdateState.targetRelease?.tag === release.tag &&
+                    androidUpdateState.phase !== 'idle';
+                  const readyForInApp = isReleaseReadyForAndroidInAppUpdate(release);
+                  const downloadedMb = (androidUpdateState.downloadedBytes / (1024 * 1024)).toFixed(1);
+                  const totalMb =
+                    androidUpdateState.totalBytes > 0
+                      ? (androidUpdateState.totalBytes / (1024 * 1024)).toFixed(1)
+                      : sizeMb;
+
+                  return (
+                    <div className="lg-list-row flex-col items-stretch gap-3 py-3.5">
+                      <div className="flex flex-wrap items-start justify-between gap-2.5">
+                        <div className="min-w-0 space-y-1">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="font-mono text-[14px] font-semibold text-[var(--lg-text)]">
+                              {release.tag}
+                            </span>
+                            <span className="lg-tag" data-tone="accent">
+                              <Sparkles className="h-3 w-3" />
+                              {t('signing.tagNew')}
+                            </span>
+                            {release.isPrerelease && (
+                              <span className="inline-flex items-center rounded-full bg-[var(--lg-orange-soft)] px-2 py-0.5 text-[11px] font-semibold text-[var(--lg-orange)]">
+                                {t('updateChannel.snapshotBadge')}
+                              </span>
+                            )}
+                          </div>
+                          <p className="text-[12.5px] leading-snug text-[var(--lg-text-secondary)] tabular-nums">
+                            {sizeMb
+                              ? t('androidUpdate.releaseSummary', { tag: release.tag, size: sizeMb })
+                              : t('androidUpdate.releaseSummaryNoSize', { tag: release.tag })}
+                          </p>
+                        </div>
+
+                        {!hasNativeAndroidUpdater && (
+                          <div className="flex flex-wrap items-center gap-2">
+                            {isNativeHarmonyPlatform() &&
+                            release.downloadUrl &&
+                            isOfficialGitHubUrl(release.downloadUrl) &&
+                            release.assetName.toLowerCase().endsWith('.hap') ? (
+                              <>
+                                <button
+                                  type="button"
+                                  disabled={checkingUpdate}
+                                  onClick={() => handleOpenHarmonyHapDownload(release)}
+                                  className="lg-primary-pill min-h-[44px] shrink-0 px-3.5 text-[13px] font-semibold"
+                                >
+                                  <Download className="h-3.5 w-3.5" />
+                                  <span>{t('settings.harmonyUpdate.downloadHap')}</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={checkingUpdate}
+                                  onClick={() => handleOpenReleaseDownload(release)}
+                                  className="lg-pill-btn min-h-[44px] shrink-0 px-3 text-[12.5px] font-medium text-[var(--lg-text-secondary)]"
+                                >
+                                  <ExternalLink className="h-3.5 w-3.5" />
+                                  <span>{t('settings.harmonyUpdate.openReleases')}</span>
+                                </button>
+                              </>
+                            ) : (
+                              <button
+                                type="button"
+                                disabled={checkingUpdate}
+                                onClick={() => handleOpenReleaseDownload(release)}
+                                className="lg-primary-pill min-h-[44px] shrink-0 px-3.5 text-[13px] font-semibold"
+                              >
+                                <ExternalLink className="h-3.5 w-3.5" />
+                                <span>{t('settings.harmonyUpdate.openReleases')}</span>
+                              </button>
+                            )}
+                          </div>
                         )}
                       </div>
-                      <button
-                        type="button"
-                        disabled={checkingUpdate}
-                        onClick={() => handleOpenReleaseDownload(latestReleaseInfo)}
-                        className="lg-primary-pill min-h-[44px] px-3.5 text-[13px] font-semibold"
-                      >
-                        <ExternalLink className="h-3.5 w-3.5" />
-                        <span>{t('settings.harmonyUpdate.openReleases')}</span>
-                      </button>
+
+                      {!hasNativeAndroidUpdater &&
+                        isNativeHarmonyPlatform() &&
+                        (release.notes?.trim() || (release.sha256Official && release.sha256)) && (
+                          <div className="space-y-2 rounded-xl bg-[var(--lg-surface-secondary)]/70 p-3 text-[12px] text-[var(--lg-text-secondary)]">
+                            {release.notes?.trim() && (
+                              <div className="space-y-1">
+                                <div className="font-semibold text-[var(--lg-text)]">
+                                  {t('settings.harmonyUpdate.releaseNotes')}
+                                </div>
+                                <p className="whitespace-pre-line break-words leading-relaxed">
+                                  {release.notes.trim().slice(0, 600)}
+                                </p>
+                              </div>
+                            )}
+                            {release.sha256Official && release.sha256 && (
+                              <div className="space-y-1">
+                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                  <span className="font-semibold text-[var(--lg-text)]">
+                                    {t('settings.harmonyUpdate.sha256Label')}
+                                  </span>
+                                  <button
+                                    type="button"
+                                    onClick={() => void handleCopyReleaseSha256(release.sha256!)}
+                                    className="inline-flex min-h-[32px] items-center gap-1 rounded-full bg-[var(--lg-accent-soft)] px-2.5 text-[11.5px] font-semibold text-[var(--lg-accent)] active:opacity-70"
+                                  >
+                                    <Copy className="h-3 w-3" />
+                                    <span>{t('settings.harmonyUpdate.copySha256')}</span>
+                                  </button>
+                                </div>
+                                <code className="block break-all font-mono text-[11px] leading-snug text-[var(--lg-text-secondary)]">
+                                  {release.sha256}
+                                </code>
+                              </div>
+                            )}
+                          </div>
+                        )}
+
+                      {hasNativeAndroidUpdater && (
+                        <div className="space-y-2.5">
+                          {(!isActiveForRelease || androidUpdateState.phase === 'cancelled') && (
+                            <>
+                              {isActiveForRelease && androidUpdateState.phase === 'cancelled' && (
+                                <p className="text-[12.5px] text-[var(--lg-text-secondary)]">
+                                  {t('androidUpdate.cancelled')}
+                                </p>
+                              )}
+                              {!readyForInApp ? (
+                                <div className="space-y-2">
+                                  <NoticeBanner
+                                    notice={{ type: 'error', text: t('androidUpdate.missingChecksum') }}
+                                  />
+                                  <button
+                                    type="button"
+                                    onClick={() => handleOpenReleaseDownload(release)}
+                                    className={
+                                      isAndroidM3
+                                        ? 'm3-btn-text min-h-[44px]'
+                                        : 'lg-pill-btn min-h-[44px] px-3.5 text-[13px] font-semibold text-[var(--lg-accent)]'
+                                    }
+                                  >
+                                    <ExternalLink className="h-3.5 w-3.5" />
+                                    <span>{t('settings.harmonyUpdate.openReleases')}</span>
+                                  </button>
+                                </div>
+                              ) : (
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <button
+                                    type="button"
+                                    disabled={checkingUpdate}
+                                    onClick={() => {
+                                      void haptics.impactMedium();
+                                      void startAndroidInAppUpdate(release);
+                                    }}
+                                    className={
+                                      isAndroidM3
+                                        ? 'm3-btn-filled min-h-[44px] px-4'
+                                        : 'lg-primary-pill min-h-[44px] px-4 text-[13px] font-semibold'
+                                    }
+                                  >
+                                    <Download className="h-4 w-4" />
+                                    <span>{t('androidUpdate.updateNow')}</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleOpenReleaseDownload(release)}
+                                    className={
+                                      isAndroidM3
+                                        ? 'm3-btn-text min-h-[44px]'
+                                        : 'lg-pill-btn min-h-[44px] px-3 text-[12.5px] font-medium text-[var(--lg-text-secondary)]'
+                                    }
+                                  >
+                                    <ExternalLink className="h-3.5 w-3.5" />
+                                    <span>{t('settings.harmonyUpdate.openReleases')}</span>
+                                  </button>
+                                </div>
+                              )}
+                            </>
+                          )}
+
+                          {isActiveForRelease &&
+                            (androidUpdateState.phase === 'downloading' ||
+                              androidUpdateState.phase === 'verifying') && (
+                              <div className="space-y-2">
+                                <div className="flex items-center justify-between gap-2 text-[12.5px] tabular-nums">
+                                  <span className="font-medium text-[var(--lg-text)]">
+                                    {androidUpdateState.phase === 'verifying'
+                                      ? t('androidUpdate.verifying')
+                                      : t('androidUpdate.downloading', {
+                                          percent: androidUpdateState.percent,
+                                        })}
+                                  </span>
+                                  <span className="text-[var(--lg-text-secondary)]">
+                                    {totalMb
+                                      ? t('androidUpdate.progressBytes', {
+                                          downloaded: downloadedMb,
+                                          total: totalMb,
+                                        })
+                                      : t('androidUpdate.downloadedOnly', {
+                                          downloaded: downloadedMb,
+                                        })}
+                                  </span>
+                                </div>
+                                <div
+                                  role="progressbar"
+                                  aria-valuenow={androidUpdateState.percent}
+                                  aria-valuemin={0}
+                                  aria-valuemax={100}
+                                  aria-label={t('androidUpdate.downloading', {
+                                    percent: androidUpdateState.percent,
+                                  })}
+                                  className="h-2 w-full overflow-hidden rounded-full bg-[var(--lg-surface-secondary)]"
+                                >
+                                  <div
+                                    className="h-full rounded-full bg-[var(--lg-accent)] transition-[width] duration-150"
+                                    style={{
+                                      width: `${Math.max(
+                                        androidUpdateState.phase === 'verifying' ? 100 : 2,
+                                        Math.min(100, androidUpdateState.percent),
+                                      )}%`,
+                                    }}
+                                  />
+                                </div>
+                                <div className="flex justify-end">
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      void haptics.impactLight();
+                                      void cancelAndroidUpdate();
+                                    }}
+                                    className={
+                                      isAndroidM3
+                                        ? 'm3-btn-text min-h-[40px]'
+                                        : 'lg-pill-btn min-h-[40px] px-3 text-[12.5px] font-medium text-[var(--lg-text-secondary)]'
+                                    }
+                                  >
+                                    {t('androidUpdate.cancel')}
+                                  </button>
+                                </div>
+                              </div>
+                            )}
+
+                          {isActiveForRelease && androidUpdateState.phase === 'permission_required' && (
+                            <div className="space-y-2.5">
+                              <p className="text-[13px] font-semibold text-[var(--lg-text)]">
+                                {t('androidUpdate.permissionRequiredTitle')}
+                              </p>
+                              <NoticeBanner
+                                notice={{
+                                  type: 'info',
+                                  text:
+                                    androidUpdateState.errorMessage ||
+                                    t('androidUpdate.permissionRequiredDesc'),
+                                }}
+                              />
+                              <div className="flex flex-wrap items-center gap-2">
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    void haptics.impactMedium();
+                                    void requestUnknownSourcesAndInstall();
+                                  }}
+                                  className={
+                                    isAndroidM3
+                                      ? 'm3-btn-filled min-h-[44px] px-4'
+                                      : 'lg-primary-pill min-h-[44px] px-4 text-[13px] font-semibold'
+                                  }
+                                >
+                                  {t('androidUpdate.authorizeAndInstall')}
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    void haptics.impactLight();
+                                    resetAndroidUpdateState();
+                                  }}
+                                  className={
+                                    isAndroidM3
+                                      ? 'm3-btn-text min-h-[44px]'
+                                      : 'lg-pill-btn min-h-[44px] px-3 text-[12.5px] font-medium text-[var(--lg-text-secondary)]'
+                                  }
+                                >
+                                  {t('androidUpdate.cancel')}
+                                </button>
+                              </div>
+                            </div>
+                          )}
+
+                          {isActiveForRelease && androidUpdateState.phase === 'installing' && (
+                            <div className="space-y-2.5">
+                              <NoticeBanner
+                                notice={{ type: 'success', text: t('androidUpdate.installing') }}
+                              />
+                              <div className="flex flex-wrap items-center gap-2">
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    void haptics.impactLight();
+                                    void requestUnknownSourcesAndInstall();
+                                  }}
+                                  className={
+                                    isAndroidM3
+                                      ? 'm3-btn-text min-h-[44px]'
+                                      : 'lg-pill-btn min-h-[44px] px-3.5 text-[13px] font-semibold text-[var(--lg-accent)]'
+                                  }
+                                >
+                                  {t('androidUpdate.openInstallerAgain')}
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleOpenReleaseDownload(release)}
+                                  className={
+                                    isAndroidM3
+                                      ? 'm3-btn-text min-h-[44px]'
+                                      : 'lg-pill-btn min-h-[44px] px-3 text-[12.5px] font-medium text-[var(--lg-text-secondary)]'
+                                  }
+                                >
+                                  <ExternalLink className="h-3.5 w-3.5" />
+                                  <span>{t('settings.harmonyUpdate.openReleases')}</span>
+                                </button>
+                              </div>
+                            </div>
+                          )}
+
+                          {isActiveForRelease && androidUpdateState.phase === 'error' && (
+                            <div className="space-y-2.5">
+                              <NoticeBanner
+                                notice={{
+                                  type: 'error',
+                                  text:
+                                    androidUpdateState.errorMessage ||
+                                    t('androidUpdate.downloadFailed'),
+                                }}
+                              />
+                              <div className="flex flex-wrap items-center gap-2">
+                                {readyForInApp && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      void haptics.impactMedium();
+                                      void retryAndroidUpdate();
+                                    }}
+                                    className={
+                                      isAndroidM3
+                                        ? 'm3-btn-filled min-h-[44px] px-4'
+                                        : 'lg-primary-pill min-h-[44px] px-4 text-[13px] font-semibold'
+                                    }
+                                  >
+                                    <RefreshCw className="h-3.5 w-3.5" />
+                                    <span>{t('androidUpdate.retry')}</span>
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  onClick={() => handleOpenReleaseDownload(release)}
+                                  className={
+                                    isAndroidM3
+                                      ? 'm3-btn-text min-h-[44px]'
+                                      : 'lg-pill-btn min-h-[44px] px-3 text-[12.5px] font-medium text-[var(--lg-text-secondary)]'
+                                  }
+                                >
+                                  <ExternalLink className="h-3.5 w-3.5" />
+                                  <span>{t('settings.harmonyUpdate.openReleases')}</span>
+                                </button>
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                      )}
                     </div>
-                  </div>
-                )}
+                  );
+                })()}
 
                 {/* 当前运行快照版且切回正式版通道、暂无更高正式版时的明确提示 */}
                 {platformSnapshotWaitingStable && (
@@ -1645,9 +2212,26 @@ export function SettingsPage({ viewport }: SettingsPageProps = {}) {
           )}
         </section>
       )}
+
+      {/* 页脚：应用名与版本号，安静收尾 */}
+      {!isAndroidM3 && (
+        <p className="lg-meta pt-2 text-center text-[var(--lg-text-tertiary)]">
+          {t('app.name')} · v{currentAppVersion}
+        </p>
+      )}
       </div>
 
+      {isSinglePaneSubpageOpen && !isAndroidM3 && (
+        <div
+          ref={overviewScrimRef}
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-0 z-[27] bg-black will-change-[opacity]"
+          style={{ opacity: 0.28 }}
+        />
+      )}
+
       <SettingsDualPaneContext.Provider value={isDualSettings}>
+      <SwipeBackUnderlayContext.Provider value={isDualSettings ? null : swipeBackUnderlayCtx}>
       <div className={isDualSettings ? 'workbench-dual-pane workbench-dual-pane-sticky' : ''}>
       {/* ==================== 原生风格二级子页 ==================== */}
       {activeSubpage === 'appearance' && (
@@ -1852,6 +2436,7 @@ export function SettingsPage({ viewport }: SettingsPageProps = {}) {
             </>
           ))}
       </ModalShell>
+      </SwipeBackUnderlayContext.Provider>
       </SettingsDualPaneContext.Provider>
     </div>
   );

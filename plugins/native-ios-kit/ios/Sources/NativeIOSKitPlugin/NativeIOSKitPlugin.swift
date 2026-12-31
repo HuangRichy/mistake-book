@@ -8,6 +8,7 @@ import PDFKit
 import Vision
 import ImageIO
 import PhotosUI
+import Security
 import UniformTypeIdentifiers
 import Capacitor
 
@@ -21,8 +22,20 @@ public class NativeIOSKitPlugin: CAPPlugin, CAPBridgedPlugin {
         CAPPluginMethod(name: "showTabBar", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "hideTabBar", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "setActiveTab", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "setSwipeBackProgress", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "commitSwipeBackPop", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "setGlassStyle", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "getSystemGlassPreferences", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "resetAllOverlays", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "getVerticalBarEdge", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "setSecureSecret", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "getSecureSecret", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "deleteSecureSecret", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "writeAutoBackup", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "readAutoBackupMeta", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "checkPendingRestore", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "readPendingRestore", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "consumePendingRestore", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "exportPdf", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "printPdf", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "setTopBar", returnType: CAPPluginReturnPromise),
@@ -58,9 +71,20 @@ public class NativeIOSKitPlugin: CAPPlugin, CAPBridgedPlugin {
 
     private var tabBarCoordinator: NativeTabBarCoordinator?
     private var accessibilityObservers: [NSObjectProtocol] = []
+    private var webViewUrlObservation: NSKeyValueObservation?
+    private var webViewLoadingObservation: NSKeyValueObservation?
+    private var navigationDelegateProxy: WebViewNavigationDelegateProxy?
+    private var observedWebViewId: ObjectIdentifier?
+    private weak var observedWebViewRef: WKWebView?
     @MainActor private var lastReportedReduceTransparency: Bool?
     @MainActor private var lastReportedIncreaseContrast: Bool?
+    @MainActor private var lastReportedVerticalBarEdge: NativeVerticalBarEdge?
+    @MainActor private var lastReportedVerticalBarInsetPt: Double?
+    @MainActor private var hasCommittedInitialWebNavigation: Bool = false
+    @MainActor private var lastCommittedDocumentBase: String?
+    @MainActor private var lastCommittedDocumentFragment: String?
     @MainActor private var activePopoverDelegate: AlertPopoverDismissDelegate?
+    @MainActor private weak var activeAlertController: UIAlertController?
     @MainActor private var activeShareDismissDelegate: AlertPopoverDismissDelegate?
     @MainActor private var defaultAlertOkTitle: String = "确定"
     @MainActor private var defaultSaveButtonTitle: String = "存入错题本"
@@ -69,6 +93,7 @@ public class NativeIOSKitPlugin: CAPPlugin, CAPBridgedPlugin {
     @MainActor private var isExportingPdf: Bool = false
     @MainActor private var pendingPhotoPickCall: CAPPluginCall?
     @MainActor private var activePhotoPickerDelegate: NativePhotoPickerDelegate?
+    @MainActor private weak var activePhotoPickerController: PHPickerViewController?
 
     private static let safeTopDefaultsPrefix = "NativeIOSKit.safeAreaTop."
     private static let safeBottomDefaultsPrefix = "NativeIOSKit.safeAreaBottom."
@@ -81,11 +106,13 @@ public class NativeIOSKitPlugin: CAPPlugin, CAPBridgedPlugin {
         if Thread.isMainThread {
             MainActor.assumeIsolated {
                 self.installColdStartSafeAreaScript()
+                self.installWebViewLifecycleObserversIfNeeded()
             }
         } else {
             DispatchQueue.main.async { [weak self] in
                 MainActor.assumeIsolated {
                     self?.installColdStartSafeAreaScript()
+                    self?.installWebViewLifecycleObserversIfNeeded()
                 }
             }
         }
@@ -142,7 +169,9 @@ public class NativeIOSKitPlugin: CAPPlugin, CAPBridgedPlugin {
         ) { [weak self] _ in
             guard let plugin = self else { return }
             Task { @MainActor in
+                plugin.installWebViewLifecycleObserversIfNeeded()
                 plugin.syncLiveSafeAreaInsets()
+                plugin.syncVerticalBarEdgeAndEmitIfNeeded()
             }
         }
         let viewWillTransitionObserver = center.addObserver(
@@ -153,6 +182,7 @@ public class NativeIOSKitPlugin: CAPPlugin, CAPBridgedPlugin {
             guard let plugin = self else { return }
             Task { @MainActor in
                 plugin.syncLiveSafeAreaInsets()
+                plugin.syncVerticalBarEdgeAndEmitIfNeeded()
                 plugin.scheduleDelayedSafeAreaSync(delaySeconds: 0.35)
             }
         }
@@ -163,7 +193,23 @@ public class NativeIOSKitPlugin: CAPPlugin, CAPBridgedPlugin {
         ) { [weak self] _ in
             guard let plugin = self else { return }
             Task { @MainActor in
+                plugin.installWebViewLifecycleObserversIfNeeded()
+                if let webView = plugin.bridge?.webView,
+                   webView.url == nil,
+                   plugin.hasCommittedInitialWebNavigation {
+                    plugin.hasCommittedInitialWebNavigation = false
+                    plugin.lastCommittedDocumentBase = nil
+                    plugin.lastCommittedDocumentFragment = nil
+                    plugin.resetAllOverlaysInternal(
+                        clearCaches: true,
+                        dismissPluginSheets: true,
+                        preserveTabBar: false,
+                        notifyJS: true,
+                        reason: "became_active_without_url"
+                    )
+                }
                 plugin.syncLiveSafeAreaInsets()
+                plugin.syncVerticalBarEdgeAndEmitIfNeeded()
             }
         }
         let willTerminateObserver = center.addObserver(
@@ -195,6 +241,24 @@ public class NativeIOSKitPlugin: CAPPlugin, CAPBridgedPlugin {
             center.removeObserver(observer)
         }
         accessibilityObservers.removeAll()
+
+        webViewUrlObservation?.invalidate()
+        webViewUrlObservation = nil
+        webViewLoadingObservation?.invalidate()
+        webViewLoadingObservation = nil
+
+        if let webView = observedWebViewRef,
+           let proxy = navigationDelegateProxy,
+           webView.navigationDelegate === proxy {
+            let original = proxy.targetDelegate
+            DispatchQueue.main.async {
+                if webView.navigationDelegate === proxy {
+                    webView.navigationDelegate = original
+                }
+            }
+        }
+        navigationDelegateProxy = nil
+
         let coordinator = tabBarCoordinator
         Task { @MainActor in
             coordinator?.teardown()
@@ -297,6 +361,7 @@ public class NativeIOSKitPlugin: CAPPlugin, CAPBridgedPlugin {
         DispatchQueue.main.asyncAfter(deadline: .now() + delaySeconds) { [weak self] in
             MainActor.assumeIsolated {
                 self?.syncLiveSafeAreaInsets()
+                self?.syncVerticalBarEdgeAndEmitIfNeeded()
             }
         }
     }
@@ -353,6 +418,307 @@ public class NativeIOSKitPlugin: CAPPlugin, CAPBridgedPlugin {
         ])
     }
 
+    // MARK: - WKWebView Reload & Process Termination Safety
+
+    private static func isMainDocumentURL(_ url: URL?) -> Bool {
+        guard let scheme = url?.scheme?.lowercased() else { return false }
+        return scheme == "capacitor" || scheme == "http" || scheme == "https"
+    }
+
+    private static func splitDocumentURL(_ url: URL) -> (base: String, fragment: String?) {
+        guard var components = URLComponents(url: url, resolvingAgainstBaseURL: false) else {
+            return (url.absoluteString, nil)
+        }
+        let fragment = components.fragment
+        components.fragment = nil
+        let base = components.string ?? url.absoluteString
+        return (base, fragment)
+    }
+
+    @MainActor
+    private func installWebViewLifecycleObserversIfNeeded() {
+        guard let webView = self.bridge?.webView else { return }
+        let webViewId = ObjectIdentifier(webView)
+
+        // Wrap Capacitor's navigationDelegate safely using a forwarding proxy (never overwrite destructively).
+        if let currentDelegate = webView.navigationDelegate {
+            if let existingProxy = currentDelegate as? WebViewNavigationDelegateProxy {
+                self.navigationDelegateProxy = existingProxy
+            } else {
+                let proxy = WebViewNavigationDelegateProxy(
+                    target: currentDelegate,
+                    onProcessTerminated: { [weak self] in
+                        Task { @MainActor [weak self] in
+                            self?.hasCommittedInitialWebNavigation = false
+                            self?.lastCommittedDocumentBase = nil
+                            self?.lastCommittedDocumentFragment = nil
+                            self?.resetAllOverlaysInternal(
+                                clearCaches: true,
+                                dismissPluginSheets: true,
+                                preserveTabBar: false,
+                                notifyJS: true,
+                                reason: "process_terminated"
+                            )
+                        }
+                    },
+                    onDidCommitNavigation: { [weak self] committedWebView, navigation in
+                        guard navigation != nil else { return }
+                        let committedURL = committedWebView.url
+                        guard Self.isMainDocumentURL(committedURL),
+                              let validURL = committedURL else {
+                            // Ignore blob:, about:, data:, or non-document commits
+                            return
+                        }
+                        let parts = Self.splitDocumentURL(validURL)
+                        Task { @MainActor [weak self] in
+                            guard let self = self else { return }
+                            if self.hasCommittedInitialWebNavigation {
+                                // Skip pure hash/fragment changes on the same document
+                                if self.lastCommittedDocumentBase == parts.base &&
+                                    self.lastCommittedDocumentFragment != parts.fragment {
+                                    self.lastCommittedDocumentFragment = parts.fragment
+                                    return
+                                }
+                                self.lastCommittedDocumentBase = parts.base
+                                self.lastCommittedDocumentFragment = parts.fragment
+                                // Genuine main-frame document reload / crash recovery
+                                self.resetAllOverlaysInternal(
+                                    clearCaches: true,
+                                    dismissPluginSheets: true,
+                                    preserveTabBar: false,
+                                    notifyJS: true,
+                                    reason: "document_reload"
+                                )
+                            } else {
+                                self.hasCommittedInitialWebNavigation = true
+                                self.lastCommittedDocumentBase = parts.base
+                                self.lastCommittedDocumentFragment = parts.fragment
+                            }
+                        }
+                    }
+                )
+                self.navigationDelegateProxy = proxy
+                webView.navigationDelegate = proxy
+            }
+        }
+
+        if observedWebViewId == webViewId && observedWebViewRef === webView {
+            return
+        }
+
+        webViewUrlObservation?.invalidate()
+        webViewLoadingObservation?.invalidate()
+        observedWebViewId = webViewId
+        observedWebViewRef = webView
+
+        webViewUrlObservation = webView.observe(\.url, options: [.old, .new]) { [weak self] _, change in
+            let hadURL = change.oldValue ?? nil
+            let newURL = change.newValue ?? nil
+            // Only treat clearing of a real main-frame document URL (capacitor/http/https) as a reload/crash
+            if Self.isMainDocumentURL(hadURL) && newURL == nil {
+                Task { @MainActor [weak self] in
+                    guard let self = self, self.hasCommittedInitialWebNavigation else { return }
+                    self.hasCommittedInitialWebNavigation = false
+                    self.lastCommittedDocumentBase = nil
+                    self.lastCommittedDocumentFragment = nil
+                    self.resetAllOverlaysInternal(
+                        clearCaches: true,
+                        dismissPluginSheets: true,
+                        preserveTabBar: false,
+                        notifyJS: true,
+                        reason: "url_cleared"
+                    )
+                }
+            }
+        }
+
+        webViewLoadingObservation = webView.observe(\.isLoading, options: [.old, .new]) { [weak self, weak webView] _, change in
+            let wasLoading = change.oldValue ?? false
+            let isLoading = change.newValue ?? false
+            if wasLoading && !isLoading, let webView = webView, webView.url == nil {
+                Task { @MainActor [weak self] in
+                    guard let self = self, self.hasCommittedInitialWebNavigation else { return }
+                    self.hasCommittedInitialWebNavigation = false
+                    self.lastCommittedDocumentBase = nil
+                    self.lastCommittedDocumentFragment = nil
+                    self.resetAllOverlaysInternal(
+                        clearCaches: true,
+                        dismissPluginSheets: true,
+                        preserveTabBar: false,
+                        notifyJS: true,
+                        reason: "loading_ended_without_url"
+                    )
+                }
+            }
+        }
+    }
+
+    @MainActor
+    private func resetAllOverlaysInternal(
+        clearCaches: Bool,
+        dismissPluginSheets: Bool,
+        preserveTabBar: Bool = false,
+        notifyJS: Bool = false,
+        reason: String = "manual"
+    ) {
+        tabBarCoordinator?.resetAllOverlays(clearCaches: clearCaches, preserveTabBar: preserveTabBar)
+
+        if dismissPluginSheets {
+            if let alertVC = activeAlertController {
+                activeAlertController = nil
+                activePopoverDelegate = nil
+                if alertVC.presentingViewController != nil && !alertVC.isBeingDismissed {
+                    alertVC.dismiss(animated: false, completion: nil)
+                }
+            } else {
+                activePopoverDelegate = nil
+            }
+
+            if let pickerVC = activePhotoPickerController {
+                activePhotoPickerController = nil
+                let pending = pendingPhotoPickCall
+                pendingPhotoPickCall = nil
+                activePhotoPickerDelegate = nil
+                if pickerVC.presentingViewController != nil && !pickerVC.isBeingDismissed {
+                    pickerVC.dismiss(animated: false, completion: nil)
+                }
+                pending?.resolve(["cancelled": true, "images": []])
+            }
+        }
+
+        if notifyJS && !preserveTabBar {
+            notifyListeners("overlaysReset", data: [
+                "preserveTabBar": false,
+                "reason": reason
+            ])
+        }
+    }
+
+    @objc public func resetAllOverlays(_ call: CAPPluginCall) {
+        let preserveTabBar = call.getBool("preserveTabBar") ?? false
+        DispatchQueue.main.async { [weak self] in
+            MainActor.assumeIsolated {
+                self?.resetAllOverlaysInternal(
+                    clearCaches: true,
+                    dismissPluginSheets: true,
+                    preserveTabBar: preserveTabBar,
+                    notifyJS: false,
+                    reason: "js_reset"
+                )
+                call.resolve()
+            }
+        }
+    }
+
+    // MARK: - iPhone Duo Hardware Vertical Bar Edge Detection (Xcode 26 Safe Dynamic Lookup)
+
+    @MainActor
+    private func detectCurrentVerticalBarEdge() -> (edge: NativeVerticalBarEdge, insetPt: Double) {
+        let (window, _) = resolveActiveWindowAndScene()
+        let traitCollection = self.bridge?.viewController?.traitCollection ?? window?.traitCollection
+        return NativeVerticalBarDetector.detect(window: window, traitCollection: traitCollection)
+    }
+
+    @MainActor
+    private func syncVerticalBarEdgeAndEmitIfNeeded() {
+        let (edge, insetPt) = detectCurrentVerticalBarEdge()
+        tabBarCoordinator?.applyVerticalBarEdge(edge, insetPt: CGFloat(insetPt))
+
+        let edgeChanged = lastReportedVerticalBarEdge != edge
+        let insetChanged = abs((lastReportedVerticalBarInsetPt ?? -1) - insetPt) >= 0.5
+        guard edgeChanged || insetChanged else {
+            return
+        }
+        lastReportedVerticalBarEdge = edge
+        lastReportedVerticalBarInsetPt = insetPt
+        notifyListeners("verticalBarEdgeChanged", data: [
+            "verticalBarEdge": edge.rawValue,
+            "insetPt": insetPt
+        ])
+    }
+
+    @objc public func getVerticalBarEdge(_ call: CAPPluginCall) {
+        DispatchQueue.main.async { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self = self else {
+                    call.resolve([
+                        "verticalBarEdge": NativeVerticalBarEdge.none.rawValue,
+                        "insetPt": 0.0
+                    ])
+                    return
+                }
+                let (edge, insetPt) = self.detectCurrentVerticalBarEdge()
+                self.lastReportedVerticalBarEdge = edge
+                self.lastReportedVerticalBarInsetPt = insetPt
+                self.tabBarCoordinator?.applyVerticalBarEdge(edge, insetPt: CGFloat(insetPt))
+                call.resolve([
+                    "verticalBarEdge": edge.rawValue,
+                    "insetPt": insetPt
+                ])
+            }
+        }
+    }
+
+    // MARK: - Native Keychain Secret Vault
+
+    @objc public func setSecureSecret(_ call: CAPPluginCall) {
+        let key = call.getString("key") ?? ""
+        let value = call.getString("value") ?? ""
+        DispatchQueue.global(qos: .userInitiated).async {
+            call.resolve(NativeSecretVault.setSecret(key: key, value: value))
+        }
+    }
+
+    @objc public func getSecureSecret(_ call: CAPPluginCall) {
+        let key = call.getString("key") ?? ""
+        DispatchQueue.global(qos: .userInitiated).async {
+            call.resolve(NativeSecretVault.getSecret(key: key))
+        }
+    }
+
+    @objc public func deleteSecureSecret(_ call: CAPPluginCall) {
+        let key = call.getString("key") ?? ""
+        DispatchQueue.global(qos: .userInitiated).async {
+            call.resolve(NativeSecretVault.deleteSecret(key: key))
+        }
+    }
+
+    // MARK: - Files Sharing & Atomic Auto-Backup I/O (Documents/AutoBackup/)
+
+    @objc public func writeAutoBackup(_ call: CAPPluginCall) {
+        let zipBase64 = call.getString("zipBase64") ?? ""
+        let metaObj = call.getObject("meta")
+        let metaJson = call.getString("metaJson") ?? (call.getString("meta"))
+
+        DispatchQueue.global(qos: .utility).async {
+            call.resolve(NativeAutoBackupStore.writeAutoBackup(zipBase64: zipBase64, metaObject: metaObj, metaJson: metaJson))
+        }
+    }
+
+    @objc public func readAutoBackupMeta(_ call: CAPPluginCall) {
+        DispatchQueue.global(qos: .utility).async {
+            call.resolve(NativeAutoBackupStore.readAutoBackupMeta())
+        }
+    }
+
+    @objc public func checkPendingRestore(_ call: CAPPluginCall) {
+        DispatchQueue.global(qos: .utility).async {
+            call.resolve(NativeAutoBackupStore.checkPendingRestore())
+        }
+    }
+
+    @objc public func readPendingRestore(_ call: CAPPluginCall) {
+        DispatchQueue.global(qos: .utility).async {
+            call.resolve(NativeAutoBackupStore.readPendingRestore())
+        }
+    }
+
+    @objc public func consumePendingRestore(_ call: CAPPluginCall) {
+        DispatchQueue.global(qos: .utility).async {
+            call.resolve(NativeAutoBackupStore.consumePendingRestore())
+        }
+    }
+
     // MARK: - System Glass & Accessibility Preferences
 
     @objc public func getSystemGlassPreferences(_ call: CAPPluginCall) {
@@ -403,6 +769,29 @@ public class NativeIOSKitPlugin: CAPPlugin, CAPBridgedPlugin {
         DispatchQueue.main.async { [weak self] in
             MainActor.assumeIsolated {
                 self?.tabBarCoordinator?.setActiveTab(index: requestedIndex)
+                call.resolve()
+            }
+        }
+    }
+
+    @objc public func setSwipeBackProgress(_ call: CAPPluginCall) {
+        let rawProgress = call.getDouble("progress") ?? 0
+        let clamped = rawProgress.isFinite ? min(max(rawProgress, 0.0), 1.0) : 0.0
+        let active = call.getBool("active") ?? false
+        let committed = call.getBool("committed") ?? false
+
+        DispatchQueue.main.async { [weak self] in
+            MainActor.assumeIsolated {
+                self?.tabBarCoordinator?.setSwipeBackProgress(progress: clamped, active: active, committed: committed)
+                call.resolve()
+            }
+        }
+    }
+
+    @objc public func commitSwipeBackPop(_ call: CAPPluginCall) {
+        DispatchQueue.main.async { [weak self] in
+            MainActor.assumeIsolated {
+                self?.tabBarCoordinator?.commitSwipeBackPop()
                 call.resolve()
             }
         }
@@ -658,6 +1047,7 @@ public class NativeIOSKitPlugin: CAPPlugin, CAPBridgedPlugin {
                     guard !gate.hasResolved else { return }
                     gate.hasResolved = true
                     self?.activePopoverDelegate = nil
+                    self?.activeAlertController = nil
                     if let actionId = actionId {
                         call.resolve(["actionId": actionId])
                     } else {
@@ -717,6 +1107,7 @@ public class NativeIOSKitPlugin: CAPPlugin, CAPBridgedPlugin {
                     popover.delegate = delegate
                 }
 
+                self.activeAlertController = alert
                 presentingVC.present(alert, animated: true, completion: nil)
             }
         }
@@ -2151,12 +2542,14 @@ public class NativeIOSKitPlugin: CAPPlugin, CAPBridgedPlugin {
                             let pending = self.pendingPhotoPickCall
                             self.pendingPhotoPickCall = nil
                             self.activePhotoPickerDelegate = nil
+                            self.activePhotoPickerController = nil
                             pending?.resolve(payload)
                         }
                     }
                 }
                 self.pendingPhotoPickCall = call
                 self.activePhotoPickerDelegate = delegate
+                self.activePhotoPickerController = picker
                 picker.delegate = delegate
                 picker.presentationController?.delegate = delegate
 
@@ -2167,6 +2560,7 @@ public class NativeIOSKitPlugin: CAPPlugin, CAPBridgedPlugin {
                             let pending = self.pendingPhotoPickCall
                             self.pendingPhotoPickCall = nil
                             self.activePhotoPickerDelegate = nil
+                            self.activePhotoPickerController = nil
                             pending?.reject("相册选择器展示失败，请稍后重试")
                         }
                     }
@@ -2179,13 +2573,15 @@ public class NativeIOSKitPlugin: CAPPlugin, CAPBridgedPlugin {
 // MARK: - 原生半屏 PHPicker 保序导出与防挂起代理
 
 private final class NativePhotoPickerDelegate: NSObject, PHPickerViewControllerDelegate, UIAdaptivePresentationControllerDelegate {
-    private static let maxFileBytes: Int64 = 20 * 1024 * 1024
-    private static let maxConcurrentExports = 2
+    fileprivate static let maxFileBytes: Int64 = 20 * 1024 * 1024
+    fileprivate static let maxConcurrentExports = 2
+    fileprivate static let maxFallbackPixelSize: CGFloat = 3072
 
     private let outputDir: URL
     private let onComplete: ([String: Any]) -> Void
     private let lock = NSLock()
     private var hasFinished = false
+    private var activePump: PhotoExportPump?
 
     init(outputDir: URL, onComplete: @escaping ([String: Any]) -> Void) {
         self.outputDir = outputDir
@@ -2196,6 +2592,7 @@ private final class NativePhotoPickerDelegate: NSObject, PHPickerViewControllerD
         lock.lock()
         let shouldFinish = !hasFinished
         hasFinished = true
+        activePump = nil
         lock.unlock()
         if shouldFinish {
             onComplete(payload)
@@ -2214,107 +2611,61 @@ private final class NativePhotoPickerDelegate: NSObject, PHPickerViewControllerD
             return
         }
 
-        let total = results.count
-        let buffer = OrderedPhotoBuffer(count: total)
-        let group = DispatchGroup()
-        let semaphore = DispatchSemaphore(value: Self.maxConcurrentExports)
-        let exportQueue = DispatchQueue(label: "com.mistakebook.photopicker.export", qos: .utility, attributes: .concurrent)
-
-        for (index, result) in results.enumerated() {
-            let provider = result.itemProvider
-            group.enter()
-            exportQueue.async { [outputDir] in
-                semaphore.wait()
-                let doneOnce = ExportCompletionGuard {
-                    semaphore.signal()
-                    group.leave()
-                }
-
-                let storeDataFallback: @Sendable (Data?, String, String) -> Void = { data, ext, mimeType in
-                    autoreleasepool {
-                        guard let data = data, !data.isEmpty, Int64(data.count) <= Self.maxFileBytes else { return }
-                        let shortId = String(UUID().uuidString.prefix(8))
-                        let fileName = String(format: "photo_%02d_%@.%@", index + 1, shortId, ext)
-                        let destUrl = outputDir.appendingPathComponent(fileName)
-                        do {
-                            try data.write(to: destUrl, options: .atomic)
-                            buffer.set([
-                                "filePath": destUrl.path,
-                                "mimeType": mimeType,
-                                "fileName": fileName
-                            ], at: index)
-                        } catch {
-                            // 忽略单张写入失败，避免中断其余页面
-                        }
-                    }
-                }
-
-                if provider.hasItemConformingToTypeIdentifier(UTType.image.identifier) {
-                    provider.loadFileRepresentation(forTypeIdentifier: UTType.image.identifier) { srcUrl, _ in
-                        var copied = false
-                        autoreleasepool {
-                            if let srcUrl = srcUrl {
-                                let fm = FileManager.default
-                                if let attrs = try? fm.attributesOfItem(atPath: srcUrl.path),
-                                   let fileSize = attrs[.size] as? NSNumber,
-                                   fileSize.int64Value > 0,
-                                   fileSize.int64Value <= Self.maxFileBytes {
-                                    let head = Self.readHeaderBytes(from: srcUrl, count: 16)
-                                    let (ext, mime) = Self.detectImageMeta(from: provider, headerBytes: head)
-                                    let shortId = String(UUID().uuidString.prefix(8))
-                                    let fileName = String(format: "photo_%02d_%@.%@", index + 1, shortId, ext)
-                                    let destUrl = outputDir.appendingPathComponent(fileName)
-                                    do {
-                                        if fm.fileExists(atPath: destUrl.path) {
-                                            try? fm.removeItem(at: destUrl)
-                                        }
-                                        try fm.copyItem(at: srcUrl, to: destUrl)
-                                        buffer.set([
-                                            "filePath": destUrl.path,
-                                            "mimeType": mime,
-                                            "fileName": fileName
-                                        ], at: index)
-                                        copied = true
-                                    } catch {
-                                        try? fm.removeItem(at: destUrl)
-                                    }
-                                }
-                            }
-                        }
-                        if copied {
-                            doneOnce.complete()
-                            return
-                        }
-                        // 回退：loadObject(ofClass: UIImage.self) 并转为高质量 JPEG（仍受 20 MB 上限约束）
-                        Self.loadFallbackJpeg(provider: provider, storeResult: storeDataFallback) {
-                            doneOnce.complete()
-                        }
-                    }
-                } else {
-                    Self.loadFallbackJpeg(provider: provider, storeResult: storeDataFallback) {
-                        doneOnce.complete()
-                    }
-                }
-            }
-        }
-
-        group.notify(queue: .global(qos: .userInitiated)) {
-            let images = buffer.compacted()
-            self.finishOnce([
+        // P2-15: Bounded non-blocking pump (<= 2 concurrent NSItemProvider exports, zero blocked GCD threads)
+        let pump = PhotoExportPump(
+            providers: results.map { $0.itemProvider },
+            outputDir: outputDir,
+            maxConcurrent: Self.maxConcurrentExports
+        ) { [weak self] images in
+            self?.finishOnce([
                 "cancelled": images.isEmpty,
                 "images": images
             ])
         }
+        lock.lock()
+        activePump = pump
+        lock.unlock()
+        pump.start()
     }
 
-    private static func readHeaderBytes(from url: URL, count: Int) -> [UInt8] {
+    fileprivate static func readHeaderBytes(from url: URL, count: Int) -> [UInt8] {
         guard let handle = try? FileHandle(forReadingFrom: url) else { return [] }
         defer { try? handle.close() }
         let data = (try? handle.read(upToCount: count)) ?? Data()
         return [UInt8](data)
     }
 
-    private static func loadFallbackJpeg(
+    fileprivate static func downsampleIfNeeded(_ image: UIImage, maxPixelSize: CGFloat) -> UIImage {
+        let pixelWidth: CGFloat
+        let pixelHeight: CGFloat
+        if let cg = image.cgImage {
+            pixelWidth = CGFloat(cg.width)
+            pixelHeight = CGFloat(cg.height)
+        } else {
+            pixelWidth = image.size.width * max(image.scale, 1.0)
+            pixelHeight = image.size.height * max(image.scale, 1.0)
+        }
+        let maxDim = max(pixelWidth, pixelHeight)
+        guard maxDim > maxPixelSize, maxDim > 0 else {
+            return image
+        }
+        let ratio = maxPixelSize / maxDim
+        let targetSize = CGSize(
+            width: max(1, (pixelWidth * ratio).rounded()),
+            height: max(1, (pixelHeight * ratio).rounded())
+        )
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1.0
+        format.opaque = true
+        let renderer = UIGraphicsImageRenderer(size: targetSize, format: format)
+        return renderer.image { _ in
+            UIColor.white.setFill()
+            UIRectFill(CGRect(origin: .zero, size: targetSize))
+            image.draw(in: CGRect(origin: .zero, size: targetSize))
+        }
+    }
+
+    fileprivate static func loadFallbackJpeg(
         provider: NSItemProvider,
         storeResult: @escaping (Data?, String, String) -> Void,
         completion: @escaping () -> Void
@@ -2325,17 +2676,21 @@ private final class NativePhotoPickerDelegate: NSObject, PHPickerViewControllerD
         }
         provider.loadObject(ofClass: UIImage.self) { object, _ in
             autoreleasepool {
-                if let image = object as? UIImage,
-                   let jpeg = image.jpegData(compressionQuality: 0.92),
+                guard let rawImage = object as? UIImage else { return }
+                let prepared = Self.downsampleIfNeeded(rawImage, maxPixelSize: Self.maxFallbackPixelSize)
+                if let jpeg = prepared.jpegData(compressionQuality: 0.88),
                    Int64(jpeg.count) <= Self.maxFileBytes {
                     storeResult(jpeg, "jpg", "image/jpeg")
+                } else if let smaller = prepared.jpegData(compressionQuality: 0.72),
+                          Int64(smaller.count) <= Self.maxFileBytes {
+                    storeResult(smaller, "jpg", "image/jpeg")
                 }
             }
             completion()
         }
     }
 
-    private static func detectImageMeta(from provider: NSItemProvider, headerBytes: [UInt8]) -> (String, String) {
+    fileprivate static func detectImageMeta(from provider: NSItemProvider, headerBytes: [UInt8]) -> (String, String) {
         // 优先按真实文件魔数判定实际格式，避免 .compatible 将 HEIC 转码为 JPEG 后扩展名/MIME 错配
         if headerBytes.count >= 8 {
             if headerBytes[0] == 0x89 && headerBytes[1] == 0x50 && headerBytes[2] == 0x4E && headerBytes[3] == 0x47 {
@@ -2371,6 +2726,814 @@ private final class NativePhotoPickerDelegate: NSObject, PHPickerViewControllerD
             if utType.conforms(to: .webP) { return ("webp", "image/webp") }
         }
         return ("jpg", "image/jpeg")
+    }
+}
+
+private final class PhotoExportPump: @unchecked Sendable {
+    private let providers: [NSItemProvider]
+    private let outputDir: URL
+    private let maxConcurrent: Int
+    private let total: Int
+    private let buffer: OrderedPhotoBuffer
+    private let pumpQueue = DispatchQueue(label: "com.mistakebook.photopicker.pump", qos: .utility)
+
+    private var nextIndex = 0
+    private var inFlight = 0
+    private var finishedCount = 0
+    private var onDone: (([[String: Any]]) -> Void)?
+
+    init(
+        providers: [NSItemProvider],
+        outputDir: URL,
+        maxConcurrent: Int,
+        onDone: @escaping ([[String: Any]]) -> Void
+    ) {
+        self.providers = providers
+        self.outputDir = outputDir
+        self.maxConcurrent = max(1, maxConcurrent)
+        self.total = providers.count
+        self.buffer = OrderedPhotoBuffer(count: providers.count)
+        self.onDone = onDone
+    }
+
+    func start() {
+        pumpQueue.async {
+            self.pumpNextOnQueue()
+        }
+    }
+
+    private func pumpNextOnQueue() {
+        while inFlight < maxConcurrent && nextIndex < total {
+            let index = nextIndex
+            nextIndex += 1
+            inFlight += 1
+            let provider = providers[index]
+            exportSingle(provider: provider, index: index)
+        }
+    }
+
+    private func markItemFinished() {
+        pumpQueue.async {
+            self.inFlight = max(0, self.inFlight - 1)
+            self.finishedCount += 1
+            if self.finishedCount >= self.total {
+                let images = self.buffer.compacted()
+                let callback = self.onDone
+                self.onDone = nil
+                callback?(images)
+            } else {
+                self.pumpNextOnQueue()
+            }
+        }
+    }
+
+    private func exportSingle(provider: NSItemProvider, index: Int) {
+        let outputDir = self.outputDir
+        let buffer = self.buffer
+        let doneOnce = ExportCompletionGuard { [weak self] in
+            self?.markItemFinished()
+        }
+
+        let storeDataFallback: @Sendable (Data?, String, String) -> Void = { data, ext, mimeType in
+            autoreleasepool {
+                guard let data = data,
+                      !data.isEmpty,
+                      Int64(data.count) <= NativePhotoPickerDelegate.maxFileBytes else {
+                    return
+                }
+                let shortId = String(UUID().uuidString.prefix(8))
+                let fileName = String(format: "photo_%02d_%@.%@", index + 1, shortId, ext)
+                let destUrl = outputDir.appendingPathComponent(fileName)
+                do {
+                    try data.write(to: destUrl, options: .atomic)
+                    buffer.set([
+                        "filePath": destUrl.path,
+                        "mimeType": mimeType,
+                        "fileName": fileName
+                    ], at: index)
+                } catch {
+                    // 忽略单张写入失败，避免中断其余页面
+                }
+            }
+        }
+
+        if provider.hasItemConformingToTypeIdentifier(UTType.image.identifier) {
+            provider.loadFileRepresentation(forTypeIdentifier: UTType.image.identifier) { srcUrl, _ in
+                var copied = false
+                autoreleasepool {
+                    if let srcUrl = srcUrl {
+                        let fm = FileManager.default
+                        if let attrs = try? fm.attributesOfItem(atPath: srcUrl.path),
+                           let fileSize = attrs[.size] as? NSNumber,
+                           fileSize.int64Value > 0,
+                           fileSize.int64Value <= NativePhotoPickerDelegate.maxFileBytes {
+                            let head = NativePhotoPickerDelegate.readHeaderBytes(from: srcUrl, count: 16)
+                            let (ext, mime) = NativePhotoPickerDelegate.detectImageMeta(from: provider, headerBytes: head)
+                            let shortId = String(UUID().uuidString.prefix(8))
+                            let fileName = String(format: "photo_%02d_%@.%@", index + 1, shortId, ext)
+                            let destUrl = outputDir.appendingPathComponent(fileName)
+                            do {
+                                if fm.fileExists(atPath: destUrl.path) {
+                                    try? fm.removeItem(at: destUrl)
+                                }
+                                try fm.copyItem(at: srcUrl, to: destUrl)
+                                buffer.set([
+                                    "filePath": destUrl.path,
+                                    "mimeType": mime,
+                                    "fileName": fileName
+                                ], at: index)
+                                copied = true
+                            } catch {
+                                try? fm.removeItem(at: destUrl)
+                            }
+                        }
+                    }
+                }
+                if copied {
+                    doneOnce.complete()
+                    return
+                }
+                NativePhotoPickerDelegate.loadFallbackJpeg(provider: provider, storeResult: storeDataFallback) {
+                    doneOnce.complete()
+                }
+            }
+        } else {
+            NativePhotoPickerDelegate.loadFallbackJpeg(provider: provider, storeResult: storeDataFallback) {
+                doneOnce.complete()
+            }
+        }
+    }
+}
+
+// MARK: - Forwarding WKNavigationDelegate Proxy (Non-Destructive)
+
+private final class WebViewNavigationDelegateProxy: NSObject, WKNavigationDelegate {
+    weak var targetDelegate: WKNavigationDelegate?
+    private let onProcessTerminated: () -> Void
+    private let onDidCommitNavigation: (WKWebView, WKNavigation?) -> Void
+
+    init(
+        target: WKNavigationDelegate,
+        onProcessTerminated: @escaping () -> Void,
+        onDidCommitNavigation: @escaping (WKWebView, WKNavigation?) -> Void
+    ) {
+        self.targetDelegate = target
+        self.onProcessTerminated = onProcessTerminated
+        self.onDidCommitNavigation = onDidCommitNavigation
+        super.init()
+    }
+
+    override func responds(to aSelector: Selector!) -> Bool {
+        guard let aSelector = aSelector else { return false }
+        if super.responds(to: aSelector) {
+            return true
+        }
+        return targetDelegate?.responds(to: aSelector) ?? false
+    }
+
+    override func forwardingTarget(for aSelector: Selector!) -> Any? {
+        guard let aSelector = aSelector,
+              let target = targetDelegate,
+              target.responds(to: aSelector) else {
+            return super.forwardingTarget(for: aSelector)
+        }
+        return target
+    }
+
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        onProcessTerminated()
+        targetDelegate?.webViewWebContentProcessDidTerminate?(webView)
+    }
+
+    func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+        onDidCommitNavigation(webView, navigation)
+        targetDelegate?.webView?(webView, didCommit: navigation)
+    }
+}
+
+// MARK: - Native Keychain Secret Vault (Security.framework)
+
+private enum NativeSecretVault {
+    private static let lock = NSLock()
+    private static let serviceName: String = "\(Bundle.main.bundleIdentifier ?? "com.local.mistakebook").secrets"
+    private static let keyAllowlistRegex = try? NSRegularExpression(pattern: "\\A[a-zA-Z0-9._:-]{1,128}\\z", options: [])
+
+    private static func isValidKey(_ key: String) -> Bool {
+        let byteCount = key.utf8.count
+        guard byteCount >= 1 && byteCount <= 128, let regex = keyAllowlistRegex else {
+            return false
+        }
+        let range = NSRange(location: 0, length: (key as NSString).length)
+        return regex.firstMatch(in: key, options: [], range: range) != nil
+    }
+
+    private static func isKeychainSupported(for status: OSStatus) -> Bool {
+        if status == errSecMissingEntitlement || status == errSecUnimplemented {
+            return false
+        }
+        return true
+    }
+
+    private static func describeStatus(_ status: OSStatus) -> String {
+        if status == errSecInteractionNotAllowed {
+            return "KEYCHAIN_LOCKED: 设备钥匙串当前处于锁定状态（状态码：\(status)）"
+        }
+        if let msg = SecCopyErrorMessageString(status, nil) as String?, !msg.isEmpty {
+            return "OSStatus \(status): \(msg)"
+        }
+        return "OSStatus \(status)"
+    }
+
+    static func setSecret(key: String, value: String) -> [String: Any] {
+        guard isValidKey(key) else {
+            return [
+                "supported": true,
+                "ok": false,
+                "osStatus": Int(errSecParam),
+                "error": "invalid_secret_key"
+            ]
+        }
+        guard let data = value.data(using: .utf8) else {
+            return [
+                "supported": true,
+                "ok": false,
+                "osStatus": Int(errSecParam),
+                "error": "invalid_secret_value"
+            ]
+        }
+
+        lock.lock()
+        defer { lock.unlock() }
+
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: serviceName,
+            kSecAttrAccount as String: key
+        ]
+        let attributes: [String: Any] = [
+            kSecValueData as String: data,
+            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        ]
+
+        var status = SecItemUpdate(query as CFDictionary, attributes as CFDictionary)
+        if status == errSecItemNotFound {
+            var addQuery = query
+            addQuery[kSecValueData as String] = data
+            addQuery[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+            status = SecItemAdd(addQuery as CFDictionary, nil)
+        }
+
+        if status == errSecSuccess {
+            return [
+                "supported": true,
+                "ok": true,
+                "osStatus": 0
+            ]
+        }
+        return [
+            "supported": isKeychainSupported(for: status),
+            "ok": false,
+            "osStatus": Int(status),
+            "error": describeStatus(status)
+        ]
+    }
+
+    static func getSecret(key: String) -> [String: Any] {
+        guard isValidKey(key) else {
+            return [
+                "supported": true,
+                "ok": false,
+                "osStatus": Int(errSecParam),
+                "error": "invalid_secret_key"
+            ]
+        }
+
+        lock.lock()
+        defer { lock.unlock() }
+
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: serviceName,
+            kSecAttrAccount as String: key,
+            kSecReturnData as String: true,
+            kSecMatchLimit as String: kSecMatchLimitOne
+        ]
+
+        var item: AnyObject?
+        let status = SecItemCopyMatching(query as CFDictionary, &item)
+
+        if status == errSecSuccess {
+            if let data = item as? Data, let decoded = String(data: data, encoding: .utf8) {
+                return [
+                    "supported": true,
+                    "ok": true,
+                    "value": decoded,
+                    "osStatus": 0
+                ]
+            }
+            return [
+                "supported": true,
+                "ok": false,
+                "osStatus": Int(errSecDecode),
+                "error": "invalid_utf8_secret"
+            ]
+        }
+        if status == errSecItemNotFound {
+            return [
+                "supported": true,
+                "ok": true,
+                "osStatus": Int(errSecItemNotFound)
+            ]
+        }
+        return [
+            "supported": isKeychainSupported(for: status),
+            "ok": false,
+            "osStatus": Int(status),
+            "error": describeStatus(status)
+        ]
+    }
+
+    static func deleteSecret(key: String) -> [String: Any] {
+        guard isValidKey(key) else {
+            return [
+                "supported": true,
+                "ok": false,
+                "osStatus": Int(errSecParam),
+                "error": "invalid_secret_key"
+            ]
+        }
+
+        lock.lock()
+        defer { lock.unlock() }
+
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: serviceName,
+            kSecAttrAccount as String: key
+        ]
+        let status = SecItemDelete(query as CFDictionary)
+        if status == errSecSuccess || status == errSecItemNotFound {
+            return [
+                "supported": true,
+                "ok": true,
+                "osStatus": 0
+            ]
+        }
+        return [
+            "supported": isKeychainSupported(for: status),
+            "ok": false,
+            "osStatus": Int(status),
+            "error": describeStatus(status)
+        ]
+    }
+}
+
+// MARK: - iPhone Duo Hardware Vertical Bar Edge Detector (Dynamic ObjC Runtime Lookup)
+
+private enum NativeVerticalBarEdge: String, Sendable, Equatable {
+    case none
+    case left
+    case right
+}
+
+private enum NativeVerticalBarDetector {
+    static let defaultCapsuleWidthPt: CGFloat = 48
+    static let defaultEdgeMarginPt: CGFloat = 8
+
+    @MainActor
+    static func detect(
+        window: UIWindow?,
+        traitCollection: UITraitCollection?
+    ) -> (edge: NativeVerticalBarEdge, insetPt: Double) {
+        let safeInsets = window?.safeAreaInsets ?? .zero
+        let tc = traitCollection ?? window?.traitCollection
+
+        // 1. Dynamic runtime probe for iOS 27.1+ traitCollection.verticalBarEdge without referencing SDK symbols
+        if let tc = tc, let dynamicEdge = probeDynamicVerticalBarEdge(on: tc) {
+            switch dynamicEdge {
+            case .none:
+                return (.none, 0.0)
+            case .left:
+                let inset = safeInsets.left >= 1.0 ? safeInsets.left : (defaultCapsuleWidthPt + defaultEdgeMarginPt)
+                return (.left, Double(inset))
+            case .right:
+                let inset = safeInsets.right >= 1.0 ? safeInsets.right : (defaultCapsuleWidthPt + defaultEdgeMarginPt)
+                return (.right, Double(inset))
+            }
+        }
+
+        // 2. Fallback for older SDKs / simulators: asymmetric safeAreaInsets + window aspect ratio + rotation / Split View
+        guard let window = window else {
+            return (.none, 0.0)
+        }
+        let bounds = window.bounds
+        guard bounds.width > 0 && bounds.height > 0 else {
+            return (.none, 0.0)
+        }
+
+        let leftInset = max(0, safeInsets.left)
+        let rightInset = max(0, safeInsets.right)
+        let orientation = window.windowScene?.interfaceOrientation ?? .unknown
+
+        // Standard straight iPhone in portrait with symmetric horizontal safe area insets -> always bottom bar
+        let isStandardPortraitPhone = (tc?.userInterfaceIdiom == .phone)
+            && bounds.height > bounds.width
+            && abs(leftInset - rightInset) < 24.0
+        if isStandardPortraitPhone {
+            return (.none, 0.0)
+        }
+
+        // Asymmetric hardware safe-area insets (e.g., folded outer display or Duo side rail)
+        if abs(leftInset - rightInset) >= 24.0 && max(leftInset, rightInset) >= 44.0 {
+            if rightInset > leftInset {
+                return (.right, Double(rightInset))
+            }
+            return (.left, Double(leftInset))
+        }
+
+        let aspectRatio = bounds.width / bounds.height
+        let sceneBounds = window.windowScene?.coordinateSpace.bounds ?? bounds
+        let isSplitView = sceneBounds.width > 0 && bounds.width < sceneBounds.width * 0.85
+
+        // Unfolded landscape or wide phone landscape -> vertical dock hugging hardware edge
+        let isLandscapeDockCandidate = (aspectRatio >= 1.25 && bounds.height <= 520)
+            || (aspectRatio >= 1.25 && max(bounds.width, bounds.height) >= 700 && bounds.height <= 900)
+            || (isSplitView && aspectRatio >= 1.15 && bounds.width >= 600)
+
+        guard isLandscapeDockCandidate else {
+            // Unfolded portrait or standard portrait phone/tablet -> horizontal bottom bar
+            return (.none, 0.0)
+        }
+
+        let edge: NativeVerticalBarEdge
+        if isSplitView {
+            // Split View left half hugs left edge; right half hugs right edge
+            let windowMidX = window.frame.midX
+            let sceneMidX = sceneBounds.midX
+            edge = windowMidX < sceneMidX ? .left : .right
+        } else if orientation == .landscapeRight || orientation == .portraitUpsideDown {
+            // 180-degree rotation flips vertical dock to left edge
+            edge = .left
+        } else {
+            edge = .right
+        }
+
+        let hardwareInset = edge == .left ? leftInset : rightInset
+        let resolvedInset = hardwareInset >= 1.0 ? hardwareInset : (defaultCapsuleWidthPt + defaultEdgeMarginPt)
+        return (edge, Double(resolvedInset))
+    }
+
+    private static func probeDynamicVerticalBarEdge(on traitCollection: UITraitCollection) -> NativeVerticalBarEdge? {
+        let selector = NSSelectorFromString("verticalBarEdge")
+        guard traitCollection.responds(to: selector),
+              let method = class_getInstanceMethod(type(of: traitCollection), selector) else {
+            return nil
+        }
+
+        let returnTypePtr = method_copyReturnType(method)
+        let returnType = String(cString: returnTypePtr)
+        free(returnTypePtr)
+
+        let imp = method_getImplementation(method)
+        let layoutDir = traitCollection.layoutDirection
+        var rawInt: Int?
+        var rawString: String?
+
+        if returnType == "q" || returnType == "l" {
+            typealias IntGetter = @convention(c) (AnyObject, Selector) -> Int
+            rawInt = unsafeBitCast(imp, to: IntGetter.self)(traitCollection, selector)
+        } else if returnType == "Q" || returnType == "L" {
+            typealias UIntGetter = @convention(c) (AnyObject, Selector) -> UInt
+            rawInt = Int(clamping: unsafeBitCast(imp, to: UIntGetter.self)(traitCollection, selector))
+        } else if returnType == "i" {
+            typealias Int32Getter = @convention(c) (AnyObject, Selector) -> Int32
+            rawInt = Int(unsafeBitCast(imp, to: Int32Getter.self)(traitCollection, selector))
+        } else if returnType == "I" {
+            typealias UInt32Getter = @convention(c) (AnyObject, Selector) -> UInt32
+            rawInt = Int(clamping: unsafeBitCast(imp, to: UInt32Getter.self)(traitCollection, selector))
+        } else if returnType.hasPrefix("@") {
+            typealias ObjGetter = @convention(c) (AnyObject, Selector) -> Unmanaged<AnyObject>?
+            if let obj = unsafeBitCast(imp, to: ObjGetter.self)(traitCollection, selector)?.takeUnretainedValue() {
+                if let num = obj as? NSNumber {
+                    rawInt = num.intValue
+                } else if let str = obj as? String {
+                    rawString = str
+                } else {
+                    rawString = String(describing: obj)
+                }
+            }
+        } else {
+            return nil
+        }
+
+        if let str = rawString?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(), !str.isEmpty {
+            if str.contains("none") || str.contains("unspecified") { return .none }
+            if str.contains("left") { return .left }
+            if str.contains("right") { return .right }
+            if str.contains("leading") { return layoutDir == .rightToLeft ? .right : .left }
+            if str.contains("trailing") { return layoutDir == .rightToLeft ? .left : .right }
+        }
+
+        if let value = rawInt {
+            switch value {
+            case 0:
+                return .none
+            case 1:
+                return layoutDir == .rightToLeft ? .right : .left
+            case 2:
+                return layoutDir == .rightToLeft ? .left : .right
+            default:
+                return .none
+            }
+        }
+
+        return nil
+    }
+}
+
+// MARK: - Files Sharing & Atomic Auto-Backup Store (Documents/AutoBackup/)
+
+private enum NativeAutoBackupStore {
+    private static let folderName = "AutoBackup"
+    private static let latestZipName = "latest-backup.zip"
+    private static let metaFileName = "backup-meta.json"
+    private static let pendingRestoreName = "pending-restore.zip"
+    private static let maxWriteZipBytes = 256 * 1024 * 1024
+    private static let maxReadBridgeZipBytes = 64 * 1024 * 1024
+    private static let lock = NSLock()
+
+    private static let isoFormatter: ISO8601DateFormatter = {
+        let fmt = ISO8601DateFormatter()
+        fmt.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return fmt
+    }()
+
+    private static func ensureAutoBackupDir() throws -> URL {
+        let fm = FileManager.default
+        guard let docsURL = fm.urls(for: .documentDirectory, in: .userDomainMask).first else {
+            throw NSError(
+                domain: "NativeIOSKit.AutoBackup",
+                code: -1,
+                userInfo: [NSLocalizedDescriptionKey: "Documents directory unavailable"]
+            )
+        }
+        let dirURL = docsURL.appendingPathComponent(folderName, isDirectory: true)
+        if !fm.fileExists(atPath: dirURL.path) {
+            try fm.createDirectory(at: dirURL, withIntermediateDirectories: true, attributes: nil)
+        }
+        let attrs = try fm.attributesOfItem(atPath: dirURL.path)
+        if let fileType = attrs[.type] as? FileAttributeType, fileType == .typeSymbolicLink {
+            throw NSError(
+                domain: "NativeIOSKit.AutoBackup",
+                code: -4,
+                userInfo: [NSLocalizedDescriptionKey: "AutoBackup directory cannot be a symlink"]
+            )
+        }
+        return dirURL.standardizedFileURL.resolvingSymlinksInPath()
+    }
+
+    private static func safeChildURL(named fileName: String, in dirURL: URL) throws -> URL {
+        guard !fileName.isEmpty,
+              !fileName.contains("/"),
+              !fileName.contains("\\"),
+              !fileName.contains("\0"),
+              fileName != ".",
+              fileName != ".." else {
+            throw NSError(
+                domain: "NativeIOSKit.AutoBackup",
+                code: -2,
+                userInfo: [NSLocalizedDescriptionKey: "Invalid backup filename"]
+            )
+        }
+        let rootPath = dirURL.standardizedFileURL.resolvingSymlinksInPath().path
+        let prefix = rootPath.hasSuffix("/") ? rootPath : rootPath + "/"
+        let candidate = dirURL.appendingPathComponent(fileName, isDirectory: false)
+        let resolvedPath = candidate.standardizedFileURL.resolvingSymlinksInPath().path
+        guard resolvedPath.hasPrefix(prefix) else {
+            throw NSError(
+                domain: "NativeIOSKit.AutoBackup",
+                code: -3,
+                userInfo: [NSLocalizedDescriptionKey: "Path escapes AutoBackup directory"]
+            )
+        }
+        if let attrs = try? FileManager.default.attributesOfItem(atPath: candidate.path),
+           let fileType = attrs[.type] as? FileAttributeType,
+           fileType == .typeSymbolicLink {
+            throw NSError(
+                domain: "NativeIOSKit.AutoBackup",
+                code: -4,
+                userInfo: [NSLocalizedDescriptionKey: "Symlinks are not permitted in AutoBackup directory"]
+            )
+        }
+        return candidate
+    }
+
+    private static func writeAtomically(data: Data, to destURL: URL, in dirURL: URL) throws {
+        let fm = FileManager.default
+        let tempURL = try safeChildURL(named: ".tmp-\(UUID().uuidString)", in: dirURL)
+        defer {
+            if fm.fileExists(atPath: tempURL.path) {
+                try? fm.removeItem(at: tempURL)
+            }
+        }
+        try data.write(to: tempURL, options: .atomic)
+        if fm.fileExists(atPath: destURL.path) {
+            _ = try fm.replaceItemAt(destURL, withItemAt: tempURL, backupItemName: nil, options: [])
+        } else {
+            try fm.moveItem(at: tempURL, to: destURL)
+        }
+    }
+
+    private static func hasZipMagicBytes(_ data: Data) -> Bool {
+        guard data.count >= 4 else { return false }
+        let b0 = data[data.startIndex]
+        let b1 = data[data.index(data.startIndex, offsetBy: 1)]
+        let b2 = data[data.index(data.startIndex, offsetBy: 2)]
+        let b3 = data[data.index(data.startIndex, offsetBy: 3)]
+        guard b0 == 0x50 && b1 == 0x4B else { return false }
+        return (b2 == 0x03 && b3 == 0x04) || (b2 == 0x05 && b3 == 0x06) || (b2 == 0x07 && b3 == 0x08)
+    }
+
+    static func writeAutoBackup(zipBase64: String, metaObject: JSObject?, metaJson: String?) -> [String: Any] {
+        guard !zipBase64.isEmpty,
+              let zipData = Data(base64Encoded: zipBase64, options: .ignoreUnknownCharacters),
+              !zipData.isEmpty else {
+            return ["ok": false, "error": "invalid_zip_base64"]
+        }
+        guard zipData.count <= maxWriteZipBytes else {
+            return ["ok": false, "error": "backup_zip_too_large"]
+        }
+        guard hasZipMagicBytes(zipData) else {
+            return ["ok": false, "error": "invalid_zip_magic"]
+        }
+
+        let metaData: Data
+        if let metaObject = metaObject {
+            guard JSONSerialization.isValidJSONObject(metaObject),
+                  let serialized = try? JSONSerialization.data(withJSONObject: metaObject, options: [.sortedKeys]) else {
+                return ["ok": false, "error": "invalid_meta_json"]
+            }
+            metaData = serialized
+        } else if let metaJson = metaJson?.trimmingCharacters(in: .whitespacesAndNewlines), !metaJson.isEmpty,
+                  let parsed = metaJson.data(using: .utf8),
+                  (try? JSONSerialization.jsonObject(with: parsed)) != nil {
+            metaData = parsed
+        } else {
+            let fallback: [String: Any] = [
+                "updatedAt": isoFormatter.string(from: Date()),
+                "sizeBytes": zipData.count
+            ]
+            metaData = (try? JSONSerialization.data(withJSONObject: fallback, options: [.sortedKeys])) ?? Data("{}".utf8)
+        }
+
+        lock.lock()
+        defer { lock.unlock() }
+
+        do {
+            let dirURL = try ensureAutoBackupDir()
+            let zipURL = try safeChildURL(named: latestZipName, in: dirURL)
+            let metaURL = try safeChildURL(named: metaFileName, in: dirURL)
+
+            try writeAtomically(data: zipData, to: zipURL, in: dirURL)
+            try writeAtomically(data: metaData, to: metaURL, in: dirURL)
+
+            return [
+                "ok": true,
+                "path": "AutoBackup/\(latestZipName)",
+                "sizeBytes": zipData.count,
+                "writtenAt": isoFormatter.string(from: Date())
+            ]
+        } catch {
+            return [
+                "ok": false,
+                "error": error.localizedDescription
+            ]
+        }
+    }
+
+    static func readAutoBackupMeta() -> [String: Any] {
+        lock.lock()
+        defer { lock.unlock() }
+
+        do {
+            let dirURL = try ensureAutoBackupDir()
+            let metaURL = try safeChildURL(named: metaFileName, in: dirURL)
+            let fm = FileManager.default
+            guard fm.fileExists(atPath: metaURL.path) else {
+                return ["exists": false, "meta": NSNull()]
+            }
+            let attrs = try fm.attributesOfItem(atPath: metaURL.path)
+            guard (attrs[.type] as? FileAttributeType) == .typeRegular else {
+                return ["exists": false, "meta": NSNull()]
+            }
+            let data = try Data(contentsOf: metaURL)
+            guard data.count <= 2 * 1024 * 1024 else {
+                return ["exists": false, "meta": NSNull()]
+            }
+            let parsed = try JSONSerialization.jsonObject(with: data)
+            guard let dict = parsed as? [String: Any] else {
+                return ["exists": false, "meta": NSNull()]
+            }
+            var response: [String: Any] = [
+                "exists": true,
+                "meta": dict
+            ]
+            if let modified = attrs[.modificationDate] as? Date {
+                response["updatedAt"] = isoFormatter.string(from: modified)
+            }
+            let zipURL = try safeChildURL(named: latestZipName, in: dirURL)
+            if let zipAttrs = try? fm.attributesOfItem(atPath: zipURL.path),
+               let zipSize = zipAttrs[.size] as? NSNumber {
+                response["sizeBytes"] = zipSize.intValue
+            }
+            return response
+        } catch {
+            return ["exists": false, "meta": NSNull()]
+        }
+    }
+
+    static func checkPendingRestore() -> [String: Any] {
+        lock.lock()
+        defer { lock.unlock() }
+
+        do {
+            let dirURL = try ensureAutoBackupDir()
+            let restoreURL = try safeChildURL(named: pendingRestoreName, in: dirURL)
+            let fm = FileManager.default
+            guard fm.fileExists(atPath: restoreURL.path) else {
+                return ["exists": false]
+            }
+            let attrs = try fm.attributesOfItem(atPath: restoreURL.path)
+            guard (attrs[.type] as? FileAttributeType) == .typeRegular,
+                  let sizeNum = attrs[.size] as? NSNumber,
+                  sizeNum.intValue > 0,
+                  sizeNum.intValue <= maxWriteZipBytes else {
+                return ["exists": false]
+            }
+            var result: [String: Any] = [
+                "exists": true,
+                "sizeBytes": sizeNum.intValue
+            ]
+            if let modified = attrs[.modificationDate] as? Date {
+                result["modifiedAt"] = isoFormatter.string(from: modified)
+            }
+            return result
+        } catch {
+            return ["exists": false]
+        }
+    }
+
+    static func readPendingRestore() -> [String: Any] {
+        lock.lock()
+        defer { lock.unlock() }
+
+        do {
+            let dirURL = try ensureAutoBackupDir()
+            let restoreURL = try safeChildURL(named: pendingRestoreName, in: dirURL)
+            let fm = FileManager.default
+            guard fm.fileExists(atPath: restoreURL.path) else {
+                return ["ok": false, "exists": false, "error": "pending_restore_not_found"]
+            }
+            let attrs = try fm.attributesOfItem(atPath: restoreURL.path)
+            guard (attrs[.type] as? FileAttributeType) == .typeRegular,
+                  let sizeNum = attrs[.size] as? NSNumber,
+                  sizeNum.intValue > 0 else {
+                return ["ok": false, "exists": false, "error": "invalid_pending_restore_file"]
+            }
+            guard sizeNum.intValue <= maxReadBridgeZipBytes else {
+                return ["ok": false, "exists": true, "sizeBytes": sizeNum.intValue, "error": "file_too_large"]
+            }
+            let data = try Data(contentsOf: restoreURL, options: [.mappedIfSafe])
+            guard hasZipMagicBytes(data) else {
+                return ["ok": false, "exists": true, "sizeBytes": data.count, "error": "invalid_zip_magic"]
+            }
+            return [
+                "ok": true,
+                "exists": true,
+                "zipBase64": data.base64EncodedString(),
+                "sizeBytes": data.count
+            ]
+        } catch {
+            return ["ok": false, "exists": false, "error": error.localizedDescription]
+        }
+    }
+
+    static func consumePendingRestore() -> [String: Any] {
+        lock.lock()
+        defer { lock.unlock() }
+
+        do {
+            let dirURL = try ensureAutoBackupDir()
+            let restoreURL = try safeChildURL(named: pendingRestoreName, in: dirURL)
+            let fm = FileManager.default
+            guard fm.fileExists(atPath: restoreURL.path) else {
+                return ["ok": true, "removed": false]
+            }
+            try fm.removeItem(at: restoreURL)
+            return ["ok": true, "removed": true]
+        } catch {
+            return ["ok": false, "removed": false, "error": error.localizedDescription]
+        }
     }
 }
 
@@ -2994,6 +4157,60 @@ private struct FloatingActionBarView: View {
 // MARK: - 统一原生浮层协调器（UITabBar + 独立左中右顶栏 + 底部悬浮操作栏）
 
 @MainActor
+private final class VerticalDockModel: ObservableObject {
+    @Published var activeIndex: Int = 0
+    @Published var titles: [String] = nativeTabDescriptors.map { $0.title }
+    var onSelect: ((Int) -> Void)?
+}
+
+private struct VerticalDockView: View {
+    @ObservedObject var model: VerticalDockModel
+
+    var body: some View {
+        VStack(spacing: 6) {
+            ForEach(nativeTabDescriptors, id: \.index) { item in
+                let isSelected = model.activeIndex == item.index
+                let label = item.index < model.titles.count ? model.titles[item.index] : item.title
+                Button {
+                    let generator = UISelectionFeedbackGenerator()
+                    generator.selectionChanged()
+                    model.onSelect?(item.index)
+                } label: {
+                    ZStack {
+                        if isSelected {
+                            Circle()
+                                .fill(Color.accentColor.opacity(0.18))
+                        }
+                        Image(systemName: item.systemImage)
+                            .font(.system(size: 17, weight: isSelected ? .semibold : .medium))
+                            .foregroundStyle(isSelected ? Color.accentColor : Color.primary)
+                    }
+                    .frame(width: 40, height: 40)
+                    .contentShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(label)
+                .accessibilityAddTraits(isSelected ? [.isSelected] : [])
+            }
+        }
+        .padding(.vertical, 6)
+        .padding(.horizontal, 4)
+        .frame(width: 48)
+        .modifier(
+            NativeLiquidGlassSurfaceModifier(
+                shape: .capsule,
+                role: .default,
+                interactive: true,
+                fallbackRegular: true
+            )
+        )
+        .transaction { transaction in
+            transaction.animation = nil
+        }
+    }
+}
+
+@MainActor
 private final class NativeTabBarCoordinator: NSObject, UITabBarControllerDelegate {
     private let onSelect: (Int) -> Void
     private let onFloatingActionPress: () -> Void
@@ -3005,11 +4222,13 @@ private final class NativeTabBarCoordinator: NSObject, UITabBarControllerDelegat
     private weak var hostParentVC: UIViewController?
     private var tabBarOverlayView: PassThroughTabOverlayView?
     private var tabBarController: UITabBarController?
+    private var verticalDockHostController: UIHostingController<VerticalDockView>?
     private var floatingBarHostController: UIHostingController<FloatingActionBarView>?
     private var topLeftHostController: UIHostingController<TopBarClusterView>?
     private var topCenterHostController: UIHostingController<TopBarCenterView>?
     private var topRightHostController: UIHostingController<TopBarClusterView>?
 
+    private let verticalDockModel = VerticalDockModel()
     private let floatingBarModel = FloatingActionBarModel()
     private let topLeftModel = TopBarClusterModel()
     private let topCenterModel = TopBarCenterModel()
@@ -3021,9 +4240,17 @@ private final class NativeTabBarCoordinator: NSObject, UITabBarControllerDelegat
     private var cachedTopBarByTab: [Int: NativeTopBarSnapshot] = [:]
     private var readyTabs: Set<Int> = []
     private var currentTopBarSnapshot: NativeTopBarSnapshot?
+    private var lastTopBarCenterSuppressed = false
     private var suppressTopBarAnimationUntil: TimeInterval = 0
     private var isTabBarVisible = false
+    private var isSubpageMode = false
     private var visibilityTransitionToken = 0
+    private var swipeBackGestureActive = false
+    private var currentVerticalBarEdge: NativeVerticalBarEdge = .none
+    private var currentVerticalBarInsetPt: CGFloat = 0
+    private var isUsingVerticalDock: Bool {
+        currentVerticalBarEdge == .left || currentVerticalBarEdge == .right
+    }
     private var isFloatingBarVisible = false
     private var currentDefaultSaveButtonTitle: String = "存入错题本"
     private var floatingBarTransitionToken = 0
@@ -3031,6 +4258,7 @@ private final class NativeTabBarCoordinator: NSObject, UITabBarControllerDelegat
     private var topBarTransitionToken = 0
 
     private var overlayConstraints: [NSLayoutConstraint] = []
+    private var verticalDockConstraints: [NSLayoutConstraint] = []
     private var floatingBarConstraints: [NSLayoutConstraint] = []
     private var floatingBarBottomConstraint: NSLayoutConstraint?
     private var topBarConstraints: [NSLayoutConstraint] = []
@@ -3053,6 +4281,19 @@ private final class NativeTabBarCoordinator: NSObject, UITabBarControllerDelegat
         self.onTopBarMenuSelect = onTopBarMenuSelect
         super.init()
 
+        self.verticalDockModel.onSelect = { [weak self] selectedIndex in
+            guard let self = self else { return }
+            let clamped = max(0, min(nativeTabDescriptors.count - 1, selectedIndex))
+            if clamped != self.activeTabIndex {
+                self.activeTabIndex = clamped
+                self.verticalDockModel.activeIndex = clamped
+                if let tabVC = self.tabBarController {
+                    self.applySelectedIndex(clamped, on: tabVC)
+                }
+                self.applyCachedTopBarForTabSwitch(to: clamped)
+            }
+            self.onSelect(clamped)
+        }
         self.floatingBarModel.onPress = { [weak self] in
             self?.onFloatingActionPress()
         }
@@ -3101,6 +4342,7 @@ private final class NativeTabBarCoordinator: NSObject, UITabBarControllerDelegat
                 }
             }
             self.tabTitles = resolved
+            self.verticalDockModel.titles = resolved
             if let controllers = tabBarController?.viewControllers {
                 performWithoutImplicitAnimation {
                     for idx in 0..<min(controllers.count, resolved.count) {
@@ -3139,6 +4381,308 @@ private final class NativeTabBarCoordinator: NSObject, UITabBarControllerDelegat
         }
     }
 
+    func resetAllOverlays(clearCaches: Bool, preserveTabBar: Bool = false) {
+        visibilityTransitionToken += 1
+        topBarTransitionToken += 1
+        floatingBarTransitionToken += 1
+
+        isFloatingBarVisible = false
+        isTopBarVisible = false
+        swipeBackGestureActive = false
+        isSubpageMode = false
+        currentTopBarSnapshot = nil
+        lastTopBarCenterSuppressed = false
+        suppressTopBarAnimationUntil = 0
+
+        if clearCaches {
+            readyTabs.removeAll()
+            cachedTopBarByTab.removeAll()
+        }
+
+        topLeftModel.items = []
+        topCenterModel.title = ""
+        topCenterModel.badge = ""
+        topRightModel.items = []
+        floatingBarModel.title = ""
+        floatingBarModel.subtitle = ""
+        floatingBarModel.subtitleMenu = []
+        floatingBarModel.actions = []
+
+        performWithoutImplicitAnimation {
+            let overlayViewsToHide: [UIView] = [
+                topLeftHostController?.view,
+                topCenterHostController?.view,
+                topRightHostController?.view,
+                floatingBarHostController?.view
+            ].compactMap { $0 }
+
+            for view in overlayViewsToHide {
+                view.layer.removeAllAnimations()
+                view.isUserInteractionEnabled = false
+                view.alpha = 0
+                view.transform = .identity
+                view.isHidden = true
+            }
+
+            if preserveTabBar, let tabVC = tabBarController {
+                isTabBarVisible = true
+                let dockView = verticalDockHostController?.view
+                if isUsingVerticalDock, let dockView = dockView {
+                    tabVC.view.layer.removeAllAnimations()
+                    tabVC.view.isUserInteractionEnabled = false
+                    tabVC.view.alpha = 0
+                    tabVC.view.transform = .identity
+                    tabVC.view.isHidden = true
+
+                    dockView.layer.removeAllAnimations()
+                    dockView.isHidden = false
+                    dockView.alpha = 1
+                    dockView.transform = .identity
+                    dockView.isUserInteractionEnabled = true
+                } else {
+                    dockView?.layer.removeAllAnimations()
+                    dockView?.isUserInteractionEnabled = false
+                    dockView?.alpha = 0
+                    dockView?.transform = .identity
+                    dockView?.isHidden = true
+
+                    tabVC.view.layer.removeAllAnimations()
+                    tabVC.view.isHidden = false
+                    tabVC.view.alpha = 1
+                    tabVC.view.transform = .identity
+                    tabVC.view.isUserInteractionEnabled = true
+                    tabVC.tabBar.isHidden = false
+                    tabVC.tabBar.alpha = 1
+                }
+                if let overlay = tabBarOverlayView {
+                    overlay.layer.removeAllAnimations()
+                    overlay.isHidden = false
+                    overlay.alpha = 1
+                    overlay.isUserInteractionEnabled = true
+                }
+            } else {
+                isTabBarVisible = false
+                let barViewsToHide: [UIView] = [
+                    verticalDockHostController?.view,
+                    tabBarController?.view
+                ].compactMap { $0 }
+
+                for view in barViewsToHide {
+                    view.layer.removeAllAnimations()
+                    view.isUserInteractionEnabled = false
+                    view.alpha = 0
+                    view.transform = .identity
+                    view.isHidden = true
+                }
+
+                if let overlay = tabBarOverlayView {
+                    overlay.layer.removeAllAnimations()
+                    overlay.isUserInteractionEnabled = false
+                    overlay.isHidden = true
+                }
+            }
+        }
+    }
+
+    func applyVerticalBarEdge(_ edge: NativeVerticalBarEdge, insetPt: CGFloat) {
+        let edgeChanged = currentVerticalBarEdge != edge
+        let insetChanged = abs(currentVerticalBarInsetPt - insetPt) >= 0.5
+        guard edgeChanged || insetChanged else {
+            return
+        }
+        currentVerticalBarEdge = edge
+        currentVerticalBarInsetPt = max(0, insetPt)
+
+        guard let overlay = tabBarOverlayView,
+              let tabVC = tabBarController else {
+            return
+        }
+
+        if isUsingVerticalDock, let parentVC = hostParentVC {
+            ensureVerticalDockMounted(in: parentVC)
+        }
+
+        if let dockView = verticalDockHostController?.view {
+            activateVerticalDockConstraints(dockView: dockView, overlay: overlay)
+        }
+
+        visibilityTransitionToken += 1
+        let transitionToken = visibilityTransitionToken
+        syncTabBarPresentationMode(animated: true, token: transitionToken)
+
+        if let barView = floatingBarHostController?.view {
+            activateFloatingBarConstraints(barView: barView, overlay: overlay, tabBar: tabVC.tabBar)
+        }
+    }
+
+    private func ensureVerticalDockMounted(in parentVC: UIViewController) {
+        guard let overlay = tabBarOverlayView else {
+            return
+        }
+        if let existingHost = verticalDockHostController {
+            if existingHost.parent !== parentVC {
+                existingHost.willMove(toParent: nil)
+                existingHost.removeFromParent()
+                parentVC.addChild(existingHost)
+                existingHost.didMove(toParent: parentVC)
+            }
+            if existingHost.view.superview !== overlay {
+                NSLayoutConstraint.deactivate(verticalDockConstraints)
+                verticalDockConstraints.removeAll()
+                existingHost.view.removeFromSuperview()
+                overlay.addSubview(existingHost.view)
+                activateVerticalDockConstraints(dockView: existingHost.view, overlay: overlay)
+            }
+            overlay.targetVerticalDockView = existingHost.view
+            return
+        }
+
+        let hostVC = makeTransparentHostingController(rootView: VerticalDockView(model: verticalDockModel))
+        parentVC.addChild(hostVC)
+        overlay.addSubview(hostVC.view)
+        activateVerticalDockConstraints(dockView: hostVC.view, overlay: overlay)
+        hostVC.didMove(toParent: parentVC)
+        overlay.targetVerticalDockView = hostVC.view
+        verticalDockHostController = hostVC
+    }
+
+    private func activateVerticalDockConstraints(dockView: UIView, overlay: UIView) {
+        NSLayoutConstraint.deactivate(verticalDockConstraints)
+        verticalDockConstraints.removeAll()
+
+        let safeGuide = overlay.safeAreaLayoutGuide
+        let edgeMargin: CGFloat = 8
+        let edgeConstraint: NSLayoutConstraint
+        if currentVerticalBarEdge == .left {
+            edgeConstraint = dockView.leadingAnchor.constraint(equalTo: safeGuide.leadingAnchor, constant: edgeMargin)
+        } else {
+            edgeConstraint = dockView.trailingAnchor.constraint(equalTo: safeGuide.trailingAnchor, constant: -edgeMargin)
+        }
+
+        let constraints: [NSLayoutConstraint] = [
+            edgeConstraint,
+            dockView.centerYAnchor.constraint(equalTo: safeGuide.centerYAnchor),
+            dockView.widthAnchor.constraint(equalToConstant: NativeVerticalBarDetector.defaultCapsuleWidthPt)
+        ]
+        NSLayoutConstraint.activate(constraints)
+        verticalDockConstraints = constraints
+    }
+
+    private func syncTabBarPresentationMode(animated: Bool, token: Int? = nil) {
+        guard let tabVC = tabBarController else { return }
+        let dockView = verticalDockHostController?.view
+        let activeToken = token ?? visibilityTransitionToken
+
+        if !isTabBarVisible {
+            performWithoutImplicitAnimation {
+                tabVC.view.layer.removeAllAnimations()
+                dockView?.layer.removeAllAnimations()
+                tabVC.view.isUserInteractionEnabled = false
+                tabVC.view.alpha = 0
+                tabVC.view.transform = .identity
+                tabVC.view.isHidden = true
+                dockView?.isUserInteractionEnabled = false
+                dockView?.alpha = 0
+                dockView?.transform = .identity
+                dockView?.isHidden = true
+                syncOverlayVisibility()
+            }
+            return
+        }
+
+        if isUsingVerticalDock {
+            tabVC.view.layer.removeAllAnimations()
+            tabVC.view.isUserInteractionEnabled = false
+            tabVC.view.alpha = 0
+            tabVC.view.transform = .identity
+            tabVC.view.isHidden = true
+
+            if let dockView = dockView {
+                dockView.layer.removeAllAnimations()
+                dockView.isHidden = false
+                dockView.isUserInteractionEnabled = true
+                dockView.transform = .identity
+                if animated && dockView.alpha < 0.05 {
+                    dockView.alpha = 0
+                    UIView.animate(
+                        withDuration: 0.24,
+                        delay: 0,
+                        options: [.beginFromCurrentState, .curveEaseOut, .allowUserInteraction]
+                    ) {
+                        dockView.alpha = 1
+                    } completion: { [weak self] _ in
+                        guard let self = self,
+                              self.visibilityTransitionToken == activeToken,
+                              self.isTabBarVisible,
+                              self.isUsingVerticalDock else {
+                            return
+                        }
+                        dockView.alpha = 1
+                        dockView.isHidden = false
+                        dockView.isUserInteractionEnabled = true
+                        dockView.transform = .identity
+                        if let overlay = self.tabBarOverlayView {
+                            overlay.isHidden = false
+                            overlay.alpha = 1
+                            overlay.isUserInteractionEnabled = true
+                        }
+                    }
+                } else {
+                    dockView.alpha = 1
+                }
+            }
+        } else {
+            dockView?.layer.removeAllAnimations()
+            dockView?.isUserInteractionEnabled = false
+            dockView?.alpha = 0
+            dockView?.transform = .identity
+            dockView?.isHidden = true
+
+            tabVC.view.layer.removeAllAnimations()
+            tabVC.view.isHidden = false
+            tabVC.view.isUserInteractionEnabled = true
+            tabVC.view.transform = .identity
+            tabVC.tabBar.isHidden = false
+            tabVC.tabBar.alpha = 1
+            if let overlay = tabBarOverlayView {
+                overlay.isHidden = false
+                overlay.alpha = 1
+                overlay.isUserInteractionEnabled = true
+            }
+            if animated && tabVC.view.alpha < 0.05 {
+                tabVC.view.alpha = 0
+                UIView.animate(
+                    withDuration: 0.24,
+                    delay: 0,
+                    options: [.beginFromCurrentState, .curveEaseOut, .allowUserInteraction]
+                ) {
+                    tabVC.view.alpha = 1
+                } completion: { [weak self] _ in
+                    guard let self = self,
+                          self.visibilityTransitionToken == activeToken,
+                          self.isTabBarVisible,
+                          !self.isUsingVerticalDock else {
+                        return
+                    }
+                    tabVC.view.alpha = 1
+                    tabVC.view.isHidden = false
+                    tabVC.view.isUserInteractionEnabled = true
+                    tabVC.tabBar.isHidden = false
+                    tabVC.tabBar.alpha = 1
+                    tabVC.view.transform = .identity
+                    if let overlay = self.tabBarOverlayView {
+                        overlay.isHidden = false
+                        overlay.alpha = 1
+                        overlay.isUserInteractionEnabled = true
+                    }
+                }
+            } else {
+                tabVC.view.alpha = 1
+            }
+        }
+        syncOverlayVisibility()
+    }
+
     func teardown() {
         let center = NotificationCenter.default
         for observer in keyboardObservers {
@@ -3148,6 +4692,9 @@ private final class NativeTabBarCoordinator: NSObject, UITabBarControllerDelegat
 
         NSLayoutConstraint.deactivate(topBarConstraints)
         topBarConstraints.removeAll()
+
+        NSLayoutConstraint.deactivate(verticalDockConstraints)
+        verticalDockConstraints.removeAll()
 
         NSLayoutConstraint.deactivate(floatingBarConstraints)
         floatingBarConstraints.removeAll()
@@ -3159,6 +4706,7 @@ private final class NativeTabBarCoordinator: NSObject, UITabBarControllerDelegat
         detachChildHost(&topLeftHostController)
         detachChildHost(&topCenterHostController)
         detachChildHost(&topRightHostController)
+        detachChildHost(&verticalDockHostController)
         detachChildHost(&floatingBarHostController)
 
         if let tabVC = tabBarController {
@@ -3171,6 +4719,7 @@ private final class NativeTabBarCoordinator: NSObject, UITabBarControllerDelegat
 
         tabBarOverlayView?.targetTabBar = nil
         tabBarOverlayView?.targetTabBarContainerView = nil
+        tabBarOverlayView?.targetVerticalDockView = nil
         tabBarOverlayView?.targetFloatingBarView = nil
         tabBarOverlayView?.targetTopLeftView = nil
         tabBarOverlayView?.targetTopCenterView = nil
@@ -3180,9 +4729,14 @@ private final class NativeTabBarCoordinator: NSObject, UITabBarControllerDelegat
         hostParentVC = nil
 
         isTabBarVisible = false
+        isSubpageMode = false
         isFloatingBarVisible = false
         isTopBarVisible = false
+        swipeBackGestureActive = false
+        currentVerticalBarEdge = .none
+        currentVerticalBarInsetPt = 0
         currentTopBarSnapshot = nil
+        lastTopBarCenterSuppressed = false
         readyTabs.removeAll()
         cachedTopBarByTab.removeAll()
         suppressTopBarAnimationUntil = 0
@@ -3211,72 +4765,74 @@ private final class NativeTabBarCoordinator: NSObject, UITabBarControllerDelegat
             applySelectedIndex(targetIndex, on: tabVC)
         }
 
+        if isUsingVerticalDock {
+            ensureVerticalDockMounted(in: parentVC)
+        }
+
         if let superview = overlay.superview {
             superview.bringSubviewToFront(overlay)
         }
 
+        let dockView = verticalDockHostController?.view
+        tabVC.view.layer.removeAllAnimations()
+        tabVC.view.transform = .identity
+        dockView?.layer.removeAllAnimations()
+        dockView?.transform = .identity
+
         visibilityTransitionToken += 1
-        let wasHidden = !isTabBarVisible || tabVC.view.isHidden || tabVC.view.alpha < 0.05
+        let token = visibilityTransitionToken
+        let activeBarView: UIView? = isUsingVerticalDock ? dockView : tabVC.view
+        let isAlreadyCrispVisible = !(activeBarView?.isHidden ?? true) && ((activeBarView?.alpha ?? 0) >= 0.95)
+        let shouldAnimateShow = !isAlreadyCrispVisible && (!isTabBarVisible || (activeBarView?.isHidden ?? true) || ((activeBarView?.alpha ?? 0) < 0.05))
+        isSubpageMode = false
+        swipeBackGestureActive = false
         isTabBarVisible = true
 
-        syncOverlayVisibility()
-        tabVC.view.isHidden = false
-        tabVC.view.isUserInteractionEnabled = true
+        syncTabBarPresentationMode(animated: shouldAnimateShow, token: token)
 
-        // 若悬浮操作栏已挂载，同步将其底部锚点切回 tabBar.topAnchor
+        // 若悬浮操作栏已挂载，同步将其底部锚点按当前 Dock 模式刷新
         if let barView = floatingBarHostController?.view {
             activateFloatingBarConstraints(barView: barView, overlay: overlay, tabBar: tabVC.tabBar)
-        }
-
-        if wasHidden {
-            tabVC.view.alpha = 0
-            UIView.animate(
-                withDuration: 0.28,
-                delay: 0,
-                options: [.beginFromCurrentState, .curveEaseOut, .allowUserInteraction]
-            ) {
-                tabVC.view.alpha = 1
-            }
-        } else {
-            tabVC.view.alpha = 1
         }
     }
 
     func hide() {
+        isSubpageMode = true
+        isTabBarVisible = false
+        swipeBackGestureActive = false
+        visibilityTransitionToken += 1
+
         guard let overlay = tabBarOverlayView,
               let tabVC = tabBarController else {
-            isTabBarVisible = false
             syncOverlayVisibility()
             return
         }
 
-        visibilityTransitionToken += 1
-        let token = visibilityTransitionToken
-        isTabBarVisible = false
+        let dockView = verticalDockHostController?.view
 
-        // 仅隐藏底栏自身，绝不误伤独立可见的顶栏或悬浮操作栏；若悬浮栏已挂载则立即按当前 isTabBarVisible 同步锚点
-        tabVC.view.isUserInteractionEnabled = false
-        if !isFloatingBarVisible && !isTopBarVisible {
-            overlay.isUserInteractionEnabled = false
-        }
-        if let barView = floatingBarHostController?.view {
-            activateFloatingBarConstraints(barView: barView, overlay: overlay, tabBar: tabVC.tabBar)
-        }
+        // 同步立即隐藏底栏与竖向 Dock，彻底消除子页内 0.2s 淡出残留透底竞态；
+        // 绝不误伤独立可见的顶栏或悬浮操作栏；若悬浮栏已挂载则立即按当前 isTabBarVisible 同步锚点
+        performWithoutImplicitAnimation {
+            tabVC.view.layer.removeAllAnimations()
+            dockView?.layer.removeAllAnimations()
 
-        UIView.animate(
-            withDuration: 0.2,
-            delay: 0,
-            options: [.beginFromCurrentState, .curveEaseInOut]
-        ) {
+            tabVC.view.isUserInteractionEnabled = false
             tabVC.view.alpha = 0
-        } completion: { [weak self] _ in
-            guard let self = self,
-                  self.visibilityTransitionToken == token,
-                  !self.isTabBarVisible else {
-                return
-            }
+            tabVC.view.transform = .identity
             tabVC.view.isHidden = true
-            self.syncOverlayVisibility()
+
+            dockView?.isUserInteractionEnabled = false
+            dockView?.alpha = 0
+            dockView?.transform = .identity
+            dockView?.isHidden = true
+
+            if !isFloatingBarVisible && !isTopBarVisible {
+                overlay.isUserInteractionEnabled = false
+            }
+            if let barView = floatingBarHostController?.view {
+                activateFloatingBarConstraints(barView: barView, overlay: overlay, tabBar: tabVC.tabBar)
+            }
+            syncOverlayVisibility()
         }
     }
 
@@ -3292,15 +4848,184 @@ private final class NativeTabBarCoordinator: NSObject, UITabBarControllerDelegat
         }
     }
 
+    func setSwipeBackProgress(progress: Double, active: Bool, committed: Bool = false) {
+        if !active && committed {
+            commitSwipeBackPop()
+            return
+        }
+
+        guard let overlay = tabBarOverlayView else {
+            if !active {
+                swipeBackGestureActive = false
+            }
+            return
+        }
+
+        let p = CGFloat(progress.isFinite ? min(max(progress, 0.0), 1.0) : 0.0)
+        var topSlots: [(view: UIView, hasContent: Bool, interactive: Bool)] = []
+        if let leftView = topLeftHostController?.view {
+            topSlots.append((leftView, !topLeftModel.items.isEmpty, true))
+        }
+        if let centerView = topCenterHostController?.view {
+            topSlots.append((centerView, !topCenterModel.title.isEmpty || !topCenterModel.badge.isEmpty, false))
+        }
+        if let rightView = topRightHostController?.view {
+            topSlots.append((rightView, !topRightModel.items.isEmpty, true))
+        }
+
+        if active {
+            if !swipeBackGestureActive {
+                swipeBackGestureActive = true
+                visibilityTransitionToken += 1
+                topBarTransitionToken += 1
+            }
+            performWithoutImplicitAnimation {
+                // 统一按完整拖拽宽度平移所有可见 TopBar 槽位并单调淡出，彻底避免「<」滞留左侧
+                let dx = overlay.bounds.width * p
+                let topAlpha = max(0, 1 - p * 1.4)
+                for slot in topSlots {
+                    slot.view.layer.removeAllAnimations()
+                    slot.view.isUserInteractionEnabled = false
+                    if isTopBarVisible && slot.hasContent {
+                        slot.view.isHidden = false
+                        slot.view.transform = CGAffineTransform(translationX: dx, y: 0)
+                        slot.view.alpha = topAlpha
+                    } else {
+                        slot.view.alpha = 0
+                        slot.view.isHidden = true
+                        slot.view.transform = .identity
+                    }
+                }
+
+                if let tabVC = tabBarController, !isTabBarVisible {
+                    let dockView = verticalDockHostController?.view
+                    let activeBarView: UIView? = isUsingVerticalDock ? dockView : tabVC.view
+                    let inactiveBarView: UIView? = isUsingVerticalDock ? tabVC.view : dockView
+
+                    inactiveBarView?.layer.removeAllAnimations()
+                    inactiveBarView?.isUserInteractionEnabled = false
+                    inactiveBarView?.alpha = 0
+                    inactiveBarView?.transform = .identity
+                    inactiveBarView?.isHidden = true
+
+                    if p <= 0.02 {
+                        activeBarView?.layer.removeAllAnimations()
+                        activeBarView?.isUserInteractionEnabled = false
+                        activeBarView?.alpha = 0
+                        activeBarView?.transform = .identity
+                        activeBarView?.isHidden = true
+                    } else if let activeBarView = activeBarView {
+                        let barProgress = min(1, max(0, (p - 0.02) / 0.98))
+                        overlay.layer.removeAllAnimations()
+                        overlay.isHidden = false
+                        overlay.alpha = 1
+                        overlay.isUserInteractionEnabled = false
+
+                        activeBarView.layer.removeAllAnimations()
+                        activeBarView.isHidden = false
+                        activeBarView.isUserInteractionEnabled = false
+                        activeBarView.alpha = barProgress
+                        if isUsingVerticalDock {
+                            let slideSign: CGFloat = currentVerticalBarEdge == .left ? -1 : 1
+                            activeBarView.transform = CGAffineTransform(translationX: slideSign * (1 - barProgress) * 18, y: 0)
+                        } else {
+                            tabVC.tabBar.isHidden = false
+                            tabVC.tabBar.alpha = 1
+                            activeBarView.transform = CGAffineTransform(translationX: 0, y: (1 - barProgress) * 18)
+                        }
+                    }
+                }
+            }
+            return
+        }
+
+        // active == false && committed == false（取消回弹）
+        guard swipeBackGestureActive else {
+            return
+        }
+        swipeBackGestureActive = false
+
+        performWithoutImplicitAnimation {
+            for slot in topSlots {
+                slot.view.layer.removeAllAnimations()
+                slot.view.transform = .identity
+                let visible = isTopBarVisible && slot.hasContent
+                slot.view.isHidden = !visible
+                slot.view.alpha = visible ? 1 : 0
+                slot.view.isUserInteractionEnabled = visible && slot.interactive
+            }
+
+            tabBarController?.view.transform = .identity
+            verticalDockHostController?.view.transform = .identity
+            visibilityTransitionToken += 1
+            syncTabBarPresentationMode(animated: false, token: visibilityTransitionToken)
+        }
+    }
+
+    func commitSwipeBackPop() {
+        swipeBackGestureActive = false
+        isSubpageMode = false
+        isTopBarVisible = false
+        currentTopBarSnapshot = nil
+        lastTopBarCenterSuppressed = false
+        topBarTransitionToken += 1
+        visibilityTransitionToken += 1
+        isTabBarVisible = true
+
+        performWithoutImplicitAnimation {
+            let topViews: [UIView] = [
+                topLeftHostController?.view,
+                topCenterHostController?.view,
+                topRightHostController?.view
+            ].compactMap { $0 }
+            for view in topViews {
+                view.layer.removeAllAnimations()
+                view.isUserInteractionEnabled = false
+                view.alpha = 0
+                view.transform = .identity
+                view.isHidden = true
+            }
+
+            if let tabVC = tabBarController {
+                let dockView = verticalDockHostController?.view
+                if isUsingVerticalDock, let dockView = dockView {
+                    tabVC.view.layer.removeAllAnimations()
+                    tabVC.view.isUserInteractionEnabled = false
+                    tabVC.view.alpha = 0
+                    tabVC.view.transform = .identity
+                    tabVC.view.isHidden = true
+
+                    dockView.layer.removeAllAnimations()
+                    dockView.transform = .identity
+                    dockView.alpha = 1
+                    dockView.isHidden = false
+                    dockView.isUserInteractionEnabled = true
+                } else {
+                    dockView?.layer.removeAllAnimations()
+                    dockView?.isUserInteractionEnabled = false
+                    dockView?.alpha = 0
+                    dockView?.transform = .identity
+                    dockView?.isHidden = true
+
+                    tabVC.view.layer.removeAllAnimations()
+                    tabVC.view.transform = .identity
+                    tabVC.view.alpha = 1
+                    tabVC.view.isHidden = false
+                    tabVC.view.isUserInteractionEnabled = true
+                    tabVC.tabBar.isHidden = false
+                    tabVC.tabBar.alpha = 1
+                }
+            }
+            syncOverlayVisibility()
+        }
+    }
+
     // MARK: - Top Bar
 
-    /// 切 Tab 瞬间在同一主线程周期内立即隐藏前一个 Tab 的顶栏与悬浮操作栏，
-    /// 不提前抢跑渲染目标 Tab 缓存顶栏，等待 Web 首帧完成 DOM 切换与合成后再提交唯一最终态 TopBar，
-    /// 彻底杜绝原生按钮抢跑压在上一页大标题上叠字与二次跳变闪烁。
+    /// 切 Tab 瞬间仅打开短窗口抑制过渡动画，不再提前隐藏当前顶栏与悬浮操作栏；
+    /// 等待 Web 在同一 React commit 帧提交目标 Tab 的最终态后零动画直切或收起，避免提前抽走造成空白闪烁。
     private func applyCachedTopBarForTabSwitch(to targetIndex: Int) {
-        suppressTopBarAnimationUntil = ProcessInfo.processInfo.systemUptime + 0.40
-        hideFloatingActionBar(animated: false)
-        hideTopBar(clearTabIndex: nil, animated: false)
+        suppressTopBarAnimationUntil = ProcessInfo.processInfo.systemUptime + 0.25
     }
 
     func setTopBar(
@@ -3334,7 +5059,7 @@ private final class NativeTabBarCoordinator: NSObject, UITabBarControllerDelegat
         }
 
         let hasLeft = !leftItems.isEmpty
-        let hasCenter = !centerTitle.isEmpty || !centerBadge.isEmpty
+        let rawHasCenter = !centerTitle.isEmpty || !centerBadge.isEmpty
         let hasRight = !rightItems.isEmpty
 
         if snapshot.isEmpty {
@@ -3345,18 +5070,44 @@ private final class NativeTabBarCoordinator: NSObject, UITabBarControllerDelegat
         ensureMounted(in: parentVC)
         ensureTopBarMounted(in: parentVC)
 
-        // 若切 Tab 时原生已同步展示完全相同的缓存态，跳过冗余重排，防止无谓闪烁
-        if isTopBarVisible && currentTopBarSnapshot == snapshot {
-            if let overlay = tabBarOverlayView, let superview = overlay.superview {
-                superview.bringSubviewToFront(overlay)
-            }
-            return
-        }
-
         guard let overlay = tabBarOverlayView,
               let leftView = topLeftHostController?.view,
               let centerView = topCenterHostController?.view,
               let rightView = topRightHostController?.view else {
+            return
+        }
+
+        // 依据当前安全区宽度预估中间标题胶囊可用空间，避免窄屏或右侧按钮 ≥3 个时挤压成「...」死胶囊
+        let safeWidth: CGFloat = {
+            let guideWidth = overlay.safeAreaLayoutGuide.layoutFrame.width
+            if guideWidth > 0 { return guideWidth }
+            if overlay.bounds.width > 0 { return overlay.bounds.width }
+            return parentVC.view.bounds.width
+        }()
+        let estimateClusterWidth: ([NativeTopBarItemSpec], CGFloat) -> CGFloat = { items, textItemWidth in
+            guard !items.isEmpty else { return 0 }
+            let widths = items.reduce(CGFloat(0)) { acc, item in
+                acc + (item.title.isEmpty ? 44 : textItemWidth)
+            }
+            let spacing = CGFloat(max(0, items.count - 1)) * 6
+            return widths + spacing + 8
+        }
+        let horizontalPadding: CGFloat = 32
+        let availableCenterWidth = safeWidth
+            - horizontalPadding
+            - estimateClusterWidth(leftItems, 76)
+            - estimateClusterWidth(rightItems, 84)
+        let shouldSuppressCenter = rawHasCenter && (
+            (safeWidth > 0 && rightItems.count >= 3 && safeWidth < 460)
+                || (safeWidth > 0 && availableCenterWidth < 72)
+        )
+        let hasCenter = rawHasCenter && !shouldSuppressCenter
+
+        // 若切 Tab 时原生已同步展示完全相同的缓存态且标题显隐状态未变，跳过冗余重排，防止无谓闪烁
+        if isTopBarVisible && currentTopBarSnapshot == snapshot && lastTopBarCenterSuppressed == shouldSuppressCenter {
+            if let superview = overlay.superview {
+                superview.bringSubviewToFront(overlay)
+            }
             return
         }
 
@@ -3365,10 +5116,11 @@ private final class NativeTabBarCoordinator: NSObject, UITabBarControllerDelegat
 
         let updateModelsAndLayout = {
             self.topLeftModel.items = leftItems
-            self.topCenterModel.title = centerTitle
-            self.topCenterModel.badge = centerBadge
+            self.topCenterModel.title = hasCenter ? centerTitle : ""
+            self.topCenterModel.badge = hasCenter ? centerBadge : ""
             self.topRightModel.items = rightItems
             self.currentTopBarSnapshot = snapshot
+            self.lastTopBarCenterSuppressed = shouldSuppressCenter
 
             self.activateTopBarConstraints(overlay: overlay, hasLeft: hasLeft, hasRight: hasRight)
 
@@ -3466,6 +5218,7 @@ private final class NativeTabBarCoordinator: NSObject, UITabBarControllerDelegat
         }
 
         currentTopBarSnapshot = nil
+        lastTopBarCenterSuppressed = false
 
         let views = [
             topLeftHostController?.view,
@@ -3613,11 +5366,11 @@ private final class NativeTabBarCoordinator: NSObject, UITabBarControllerDelegat
 
         leftView.setContentCompressionResistancePriority(.required, for: .horizontal)
         rightView.setContentCompressionResistancePriority(.required, for: .horizontal)
-        centerView.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        centerView.setContentCompressionResistancePriority(.defaultHigh, for: .horizontal)
 
         let safeGuide = overlay.safeAreaLayoutGuide
         let centerXConstraint = centerView.centerXAnchor.constraint(equalTo: safeGuide.centerXAnchor)
-        centerXConstraint.priority = UILayoutPriority(750)
+        centerXConstraint.priority = .defaultLow
 
         var constraints: [NSLayoutConstraint] = [
             leftView.topAnchor.constraint(equalTo: safeGuide.topAnchor, constant: 4),
@@ -3781,7 +5534,7 @@ private final class NativeTabBarCoordinator: NSObject, UITabBarControllerDelegat
         }
     }
 
-    // 父容器可见性与底栏/顶栏/悬浮操作栏完全解耦：任一可见即保持父层显示与透传交互
+    // 父容器可见性与底栏/顶栏/悬浮操作栏完全解耦：严格依据目标布尔状态决定父层显隐，避免动画期间旧 isHidden 误隐藏
     private func syncOverlayVisibility() {
         guard let overlay = tabBarOverlayView else { return }
         let anyVisible = isTabBarVisible || isFloatingBarVisible || isTopBarVisible
@@ -3791,14 +5544,7 @@ private final class NativeTabBarCoordinator: NSObject, UITabBarControllerDelegat
             overlay.isUserInteractionEnabled = true
         } else {
             overlay.isUserInteractionEnabled = false
-            let tabHidden = tabBarController?.view.isHidden ?? true
-            let floatingHidden = floatingBarHostController?.view.isHidden ?? true
-            let topLeftHidden = topLeftHostController?.view.isHidden ?? true
-            let topCenterHidden = topCenterHostController?.view.isHidden ?? true
-            let topRightHidden = topRightHostController?.view.isHidden ?? true
-            if tabHidden && floatingHidden && topLeftHidden && topCenterHidden && topRightHidden {
-                overlay.isHidden = true
-            }
+            overlay.isHidden = true
         }
     }
 
@@ -3852,7 +5598,7 @@ private final class NativeTabBarCoordinator: NSObject, UITabBarControllerDelegat
             let converted = overlay.convert(currentKeyboardEndFrame, from: nil)
             if converted.minY < overlay.bounds.maxY {
                 let anchorY: CGFloat
-                if isTabBarVisible, let tabBar = tabBarController?.tabBar {
+                if isTabBarVisible && !isUsingVerticalDock, let tabBar = tabBarController?.tabBar {
                     let tabFrameInOverlay = overlay.convert(tabBar.bounds, from: tabBar)
                     anchorY = tabFrameInOverlay.minY
                 } else {
@@ -3925,20 +5671,26 @@ private final class NativeTabBarCoordinator: NSObject, UITabBarControllerDelegat
         floatingBarBottomConstraint = nil
 
         let safeGuide = overlay.safeAreaLayoutGuide
-        let bottomConstraint = isTabBarVisible
+        let bottomConstraint = (isTabBarVisible && !isUsingVerticalDock)
             ? barView.bottomAnchor.constraint(equalTo: tabBar.topAnchor, constant: -10)
             : barView.bottomAnchor.constraint(equalTo: safeGuide.bottomAnchor, constant: -10)
+
+        let dockClearance: CGFloat = isTabBarVisible && isUsingVerticalDock
+            ? (NativeVerticalBarDetector.defaultCapsuleWidthPt + 20)
+            : 12
+        let leadingPad: CGFloat = currentVerticalBarEdge == .left ? dockClearance : 12
+        let trailingPad: CGFloat = currentVerticalBarEdge == .right ? dockClearance : 12
 
         var constraints: [NSLayoutConstraint] = [
             bottomConstraint,
             barView.centerXAnchor.constraint(equalTo: safeGuide.centerXAnchor),
-            barView.leadingAnchor.constraint(greaterThanOrEqualTo: safeGuide.leadingAnchor, constant: 12),
-            barView.trailingAnchor.constraint(lessThanOrEqualTo: safeGuide.trailingAnchor, constant: -12),
+            barView.leadingAnchor.constraint(greaterThanOrEqualTo: safeGuide.leadingAnchor, constant: leadingPad),
+            barView.trailingAnchor.constraint(lessThanOrEqualTo: safeGuide.trailingAnchor, constant: -trailingPad),
             barView.widthAnchor.constraint(lessThanOrEqualToConstant: 448)
         ]
 
         if floatingBarModel.mode == .save {
-            let preferredWidth = barView.widthAnchor.constraint(equalTo: safeGuide.widthAnchor, constant: -24)
+            let preferredWidth = barView.widthAnchor.constraint(equalTo: safeGuide.widthAnchor, constant: -(leadingPad + trailingPad))
             preferredWidth.priority = .defaultHigh
             constraints.append(barView.heightAnchor.constraint(greaterThanOrEqualToConstant: 54))
             constraints.append(preferredWidth)
@@ -3975,6 +5727,7 @@ private final class NativeTabBarCoordinator: NSObject, UITabBarControllerDelegat
     private func applySelectedIndex(_ requestedIndex: Int, on tabVC: UITabBarController) {
         let clampedIndex = max(0, min(nativeTabDescriptors.count - 1, requestedIndex))
         activeTabIndex = clampedIndex
+        verticalDockModel.activeIndex = clampedIndex
         guard tabVC.selectedIndex != clampedIndex else {
             return
         }
@@ -4102,6 +5855,7 @@ private final class TransparentEmptyView: UIView {
 private final class PassThroughTabOverlayView: UIView {
     weak var targetTabBar: UITabBar?
     weak var targetTabBarContainerView: UIView?
+    weak var targetVerticalDockView: UIView?
     weak var targetFloatingBarView: UIView?
     weak var targetTopLeftView: UIView?
     weak var targetTopCenterView: UIView?
@@ -4126,6 +5880,22 @@ private final class PassThroughTabOverlayView: UIView {
             let localPoint = convert(point, to: topView)
             if topView.bounds.contains(localPoint),
                let hitView = topView.hitTest(localPoint, with: event) {
+                return hitView
+            }
+        }
+
+        // 1.5 iPhone Duo 竖向侧边悬浮 Dock 胶囊（48pt 宽）
+        if let dockView = targetVerticalDockView,
+           !dockView.isHidden,
+           dockView.alpha > 0.01,
+           dockView.isUserInteractionEnabled,
+           dockView.bounds.width > 0,
+           dockView.bounds.height > 0 {
+            let localPoint = convert(point, to: dockView)
+            let radius = min(dockView.bounds.width, dockView.bounds.height) / 2.0
+            let capsulePath = UIBezierPath(roundedRect: dockView.bounds, cornerRadius: radius)
+            if capsulePath.contains(localPoint),
+               let hitView = dockView.hitTest(localPoint, with: event) {
                 return hitView
             }
         }

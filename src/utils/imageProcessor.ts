@@ -1639,7 +1639,6 @@ export async function cropAndCleanBBox(
     }
 
     const imageData = ctx.getImageData(0, 0, dstW, dstH);
-    cleanImageBufferWithGuard(imageData, cleanMode);
 
     // 裁剪洗白后，仅抹白落入外部硬禁区（含底部 `(1)` 小问硬停带）且不与主体骨架相连的残留墨迹
     const postExclusions: PixelRect[] = [...sourceExclusionRects];
@@ -1655,25 +1654,33 @@ export async function cropAndCleanBBox(
         });
       }
     }
+
+    let cropExclusions: PixelRect[] | undefined;
+    let figureCoreRect: PixelRect | undefined;
     if (postExclusions.length > 0) {
       const outScaleX = dstW / sw;
       const outScaleY = dstH / sh;
-      const cropExclusions: PixelRect[] = postExclusions.map((r) => ({
+      cropExclusions = postExclusions.map((r) => ({
         x: (r.x - sx) * outScaleX,
         y: (r.y - sy) * outScaleY,
         width: r.width * outScaleX,
         height: r.height * outScaleY,
       }));
-      const figureCoreRect: PixelRect = {
+      figureCoreRect = {
         x: (origSx - sx) * outScaleX,
         y: (origSy - sy) * outScaleY,
         width: Math.max(1, (origEx - origSx) * outScaleX),
         height: Math.max(1, (origEy - origSy) * outScaleY),
       };
-      eraseResidualInkInExclusionBoxes(imageData, cropExclusions, figureCoreRect);
     }
 
-    ctx.putImageData(imageData, 0, 0);
+    const processedImageData = await runCleanAndEraseOffMainThread(
+      imageData,
+      cleanMode,
+      cropExclusions,
+      figureCoreRect,
+    );
+    ctx.putImageData(processedImageData, 0, 0);
 
     // 净化后的图片使用 PNG 避免文字和线条边缘出现压缩噪点
     return await canvasToBlob(canvas, 'image/png');
@@ -1693,4 +1700,104 @@ export async function cropAndCleanBBox(
       canvas.height = 0;
     }
   }
+}
+
+interface WorkerPendingTask {
+  resolve: (value: ArrayBuffer) => void;
+  reject: (err: Error) => void;
+}
+
+let sharedImageWorker: Worker | null = null;
+let imageWorkerDisabled = false;
+let imageWorkerSeq = 0;
+const imageWorkerPending = new Map<number, WorkerPendingTask>();
+
+function canUseImageWorker(): boolean {
+  return (
+    !imageWorkerDisabled &&
+    typeof window !== 'undefined' &&
+    typeof Worker !== 'undefined' &&
+    typeof OffscreenCanvas !== 'undefined'
+  );
+}
+
+function getOrCreateImageWorker(): Worker | null {
+  if (!canUseImageWorker()) return null;
+  if (sharedImageWorker) return sharedImageWorker;
+  try {
+    const worker = new Worker(new URL('../workers/imageWorker.ts', import.meta.url), {
+      type: 'module',
+    });
+    worker.onmessage = (ev: MessageEvent<{ id: number; ok: boolean; buffer?: ArrayBuffer; error?: string }>) => {
+      const msg = ev.data;
+      if (!msg || typeof msg.id !== 'number') return;
+      const pending = imageWorkerPending.get(msg.id);
+      if (!pending) return;
+      imageWorkerPending.delete(msg.id);
+      if (msg.ok && msg.buffer) {
+        pending.resolve(msg.buffer);
+      } else {
+        pending.reject(new Error(msg.error || 'imageWorker_failed'));
+      }
+    };
+    worker.onerror = () => {
+      imageWorkerDisabled = true;
+      for (const [, pending] of imageWorkerPending) {
+        pending.reject(new Error('imageWorker_error'));
+      }
+      imageWorkerPending.clear();
+      try {
+        worker.terminate();
+      } catch {
+        // ignore
+      }
+      sharedImageWorker = null;
+    };
+    sharedImageWorker = worker;
+    return worker;
+  } catch {
+    imageWorkerDisabled = true;
+    return null;
+  }
+}
+
+async function runCleanAndEraseOffMainThread(
+  imageData: ImageData,
+  cleanMode: Exclude<CleanMode, 'original'>,
+  cropExclusions?: PixelRect[],
+  figureCoreRect?: PixelRect,
+): Promise<ImageData> {
+  const worker = getOrCreateImageWorker();
+  if (worker) {
+    const copy = new Uint8ClampedArray(imageData.data.length);
+    copy.set(imageData.data);
+    const id = (imageWorkerSeq += 1);
+    try {
+      const outBuffer = await new Promise<ArrayBuffer>((resolve, reject) => {
+        imageWorkerPending.set(id, { resolve, reject });
+        worker.postMessage(
+          {
+            id,
+            type: 'clean_and_erase',
+            width: imageData.width,
+            height: imageData.height,
+            buffer: copy.buffer,
+            cleanMode,
+            cropExclusions,
+            figureCoreRect,
+          },
+          [copy.buffer],
+        );
+      });
+      return new ImageData(new Uint8ClampedArray(outBuffer), imageData.width, imageData.height);
+    } catch {
+      // Worker 失败时自动回退至主线程同步执行，绝不阻断裁剪流程
+    }
+  }
+
+  cleanImageBufferWithGuard(imageData, cleanMode);
+  if (cropExclusions && cropExclusions.length > 0 && figureCoreRect) {
+    eraseResidualInkInExclusionBoxes(imageData, cropExclusions, figureCoreRect);
+  }
+  return imageData;
 }

@@ -81,7 +81,7 @@
   overflow: visible !important;
 }
 
-/* 物理纸张基类（永远保持高对比度洁白纸面与锐利黑色印刷字） */
+/* 物理纸张基类（永远保持高对比度洁白纸面与锐利黑色印刷字，彻底隔离屏幕端字体微调与字距） */
 .print-sheet {
   box-sizing: border-box;
   margin-left: auto;
@@ -96,6 +96,11 @@
     -apple-system,
     BlinkMacSystemFont,
     sans-serif;
+  letter-spacing: normal;
+  font-feature-settings: normal;
+  font-variant-numeric: normal;
+  text-rendering: auto;
+  -webkit-text-size-adjust: 100%;
   box-shadow:
     0 20px 50px -16px rgba(15, 23, 42, 0.28),
     0 4px 12px rgba(15, 23, 42, 0.08),
@@ -115,6 +120,10 @@
 .print-page-body {
   flex: 1 1 auto;
   min-height: 0;
+}
+
+.print-sheet-page:not(.is-oversized) .print-page-body {
+  overflow: hidden;
 }
 
 /* 统一预览与打印边距：A4=12mm（内容区 186mm×273mm），B5=10mm（内容区 156mm×230mm） */
@@ -173,7 +182,8 @@
   font-size: 0.96em;
 }
 
-.print-sheet.font-mini .print-question-item {
+.print-sheet.font-mini .print-question-item,
+.print-sheet.font-mini .print-question-continuation {
   margin-bottom: 3.2mm;
   padding-bottom: 2.2mm;
 }
@@ -369,8 +379,9 @@
   width: 100%;
 }
 
-/* 单题容器 */
-.print-question-item {
+/* 单题容器（续页切片使用 .print-question-continuation 以免重复计入 .print-question-item 总题数校验） */
+.print-question-item,
+.print-question-continuation {
   position: relative;
   display: block;
   width: 100%;
@@ -383,15 +394,21 @@
 }
 
 .print-explicit-col > .print-question-item:last-child,
-.print-explicit-single > .print-question-item:last-child {
+.print-explicit-col > .print-question-continuation:last-child,
+.print-explicit-single > .print-question-item:last-child,
+.print-explicit-single > .print-question-continuation:last-child {
   border-bottom: none;
   margin-bottom: 0;
 }
 
 .print-sheet.paper-thermal80 .print-question-item,
+.print-sheet.paper-thermal80 .print-question-continuation,
 .print-sheet.paper-thermal58 .print-question-item,
+.print-sheet.paper-thermal58 .print-question-continuation,
 .print-sheet.paper-thermal80.font-mini .print-question-item,
-.print-sheet.paper-thermal58.font-mini .print-question-item {
+.print-sheet.paper-thermal80.font-mini .print-question-continuation,
+.print-sheet.paper-thermal58.font-mini .print-question-item,
+.print-sheet.paper-thermal58.font-mini .print-question-continuation {
   margin-bottom: 3mm;
   padding-bottom: 2.5mm;
   border-bottom: 0.75pt dashed #000000;
@@ -681,7 +698,8 @@
   border-top: 1.2pt dashed #000000;
 }
 
-.print-answer-item {
+.print-answer-item,
+.print-answer-continuation {
   display: block;
   width: 100%;
   box-sizing: border-box;
@@ -693,12 +711,16 @@
 }
 
 .paper-thermal80 .print-answer-item,
-.paper-thermal58 .print-answer-item {
+.paper-thermal80 .print-answer-continuation,
+.paper-thermal58 .print-answer-item,
+.paper-thermal58 .print-answer-continuation {
   border-bottom: 0.75pt dashed #000000;
 }
 
 .print-explicit-col > .print-answer-item:last-child,
-.print-explicit-single > .print-answer-item:last-child {
+.print-explicit-col > .print-answer-continuation:last-child,
+.print-explicit-single > .print-answer-item:last-child,
+.print-explicit-single > .print-answer-continuation:last-child {
   border-bottom: none;
   margin-bottom: 0;
 }
@@ -789,6 +811,7 @@
   :root.native-pdf-export .lg-sheet,
   :root.native-pdf-export .lg-popover,
   :root.native-pdf-export .ios-scroll-edge-top,
+  :root.native-pdf-export .lg-scroll-edge-top,
   :root.native-pdf-export .print-measure-sandbox,
   :root.native-pdf-export .print-item-quick-actions {
     display: none !important;
@@ -838,6 +861,10 @@
     overflow: hidden !important;
   }
 
+  :root.native-pdf-export .print-sheet-page:not(.is-oversized) .print-page-body {
+    overflow: hidden !important;
+  }
+
   :root.native-pdf-export .print-sheet-page.paper-b5.is-oversized {
     height: auto !important;
     min-height: 250mm !important;
@@ -881,9 +908,12 @@
     max-width: none !important;
     height: auto !important;
     max-height: none !important;
-    min-height: auto !important;
+    min-height: 0 !important;
     margin: 0 !important;
     padding: 0 !important;
+    border: 0 !important;
+    letter-spacing: normal !important;
+    font-feature-settings: normal !important;
     background: #ffffff !important;
     background-image: none !important;
     color: #0f172a !important;
@@ -911,11 +941,12 @@
     position: static !important;
     width: auto !important;
     max-width: none !important;
-    min-height: auto !important;
+    min-height: 0 !important;
     height: auto !important;
     max-height: none !important;
     margin: 0 !important;
     padding: 0 !important;
+    border: 0 !important;
     background: #ffffff !important;
     background-image: none !important;
     box-shadow: none !important;
@@ -932,6 +963,7 @@
   .lg-sheet,
   .lg-popover,
   .ios-scroll-edge-top,
+  .lg-scroll-edge-top,
   .print-measure-sandbox,
   .print-item-quick-actions {
     display: none !important;
@@ -942,11 +974,12 @@
     position: static !important;
     width: auto !important;
     max-width: none !important;
-    min-height: auto !important;
+    min-height: 0 !important;
     height: auto !important;
     max-height: none !important;
     padding: 0 !important;
     margin: 0 !important;
+    border: 0 !important;
     background: #ffffff !important;
     overflow: visible !important;
   }
@@ -954,10 +987,12 @@
   .print-preview-frame {
     position: static !important;
     width: auto !important;
+    min-height: 0 !important;
     height: auto !important;
     max-height: none !important;
     margin: 0 !important;
     padding: 0 !important;
+    border: 0 !important;
     overflow: visible !important;
   }
 
@@ -965,8 +1000,10 @@
     position: static !important;
     transform: none !important;
     width: auto !important;
+    min-height: 0 !important;
     height: auto !important;
     max-height: none !important;
+    border: 0 !important;
     overflow: visible !important;
   }
 
@@ -1000,6 +1037,14 @@
     overflow: hidden !important;
   }
 
+  .print-sheet-page:not(.is-oversized) .print-page-body {
+    overflow: hidden !important;
+  }
+
+  .print-page-footer {
+    flex-shrink: 0 !important;
+  }
+
   .print-sheet-page:last-child {
     page-break-after: auto !important;
     break-after: auto !important;
@@ -1010,8 +1055,11 @@
   .print-sheet-page.paper-a4:not(.is-oversized) {
     width: 210mm !important;
     max-width: 210mm !important;
+    min-height: 0 !important;
     height: 296.5mm !important;
+    max-height: 296.5mm !important;
     padding: 12mm !important;
+    overflow: hidden !important;
   }
 
   :root.native-pdf-export .print-sheet-page.paper-a4.is-oversized,
@@ -1025,8 +1073,11 @@
   .print-sheet-page.paper-b5:not(.is-oversized) {
     width: 176mm !important;
     max-width: 176mm !important;
+    min-height: 0 !important;
     height: 249.5mm !important;
+    max-height: 249.5mm !important;
     padding: 10mm !important;
+    overflow: hidden !important;
   }
 
   :root.native-pdf-export .print-sheet-page.paper-b5.is-oversized,
@@ -1048,7 +1099,9 @@
   }
 
   .print-sheet-page.is-oversized .print-question-item,
+  .print-sheet-page.is-oversized .print-question-continuation,
   .print-sheet-page.is-oversized .print-answer-item,
+  .print-sheet-page.is-oversized .print-answer-continuation,
   .print-sheet-page.is-oversized .print-answer-space,
   .print-sheet-page.is-oversized .print-inline-analysis {
     break-inside: auto !important;
@@ -1075,7 +1128,9 @@
   }
 
   .print-question-item,
-  .print-answer-item {
+  .print-question-continuation,
+  .print-answer-item,
+  .print-answer-continuation {
     break-inside: avoid !important;
     page-break-inside: avoid !important;
   }

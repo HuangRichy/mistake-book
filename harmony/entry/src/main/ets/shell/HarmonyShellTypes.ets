@@ -125,6 +125,123 @@ export interface HarmonyShellHost {
   onThemeDarkChanged(isDark: boolean): void;
 }
 
+export const PICKED_PHOTOS_SUBDIR = 'picked-photos';
+export const SHARED_INCOMING_SUBDIR = 'shared-incoming';
+export const VIRTUAL_CACHE_PREFIX = '/__hm_cache__/';
+export const APP_STORAGE_FOLD_CREASE_JSON = 'foldCreaseInfoJson';
+export const APP_STORAGE_PENDING_SHARED_JSON = 'pendingSharedImagesJson';
+export const APP_STORAGE_PENDING_SHARED_SEQ = 'pendingSharedImagesSeq';
+
+export interface HarmonySecretResponse {
+  supported: boolean;
+  ok: boolean;
+  value?: string;
+  found?: boolean;
+  errorCode?: number;
+  error?: string;
+}
+
+export interface HarmonyPickPhotosRequest {
+  multiple?: boolean;
+  maxCount?: number;
+}
+
+export interface HarmonyPickedPhotoItem {
+  filePath: string;
+  mimeType: string;
+  fileName: string;
+}
+
+export interface HarmonyPickPhotosResponse {
+  cancelled: boolean;
+  images: HarmonyPickedPhotoItem[];
+  supported?: boolean;
+  error?: string;
+}
+
+export interface HarmonyOcrRequest {
+  dataUrl?: string;
+  base64?: string;
+  filePath?: string;
+  maxLongEdge?: number;
+}
+
+export interface HarmonyOcrToken {
+  text: string;
+  bbox: number[];
+}
+
+export interface HarmonyOcrLine {
+  text: string;
+  bbox: number[];
+  confidence?: number;
+  tokens?: HarmonyOcrToken[];
+}
+
+export interface HarmonyOcrResponse {
+  supported: boolean;
+  engine: 'harmony-corevision' | 'none';
+  elapsedMs: number;
+  lines: HarmonyOcrLine[];
+  error?: string;
+}
+
+export interface HarmonyFoldCreaseRect {
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+}
+
+export interface HarmonyFoldCreaseInfo {
+  isFoldable: boolean;
+  foldStatus: string;
+  displayId: number;
+  creaseRects: HarmonyFoldCreaseRect[];
+  foldCreaseRect: HarmonyFoldCreaseRect | null;
+}
+
+export interface HarmonySharedImageItem {
+  filePath: string;
+  mimeType: string;
+  fileName: string;
+  receivedAt: number;
+}
+
+export interface HarmonyPendingSharedResponse {
+  ok: boolean;
+  images: HarmonySharedImageItem[];
+}
+
+export interface HarmonyBackgroundTaskResponse {
+  supported: boolean;
+  ok: boolean;
+  requestId?: number;
+  actualDelayTime?: number;
+  cancelled?: boolean;
+  error?: string;
+}
+
+export interface HarmonyProgressNotificationPayload {
+  title: string;
+  text: string;
+  progress: number;
+  maxProgress?: number;
+  id?: number;
+  isCompleted?: boolean;
+}
+
+export function createEmptyFoldCreaseInfo(): HarmonyFoldCreaseInfo {
+  const empty: HarmonyFoldCreaseInfo = {
+    isFoldable: false,
+    foldStatus: 'unknown',
+    displayId: 0,
+    creaseRects: [],
+    foldCreaseRect: null,
+  };
+  return empty;
+}
+
 export function resolveWidthBreakpoint(widthVp: number): HarmonyWidthBreakpoint {
   if (widthVp < 320) {
     return 'xs';

@@ -69,6 +69,85 @@ export interface HarmonyLocalNotificationResult {
   error?: string;
 }
 
+export interface HarmonySecretResult {
+  supported: boolean;
+  ok: boolean;
+  value?: string;
+  found?: boolean;
+  errorCode?: number;
+  error?: string;
+}
+
+export interface HarmonyPickPhotosOptions {
+  multiple?: boolean;
+  maxCount?: number;
+}
+
+export interface HarmonyPickedPhotoItem {
+  filePath: string;
+  mimeType: string;
+  fileName: string;
+}
+
+export interface HarmonyPickPhotosResult {
+  cancelled: boolean;
+  images: HarmonyPickedPhotoItem[];
+  supported?: boolean;
+  error?: string;
+}
+
+export interface HarmonyOcrRequest {
+  dataUrl?: string;
+  base64?: string;
+  filePath?: string;
+  maxLongEdge?: number;
+}
+
+export interface HarmonyFoldCreaseRect {
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+}
+
+export interface HarmonyFoldCreaseInfo {
+  isFoldable: boolean;
+  foldStatus: string;
+  displayId: number;
+  creaseRects: HarmonyFoldCreaseRect[];
+  foldCreaseRect: HarmonyFoldCreaseRect | null;
+}
+
+export interface HarmonySharedImageItem {
+  filePath: string;
+  mimeType: string;
+  fileName: string;
+  receivedAt: number;
+}
+
+export interface HarmonyPendingSharedResult {
+  ok: boolean;
+  images: HarmonySharedImageItem[];
+}
+
+export interface HarmonyBackgroundTaskResult {
+  supported: boolean;
+  ok: boolean;
+  requestId?: number;
+  actualDelayTime?: number;
+  cancelled?: boolean;
+  error?: string;
+}
+
+export interface HarmonyProgressNotificationOptions {
+  title: string;
+  text: string;
+  progress: number;
+  maxProgress?: number;
+  id?: number;
+  isCompleted?: boolean;
+}
+
 export interface HarmonyEventMap {
   tabSelected: { index: number };
   topBarItemPressed: { itemId: string };
@@ -77,6 +156,8 @@ export interface HarmonyEventMap {
   floatingActionBarActionPressed: { actionId: string };
   floatingActionBarMenuSelected: { optionId: string };
   windowBreakpointChanged: HarmonyWindowBreakpointEvent;
+  foldCreaseChanged: HarmonyFoldCreaseInfo;
+  sharedImagesReceived: { pending: boolean };
 }
 
 interface NativeHarmonyKitProxy {
@@ -96,6 +177,7 @@ interface NativeHarmonyKitProxy {
   presentActionSheet?: (optionsJson: string) => Promise<string>;
   requestNotificationPermission?: () => Promise<string>;
   publishLocalNotification?: (optionsJson: string) => Promise<string>;
+  updateProgressNotification?: (optionsJson: string) => Promise<string>;
   exportPdf?: (optionsJson: string) => Promise<string>;
   writeCacheFileChunk?: (
     fileName: string,
@@ -106,7 +188,15 @@ interface NativeHarmonyKitProxy {
   shareCacheFile?: (fileName: string, mimeType: string, title: string) => Promise<string>;
   cleanupCacheFiles?: (prefix: string, maxAgeMs: number) => Promise<string>;
   httpRequest?: (optionsJson: string) => Promise<string>;
-  recognizeTextLayout?: (payload?: string) => string;
+  setSecureSecret?: (key: string, value: string) => Promise<string>;
+  getSecureSecret?: (key: string) => Promise<string>;
+  deleteSecureSecret?: (key: string) => Promise<string>;
+  pickPhotos?: (optionsJson: string) => Promise<string>;
+  getFoldCreaseInfo?: () => string;
+  consumePendingSharedImages?: () => string;
+  beginBackgroundTask?: (reason: string) => string;
+  endBackgroundTask?: (requestId: number) => string;
+  recognizeTextLayout?: (payloadJson?: string) => Promise<string> | string;
 }
 
 declare global {
@@ -509,7 +599,201 @@ export async function harmonyHttpRequest(
   return parsed;
 }
 
-export async function harmonyRecognizeTextLayout(): Promise<{
+export async function harmonySetSecureSecret(
+  key: string,
+  value: string,
+): Promise<HarmonySecretResult> {
+  const proxy = getProxy();
+  if (!proxy || typeof proxy.setSecureSecret !== 'function') {
+    return { supported: false, ok: false, error: 'HarmonyOS AssetStore bridge unavailable' };
+  }
+  try {
+    const raw = await proxy.setSecureSecret(key, value);
+    return parseBridgeJson<HarmonySecretResult>(raw, 'Invalid HarmonyOS AssetStore response');
+  } catch (err) {
+    return {
+      supported: false,
+      ok: false,
+      error: err instanceof Error ? err.message : 'HarmonyOS AssetStore set failed',
+    };
+  }
+}
+
+export async function harmonyGetSecureSecret(key: string): Promise<HarmonySecretResult> {
+  const proxy = getProxy();
+  if (!proxy || typeof proxy.getSecureSecret !== 'function') {
+    return { supported: false, ok: false, error: 'HarmonyOS AssetStore bridge unavailable' };
+  }
+  try {
+    const raw = await proxy.getSecureSecret(key);
+    return parseBridgeJson<HarmonySecretResult>(raw, 'Invalid HarmonyOS AssetStore response');
+  } catch (err) {
+    return {
+      supported: false,
+      ok: false,
+      error: err instanceof Error ? err.message : 'HarmonyOS AssetStore get failed',
+    };
+  }
+}
+
+export async function harmonyDeleteSecureSecret(key: string): Promise<HarmonySecretResult> {
+  const proxy = getProxy();
+  if (!proxy || typeof proxy.deleteSecureSecret !== 'function') {
+    return { supported: false, ok: false, error: 'HarmonyOS AssetStore bridge unavailable' };
+  }
+  try {
+    const raw = await proxy.deleteSecureSecret(key);
+    return parseBridgeJson<HarmonySecretResult>(raw, 'Invalid HarmonyOS AssetStore response');
+  } catch (err) {
+    return {
+      supported: false,
+      ok: false,
+      error: err instanceof Error ? err.message : 'HarmonyOS AssetStore delete failed',
+    };
+  }
+}
+
+export async function harmonyPickPhotos(
+  options?: HarmonyPickPhotosOptions,
+): Promise<HarmonyPickPhotosResult> {
+  const proxy = getProxy();
+  if (!proxy || typeof proxy.pickPhotos !== 'function') {
+    return { cancelled: false, images: [], supported: false };
+  }
+  try {
+    const raw = await proxy.pickPhotos(JSON.stringify(options ?? {}));
+    const parsed = parseBridgeJson<HarmonyPickPhotosResult>(
+      raw,
+      'Invalid HarmonyOS PhotoViewPicker response',
+    );
+    return {
+      supported: parsed.supported !== false,
+      cancelled: Boolean(parsed.cancelled),
+      images: Array.isArray(parsed.images) ? parsed.images : [],
+      ...(parsed.error ? { error: parsed.error } : {}),
+    };
+  } catch (err) {
+    return {
+      supported: true,
+      cancelled: false,
+      images: [],
+      error: err instanceof Error ? err.message : 'HarmonyOS PhotoViewPicker failed',
+    };
+  }
+}
+
+const HARMONY_VIRTUAL_ORIGIN = 'https://mistakebook.local';
+const HARMONY_CACHE_ALLOWED_SUBDIRS = ['picked-photos', 'shared-incoming'];
+
+/**
+ * 将鸿蒙沙箱 cacheDir/picked-photos/<uuid>/<file> 或 shared-incoming/<uuid>/<file>
+ * 转换为同源虚拟域名 URL，以便 ArkWeb 通过 fetch() 安全读取（不放宽 file:// 限制）
+ */
+export function harmonyConvertCacheFileSrc(filePath: string): string {
+  const normalized = (filePath || '').replace(/\\/g, '/').replace(/\/+/g, '/');
+  for (const subdir of HARMONY_CACHE_ALLOWED_SUBDIRS) {
+    const marker = `/${subdir}/`;
+    const idx = normalized.lastIndexOf(marker);
+    if (idx >= 0) {
+      const rel = normalized.slice(idx + 1);
+      const parts = rel.split('/');
+      if (parts.length === 3 && parts[1] && parts[2] && !rel.includes('..')) {
+        const encoded = parts.map((seg) => encodeURIComponent(seg)).join('/');
+        return `${HARMONY_VIRTUAL_ORIGIN}/__hm_cache__/${encoded}`;
+      }
+    }
+  }
+  return '';
+}
+
+export function harmonyGetFoldCreaseInfo(): HarmonyFoldCreaseInfo | null {
+  const proxy = getProxy();
+  if (!proxy || typeof proxy.getFoldCreaseInfo !== 'function') {
+    return null;
+  }
+  try {
+    const raw = proxy.getFoldCreaseInfo();
+    return parseBridgeJson<HarmonyFoldCreaseInfo>(raw, 'Invalid HarmonyOS fold crease response');
+  } catch {
+    return null;
+  }
+}
+
+export function harmonyConsumePendingSharedImages(): HarmonyPendingSharedResult {
+  const proxy = getProxy();
+  if (!proxy || typeof proxy.consumePendingSharedImages !== 'function') {
+    return { ok: false, images: [] };
+  }
+  try {
+    const raw = proxy.consumePendingSharedImages();
+    const parsed = parseBridgeJson<HarmonyPendingSharedResult>(
+      raw,
+      'Invalid HarmonyOS pending shared images response',
+    );
+    return {
+      ok: Boolean(parsed.ok),
+      images: Array.isArray(parsed.images) ? parsed.images : [],
+    };
+  } catch {
+    return { ok: false, images: [] };
+  }
+}
+
+export function harmonyBeginBackgroundTask(reason: string): HarmonyBackgroundTaskResult {
+  const proxy = getProxy();
+  if (!proxy || typeof proxy.beginBackgroundTask !== 'function') {
+    return { supported: false, ok: false, error: 'HarmonyOS background task bridge unavailable' };
+  }
+  try {
+    const raw = proxy.beginBackgroundTask(reason);
+    return parseBridgeJson<HarmonyBackgroundTaskResult>(
+      raw,
+      'Invalid HarmonyOS beginBackgroundTask response',
+    );
+  } catch (err) {
+    return {
+      supported: false,
+      ok: false,
+      error: err instanceof Error ? err.message : 'beginBackgroundTask failed',
+    };
+  }
+}
+
+export function harmonyEndBackgroundTask(requestId: number): HarmonyBackgroundTaskResult {
+  const proxy = getProxy();
+  if (!proxy || typeof proxy.endBackgroundTask !== 'function') {
+    return { supported: false, ok: false, cancelled: false };
+  }
+  try {
+    const raw = proxy.endBackgroundTask(requestId);
+    return parseBridgeJson<HarmonyBackgroundTaskResult>(
+      raw,
+      'Invalid HarmonyOS endBackgroundTask response',
+    );
+  } catch {
+    return { supported: true, ok: false, requestId, cancelled: false };
+  }
+}
+
+export async function harmonyUpdateProgressNotification(
+  options: HarmonyProgressNotificationOptions,
+): Promise<HarmonyLocalNotificationResult> {
+  const proxy = getProxy();
+  if (!proxy || typeof proxy.updateProgressNotification !== 'function') {
+    return { ok: true, delivered: false, reason: 'unavailable' };
+  }
+  try {
+    const raw = await proxy.updateProgressNotification(JSON.stringify(options));
+    return parseBridgeJson<HarmonyLocalNotificationResult>(
+      raw,
+      'Invalid HarmonyOS progress notification response',
+    );
+  } catch {
+    return { ok: false, delivered: false, reason: 'bridge_error' };
+  }
+}
+
+export async function harmonyRecognizeTextLayout(options?: HarmonyOcrRequest): Promise<{
   supported: boolean;
   engine: 'harmony-corevision' | 'none';
   elapsedMs: number;
@@ -525,7 +809,8 @@ export async function harmonyRecognizeTextLayout(): Promise<{
     return { supported: false, engine: 'none', elapsedMs: 0, lines: [] };
   }
   try {
-    const raw = bridge.recognizeTextLayout();
+    const payload = JSON.stringify(options ?? {});
+    const raw = await Promise.resolve(bridge.recognizeTextLayout(payload));
     const parsed = parseBridgeJson<{
       supported?: boolean;
       engine?: 'harmony-corevision' | 'none';

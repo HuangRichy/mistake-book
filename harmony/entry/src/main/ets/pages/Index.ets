@@ -2,11 +2,18 @@ import { common } from '@kit.AbilityKit';
 import { webview } from '@kit.ArkWeb';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { camera, cameraPicker } from '@kit.CameraKit';
-import { picker } from '@kit.CoreFileKit';
+import { fileIo, picker } from '@kit.CoreFileKit';
 import { photoAccessHelper } from '@kit.MediaLibraryKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
-import { NativeHarmonyBridge, sliceUint8ArrayBuffer } from '../bridge/NativeHarmonyBridge';
 import {
+  inferImageMimeType,
+  NativeHarmonyBridge,
+  sliceUint8ArrayBuffer,
+} from '../bridge/NativeHarmonyBridge';
+import {
+  APP_STORAGE_FOLD_CREASE_JSON,
+  APP_STORAGE_PENDING_SHARED_JSON,
+  APP_STORAGE_PENDING_SHARED_SEQ,
   getDefaultTabTitles,
   groupMenuOptions,
   HarmonyActionBarPayload,
@@ -18,7 +25,10 @@ import {
   HarmonyTopBarItem,
   HarmonyTopBarMenuOption,
   isTopBarPayloadEmpty,
+  PICKED_PHOTOS_SUBDIR,
   resolveHarmonyIconResource,
+  SHARED_INCOMING_SUBDIR,
+  VIRTUAL_CACHE_PREFIX,
 } from '../shell/HarmonyShellTypes';
 
 const LOG_DOMAIN = 0x0000;
@@ -210,6 +220,45 @@ function resolveRawfileSubPath(requestUrl: string): string | null {
   return trimmed.length > 0 ? trimmed : 'index.html';
 }
 
+function resolveVirtualCacheSubPath(requestUrl: string): string | null {
+  if (!isVirtualOriginUrl(requestUrl)) {
+    return null;
+  }
+  let rawPath = requestUrl.slice(VIRTUAL_ORIGIN.length);
+  const queryIdx = rawPath.indexOf('?');
+  if (queryIdx >= 0) {
+    rawPath = rawPath.slice(0, queryIdx);
+  }
+  const hashIdx = rawPath.indexOf('#');
+  if (hashIdx >= 0) {
+    rawPath = rawPath.slice(0, hashIdx);
+  }
+  if (!rawPath.startsWith(VIRTUAL_CACHE_PREFIX)) {
+    return null;
+  }
+  let decoded = rawPath.slice(VIRTUAL_CACHE_PREFIX.length);
+  try {
+    decoded = decodeURIComponent(decoded);
+  } catch (_e) {
+    return null;
+  }
+  if (!decoded || decoded.includes('..') || decoded.includes('\\') || decoded.includes('\u0000')) {
+    return null;
+  }
+  const normalized = decoded.replace(/^\/+/, '').replace(/\/+/g, '/');
+  if (
+    !normalized.startsWith(`${PICKED_PHOTOS_SUBDIR}/`) &&
+    !normalized.startsWith(`${SHARED_INCOMING_SUBDIR}/`)
+  ) {
+    return null;
+  }
+  const parts = normalized.split('/');
+  if (parts.length !== 3 || !parts[1] || !parts[2] || parts[1] === '.' || parts[2] === '.') {
+    return null;
+  }
+  return normalized;
+}
+
 @Entry
 @Component
 struct Index {
@@ -223,6 +272,8 @@ struct Index {
   @StorageProp('windowBreakpoint') @Watch('onViewportChanged') windowBreakpoint: string = 'sm';
   @StorageProp('isSystemDark') @Watch('onSystemDarkChanged') isSystemDark: boolean = false;
   @StorageProp('isKeyboardVisible') isKeyboardVisible: boolean = false;
+  @StorageProp(APP_STORAGE_FOLD_CREASE_JSON) @Watch('onFoldCreaseChanged') foldCreaseInfoJson: string = '';
+  @StorageProp(APP_STORAGE_PENDING_SHARED_SEQ) @Watch('onPendingSharedImagesChanged') pendingSharedSeq: number = 0;
 
   @State isDark: boolean = false;
   @State activeTabIndex: number = 0;
@@ -235,6 +286,7 @@ struct Index {
   private isPageReady: boolean = false;
   private hasExplicitTheme: boolean = false;
   private backPressInFlight: boolean = false;
+  private backPressInFlightSince: number = 0;
   private readonly tabTopBarCache: Map<number, HarmonySetTopBarPayload | null> =
     new Map<number, HarmonySetTopBarPayload | null>();
   private readonly readyTabs: Set<number> = new Set<number>([0]);
@@ -272,6 +324,43 @@ struct Index {
     if (this.isPageReady) {
       this.injectViewportAndSafeArea();
     }
+  }
+
+  onFoldCreaseChanged(): void {
+    if (this.isPageReady) {
+      this.pushFoldCreaseToWeb();
+    }
+  }
+
+  onPendingSharedImagesChanged(): void {
+    if (this.isPageReady && this.pendingSharedSeq > 0) {
+      this.pushPendingSharedImagesEvent();
+    }
+  }
+
+  private pushFoldCreaseToWeb(): void {
+    const json = this.bridge.getFoldCreaseInfo();
+    this.bridge.emitWebEvent('foldCreaseChanged', json);
+    const safeArg = JSON.stringify(json);
+    const script =
+      `(function(){try{var d=JSON.parse(${safeArg});` +
+      `window.dispatchEvent(new CustomEvent('mistakebook:fold-crease',{detail:d}));` +
+      `}catch(_e){}})();`;
+    this.controller.runJavaScript(script).catch((_e: BusinessError) => undefined);
+  }
+
+  private pushPendingSharedImagesEvent(): void {
+    const raw = AppStorage.get<string>(APP_STORAGE_PENDING_SHARED_JSON) ?? '[]';
+    if (raw === '[]' || raw.trim().length === 0) {
+      return;
+    }
+    const payload = `{"pending":true}`;
+    this.bridge.emitWebEvent('sharedImagesReceived', payload);
+    const script =
+      `(function(){try{` +
+      `window.dispatchEvent(new CustomEvent('mistakebook:shared-images',{detail:{pending:true}}));` +
+      `}catch(_e){}})();`;
+    this.controller.runJavaScript(script).catch((_e: BusinessError) => undefined);
   }
 
   private isWideScreen(): boolean {
@@ -524,7 +613,8 @@ struct Index {
     if (!this.isPageReady) {
       return false;
     }
-    if (this.backPressInFlight) {
+    const now = Date.now();
+    if (this.backPressInFlight && now - this.backPressInFlightSince < 1500) {
       return true;
     }
     let currentUrl = '';
@@ -537,12 +627,14 @@ struct Index {
       return false;
     }
     this.backPressInFlight = true;
+    this.backPressInFlightSince = now;
     this.controller
       .runJavaScript(
         'typeof window.__MISTAKE_BOOK_HARMONY_BACK__ === "function" ? String(Boolean(window.__MISTAKE_BOOK_HARMONY_BACK__())) : "false"',
       )
       .then((res: string) => {
         this.backPressInFlight = false;
+        this.backPressInFlightSince = 0;
         const normalized = (res ?? '').replace(/^"|"$/g, '').trim().toLowerCase();
         if (normalized !== 'true') {
           this.bridge.exitApp();
@@ -550,6 +642,7 @@ struct Index {
       })
       .catch((err: BusinessError) => {
         this.backPressInFlight = false;
+        this.backPressInFlightSince = 0;
         hilog.warn(LOG_DOMAIN, LOG_TAG, 'onBackPress JS eval failed: %{public}s', err.message ?? String(err));
       });
     return true;
@@ -580,7 +673,53 @@ struct Index {
     this.bridge.emitWebEvent('windowBreakpointChanged', JSON.stringify(bpEvent));
   }
 
+  private handleVirtualCacheRequest(requestUrl: string): WebResourceResponse | null {
+    const relPath = resolveVirtualCacheSubPath(requestUrl);
+    if (!relPath) {
+      return null;
+    }
+    const ctx = AppStorage.get<common.UIAbilityContext>('abilityContext');
+    if (!ctx) {
+      return null;
+    }
+    const fullPath = `${ctx.cacheDir}/${relPath}`;
+    let file: fileIo.File | null = null;
+    try {
+      const lstat = fileIo.lstatSync(fullPath);
+      if (!lstat.isFile() || lstat.isSymbolicLink() || lstat.size <= 0 || lstat.size > 30 * 1024 * 1024) {
+        return null;
+      }
+      const buffer = new ArrayBuffer(lstat.size);
+      file = fileIo.openSync(fullPath, fileIo.OpenMode.READ_ONLY);
+      const bytesRead = fileIo.readSync(file.fd, buffer);
+      if (bytesRead <= 0) {
+        return null;
+      }
+      const slice = bytesRead === buffer.byteLength ? buffer : buffer.slice(0, bytesRead);
+      const response = new WebResourceResponse();
+      response.setResponseData(slice);
+      response.setResponseMimeType(inferImageMimeType(relPath));
+      response.setResponseCode(200);
+      response.setReasonMessage('OK');
+      response.setResponseIsReady(true);
+      return response;
+    } catch (_err) {
+      return null;
+    } finally {
+      if (file !== null) {
+        try {
+          fileIo.closeSync(file);
+        } catch (_closeErr) {
+          // 忽略关闭异常
+        }
+      }
+    }
+  }
+
   private handleInterceptRequest(requestUrl: string): WebResourceResponse | null {
+    if (requestUrl.includes(VIRTUAL_CACHE_PREFIX)) {
+      return this.handleVirtualCacheRequest(requestUrl);
+    }
     const subPath = resolveRawfileSubPath(requestUrl);
     if (!subPath) {
       return null;
@@ -1194,7 +1333,10 @@ struct Index {
             'setTabBarVisible',
             'setActionBar',
             'showToast',
-            'recognizeTextLayout',
+            'getFoldCreaseInfo',
+            'consumePendingSharedImages',
+            'beginBackgroundTask',
+            'endBackgroundTask',
           ],
           asyncMethodList: [
             'exportPdf',
@@ -1207,6 +1349,12 @@ struct Index {
             'presentActionSheet',
             'requestNotificationPermission',
             'publishLocalNotification',
+            'updateProgressNotification',
+            'setSecureSecret',
+            'getSecureSecret',
+            'deleteSecureSecret',
+            'pickPhotos',
+            'recognizeTextLayout',
           ],
           controller: this.controller,
           permission: JS_BRIDGE_PERMISSION,
@@ -1262,6 +1410,10 @@ struct Index {
         .onPageEnd(() => {
           this.isPageReady = true;
           this.injectViewportAndSafeArea();
+          this.pushFoldCreaseToWeb();
+          if (this.pendingSharedSeq > 0) {
+            this.pushPendingSharedImagesEvent();
+          }
         })
 
       // 顶部与底部原生壳叠加层（空白区域透传点击至 ArkWeb，自适应键盘缩放与折叠屏尺寸变化）

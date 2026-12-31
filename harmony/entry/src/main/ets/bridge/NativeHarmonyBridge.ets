@@ -1,8 +1,13 @@
 import { common } from '@kit.AbilityKit';
+import { asset } from '@kit.AssetStoreKit';
 import { webview } from '@kit.ArkWeb';
-import { promptAction, window } from '@kit.ArkUI';
+import { display, promptAction, window } from '@kit.ArkUI';
+import { backgroundTaskManager } from '@kit.BackgroundTasksKit';
 import { BusinessError, deviceInfo } from '@kit.BasicServicesKit';
 import { fileIo, fileUri } from '@kit.CoreFileKit';
+import { textRecognition } from '@kit.CoreVisionKit';
+import { image } from '@kit.ImageKit';
+import { photoAccessHelper } from '@kit.MediaLibraryKit';
 import { rcp } from '@kit.RemoteCommunicationKit';
 import { notificationManager } from '@kit.NotificationKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
@@ -11,20 +16,39 @@ import { systemShare } from '@kit.ShareKit';
 import { uniformTypeDescriptor as utd } from '@kit.ArkData';
 import { util } from '@kit.ArkTS';
 import {
+  APP_STORAGE_FOLD_CREASE_JSON,
+  APP_STORAGE_PENDING_SHARED_JSON,
+  createEmptyFoldCreaseInfo,
   HarmonyActionBarPayload,
   HarmonyAlertAction,
   HarmonyAlertResult,
+  HarmonyBackgroundTaskResponse,
   HarmonyFloatingBarAction,
+  HarmonyFoldCreaseInfo,
+  HarmonyFoldCreaseRect,
   HarmonyHideTopBarPayload,
   HarmonyLocaleConfigPayload,
   HarmonyNotificationPayload,
   HarmonyNotificationResult,
+  HarmonyOcrLine,
+  HarmonyOcrRequest,
+  HarmonyOcrResponse,
+  HarmonyOcrToken,
+  HarmonyPendingSharedResponse,
+  HarmonyPickedPhotoItem,
+  HarmonyPickPhotosRequest,
+  HarmonyPickPhotosResponse,
   HarmonyPresentAlertPayload,
+  HarmonyProgressNotificationPayload,
+  HarmonySecretResponse,
   HarmonySetTopBarPayload,
+  HarmonySharedImageItem,
   HarmonyShellHost,
   HarmonyToastPayload,
   HarmonyTopBarItem,
   HarmonyTopBarMenuOption,
+  PICKED_PHOTOS_SUBDIR,
+  SHARED_INCOMING_SUBDIR,
 } from '../shell/HarmonyShellTypes';
 
 const LOG_DOMAIN = 0x0000;
@@ -34,6 +58,343 @@ const MAX_HTTP_REDIRECTS = 5;
 const DEFAULT_CAPTURE_NOTIFICATION_ID = 20260330;
 
 export const PENDING_SYSTEM_BAR_DARK_KEY = 'pendingSystemBarDark';
+
+const SECRET_KEY_PATTERN = /^[a-zA-Z0-9._:-]{1,128}$/;
+const MAX_SECRET_UTF8_BYTES = 1024;
+const ASSET_ERR_NOT_FOUND = 24000002;
+const ASSET_ERR_SERVICE_UNAVAILABLE = 24000001;
+const ERR_CAPABILITY_NOT_SUPPORTED = 801;
+const MAX_PICKED_IMAGES = 20;
+const MAX_IMAGE_FILE_BYTES = 30 * 1024 * 1024;
+const DEFAULT_OCR_MAX_LONG_EDGE = 3072;
+const MIN_OCR_MAX_LONG_EDGE = 256;
+const DEFAULT_PROGRESS_NOTIFICATION_ID = 20260402;
+const MAX_BASE64_OCR_CHARS = 45 * 1024 * 1024;
+
+function isValidSecretKey(key: string): boolean {
+  return typeof key === 'string' && SECRET_KEY_PATTERN.test(key);
+}
+
+function isUnsupportedCapabilityCode(code: number): boolean {
+  return code === ERR_CAPABILITY_NOT_SUPPORTED || code === ASSET_ERR_SERVICE_UNAVAILABLE;
+}
+
+function mapFoldStatusToString(status: display.FoldStatus): string {
+  switch (status) {
+    case display.FoldStatus.FOLD_STATUS_EXPANDED:
+      return 'expanded';
+    case display.FoldStatus.FOLD_STATUS_FOLDED:
+      return 'folded';
+    case display.FoldStatus.FOLD_STATUS_HALF_FOLDED:
+      return 'half_folded';
+    default:
+      return 'unknown';
+  }
+}
+
+export function readCurrentFoldCreaseInfo(): HarmonyFoldCreaseInfo {
+  if (!canIUse('SystemCapability.WindowManager.WindowManager.Core')) {
+    return createEmptyFoldCreaseInfo();
+  }
+  try {
+    const foldable = display.isFoldable();
+    if (!foldable) {
+      return createEmptyFoldCreaseInfo();
+    }
+    let statusStr = 'unknown';
+    try {
+      const status = display.getFoldStatus();
+      statusStr = mapFoldStatusToString(status);
+    } catch (_statusErr) {
+      statusStr = 'unknown';
+    }
+    const creaseRects: HarmonyFoldCreaseRect[] = [];
+    let displayId = 0;
+    try {
+      const region: display.FoldCreaseRegion = display.getCurrentFoldCreaseRegion();
+      displayId = region.displayId;
+      const rects: display.Rect[] = region.creaseRects ?? [];
+      for (const rect of rects) {
+        if (!rect || rect.width <= 0 || rect.height <= 0) {
+          continue;
+        }
+        const leftVp = Math.max(0, Math.round(px2vp(rect.left)));
+        const topVp = Math.max(0, Math.round(px2vp(rect.top)));
+        const widthVp = Math.max(0, Math.round(px2vp(rect.width)));
+        const heightVp = Math.max(0, Math.round(px2vp(rect.height)));
+        if (widthVp > 0 && heightVp > 0) {
+          const converted: HarmonyFoldCreaseRect = {
+            left: leftVp,
+            top: topVp,
+            width: widthVp,
+            height: heightVp,
+          };
+          creaseRects.push(converted);
+        }
+      }
+    } catch (_regionErr) {
+      // 某些折叠态或模拟器不支持折痕查询，保留 foldable/status 信息
+    }
+    const info: HarmonyFoldCreaseInfo = {
+      isFoldable: true,
+      foldStatus: statusStr,
+      displayId,
+      creaseRects,
+      foldCreaseRect: creaseRects.length > 0 ? creaseRects[0] : null,
+    };
+    return info;
+  } catch (err) {
+    const e = err as BusinessError;
+    hilog.debug(
+      LOG_DOMAIN,
+      LOG_TAG,
+      'readCurrentFoldCreaseInfo skipped: %{public}s',
+      e.message ?? String(err),
+    );
+    return createEmptyFoldCreaseInfo();
+  }
+}
+
+export function inferImageMimeType(nameOrUri: string, fallbackMime?: string): string {
+  const cleanFallback = (fallbackMime ?? '').split(';')[0].trim().toLowerCase();
+  if (cleanFallback.startsWith('image/')) {
+    return cleanFallback;
+  }
+  const lower = nameOrUri.toLowerCase().split('?')[0].split('#')[0];
+  if (lower.endsWith('.png')) return 'image/png';
+  if (lower.endsWith('.webp')) return 'image/webp';
+  if (lower.endsWith('.heic')) return 'image/heic';
+  if (lower.endsWith('.heif')) return 'image/heif';
+  if (lower.endsWith('.gif')) return 'image/gif';
+  if (lower.endsWith('.bmp')) return 'image/bmp';
+  return 'image/jpeg';
+}
+
+function extensionForImageMime(mimeType: string): string {
+  switch (mimeType.toLowerCase()) {
+    case 'image/png':
+      return 'png';
+    case 'image/webp':
+      return 'webp';
+    case 'image/heic':
+      return 'heic';
+    case 'image/heif':
+      return 'heif';
+    case 'image/gif':
+      return 'gif';
+    case 'image/bmp':
+      return 'bmp';
+    default:
+      return 'jpg';
+  }
+}
+
+function extractBaseNameFromUri(rawUri: string): string {
+  const stripped = rawUri.split('?')[0].split('#')[0];
+  const slashIdx = Math.max(stripped.lastIndexOf('/'), stripped.lastIndexOf('\\'));
+  const tail = slashIdx >= 0 ? stripped.slice(slashIdx + 1) : stripped;
+  try {
+    return decodeURIComponent(tail);
+  } catch (_e) {
+    return tail;
+  }
+}
+
+function ensureDirectoryExists(dirPath: string): void {
+  try {
+    if (!fileIo.accessSync(dirPath)) {
+      fileIo.mkdirSync(dirPath, true);
+    }
+  } catch (_e) {
+    fileIo.mkdirSync(dirPath, true);
+  }
+}
+
+function generateSafeBatchId(): string {
+  try {
+    const raw = util.generateRandomUUID(true);
+    const cleaned = raw.replace(/[^a-zA-Z0-9-]/g, '');
+    if (cleaned.length >= 8) {
+      return cleaned;
+    }
+  } catch (_e) {
+    // 降级时间戳 ID
+  }
+  return `batch-${Date.now()}-${Math.floor(Math.random() * 100000)}`;
+}
+
+export function copyImageUriToSandboxSubdir(
+  ctx: common.UIAbilityContext,
+  subdir: string,
+  batchId: string,
+  rawUri: string,
+  index: number,
+  explicitMime?: string,
+): HarmonyPickedPhotoItem | null {
+  if (!rawUri || rawUri.trim().length === 0) {
+    return null;
+  }
+  const safeBatch = batchId.replace(/[^a-zA-Z0-9_-]/g, '');
+  const safeSubdir = subdir.replace(/[^a-zA-Z0-9_-]/g, '');
+  if (!safeBatch || !safeSubdir) {
+    return null;
+  }
+  const rawName = extractBaseNameFromUri(rawUri);
+  const mimeType = inferImageMimeType(rawName || rawUri, explicitMime);
+  const fallbackName = `photo_${String(index + 1).padStart(2, '0')}.${extensionForImageMime(mimeType)}`;
+  const sanitized = sanitizeFileName(rawName, fallbackName);
+  const hasImageExt = /\.(jpe?g|png|webp|heic|heif|gif|bmp)$/i.test(sanitized);
+  const finalName = hasImageExt
+    ? sanitized
+    : `${sanitized}.${extensionForImageMime(mimeType)}`;
+
+  const targetDir = `${ctx.cacheDir}/${safeSubdir}/${safeBatch}`;
+  ensureDirectoryExists(targetDir);
+  const destPath = `${targetDir}/${finalName}`;
+
+  let srcFile: fileIo.File | null = null;
+  try {
+    srcFile = fileIo.openSync(rawUri, fileIo.OpenMode.READ_ONLY);
+    const stat = fileIo.statSync(srcFile.fd);
+    if (!stat.isFile() || stat.size <= 0 || stat.size > MAX_IMAGE_FILE_BYTES) {
+      hilog.warn(
+        LOG_DOMAIN,
+        LOG_TAG,
+        'Rejected image URI due to size bounds: %{public}d',
+        stat.size,
+      );
+      return null;
+    }
+    fileIo.copyFileSync(srcFile.fd, destPath);
+    const item: HarmonyPickedPhotoItem = {
+      filePath: destPath,
+      mimeType,
+      fileName: finalName,
+    };
+    return item;
+  } catch (err) {
+    const e = err as BusinessError;
+    hilog.warn(
+      LOG_DOMAIN,
+      LOG_TAG,
+      'copyImageUriToSandboxSubdir failed: %{public}s',
+      e.message ?? String(err),
+    );
+    try {
+      if (fileIo.accessSync(destPath)) {
+        fileIo.unlinkSync(destPath);
+      }
+    } catch (_cleanupErr) {
+      // 忽略清理失败
+    }
+    return null;
+  } finally {
+    if (srcFile !== null) {
+      try {
+        fileIo.closeSync(srcFile);
+      } catch (_closeErr) {
+        // 忽略关闭异常
+      }
+    }
+  }
+}
+
+function normalizePathSlashes(rawPath: string): string {
+  return rawPath.replace(/\\/g, '/').replace(/\/+/g, '/');
+}
+
+function isPathInsideSandbox(ctx: common.UIAbilityContext, candidatePath: string): boolean {
+  if (!candidatePath || candidatePath.includes('\u0000')) {
+    return false;
+  }
+  const normalized = normalizePathSlashes(candidatePath);
+  if (
+    normalized.includes('/../') ||
+    normalized.endsWith('/..') ||
+    normalized === '..' ||
+    normalized.includes('/./')
+  ) {
+    return false;
+  }
+  const allowedRoots: string[] = [
+    normalizePathSlashes(ctx.cacheDir).replace(/\/$/, ''),
+    normalizePathSlashes(ctx.filesDir).replace(/\/$/, ''),
+  ];
+  let lexicalOk = false;
+  for (const root of allowedRoots) {
+    if (root && normalized.startsWith(`${root}/`)) {
+      lexicalOk = true;
+      break;
+    }
+  }
+  if (!lexicalOk) {
+    return false;
+  }
+  try {
+    const lstat = fileIo.lstatSync(normalized);
+    if (!lstat.isFile() || lstat.isSymbolicLink()) {
+      return false;
+    }
+    return true;
+  } catch (_statErr) {
+    return false;
+  }
+}
+
+function stripDataUrlBase64(dataUrl: string): string {
+  const commaIdx = dataUrl.indexOf(',');
+  if (commaIdx >= 0) {
+    return dataUrl.slice(commaIdx + 1).trim();
+  }
+  return dataUrl.trim();
+}
+
+function clampCoord1000(val: number): number {
+  if (!Number.isFinite(val)) {
+    return 0;
+  }
+  return Math.max(0, Math.min(1000, Math.round(val)));
+}
+
+function cornerPointsToNormalizedBBox(
+  points: textRecognition.PixelPoint[] | undefined,
+  imgWidth: number,
+  imgHeight: number,
+): number[] | null {
+  if (!Array.isArray(points) || points.length === 0 || imgWidth <= 0 || imgHeight <= 0) {
+    return null;
+  }
+  let minX = Number.POSITIVE_INFINITY;
+  let minY = Number.POSITIVE_INFINITY;
+  let maxX = Number.NEGATIVE_INFINITY;
+  let maxY = Number.NEGATIVE_INFINITY;
+  for (const pt of points) {
+    if (!pt || !Number.isFinite(pt.x) || !Number.isFinite(pt.y)) {
+      continue;
+    }
+    if (pt.x < minX) minX = pt.x;
+    if (pt.y < minY) minY = pt.y;
+    if (pt.x > maxX) maxX = pt.x;
+    if (pt.y > maxY) maxY = pt.y;
+  }
+  if (!Number.isFinite(minX) || !Number.isFinite(minY) || !Number.isFinite(maxX) || !Number.isFinite(maxY)) {
+    return null;
+  }
+  const y0 = clampCoord1000((minY / imgHeight) * 1000);
+  const x0 = clampCoord1000((minX / imgWidth) * 1000);
+  const y1 = clampCoord1000((maxY / imgHeight) * 1000);
+  const x1 = clampCoord1000((maxX / imgWidth) * 1000);
+  if (y1 <= y0 || x1 <= x0) {
+    return null;
+  }
+  return [y0, x0, y1, x1];
+}
+
+function zeroOutBytes(bytes: Uint8Array): void {
+  for (let i = 0; i < bytes.byteLength; i += 1) {
+    bytes[i] = 0;
+  }
+}
 
 interface ExportPdfRequest {
   filename?: string;
@@ -879,6 +1240,12 @@ export class NativeHarmonyBridge {
   private hasExplicitTheme: boolean = false;
   private shellHost: HarmonyShellHost | null = null;
   private notificationPermissionPrompted: boolean = false;
+  private readonly activeSuspendRequests: Set<number> = new Set<number>();
+  private readonly textEncoder: util.TextEncoder = new util.TextEncoder();
+  private readonly textDecoder: util.TextDecoder = util.TextDecoder.create('utf-8', {
+    fatal: false,
+    ignoreBOM: true,
+  });
 
   constructor(controller: webview.WebviewController) {
     this.controller = controller;
@@ -1785,17 +2152,698 @@ export class NativeHarmonyBridge {
     await shareController.show(ctx, shareOptions);
   }
 
-  /**
-   * 鸿蒙端高分 OCR 坐标骨架入口：
-   * 当前 CI 使用的 HarmonyOS API 14 SDK 未稳定暴露带逐行/逐词 boundingBox 的 @kit.CoreVisionKit 类型声明，
-   * 故返回标准降级对象以避免引入 ArkTS 编译错误。
-   */
-  public recognizeTextLayout(_payloadJson?: string): string {
-    return JSON.stringify({
+  // ==================== 原生安全密钥库（@kit.AssetStoreKit） ====================
+
+  async setSecureSecret(key: string, value: string): Promise<string> {
+    if (!isValidSecretKey(key)) {
+      const badKey: HarmonySecretResponse = {
+        supported: true,
+        ok: false,
+        error: 'Invalid secret key format',
+      };
+      return JSON.stringify(badKey);
+    }
+    if (typeof value !== 'string') {
+      const badVal: HarmonySecretResponse = {
+        supported: true,
+        ok: false,
+        error: 'Invalid secret value',
+      };
+      return JSON.stringify(badVal);
+    }
+    if (!canIUse('SystemCapability.Security.Asset')) {
+      const unsupported: HarmonySecretResponse = {
+        supported: false,
+        ok: false,
+        error: 'AssetStoreKit unavailable on this device',
+      };
+      return JSON.stringify(unsupported);
+    }
+
+    const aliasBytes: Uint8Array = this.textEncoder.encodeInto(key);
+    const secretBytes: Uint8Array = this.textEncoder.encodeInto(value);
+    try {
+      if (secretBytes.byteLength === 0 || secretBytes.byteLength > MAX_SECRET_UTF8_BYTES) {
+        const badLen: HarmonySecretResponse = {
+          supported: true,
+          ok: false,
+          error: 'Secret value byte length out of range (1..1024)',
+        };
+        return JSON.stringify(badLen);
+      }
+
+      const attr: asset.AssetMap = new Map<asset.Tag, asset.Value>();
+      attr.set(asset.Tag.ALIAS, aliasBytes);
+      attr.set(asset.Tag.SECRET, secretBytes);
+      attr.set(asset.Tag.ACCESSIBILITY, asset.Accessibility.DEVICE_FIRST_UNLOCKED);
+      attr.set(asset.Tag.CONFLICT_RESOLUTION, asset.ConflictResolution.OVERWRITE);
+      await asset.add(attr);
+
+      const okRes: HarmonySecretResponse = {
+        supported: true,
+        ok: true,
+      };
+      return JSON.stringify(okRes);
+    } catch (err) {
+      const e = err as BusinessError;
+      const code = typeof e.code === 'number' ? e.code : -1;
+      const supported = !isUnsupportedCapabilityCode(code);
+      hilog.warn(LOG_DOMAIN, LOG_TAG, 'setSecureSecret failed: code=%{public}d', code);
+      const fail: HarmonySecretResponse = {
+        supported,
+        ok: false,
+        errorCode: code,
+        error: supported ? 'Failed to store secret in AssetStore' : 'AssetStore unsupported',
+      };
+      return JSON.stringify(fail);
+    } finally {
+      zeroOutBytes(secretBytes);
+    }
+  }
+
+  async getSecureSecret(key: string): Promise<string> {
+    if (!isValidSecretKey(key)) {
+      const badKey: HarmonySecretResponse = {
+        supported: true,
+        ok: false,
+        error: 'Invalid secret key format',
+      };
+      return JSON.stringify(badKey);
+    }
+    if (!canIUse('SystemCapability.Security.Asset')) {
+      const unsupported: HarmonySecretResponse = {
+        supported: false,
+        ok: false,
+        error: 'AssetStoreKit unavailable on this device',
+      };
+      return JSON.stringify(unsupported);
+    }
+
+    const aliasBytes: Uint8Array = this.textEncoder.encodeInto(key);
+    let copiedSecret: Uint8Array | null = null;
+    try {
+      const query: asset.AssetMap = new Map<asset.Tag, asset.Value>();
+      query.set(asset.Tag.ALIAS, aliasBytes);
+      query.set(asset.Tag.RETURN_TYPE, asset.ReturnType.ALL);
+      const rows: Array<asset.AssetMap> = await asset.query(query);
+      if (!rows || rows.length === 0) {
+        const missing: HarmonySecretResponse = {
+          supported: true,
+          ok: true,
+          found: false,
+        };
+        return JSON.stringify(missing);
+      }
+      const rawVal: asset.Value | undefined = rows[0].get(asset.Tag.SECRET);
+      if (!(rawVal instanceof Uint8Array)) {
+        const empty: HarmonySecretResponse = {
+          supported: true,
+          ok: true,
+          found: false,
+        };
+        return JSON.stringify(empty);
+      }
+      copiedSecret = new Uint8Array(rawVal.byteLength);
+      copiedSecret.set(rawVal);
+      const decoded = this.textDecoder.decodeToString(copiedSecret);
+      const okRes: HarmonySecretResponse = {
+        supported: true,
+        ok: true,
+        found: true,
+        value: decoded,
+      };
+      return JSON.stringify(okRes);
+    } catch (err) {
+      const e = err as BusinessError;
+      const code = typeof e.code === 'number' ? e.code : -1;
+      if (code === ASSET_ERR_NOT_FOUND) {
+        const missing: HarmonySecretResponse = {
+          supported: true,
+          ok: true,
+          found: false,
+        };
+        return JSON.stringify(missing);
+      }
+      const supported = !isUnsupportedCapabilityCode(code);
+      hilog.warn(LOG_DOMAIN, LOG_TAG, 'getSecureSecret failed: code=%{public}d', code);
+      const fail: HarmonySecretResponse = {
+        supported,
+        ok: false,
+        errorCode: code,
+        error: supported ? 'Failed to read secret from AssetStore' : 'AssetStore unsupported',
+      };
+      return JSON.stringify(fail);
+    } finally {
+      if (copiedSecret !== null) {
+        zeroOutBytes(copiedSecret);
+      }
+    }
+  }
+
+  async deleteSecureSecret(key: string): Promise<string> {
+    if (!isValidSecretKey(key)) {
+      const badKey: HarmonySecretResponse = {
+        supported: true,
+        ok: false,
+        error: 'Invalid secret key format',
+      };
+      return JSON.stringify(badKey);
+    }
+    if (!canIUse('SystemCapability.Security.Asset')) {
+      const unsupported: HarmonySecretResponse = {
+        supported: false,
+        ok: false,
+        error: 'AssetStoreKit unavailable on this device',
+      };
+      return JSON.stringify(unsupported);
+    }
+
+    const aliasBytes: Uint8Array = this.textEncoder.encodeInto(key);
+    try {
+      const query: asset.AssetMap = new Map<asset.Tag, asset.Value>();
+      query.set(asset.Tag.ALIAS, aliasBytes);
+      await asset.remove(query);
+      const okRes: HarmonySecretResponse = {
+        supported: true,
+        ok: true,
+      };
+      return JSON.stringify(okRes);
+    } catch (err) {
+      const e = err as BusinessError;
+      const code = typeof e.code === 'number' ? e.code : -1;
+      if (code === ASSET_ERR_NOT_FOUND) {
+        const okMissing: HarmonySecretResponse = {
+          supported: true,
+          ok: true,
+        };
+        return JSON.stringify(okMissing);
+      }
+      const supported = !isUnsupportedCapabilityCode(code);
+      hilog.warn(LOG_DOMAIN, LOG_TAG, 'deleteSecureSecret failed: code=%{public}d', code);
+      const fail: HarmonySecretResponse = {
+        supported,
+        ok: false,
+        errorCode: code,
+        error: supported ? 'Failed to remove secret from AssetStore' : 'AssetStore unsupported',
+      };
+      return JSON.stringify(fail);
+    }
+  }
+
+  // ==================== 原生相册选择器（@kit.MediaLibraryKit） ====================
+
+  async pickPhotos(optionsJson: string): Promise<string> {
+    const ctx = this.getContext();
+    if (!ctx) {
+      const fail: HarmonyPickPhotosResponse = {
+        cancelled: false,
+        images: [],
+        supported: true,
+        error: 'UIAbilityContext 未就绪',
+      };
+      return JSON.stringify(fail);
+    }
+
+    const parsed = parseJsonObject<HarmonyPickPhotosRequest>(optionsJson);
+    const multiple = parsed?.multiple !== false;
+    const requestedMax =
+      parsed?.maxCount !== undefined && Number.isFinite(parsed.maxCount)
+        ? Math.floor(parsed.maxCount)
+        : MAX_PICKED_IMAGES;
+    const maxCount = multiple ? Math.max(1, Math.min(requestedMax, MAX_PICKED_IMAGES)) : 1;
+
+    try {
+      const photoOptions = new photoAccessHelper.PhotoSelectOptions();
+      photoOptions.MIMEType = photoAccessHelper.PhotoViewMIMETypes.IMAGE_TYPE;
+      photoOptions.maxSelectNumber = maxCount;
+      const photoPicker = new photoAccessHelper.PhotoViewPicker();
+      const result = await photoPicker.select(photoOptions);
+      const uris: string[] = result.photoUris ?? [];
+      if (uris.length === 0) {
+        const cancelled: HarmonyPickPhotosResponse = {
+          cancelled: true,
+          images: [],
+          supported: true,
+        };
+        return JSON.stringify(cancelled);
+      }
+
+      const batchId = generateSafeBatchId();
+      const images: HarmonyPickedPhotoItem[] = [];
+      const limit = Math.min(uris.length, maxCount);
+      for (let i = 0; i < limit; i += 1) {
+        const copied = copyImageUriToSandboxSubdir(
+          ctx,
+          PICKED_PHOTOS_SUBDIR,
+          batchId,
+          uris[i],
+          i,
+        );
+        if (copied !== null) {
+          images.push(copied);
+        }
+      }
+
+      const response: HarmonyPickPhotosResponse = {
+        cancelled: images.length === 0,
+        images,
+        supported: true,
+      };
+      return JSON.stringify(response);
+    } catch (err) {
+      const e = err as BusinessError;
+      const code = typeof e.code === 'number' ? e.code : -1;
+      const supported = !isUnsupportedCapabilityCode(code);
+      hilog.warn(LOG_DOMAIN, LOG_TAG, 'pickPhotos failed: %{public}s', e.message ?? String(err));
+      const fail: HarmonyPickPhotosResponse = {
+        cancelled: false,
+        images: [],
+        supported,
+        error: e.message ?? String(err),
+      };
+      return JSON.stringify(fail);
+    }
+  }
+
+  // ==================== 折叠屏折痕检测（@kit.ArkUI display） ====================
+
+  getFoldCreaseInfo(): string {
+    const cached = AppStorage.get<string>(APP_STORAGE_FOLD_CREASE_JSON);
+    if (cached && cached.trim().length > 0) {
+      return cached;
+    }
+    const info = readCurrentFoldCreaseInfo();
+    const json = JSON.stringify(info);
+    AppStorage.setOrCreate(APP_STORAGE_FOLD_CREASE_JSON, json);
+    return json;
+  }
+
+  // ==================== 外部分享图片队列消费 ====================
+
+  consumePendingSharedImages(): string {
+    const raw = AppStorage.get<string>(APP_STORAGE_PENDING_SHARED_JSON) ?? '[]';
+    AppStorage.setOrCreate(APP_STORAGE_PENDING_SHARED_JSON, '[]');
+    let parsed: HarmonySharedImageItem[] = [];
+    try {
+      const candidate: Object | null = JSON.parse(raw) as Object | null;
+      if (Array.isArray(candidate)) {
+        const rawArr = candidate as HarmonySharedImageItem[];
+        for (const item of rawArr) {
+          if (item && typeof item.filePath === 'string' && item.filePath.length > 0) {
+            parsed.push(item);
+          }
+        }
+      }
+    } catch (_e) {
+      parsed = [];
+    }
+    const res: HarmonyPendingSharedResponse = {
+      ok: true,
+      images: parsed,
+    };
+    return JSON.stringify(res);
+  }
+
+  // ==================== 后台短时保活与进度通知（@kit.BackgroundTasksKit） ====================
+
+  beginBackgroundTask(reason: string): string {
+    if (!canIUse('SystemCapability.ResourceSchedule.BackgroundTaskManager.TransientTask')) {
+      const unsupported: HarmonyBackgroundTaskResponse = {
+        supported: false,
+        ok: false,
+        error: 'TransientTask unavailable on this device',
+      };
+      return JSON.stringify(unsupported);
+    }
+    const safeReason = clampText(reason, 128) || 'mistakebook-background-task';
+    try {
+      let capturedId = -1;
+      const delayInfo: backgroundTaskManager.DelaySuspendInfo =
+        backgroundTaskManager.requestSuspendDelay(safeReason, () => {
+          if (capturedId >= 0) {
+            this.activeSuspendRequests.delete(capturedId);
+            try {
+              backgroundTaskManager.cancelSuspendDelay(capturedId);
+            } catch (_cancelErr) {
+              // 忽略超时回调中的重复取消异常
+            }
+          }
+        });
+      capturedId = delayInfo.requestId;
+      this.activeSuspendRequests.add(capturedId);
+      const okRes: HarmonyBackgroundTaskResponse = {
+        supported: true,
+        ok: true,
+        requestId: delayInfo.requestId,
+        actualDelayTime: delayInfo.actualDelayTime,
+      };
+      return JSON.stringify(okRes);
+    } catch (err) {
+      const e = err as BusinessError;
+      const code = typeof e.code === 'number' ? e.code : -1;
+      const supported = !isUnsupportedCapabilityCode(code);
+      hilog.warn(
+        LOG_DOMAIN,
+        LOG_TAG,
+        'beginBackgroundTask failed: %{public}s',
+        e.message ?? String(err),
+      );
+      const fail: HarmonyBackgroundTaskResponse = {
+        supported,
+        ok: false,
+        error: e.message ?? String(err),
+      };
+      return JSON.stringify(fail);
+    }
+  }
+
+  endBackgroundTask(requestId: number): string {
+    if (!Number.isFinite(requestId) || requestId < 0) {
+      const bad: HarmonyBackgroundTaskResponse = {
+        supported: true,
+        ok: false,
+        cancelled: false,
+        error: 'Invalid requestId',
+      };
+      return JSON.stringify(bad);
+    }
+    const id = Math.floor(requestId);
+    this.activeSuspendRequests.delete(id);
+    if (!canIUse('SystemCapability.ResourceSchedule.BackgroundTaskManager.TransientTask')) {
+      const unsupported: HarmonyBackgroundTaskResponse = {
+        supported: false,
+        ok: false,
+        cancelled: false,
+      };
+      return JSON.stringify(unsupported);
+    }
+    try {
+      backgroundTaskManager.cancelSuspendDelay(id);
+      const okRes: HarmonyBackgroundTaskResponse = {
+        supported: true,
+        ok: true,
+        requestId: id,
+        cancelled: true,
+      };
+      return JSON.stringify(okRes);
+    } catch (err) {
+      const e = err as BusinessError;
+      hilog.debug(
+        LOG_DOMAIN,
+        LOG_TAG,
+        'endBackgroundTask skipped: %{public}s',
+        e.message ?? String(err),
+      );
+      const fail: HarmonyBackgroundTaskResponse = {
+        supported: true,
+        ok: false,
+        requestId: id,
+        cancelled: false,
+        error: e.message ?? String(err),
+      };
+      return JSON.stringify(fail);
+    }
+  }
+
+  async updateProgressNotification(optionsJson: string): Promise<string> {
+    if (!canIUse('SystemCapability.Notification.Notification')) {
+      const unsupported: HarmonyNotificationResult = {
+        ok: true,
+        delivered: false,
+        reason: 'unsupported',
+      };
+      return JSON.stringify(unsupported);
+    }
+    const payload = parseJsonObject<HarmonyProgressNotificationPayload>(optionsJson);
+    if (payload === null) {
+      const bad: HarmonyNotificationResult = {
+        ok: false,
+        delivered: false,
+        error: 'Invalid progress notification JSON',
+      };
+      return JSON.stringify(bad);
+    }
+
+    const title = clampText(payload.title, MAX_TITLE_LEN) || 'Mistake Book';
+    const text = clampText(payload.text, MAX_MESSAGE_LEN);
+    const maxProgress =
+      payload.maxProgress !== undefined && Number.isFinite(payload.maxProgress) && payload.maxProgress > 0
+        ? Math.floor(payload.maxProgress)
+        : 100;
+    const rawProgress = Number.isFinite(payload.progress) ? Math.floor(payload.progress) : 0;
+    const progressValue = Math.max(0, Math.min(maxProgress, rawProgress));
+    const pct = Math.round((progressValue / maxProgress) * 100);
+    const notifId =
+      payload.id !== undefined && Number.isFinite(payload.id)
+        ? Math.floor(payload.id)
+        : DEFAULT_PROGRESS_NOTIFICATION_ID;
+
+    try {
+      const enabled = await notificationManager.isNotificationEnabled();
+      if (!enabled) {
+        const noPerm: HarmonyNotificationResult = {
+          ok: true,
+          delivered: false,
+          reason: 'permission_denied',
+        };
+        return JSON.stringify(noPerm);
+      }
+
+      const normalContent: notificationManager.NotificationBasicContent = {
+        title,
+        text: text ? `${text} (${pct}%)` : `${pct}%`,
+      };
+      const content: notificationManager.NotificationContent = {
+        notificationContentType: notificationManager.ContentType.NOTIFICATION_CONTENT_BASIC_TEXT,
+        normal: normalContent,
+      };
+      const request: notificationManager.NotificationRequest = {
+        id: notifId,
+        notificationSlotType: notificationManager.SlotType.SERVICE_INFORMATION,
+        content,
+      };
+
+      if (payload.isCompleted !== true) {
+        try {
+          const supportsTemplate = await notificationManager.isSupportTemplate('downloadTemplate');
+          if (supportsTemplate) {
+            const tplData: Record<string, Object> = {
+              'title': title,
+              'fileName': text || title,
+              'progressValue': progressValue,
+              'progressMaxValue': maxProgress,
+            };
+            const tpl: notificationManager.NotificationTemplate = {
+              name: 'downloadTemplate',
+              data: tplData,
+            };
+            request.template = tpl;
+          }
+        } catch (_tplErr) {
+          // 模板不可用时回退纯文本进度通知
+        }
+      }
+
+      await notificationManager.publish(request);
+      const okRes: HarmonyNotificationResult = {
+        ok: true,
+        delivered: true,
+      };
+      return JSON.stringify(okRes);
+    } catch (err) {
+      const e = err as BusinessError;
+      hilog.warn(
+        LOG_DOMAIN,
+        LOG_TAG,
+        'updateProgressNotification failed: %{public}s',
+        e.message ?? String(err),
+      );
+      const fail: HarmonyNotificationResult = {
+        ok: true,
+        delivered: false,
+        reason: 'publish_failed',
+        error: e.message ?? String(err),
+      };
+      return JSON.stringify(fail);
+    }
+  }
+
+  // ==================== CoreVisionKit 高分 OCR（@kit.CoreVisionKit + @kit.ImageKit） ====================
+
+  async recognizeTextLayout(payloadJson?: string): Promise<string> {
+    const startMs = Date.now();
+    const emptyRes: HarmonyOcrResponse = {
       supported: false,
       engine: 'none',
       elapsedMs: 0,
       lines: [],
-    });
+    };
+    if (!canIUse('SystemCapability.AI.OCR.TextRecognition')) {
+      return JSON.stringify(emptyRes);
+    }
+    if (!payloadJson || payloadJson.trim().length === 0) {
+      return JSON.stringify(emptyRes);
+    }
+    const req = parseJsonObject<HarmonyOcrRequest>(payloadJson);
+    if (req === null) {
+      return JSON.stringify(emptyRes);
+    }
+
+    const ctx = this.getContext();
+    const maxLongEdge =
+      req.maxLongEdge !== undefined && Number.isFinite(req.maxLongEdge)
+        ? Math.max(MIN_OCR_MAX_LONG_EDGE, Math.min(DEFAULT_OCR_MAX_LONG_EDGE, Math.floor(req.maxLongEdge)))
+        : DEFAULT_OCR_MAX_LONG_EDGE;
+
+    let imageSource: image.ImageSource | null = null;
+    let pixelMap: image.PixelMap | null = null;
+    try {
+      if (typeof req.filePath === 'string' && req.filePath.trim().length > 0) {
+        if (!ctx) {
+          return JSON.stringify(emptyRes);
+        }
+        const safePath = req.filePath.trim();
+        if (!isPathInsideSandbox(ctx, safePath)) {
+          const rejected: HarmonyOcrResponse = {
+            supported: true,
+            engine: 'harmony-corevision',
+            elapsedMs: Date.now() - startMs,
+            lines: [],
+            error: 'Image path outside app sandbox',
+          };
+          return JSON.stringify(rejected);
+        }
+        imageSource = image.createImageSource(safePath);
+      } else {
+        const rawB64 =
+          typeof req.dataUrl === 'string' && req.dataUrl.trim().length > 0
+            ? stripDataUrlBase64(req.dataUrl)
+            : typeof req.base64 === 'string' && req.base64.trim().length > 0
+              ? req.base64.trim()
+              : '';
+        if (!rawB64 || rawB64.length > MAX_BASE64_OCR_CHARS) {
+          return JSON.stringify(emptyRes);
+        }
+        const decodedBytes: Uint8Array = this.base64Helper.decodeSync(rawB64);
+        if (decodedBytes.byteLength === 0) {
+          return JSON.stringify(emptyRes);
+        }
+        imageSource = image.createImageSource(sliceUint8ArrayBuffer(decodedBytes));
+      }
+
+      if (imageSource === null) {
+        return JSON.stringify(emptyRes);
+      }
+
+      const info: image.ImageInfo = await imageSource.getImageInfo();
+      const srcW = info.size.width;
+      const srcH = info.size.height;
+      if (srcW <= 0 || srcH <= 0) {
+        return JSON.stringify(emptyRes);
+      }
+
+      const longEdge = Math.max(srcW, srcH);
+      const scale = longEdge > maxLongEdge ? maxLongEdge / longEdge : 1.0;
+      const targetW = Math.max(1, Math.round(srcW * scale));
+      const targetH = Math.max(1, Math.round(srcH * scale));
+      const desiredSize: image.Size = {
+        width: targetW,
+        height: targetH,
+      };
+      const decodeOptions: image.DecodingOptions = {
+        editable: false,
+        desiredPixelFormat: image.PixelMapFormat.RGBA_8888,
+        desiredSize,
+      };
+      pixelMap = await imageSource.createPixelMap(decodeOptions);
+      const actualInfo: image.ImageInfo = await pixelMap.getImageInfo();
+      const imgW = actualInfo.size.width > 0 ? actualInfo.size.width : targetW;
+      const imgH = actualInfo.size.height > 0 ? actualInfo.size.height : targetH;
+
+      const visionInfo: textRecognition.VisionInfo = {
+        pixelMap,
+      };
+      const ocrResult: textRecognition.TextRecognitionResult =
+        await textRecognition.recognizeText(visionInfo);
+
+      const lines: HarmonyOcrLine[] = [];
+      const blocks = ocrResult.blocks ?? [];
+      for (const block of blocks) {
+        if (!block || !Array.isArray(block.lines)) {
+          continue;
+        }
+        for (const line of block.lines) {
+          if (!line || typeof line.value !== 'string') {
+            continue;
+          }
+          const lineText = line.value.trim();
+          if (!lineText) {
+            continue;
+          }
+          const lineBBox = cornerPointsToNormalizedBBox(line.cornerPoints, imgW, imgH);
+          if (lineBBox === null) {
+            continue;
+          }
+          const tokens: HarmonyOcrToken[] = [];
+          if (Array.isArray(line.words)) {
+            for (const word of line.words) {
+              if (!word || typeof word.value !== 'string') {
+                continue;
+              }
+              const wordText = word.value.trim();
+              if (!wordText) {
+                continue;
+              }
+              const wordBBox = cornerPointsToNormalizedBBox(word.cornerPoints, imgW, imgH);
+              if (wordBBox !== null) {
+                const tok: HarmonyOcrToken = {
+                  text: wordText,
+                  bbox: wordBBox,
+                };
+                tokens.push(tok);
+              }
+            }
+          }
+          const outLine: HarmonyOcrLine = {
+            text: lineText,
+            bbox: lineBBox,
+            tokens: tokens.length > 0 ? tokens : undefined,
+          };
+          lines.push(outLine);
+        }
+      }
+
+      const okRes: HarmonyOcrResponse = {
+        supported: true,
+        engine: 'harmony-corevision',
+        elapsedMs: Math.max(0, Date.now() - startMs),
+        lines,
+      };
+      return JSON.stringify(okRes);
+    } catch (err) {
+      const e = err as BusinessError;
+      hilog.warn(
+        LOG_DOMAIN,
+        LOG_TAG,
+        'recognizeTextLayout unavailable or failed: %{public}s',
+        e.message ?? String(err),
+      );
+      return JSON.stringify(emptyRes);
+    } finally {
+      if (pixelMap !== null) {
+        try {
+          await pixelMap.release();
+        } catch (_pmErr) {
+          // 忽略释放异常
+        }
+      }
+      if (imageSource !== null) {
+        try {
+          await imageSource.release();
+        } catch (_srcErr) {
+          // 忽略释放异常
+        }
+      }
+    }
   }
 }

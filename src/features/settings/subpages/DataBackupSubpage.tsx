@@ -101,14 +101,15 @@ export function DataBackupSubpage({
           }}
           aria-label={t('dataBackup.refreshStatsAria')}
           data-tone={isAndroidM3 ? 'primary' : undefined}
+          data-shape={isAndroidM3 ? undefined : 'circle'}
           className={
             isAndroidM3
               ? 'm3-icon-btn'
-              : 'inline-flex h-8 w-8 items-center justify-center rounded-full text-[var(--lg-accent)] active:opacity-65 disabled:opacity-45'
+              : 'lg-glass-btn'
           }
         >
           <RefreshCw
-            className={`${isAndroidM3 ? 'h-5 w-5' : 'h-4 w-4'} ${statsLoading ? 'animate-spin' : ''}`}
+            className={`${isAndroidM3 ? 'h-5 w-5' : 'h-[18px] w-[18px]'} ${statsLoading ? 'animate-spin' : ''}`}
           />
         </button>
       }

@@ -24,6 +24,7 @@ import {
 import { isNativeIOSPlatform } from 'native-ios-kit';
 import { FriendlyErrorBanner } from '../../components/FriendlyErrorBanner';
 import { LiquidSegmented } from '../../components/LiquidSegmented';
+import { ModalShell } from '../../components/ModalShell';
 import { PlatformSwitch } from '../../components/PlatformSwitch';
 import { TopScrollEdge } from '../../components/TopScrollEdge';
 import { db, resolveEffectiveAnalysisConfig } from '../../db';
@@ -60,8 +61,10 @@ import {
   type FontSizeLevel,
   type PaperType,
   type PrintPageSheet,
+  type PrintSplitSlice,
   type SpaceMode,
   type SpaceStyle,
+  type SplittableItemSpec,
 } from './printLayout';
 import {
   buildPdfExportFilename,
@@ -143,6 +146,95 @@ function measureElementOuterHeightPx(el: HTMLElement | null): number {
   const marginTop = parseFloat(style.marginTop) || 0;
   const marginBottom = parseFloat(style.marginBottom) || 0;
   return Math.ceil(rect.height + marginTop + marginBottom);
+}
+
+/**
+ * 测量元素自身高度（含 marginTop，不含末项会被移除的 marginBottom）与其尾距 gapPx，
+ * 消除测量沙箱内普通 <div> 未触发 :last-child 而凭空多算 4.5mm 的偏差。
+ */
+function measureElementBoxAndGapPx(el: HTMLElement | null): {
+  boxHeightPx: number;
+  gapPx: number;
+} {
+  if (!el) return { boxHeightPx: 0, gapPx: 0 };
+  const rect = el.getBoundingClientRect();
+  const style = window.getComputedStyle(el);
+  const marginTop = parseFloat(style.marginTop) || 0;
+  const marginBottom = parseFloat(style.marginBottom) || 0;
+  return {
+    boxHeightPx: Math.ceil(rect.height + marginTop),
+    gapPx: Math.ceil(marginBottom),
+  };
+}
+
+/**
+ * 将已通过 DOMPurify 净化的 HTML 拆分为顶层元素块数组，供超长单题跨页拆分渲染。
+ * 若存在非空白顶层纯文本节点则安全返回空数组（不拆分），保证 DOM 与块列表 1:1 严格一致。
+ */
+function splitHtmlTopLevelBlocks(html: string): string[] {
+  if (!html || typeof document === 'undefined') return [];
+  const template = document.createElement('template');
+  template.innerHTML = html;
+  const blocks: string[] = [];
+  for (const node of Array.from(template.content.childNodes)) {
+    if (node.nodeType === Node.ELEMENT_NODE) {
+      blocks.push((node as HTMLElement).outerHTML);
+    } else if (node.nodeType === Node.TEXT_NODE) {
+      if ((node.nodeValue ?? '').trim().length > 0) {
+        return [];
+      }
+    }
+  }
+  return blocks;
+}
+
+/**
+ * 仅在单题/单条解析超出首页可用栏高时测量其可拆分子块真实高度，
+ * 确保普通短题保持零额外 DOM 测量开销。
+ */
+function measureSplittableSpec(
+  cardEl: HTMLElement | null,
+  expectedBlockCount: number,
+  kind: 'question' | 'answer',
+): SplittableItemSpec | undefined {
+  if (!cardEl) return undefined;
+  const style = window.getComputedStyle(cardEl);
+  const cardChromeHeightPx = Math.ceil(
+    (parseFloat(style.paddingTop) || 0) +
+      (parseFloat(style.paddingBottom) || 0) +
+      (parseFloat(style.borderTopWidth) || 0) +
+      (parseFloat(style.borderBottomWidth) || 0),
+  );
+
+  const headEl = cardEl.querySelector<HTMLElement>(
+    kind === 'question' ? ':scope > .print-question-head' : ':scope > .print-analysis-label',
+  );
+  const bodyEl = cardEl.querySelector<HTMLElement>(':scope > .print-question-body');
+  const answerSpaceEl =
+    kind === 'question'
+      ? cardEl.querySelector<HTMLElement>(':scope > .print-answer-space')
+      : null;
+  const trailingBoxEl = cardEl.querySelector<HTMLElement>(
+    kind === 'question' ? ':scope > .print-inline-analysis' : ':scope > .print-note-box',
+  );
+
+  const bodyChildren = bodyEl ? Array.from(bodyEl.children) as HTMLElement[] : [];
+  if (expectedBlockCount > 0 && bodyChildren.length !== expectedBlockCount) {
+    return undefined;
+  }
+
+  const blockHeightsPx =
+    expectedBlockCount > 0
+      ? bodyChildren.map((child) => measureElementOuterHeightPx(child))
+      : [];
+
+  return {
+    headHeightPx: measureElementOuterHeightPx(headEl),
+    cardChromeHeightPx,
+    blockHeightsPx,
+    answerSpaceHeightPx: measureElementOuterHeightPx(answerSpaceEl),
+    inlineAnalysisHeightPx: measureElementOuterHeightPx(trailingBoxEl),
+  };
 }
 
 export interface PrintPageProps {
@@ -535,9 +627,17 @@ export function PrintPage({
     });
   }, []);
 
-  // 预渲染题干与解析 HTML，避免操作面板交互时重复运行 KaTeX
+  // 预渲染题干与解析 HTML 及顶层块列表，避免操作面板交互时重复运行 KaTeX
   const renderedContentMap = useMemo(() => {
-    const map = new Map<string, { bodyHtml: string; analysisHtml: string }>();
+    const map = new Map<
+      string,
+      {
+        bodyHtml: string;
+        analysisHtml: string;
+        bodyBlocks: string[];
+        analysisBlocks: string[];
+      }
+    >();
     for (const q of printQuestions) {
       const figUrlMap: Record<string, string> = {};
       const figMetaMap: Record<string, FigureRenderMeta> = {};
@@ -565,7 +665,14 @@ export function PrintPage({
       const analysisHtml = q.aiAnalysis
         ? renderMistakeHtml(q.aiAnalysis, figUrlMap, figMetaMap)
         : '';
-      map.set(q.id, { bodyHtml, analysisHtml });
+      const bodyBlocks = bodyHtml ? splitHtmlTopLevelBlocks(bodyHtml) : [];
+      const analysisBlocks = analysisHtml ? splitHtmlTopLevelBlocks(analysisHtml) : [];
+      map.set(q.id, {
+        bodyHtml: bodyBlocks.length > 0 ? bodyBlocks.join('') : bodyHtml,
+        analysisHtml: analysisBlocks.length > 0 ? analysisBlocks.join('') : analysisHtml,
+        bodyBlocks,
+        analysisBlocks,
+      });
     }
     return map;
   }, [printQuestions, blobUrlMap, vectorSvgMap, locale]);
@@ -975,20 +1082,24 @@ export function PrintPage({
         sandbox.querySelector<HTMLElement>('[data-measure-footer]'),
       ) || Math.ceil(7 * pxPerMm);
 
-    const questionHeightsPx: number[] = printQuestions.map((_, idx) =>
-      measureElementOuterHeightPx(
+    const questionMetrics = printQuestions.map((_, idx) =>
+      measureElementBoxAndGapPx(
         sandbox.querySelector<HTMLElement>(`[data-measure-q="${idx}"]`),
       ),
     );
+    const questionHeightsPx: number[] = questionMetrics.map((m) => m.boxHeightPx);
+    const questionGapsPx: number[] = questionMetrics.map((m) => m.gapPx);
 
-    const answerHeightsPx: number[] =
+    const answerMetrics =
       analysisPosition === 'end'
         ? questionsWithAnswers.map((_, idx) =>
-            measureElementOuterHeightPx(
+            measureElementBoxAndGapPx(
               sandbox.querySelector<HTMLElement>(`[data-measure-a="${idx}"]`),
             ),
           )
         : [];
+    const answerHeightsPx: number[] = answerMetrics.map((m) => m.boxHeightPx);
+    const answerGapsPx: number[] = answerMetrics.map((m) => m.gapPx);
 
     // 若任意题卡/解析实测为 0px（通常说明沙箱处于不可见折叠态），保留上一次稳定分页快照
     if (
@@ -998,16 +1109,56 @@ export function PrintPage({
       return;
     }
 
+    // 与 @media print 的 296.5mm / 249.5mm 硬高度严格对齐（扣除 0.5mm），并预留 2.5mm 页脚安全缓冲
+    const contentHeightPx = (paperSpec.contentHeightMm - 0.5) * pxPerMm;
+    const safetyMarginPx = Math.ceil(2.5 * pxPerMm);
+    const normalBodyPx = Math.max(120, contentHeightPx - footerHeightPx - safetyMarginPx);
+    const firstQuestionBodyPx = Math.max(100, normalBodyPx - docHeaderHeightPx);
+    const firstAnswerBodyPx = Math.max(100, normalBodyPx - answersHeaderHeightPx);
+
+    const questionSplitSpecs: Record<number, SplittableItemSpec> = {};
+    printQuestions.forEach((q, idx) => {
+      if (questionHeightsPx[idx] <= firstQuestionBodyPx) return;
+      const rendered = renderedContentMap.get(q.id);
+      const spec = measureSplittableSpec(
+        sandbox.querySelector<HTMLElement>(`[data-measure-q="${idx}"]`),
+        q.renderMode === 'hybrid' ? (rendered?.bodyBlocks.length ?? 0) : 0,
+        'question',
+      );
+      if (spec) {
+        questionSplitSpecs[idx] = spec;
+      }
+    });
+
+    const answerSplitSpecs: Record<number, SplittableItemSpec> = {};
+    if (analysisPosition === 'end') {
+      questionsWithAnswers.forEach((entry, idx) => {
+        if (answerHeightsPx[idx] <= firstAnswerBodyPx) return;
+        const rendered = renderedContentMap.get(entry.question.id);
+        const spec = measureSplittableSpec(
+          sandbox.querySelector<HTMLElement>(`[data-measure-a="${idx}"]`),
+          rendered?.analysisBlocks.length ?? 0,
+          'answer',
+        );
+        if (spec) {
+          answerSplitSpecs[idx] = spec;
+        }
+      });
+    }
+
     const nextSheets = buildExplicitPrintSheets({
       questionHeightsPx,
       answerHeightsPx,
+      questionGapsPx,
+      answerGapsPx,
+      questionSplitSpecs,
+      answerSplitSpecs,
       columnCount: numericColumnCount,
-      contentHeightPx: paperSpec.contentHeightMm * pxPerMm,
+      contentHeightPx,
       docHeaderHeightPx,
       answersHeaderHeightPx,
       footerHeightPx,
-      // 预留 3.5mm 安全冗余，确保单/双栏 A4/B5 页脚贴底不溢出
-      safetyMarginPx: Math.ceil(3.5 * pxPerMm),
+      safetyMarginPx,
     });
 
     const sig = serializePrintSheets(nextSheets);
@@ -1294,13 +1445,17 @@ export function PrintPage({
     onPrint: () => void handlePrint(),
   };
 
+  const viewportWidth =
+    viewport?.width ?? (typeof window !== 'undefined' ? window.innerWidth : 0);
+  const showPrintCenterTitle = viewportWidth >= 540;
+
   const nativePrintTopBar = useMemo(() => {
     if (!hasNativeChrome) return null;
     const actionDisabled = printQuestions.length === 0 || isPrinting || isExportingPdf;
     return {
       priority: 25,
       leftItems: [{ id: 'back', icon: 'chevron.left' }],
-      centerTitle: printCenterLabel,
+      centerTitle: showPrintCenterTitle ? printCenterLabel : undefined,
       rightItems: [
         { id: 'layout', icon: 'slider.horizontal.3' },
         {
@@ -1331,6 +1486,7 @@ export function PrintPage({
     };
   }, [
     hasNativeChrome,
+    showPrintCenterTitle,
     printCenterLabel,
     printQuestions.length,
     isPrinting,
@@ -1339,13 +1495,30 @@ export function PrintPage({
 
   useNativeTopBar(nativePrintTopBar);
 
-  // 渲染单道错题（供离屏测量沙箱、显式分页纸张与热敏卷纸复用，确保 100% DOM 一致）
+  // 渲染单道错题（供离屏测量沙箱、显式分页纸张与热敏卷纸复用，确保 100% DOM 一致；超长题支持按块续页）
   const renderQuestionCard = (
     q: MistakeQuestion,
     index: number,
-    options: { isMeasuring: boolean },
+    options: { isMeasuring: boolean; slice?: PrintSplitSlice | null },
   ) => {
+    const slice = options.slice ?? null;
+    const isContinuation = slice !== null && slice.partIndex > 0;
+    const includeHead = slice ? slice.includeHead : true;
+    const includeAnswerSpace = slice ? slice.includeAnswerSpace : true;
+    const includeInlineAnalysis = slice ? slice.includeInlineAnalysis : true;
     const rendered = renderedContentMap.get(q.id);
+    const bodyHtmlForRender = slice
+      ? rendered?.bodyBlocks && rendered.bodyBlocks.length > 0
+        ? rendered.bodyBlocks.slice(slice.blockStart, slice.blockEnd).join('')
+        : slice.blockStart === 0 && slice.blockEnd > 0
+          ? (rendered?.bodyHtml ?? '')
+          : ''
+      : (rendered?.bodyHtml ?? '');
+    const showBodyBlock = slice
+      ? q.renderMode === 'crop_only'
+        ? slice.partIndex === 0
+        : slice.blockEnd > slice.blockStart
+      : true;
     const cropBlobKey = q.croppedQuestionBlobKey || q.sourceBlobKey;
     const cropUrl = cropBlobKey ? blobUrlMap[cropBlobKey] : undefined;
     const spaceHeightMm =
@@ -1360,6 +1533,7 @@ export function PrintPage({
       : 0;
 
     const hasInlineAnalysis =
+      includeInlineAnalysis &&
       analysisPosition === 'inline' &&
       Boolean(
         (q.aiAnalysis && q.aiAnalysis.trim()) ||
@@ -1368,91 +1542,106 @@ export function PrintPage({
 
     return (
       <article
-        key={options.isMeasuring ? `m-q-${q.id}` : q.id}
+        key={
+          options.isMeasuring
+            ? `m-q-${q.id}`
+            : slice
+              ? `${q.id}-p${slice.partIndex}`
+              : q.id
+        }
         data-measure-q={options.isMeasuring ? index : undefined}
-        className="print-question-item"
+        className={
+          isContinuation
+            ? 'print-question-continuation'
+            : slice
+              ? 'print-question-item is-split-part'
+              : 'print-question-item'
+        }
       >
-        <div className="print-question-head">
-          <div className="print-question-title-group">
-            <span className="print-question-index">
-              {paperSpec.isThermal ? `${index + 1}.` : index + 1}
-            </span>
-            {q.subject && (
-              <span className="print-question-subject">
-                {getSubjectLabel(q.subject, locale)}
+        {includeHead && (
+          <div className="print-question-head">
+            <div className="print-question-title-group">
+              <span className="print-question-index">
+                {paperSpec.isThermal ? `${index + 1}.` : index + 1}
               </span>
-            )}
-            {!paperSpec.isThermal &&
-              q.tags &&
-              q.tags.slice(0, 2).map((tag) => (
-                <span key={tag} className="print-question-tag">
-                  #{tag}
+              {q.subject && (
+                <span className="print-question-subject">
+                  {getSubjectLabel(q.subject, locale)}
                 </span>
-              ))}
-          </div>
-
-          {!options.isMeasuring && (
-            <div className="print-item-quick-actions no-print">
-              <button
-                type="button"
-                disabled={index === 0}
-                onClick={() => handleMoveUp(index)}
-                title={t('print.quickMoveUpTitle')}
-                aria-label={t('print.orderMoveUp', { index: index + 1 })}
-                className="rounded border border-slate-200 bg-white px-1.5 py-0.5 text-[11px] text-slate-600 hover:bg-slate-100 disabled:opacity-30"
-              >
-                ↑
-              </button>
-              <button
-                type="button"
-                disabled={index === printQuestions.length - 1}
-                onClick={() => handleMoveDown(index)}
-                title={t('print.quickMoveDownTitle')}
-                aria-label={t('print.orderMoveDown', { index: index + 1 })}
-                className="rounded border border-slate-200 bg-white px-1.5 py-0.5 text-[11px] text-slate-600 hover:bg-slate-100 disabled:opacity-30"
-              >
-                ↓
-              </button>
-              <button
-                type="button"
-                onClick={() => handleRemoveQuestion(q.id)}
-                title={t('print.quickRemoveTitle')}
-                aria-label={t('print.orderRemove', { index: index + 1 })}
-                className="rounded border border-rose-200 bg-rose-50 px-1.5 py-0.5 text-[11px] text-rose-600 hover:bg-rose-100"
-              >
-                ×
-              </button>
+              )}
+              {!paperSpec.isThermal &&
+                q.tags &&
+                q.tags.slice(0, 2).map((tag) => (
+                  <span key={tag} className="print-question-tag">
+                    #{tag}
+                  </span>
+                ))}
             </div>
-          )}
-        </div>
 
-        {q.renderMode === 'crop_only' ? (
-          <div className="print-question-body">
-            {cropUrl ? (
-              <img
-                src={cropUrl}
-                alt={t('print.cropImageAlt', { index: index + 1 })}
-                onLoad={options.isMeasuring ? bumpMeasureVersion : undefined}
-                className="print-crop-image"
-              />
-            ) : (
-              <p style={{ color: '#64748b' }}>{t('print.cropImageMissing')}</p>
+            {!options.isMeasuring && (
+              <div className="print-item-quick-actions no-print">
+                <button
+                  type="button"
+                  disabled={index === 0}
+                  onClick={() => handleMoveUp(index)}
+                  title={t('print.quickMoveUpTitle')}
+                  aria-label={t('print.orderMoveUp', { index: index + 1 })}
+                  className="rounded border border-slate-200 bg-white px-1.5 py-0.5 text-[11px] text-slate-600 hover:bg-slate-100 disabled:opacity-30"
+                >
+                  ↑
+                </button>
+                <button
+                  type="button"
+                  disabled={index === printQuestions.length - 1}
+                  onClick={() => handleMoveDown(index)}
+                  title={t('print.quickMoveDownTitle')}
+                  aria-label={t('print.orderMoveDown', { index: index + 1 })}
+                  className="rounded border border-slate-200 bg-white px-1.5 py-0.5 text-[11px] text-slate-600 hover:bg-slate-100 disabled:opacity-30"
+                >
+                  ↓
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleRemoveQuestion(q.id)}
+                  title={t('print.quickRemoveTitle')}
+                  aria-label={t('print.orderRemove', { index: index + 1 })}
+                  className="rounded border border-rose-200 bg-rose-50 px-1.5 py-0.5 text-[11px] text-rose-600 hover:bg-rose-100"
+                >
+                  ×
+                </button>
+              </div>
             )}
-          </div>
-        ) : rendered?.bodyHtml ? (
-          <div
-            className="print-question-body"
-            onLoadCapture={options.isMeasuring ? bumpMeasureVersion : undefined}
-            dangerouslySetInnerHTML={{ __html: rendered.bodyHtml }}
-          />
-        ) : (
-          <div className="print-question-body">
-            <p style={{ color: '#64748b' }}>{t('print.emptyStemPrint')}</p>
           </div>
         )}
 
+        {showBodyBlock &&
+          (q.renderMode === 'crop_only' ? (
+            <div className="print-question-body">
+              {cropUrl ? (
+                <img
+                  src={cropUrl}
+                  alt={t('print.cropImageAlt', { index: index + 1 })}
+                  onLoad={options.isMeasuring ? bumpMeasureVersion : undefined}
+                  className="print-crop-image"
+                />
+              ) : (
+                <p style={{ color: '#64748b' }}>{t('print.cropImageMissing')}</p>
+              )}
+            </div>
+          ) : bodyHtmlForRender ? (
+            <div
+              className="print-question-body"
+              onLoadCapture={options.isMeasuring ? bumpMeasureVersion : undefined}
+              dangerouslySetInnerHTML={{ __html: bodyHtmlForRender }}
+            />
+          ) : (
+            <div className="print-question-body">
+              <p style={{ color: '#64748b' }}>{t('print.emptyStemPrint')}</p>
+            </div>
+          ))}
+
         {/* 纯净作答留白区（固定 8.5mm 物理行距，始终完整保留 min-height 物理留白） */}
-        {spaceHeightMm > 0 && (
+        {includeAnswerSpace && spaceHeightMm > 0 && (
           <div
             aria-hidden="true"
             className={`print-answer-space ${
@@ -1493,38 +1682,67 @@ export function PrintPage({
     );
   };
 
-  // 渲染单条卷尾参考解析
+  // 渲染单条卷尾参考解析（支持超长解析按块续页）
   const renderAnswerItem = (
     entry: { question: MistakeQuestion; index: number },
     answerIdx: number,
-    options: { isMeasuring: boolean },
+    options: { isMeasuring: boolean; slice?: PrintSplitSlice | null },
   ) => {
     const { question: q, index } = entry;
+    const slice = options.slice ?? null;
+    const isContinuation = slice !== null && slice.partIndex > 0;
+    const includeHead = slice ? slice.includeHead : true;
+    const includeNote = slice ? slice.includeInlineAnalysis : true;
     const rendered = renderedContentMap.get(q.id);
+    const analysisHtmlForRender = slice
+      ? rendered?.analysisBlocks && rendered.analysisBlocks.length > 0
+        ? rendered.analysisBlocks.slice(slice.blockStart, slice.blockEnd).join('')
+        : slice.blockStart === 0 && slice.blockEnd > 0
+          ? (rendered?.analysisHtml ?? '')
+          : ''
+      : (rendered?.analysisHtml ?? '');
+    const showBodyBlock =
+      Boolean(q.aiAnalysis && q.aiAnalysis.trim()) &&
+      (slice ? slice.blockEnd > slice.blockStart : true);
+
     return (
       <div
-        key={options.isMeasuring ? `m-a-${q.id}` : `ans-${q.id}`}
+        key={
+          options.isMeasuring
+            ? `m-a-${q.id}`
+            : slice
+              ? `ans-${q.id}-p${slice.partIndex}`
+              : `ans-${q.id}`
+        }
         data-measure-a={options.isMeasuring ? answerIdx : undefined}
-        className="print-answer-item"
+        className={
+          isContinuation
+            ? 'print-answer-continuation'
+            : slice
+              ? 'print-answer-item is-split-part'
+              : 'print-answer-item'
+        }
       >
-        <div className="print-analysis-label">
-          {q.subject
-            ? t('print.answerItemHeaderWithSubject', {
-                index,
-                subject: getSubjectLabel(q.subject, locale),
-              })
-            : t('print.answerItemHeader', { index })}
-        </div>
-        {q.aiAnalysis && q.aiAnalysis.trim() && (
+        {includeHead && (
+          <div className="print-analysis-label">
+            {q.subject
+              ? t('print.answerItemHeaderWithSubject', {
+                  index,
+                  subject: getSubjectLabel(q.subject, locale),
+                })
+              : t('print.answerItemHeader', { index })}
+          </div>
+        )}
+        {showBodyBlock && analysisHtmlForRender && (
           <div
             className="print-question-body"
             onLoadCapture={options.isMeasuring ? bumpMeasureVersion : undefined}
             dangerouslySetInnerHTML={{
-              __html: rendered?.analysisHtml ?? '',
+              __html: analysisHtmlForRender,
             }}
           />
         )}
-        {showUserNote && q.userNote && q.userNote.trim() && (
+        {includeNote && showUserNote && q.userNote && q.userNote.trim() && (
           <div className="print-note-box">
             <strong>{t('print.inlineNoteLabel')}</strong>
             {q.userNote}
@@ -1689,22 +1907,22 @@ export function PrintPage({
         </header>
       ) : (
         <header
-          className="no-print pointer-events-none fixed inset-x-0 top-0 z-30 flex justify-center px-3"
+          className="no-print pointer-events-none fixed inset-x-0 top-0 z-30 flex justify-center px-2.5 sm:px-3"
           style={{ paddingTop: 'calc(var(--safe-top) + 10px)' }}
         >
-          <div className="lg-bar pointer-events-auto flex w-full max-w-2xl items-center justify-between gap-2 rounded-full px-2 py-1.5">
+          <div className="lg-bar pointer-events-auto flex w-full max-w-2xl items-center justify-between gap-1.5 rounded-full px-1.5 py-1.5 sm:gap-2 sm:px-2">
             <button
               type="button"
               onClick={onBack}
               aria-label={t('common.back')}
-              className="lg-pill-btn h-9 shrink-0 px-3 text-[13px] font-medium"
+              className="lg-pill-btn h-9 shrink-0 px-2.5 text-[13px] font-medium sm:px-3"
             >
               <ArrowLeft className="h-4 w-4" />
               <span className="inline">{t('common.back')}</span>
             </button>
 
             <div className="flex min-w-0 items-center gap-1.5 px-1 text-[13px] text-[var(--lg-text)]">
-              <span className="truncate font-semibold">{localizedPaperLabel}</span>
+              <span className="shrink-0 font-semibold">{localizedPaperLabel}</span>
               <span className="text-[var(--lg-text-tertiary)]" aria-hidden="true">·</span>
               <span className="shrink-0 tabular-nums text-[var(--lg-text-secondary)]">
                 {!paperSpec.isThermal && effectiveSheets.length > 0
@@ -1721,7 +1939,7 @@ export function PrintPage({
                   setControlsOpen((v) => !v);
                 }}
                 aria-expanded={controlsOpen}
-                className={`lg-pill-btn h-9 whitespace-nowrap px-3 text-[13px] font-medium ${
+                className={`lg-pill-btn h-9 whitespace-nowrap px-2.5 text-[13px] font-medium sm:px-3 ${
                   controlsOpen
                     ? 'bg-[var(--lg-accent-soft)] text-[var(--lg-accent)]'
                     : ''
@@ -1774,14 +1992,17 @@ export function PrintPage({
                   type="button"
                   disabled={printQuestions.length === 0 || isPrinting || isExportingPdf}
                   onClick={handlePrint}
-                  className="lg-primary-pill h-9 whitespace-nowrap px-3.5 text-[13px] font-semibold"
+                  title={t('print.webPrintOrSavePdf')}
+                  aria-label={t('print.webPrintOrSavePdf')}
+                  className="lg-primary-pill h-9 whitespace-nowrap px-3 text-[13px] font-semibold sm:px-3.5"
                 >
                   {isPrinting ? (
                     <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" />
                   ) : (
                     <Printer className="h-3.5 w-3.5 shrink-0" />
                   )}
-                  <span>{t('print.webPrintOrSavePdf')}</span>
+                  <span className="min-[480px]:hidden">{t('common.print')}</span>
+                  <span className="hidden min-[480px]:inline">{t('print.webPrintOrSavePdf')}</span>
                 </button>
               )}
             </div>
@@ -1803,37 +2024,10 @@ export function PrintPage({
         }
       >
       {/* 双 Tab 排版参数：expanded-dual 下常驻左栏，窄屏下为底部抽屉 */}
-      {(isDualPrint || controlsOpen) && (
-        <div
-          className={
-            isDualPrint
-              ? 'no-print workbench-dual-pane workbench-dual-pane-sticky pb-6'
-              : `no-print print-params-backdrop lg-animate-backdrop fixed inset-0 z-40 ${
-                  isAndroidM3
-                    ? 'm3-sheet-backdrop flex items-end justify-center'
-                    : 'bg-black/35 backdrop-blur-[2px]'
-                }`
-          }
-          role={isDualPrint ? 'region' : 'dialog'}
-          aria-modal={isDualPrint ? undefined : 'true'}
-          aria-label={t('print.settingsBtn')}
-          onClick={(e) => {
-            if (!isDualPrint && e.target === e.currentTarget) {
-              void haptics.impactLight();
-              setControlsOpen(false);
-            }
-          }}
-        >
-          <div
-            className={
-              isDualPrint
-                ? 'lg-card flex max-h-[calc(100dvh-100px)] w-full flex-col overflow-hidden'
-                : isAndroidM3
-                  ? 'lg-sheet print-params-sheet m3-sheet-container lg-animate-sheet flex max-h-[85dvh] w-full flex-col overflow-hidden'
-                  : 'lg-sheet print-params-sheet lg-animate-sheet fixed inset-x-3 bottom-[max(0.75rem,var(--safe-bottom))] mx-auto flex max-h-[82dvh] w-auto max-w-md flex-col overflow-hidden sm:bottom-auto sm:top-[calc(var(--safe-top)+66px)]'
-            }
-            onClick={(e) => e.stopPropagation()}
-          >
+      {(() => {
+        if (!isDualPrint && !controlsOpen) return null;
+        const panelContent = (
+          <>
             <div className="shrink-0 space-y-3 border-b border-[var(--lg-separator)] px-4 pb-3 pt-2.5">
               {!isDualPrint && <span className="lg-sheet-grabber" aria-hidden="true" />}
               <div className="flex min-w-0 items-center justify-between gap-2">
@@ -2384,9 +2578,45 @@ export function PrintPage({
                 </>
               )}
             </div>
-          </div>
-        </div>
-      )}
+          </>
+        );
+        if (isDualPrint) {
+          return (
+            <div
+              className="no-print workbench-dual-pane workbench-dual-pane-sticky pb-6"
+              role="region"
+              aria-label={t('print.settingsBtn')}
+            >
+              <div className="lg-card flex max-h-[calc(100dvh-100px)] w-full flex-col overflow-hidden">
+                {panelContent}
+              </div>
+            </div>
+          );
+        }
+        return (
+          <ModalShell
+            open={controlsOpen}
+            onClose={() => {
+              void haptics.impactLight();
+              setControlsOpen(false);
+            }}
+            role="dialog"
+            ariaLabel={t('print.settingsBtn')}
+            backdropClassName={`no-print print-params-backdrop lg-animate-backdrop fixed inset-0 z-40 ${
+              isAndroidM3
+                ? 'm3-sheet-backdrop flex items-end justify-center'
+                : 'bg-black/35 backdrop-blur-[2px]'
+            }`}
+            className={
+              isAndroidM3
+                ? 'lg-sheet print-params-sheet m3-sheet-container lg-animate-sheet flex max-h-[85dvh] w-full flex-col overflow-hidden'
+                : 'lg-sheet print-params-sheet lg-animate-sheet fixed inset-x-3 bottom-[max(0.75rem,var(--safe-bottom))] mx-auto flex max-h-[82dvh] w-auto max-w-md flex-col overflow-hidden sm:bottom-auto sm:top-[calc(var(--safe-top)+66px)]'
+            }
+          >
+            {panelContent}
+          </ModalShell>
+        );
+      })()}
 
       {/* 全屏纸张预览工作台（将最大视野还给纸张，提示条全部克制收束） */}
       <div
@@ -2659,37 +2889,39 @@ export function PrintPage({
                           <div className="print-explicit-double">
                             {[0, 1].map((colIndex) => (
                               <div key={colIndex} className="print-explicit-col">
-                                {(sheet.columns[colIndex] ?? []).map((itemIndex) =>
-                                  sheet.kind === 'questions'
+                                {(sheet.columns[colIndex] ?? []).map((itemIndex, idx) => {
+                                  const slice = sheet.columnSlices?.[colIndex]?.[idx] ?? null;
+                                  return sheet.kind === 'questions'
                                     ? renderQuestionCard(
                                         printQuestions[itemIndex],
                                         itemIndex,
-                                        { isMeasuring: false },
+                                        { isMeasuring: false, slice },
                                       )
                                     : renderAnswerItem(
                                         questionsWithAnswers[itemIndex],
                                         itemIndex,
-                                        { isMeasuring: false },
-                                      ),
-                                )}
+                                        { isMeasuring: false, slice },
+                                      );
+                                })}
                               </div>
                             ))}
                           </div>
                         ) : (
                           <div className="print-explicit-single">
-                            {(sheet.columns[0] ?? []).map((itemIndex) =>
-                              sheet.kind === 'questions'
+                            {(sheet.columns[0] ?? []).map((itemIndex, idx) => {
+                              const slice = sheet.columnSlices?.[0]?.[idx] ?? null;
+                              return sheet.kind === 'questions'
                                 ? renderQuestionCard(
                                     printQuestions[itemIndex],
                                     itemIndex,
-                                    { isMeasuring: false },
+                                    { isMeasuring: false, slice },
                                   )
                                 : renderAnswerItem(
                                     questionsWithAnswers[itemIndex],
                                     itemIndex,
-                                    { isMeasuring: false },
-                                  ),
-                            )}
+                                    { isMeasuring: false, slice },
+                                  );
+                            })}
                           </div>
                         )}
                       </div>

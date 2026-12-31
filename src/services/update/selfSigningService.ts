@@ -118,6 +118,7 @@ export interface AppReleaseInfo {
   checkedAt: number;
   isPrerelease: boolean;
   channel: UpdateChannel;
+  notes?: string;
 }
 
 interface ReleaseCacheEntry {
@@ -136,6 +137,7 @@ interface GhAsset {
 interface GhRelease {
   tag_name?: string;
   name?: string | null;
+  body?: string | null;
   published_at?: string | null;
   draft?: boolean;
   prerelease?: boolean;
@@ -473,7 +475,15 @@ function extractAllAppTagsFromAtom(xml: string): string[] {
   return tags;
 }
 
-function selectPlatformAssetFromList(
+export function isCapacitorAndroidApkAssetName(name: string): boolean {
+  const lower = name.trim().toLowerCase();
+  if (!lower.endsWith('.apk')) return false;
+  if (/(^|[-_])android[-_]native([-_.]|$)/i.test(lower)) return false;
+  if (/(^|[-_])native([-_.]|$)/i.test(lower)) return false;
+  return true;
+}
+
+export function selectPlatformAssetFromList(
   assets: readonly GhAsset[],
   platform: UpdatePlatform,
 ): GhAsset | null {
@@ -489,7 +499,13 @@ function selectPlatformAssetFromList(
     );
   }
   if (platform === 'android') {
-    return validAssets.find((a) => a.name.toLowerCase().endsWith('.apk')) ?? null;
+    const capApks = validAssets.filter((a) => isCapacitorAndroidApkAssetName(a.name));
+    return (
+      capApks.find((a) => /^mistakebook-.*-android\.apk$/i.test(a.name)) ??
+      capApks.find((a) => /-android\.apk$/i.test(a.name)) ??
+      capApks[0] ??
+      null
+    );
   }
   if (platform === 'harmonyos') {
     return validAssets.find((a) => a.name.toLowerCase().endsWith('.hap')) ?? null;
@@ -981,9 +997,16 @@ export async function fetchLatestAppRelease(
       : canonicalSumsUrl;
 
   let officialSha = fromOfficialApi ? parseSha256Hex(targetAsset.digest) : null;
-  if (!officialSha && sumsUrl && platform === 'ios') {
+  if (
+    !officialSha &&
+    sumsUrl &&
+    (platform === 'ios' || platform === 'android' || platform === 'harmonyos')
+  ) {
     officialSha = await fetchOfficialSha256FromSums(sumsUrl, assetName);
   }
+
+  const rawNotes = typeof bestRel.body === 'string' ? bestRel.body.trim() : '';
+  const notes = rawNotes.length > 2000 ? `${rawNotes.slice(0, 2000)}…` : rawNotes;
 
   const info: AppReleaseInfo = {
     tag,
@@ -1000,6 +1023,7 @@ export async function fetchLatestAppRelease(
     checkedAt: Date.now(),
     isPrerelease: Boolean(bestRel.prerelease) || isPrereleaseVersion(tag),
     channel,
+    ...(notes ? { notes } : {}),
   };
   writeCachedRelease(cacheKey, info);
   return info;

@@ -54,6 +54,7 @@ import {
   addFigureToQuestion,
   addManualQuestionToPage,
   cancelCapturePageRecognition,
+  clearCaptureDraftMetadata,
   clearCaptureSaveError,
   clearCaptureSaveNotice,
   closeApiKeyDialog,
@@ -61,6 +62,7 @@ import {
   deleteQuestionFromPage,
   dismissLastMergeUndo,
   enqueueCaptureFiles,
+  loadCaptureDraftMetadata,
   mergeQuestionIntoPrevious,
   mergeSelectedQuestionsInPage,
   patchQuestionInPage,
@@ -80,6 +82,7 @@ import {
   updateFigureBBoxInPage,
   updateQuestionBBoxInPage,
   useCaptureStore,
+  type PersistedCaptureDraftMetadata,
 } from './captureStore';
 import { detectCrossPageContinuation } from './questionMerge';
 import { QuestionReviewCard } from './QuestionReviewCard';
@@ -120,12 +123,34 @@ export function CapturePage({
 
   const [folderPickerOpen, setFolderPickerOpen] = useState(false);
   const [preferSinglePane, setPreferSinglePane] = useState(false);
+  const [pendingDraftMeta, setPendingDraftMeta] = useState<PersistedCaptureDraftMetadata | null>(null);
+  const [draftDialogOpen, setDraftDialogOpen] = useState(false);
   const reviewCardRefs = useRef<Map<string, HTMLDivElement>>(new Map());
   const isDualCapture =
     viewport?.mode === 'expanded-dual' && !preferSinglePane;
 
-  useHideNativeTabBar(apiKeyDialog.open || folderPickerOpen);
-  useBodyScrollLock(apiKeyDialog.open || folderPickerOpen);
+  useEffect(() => {
+    if (pages.length > 0) {
+      setPendingDraftMeta(null);
+      setDraftDialogOpen(false);
+      return;
+    }
+    let cancelled = false;
+    void loadCaptureDraftMetadata().then((meta) => {
+      if (cancelled) return;
+      if (meta && meta.pages.length > 0) {
+        setPendingDraftMeta(meta);
+      } else {
+        setPendingDraftMeta(null);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [pages.length]);
+
+  useHideNativeTabBar(apiKeyDialog.open || folderPickerOpen || draftDialogOpen);
+  useBodyScrollLock(apiKeyDialog.open || folderPickerOpen || draftDialogOpen);
   useBackHandler(apiKeyDialog.open, () => {
     const dialog = apiKeyDialogRef.current;
     if (dialog?.open) {
@@ -133,6 +158,11 @@ export function CapturePage({
     } else {
       closeApiKeyDialog();
     }
+    return true;
+  });
+  useBackHandler(draftDialogOpen && !apiKeyDialog.open, () => {
+    void haptics.impactLight();
+    setDraftDialogOpen(false);
     return true;
   });
   useBackHandler(folderPickerOpen && !apiKeyDialog.open, () => {
@@ -729,7 +759,7 @@ export function CapturePage({
               type="button"
               onClick={clearCaptureSaveError}
               aria-label={t('capture.toolbar.closeSaveError')}
-              className="shrink-0 rounded-full p-1 text-[var(--lg-text-secondary)] active:opacity-65"
+              className="relative shrink-0 rounded-full p-1 text-[var(--lg-text-secondary)] active:opacity-65 after:absolute after:-inset-[11px] after:content-['']"
             >
               <X className="h-3.5 w-3.5" />
             </button>
@@ -809,11 +839,13 @@ export function CapturePage({
         </div>
       </dialog>
 
-      {/* 阶段一：极简空态首页 */}
+      {/* 阶段一：单视觉焦点空态首页 */}
       {!activePage ? (
         <CaptureEmptyState
           configLoaded={configLoaded}
           hasApiKey={hasApiKey}
+          draftPageCount={pendingDraftMeta?.pages.length ?? 0}
+          onResumeDraft={pendingDraftMeta ? () => setDraftDialogOpen(true) : undefined}
           onOpenCamera={() => cameraInputRef.current?.click()}
           onOpenAlbum={() => void handleOpenGallery()}
           onOpenSettings={onOpenSettings}
@@ -1124,7 +1156,7 @@ export function CapturePage({
                               e.stopPropagation();
                               removeCapturePage(page.id);
                             }}
-                            className="absolute -right-1 -top-1 z-10 flex h-5 w-5 items-center justify-center rounded-full bg-black/80 text-white shadow active:bg-[var(--lg-red-fill)]"
+                            className="absolute -right-1 -top-1 z-10 flex h-5 w-5 items-center justify-center rounded-full bg-black/80 text-white shadow active:bg-[var(--lg-red-fill)] after:absolute after:-inset-3 after:content-['']"
                           >
                             <X className="h-3 w-3" />
                           </button>
@@ -1179,7 +1211,7 @@ export function CapturePage({
                   type="button"
                   onClick={clearCaptureSaveNotice}
                   aria-label={t('common.closeNotice')}
-                  className="shrink-0 rounded-full p-1 text-[var(--lg-text-secondary)] active:opacity-65"
+                  className="relative shrink-0 rounded-full p-1 text-[var(--lg-text-secondary)] active:opacity-65 after:absolute after:-inset-[11px] after:content-['']"
                 >
                   <X className="h-3.5 w-3.5" />
                 </button>
@@ -1207,7 +1239,7 @@ export function CapturePage({
                   type="button"
                   disabled={saving}
                   onClick={() => undoLastQuestionMerge()}
-                  className="inline-flex h-7 shrink-0 items-center gap-1 rounded-full bg-[var(--lg-accent-soft)] px-2.5 text-[12px] font-semibold text-[var(--lg-accent)] active:scale-95 disabled:opacity-45"
+                  className="relative inline-flex h-7 shrink-0 items-center gap-1 rounded-full bg-[var(--lg-accent-soft)] px-2.5 text-[12px] font-semibold text-[var(--lg-accent)] active:scale-95 disabled:opacity-45 after:absolute after:-inset-y-2 after:-left-1 after:right-0 after:content-['']"
                 >
                   <Undo2 className="h-3 w-3" />
                   <span>{t('capture.merge.undoBtn')}</span>
@@ -1216,7 +1248,7 @@ export function CapturePage({
                   type="button"
                   onClick={dismissLastMergeUndo}
                   aria-label={t('capture.merge.dismissAria')}
-                  className="shrink-0 rounded-full p-1 text-[var(--lg-text-secondary)] active:opacity-65"
+                  className="relative shrink-0 rounded-full p-1 text-[var(--lg-text-secondary)] active:opacity-65 after:absolute after:-inset-y-[11px] after:-left-0.5 after:-right-[11px] after:content-['']"
                 >
                   <X className="h-3.5 w-3.5" />
                 </button>
@@ -1788,7 +1820,11 @@ export function CapturePage({
                     setCreatingFolder(false);
                   }}
                   aria-label={t('common.close')}
-                  className={isAndroidM3 ? 'm3-icon-btn' : 'lg-icon-btn'}
+                  className={
+                    isAndroidM3
+                      ? 'm3-icon-btn'
+                      : "lg-icon-btn relative after:absolute after:-inset-1.5 after:content-['']"
+                  }
                 >
                   <X className={isAndroidM3 ? 'h-5 w-5' : 'h-4 w-4'} />
                 </button>
@@ -1894,7 +1930,7 @@ export function CapturePage({
                         {t('common.create')}
                       </button>
                     </div>
-                    <div className="flex items-center gap-2.5 pt-0.5">
+                    <div className="flex flex-wrap items-center gap-5 pt-0.5">
                       {FOLDER_COLOR_PRESETS.map((color) => (
                         <button
                           key={color}
@@ -1905,7 +1941,7 @@ export function CapturePage({
                             void haptics.selection();
                             setNewFolderColor(color);
                           }}
-                          className={`h-6 w-6 rounded-full transition-transform ${
+                          className={`relative h-6 w-6 rounded-full transition-transform after:absolute after:-inset-2.5 after:content-[''] ${
                             newFolderColor === color
                               ? 'scale-110 ring-2 ring-[var(--lg-text)]/45 ring-offset-2 ring-offset-[var(--lg-surface)]'
                               : 'opacity-80'
@@ -1923,6 +1959,103 @@ export function CapturePage({
                 )}
               </div>
             </div>
+      </ModalShell>
+
+      {/* 未完成草稿恢复/清除提示弹窗 */}
+      <ModalShell
+        open={Boolean(isTabActive && !activePage && draftDialogOpen && pendingDraftMeta)}
+        role="dialog"
+        ariaLabelledBy="capture-draft-dialog-title"
+        usePortal
+        backdropClassName={`lg-animate-backdrop fixed inset-0 z-[90] flex items-center justify-center px-6 ${
+          isAndroidM3 ? 'bg-[var(--md-sys-color-scrim)]' : 'bg-black/45 backdrop-blur-[3px]'
+        }`}
+        className={
+          isAndroidM3
+            ? 'lg-popover w-full max-w-[328px] overflow-hidden p-6'
+            : 'lg-popover lg-alert w-full max-w-[300px] overflow-hidden'
+        }
+        onClose={() => setDraftDialogOpen(false)}
+      >
+        {isAndroidM3 ? (
+          <>
+            <h3
+              id="capture-draft-dialog-title"
+              className="text-[22px] font-medium leading-7 text-[var(--md-sys-color-on-surface)]"
+            >
+              {t('capture.empty.draftDialogTitle')}
+            </h3>
+            <p className="mt-3 text-[14px] leading-5 text-[var(--md-sys-color-on-surface-variant)]">
+              {t('capture.empty.draftDialogDesc', { count: pendingDraftMeta?.pages.length ?? 0 })}
+            </p>
+            <div className="mt-6 flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  void haptics.notifyWarning();
+                  void clearCaptureDraftMetadata();
+                  setPendingDraftMeta(null);
+                  setDraftDialogOpen(false);
+                }}
+                data-tone="error"
+                className="m3-btn-text"
+              >
+                {t('capture.empty.draftDialogDiscard')}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  void haptics.impactLight();
+                  setDraftDialogOpen(false);
+                  void handleOpenGallery();
+                }}
+                className="m3-btn-text font-semibold"
+              >
+                {t('capture.empty.draftDialogRepick')}
+              </button>
+            </div>
+          </>
+        ) : (
+          <>
+            <div className="space-y-2 px-5 pb-4 pt-6 text-center">
+              <h3
+                id="capture-draft-dialog-title"
+                className="text-[17px] font-semibold text-[var(--lg-text)]"
+              >
+                {t('capture.empty.draftDialogTitle')}
+              </h3>
+              <p className="text-[13px] leading-relaxed text-[var(--lg-text-secondary)]">
+                {t('capture.empty.draftDialogDesc', { count: pendingDraftMeta?.pages.length ?? 0 })}
+              </p>
+            </div>
+            <div className="lg-alert-actions">
+              <button
+                type="button"
+                onClick={() => {
+                  void haptics.notifyWarning();
+                  void clearCaptureDraftMetadata();
+                  setPendingDraftMeta(null);
+                  setDraftDialogOpen(false);
+                }}
+                data-tone="destructive"
+                className="lg-alert-btn"
+              >
+                {t('capture.empty.draftDialogDiscard')}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  void haptics.impactLight();
+                  setDraftDialogOpen(false);
+                  void handleOpenGallery();
+                }}
+                className="lg-alert-btn font-semibold text-[var(--lg-accent)]"
+              >
+                {t('capture.empty.draftDialogRepick')}
+              </button>
+            </div>
+          </>
+        )}
       </ModalShell>
     </div>
   );

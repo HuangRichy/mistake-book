@@ -62,6 +62,7 @@ export interface VlmConfig {
   baseUrl: string;
   apiKey: string;
   model: string;
+  secretStoredInVault?: boolean;
 }
 
 // AI 错题详解模型配置（支持复用 VLM 或独立配置专用大语言模型）
@@ -72,6 +73,7 @@ export interface AnalysisModelConfig {
   apiKey: string;
   model: string;
   includeImages: boolean; // 是否附带原题/插图（专用纯文本大模型如 DeepSeek-R1 可关闭，多模态模型可开启）
+  secretStoredInVault?: boolean;
 }
 
 // 供应商下保存的单个模型项
@@ -90,6 +92,7 @@ export interface ModelProviderProfile {
   baseUrl: string;
   apiKey: string;
   models: SavedModelItem[];
+  secretStoredInVault?: boolean;
 }
 
 // 当前生效的拍题识图与错题详解模型绑定
@@ -111,6 +114,87 @@ export type VlmImageQuality = 'fast' | 'balanced' | 'hd';
 
 // 双页摊开教辅/A3 试卷中缝自动切分策略
 export type DualPageSplitMode = 'auto' | 'off';
+
+// 多页 PDF / 长文档切片请求参数
+export interface FileSliceOptions {
+  startPage?: number;
+  endPage?: number;
+  chunkIndex?: number;
+}
+
+// Gemma 4 端侧多模态/推理模型规格目录
+export type Gemma4ModelId =
+  | 'gemma-4-e2b'
+  | 'gemma-4-e4b'
+  | 'gemma-4-12b'
+  | 'gemma-4-26b-a4b'
+  | 'gemma-4-31b';
+
+export interface Gemma4ModelSpec {
+  id: Gemma4ModelId;
+  name: string;
+  parameterLabel: string;
+  architecture: 'dense' | 'moe' | 'effective';
+  activeParameterLabel?: string;
+  contextWindowTokens: number;
+  contextLabel: string;
+  supportsVision: boolean;
+  recommendedTier: 'mobile' | 'tablet' | 'desktop';
+}
+
+export const GEMMA4_MODEL_CATALOG: readonly Gemma4ModelSpec[] = [
+  {
+    id: 'gemma-4-e2b',
+    name: 'Gemma 4 E2B',
+    parameterLabel: 'E2B',
+    architecture: 'effective',
+    contextWindowTokens: 131072,
+    contextLabel: '128K',
+    supportsVision: true,
+    recommendedTier: 'mobile',
+  },
+  {
+    id: 'gemma-4-e4b',
+    name: 'Gemma 4 E4B',
+    parameterLabel: 'E4B',
+    architecture: 'effective',
+    contextWindowTokens: 131072,
+    contextLabel: '128K',
+    supportsVision: true,
+    recommendedTier: 'mobile',
+  },
+  {
+    id: 'gemma-4-12b',
+    name: 'Gemma 4 12B',
+    parameterLabel: '12B',
+    architecture: 'dense',
+    contextWindowTokens: 262144,
+    contextLabel: '256K',
+    supportsVision: true,
+    recommendedTier: 'tablet',
+  },
+  {
+    id: 'gemma-4-26b-a4b',
+    name: 'Gemma 4 26B A4B',
+    parameterLabel: '26B MoE',
+    architecture: 'moe',
+    activeParameterLabel: '4B active',
+    contextWindowTokens: 262144,
+    contextLabel: '256K',
+    supportsVision: true,
+    recommendedTier: 'desktop',
+  },
+  {
+    id: 'gemma-4-31b',
+    name: 'Gemma 4 31B',
+    parameterLabel: '31B Dense',
+    architecture: 'dense',
+    contextWindowTokens: 262144,
+    contextLabel: '256K',
+    supportsVision: true,
+    recommendedTier: 'desktop',
+  },
+] as const;
 
 // 端侧 ONNX 文档版面检测模型档位（Apache-2.0，按需下载存 IndexedDB）
 export type OnnxLayoutModelId =
@@ -152,11 +236,13 @@ export interface SyncConfig {
     username: string;
     password: string;
     remoteDir: string;
+    secretStoredInVault?: boolean;
   };
   supabase?: {
     url: string;
     anonKey: string;
     bucket: string;
+    secretStoredInVault?: boolean;
   };
   lastSyncAt?: number;
 }

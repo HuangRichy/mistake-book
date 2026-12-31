@@ -44,6 +44,10 @@ impl Drop for TempDirGuard {
     }
 }
 
+fn should_release_work_dir_early(work_dir: &Path, signed_app_path: &Path) -> bool {
+    !signed_app_path.starts_with(work_dir)
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PreparedPackageInfo {
@@ -1284,7 +1288,7 @@ where
     let (udid, device_name) = resolve_device_identity(pairing_path, loopback_ip).await?;
 
     let work_dir = cache_dir.join(format!("local-ipa-{}", uuid::Uuid::new_v4()));
-    let _work_guard = TempDirGuard(work_dir.clone());
+    let mut work_guard = Some(TempDirGuard(work_dir.clone()));
 
     progress_cb(
         "extract",
@@ -1378,6 +1382,9 @@ where
     };
     let signed_app_path = resolve_app_bundle_dir(&signed_app_path)?;
     let _signed_guard = TempDirGuard(signed_app_path.clone());
+    if should_release_work_dir_early(&work_dir, &signed_app_path) {
+        drop(work_guard.take());
+    }
 
     let signed_app_for_digest = signed_app_path.clone();
     let (signed_bundle_id, expires_at, parsed_team_name) = tokio::task::spawn_blocking(
@@ -1704,6 +1711,59 @@ mod tests {
         cleanup_stale_work_dirs(&base);
         assert!(!stale_bak.exists());
         assert!(final_dir.exists());
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn work_dir_guard_releases_early_only_when_signed_bundle_is_disjoint() {
+        use super::{TempDirGuard, should_release_work_dir_early};
+
+        let base = std::env::temp_dir().join(format!("mb-guard-test-{}", uuid::Uuid::new_v4()));
+        let disjoint_work = base.join("work-disjoint");
+        let disjoint_signed = base.join("signed-output").join("App.app");
+        std::fs::create_dir_all(&disjoint_work).unwrap();
+        std::fs::create_dir_all(&disjoint_signed).unwrap();
+
+        assert!(should_release_work_dir_early(
+            &disjoint_work,
+            &disjoint_signed
+        ));
+        let mut work_guard = Some(TempDirGuard(disjoint_work.clone()));
+        let signed_guard = TempDirGuard(disjoint_signed.clone());
+        if should_release_work_dir_early(&disjoint_work, &disjoint_signed) {
+            drop(work_guard.take());
+        }
+        assert!(
+            !disjoint_work.exists(),
+            "disjoint work_dir should be freed early"
+        );
+        assert!(
+            disjoint_signed.exists(),
+            "signed_app_path must remain alive"
+        );
+        drop(signed_guard);
+        assert!(!disjoint_signed.exists());
+
+        let nested_work = base.join("work-nested");
+        let nested_signed = nested_work.join("Payload").join("App.app");
+        std::fs::create_dir_all(&nested_signed).unwrap();
+
+        assert!(!should_release_work_dir_early(&nested_work, &nested_signed));
+        let mut nested_guard = Some(TempDirGuard(nested_work.clone()));
+        if should_release_work_dir_early(&nested_work, &nested_signed) {
+            drop(nested_guard.take());
+        }
+        assert!(
+            nested_work.exists(),
+            "nested work_dir must be retained until exit"
+        );
+        assert!(
+            nested_signed.exists(),
+            "nested signed_app_path must remain alive"
+        );
+        drop(nested_guard);
+        assert!(!nested_work.exists());
 
         let _ = std::fs::remove_dir_all(&base);
     }
