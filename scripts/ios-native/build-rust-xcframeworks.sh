@@ -56,6 +56,25 @@ cleanup() {
 }
 trap cleanup EXIT
 
+read_global_symbols() {
+  local sdk="$1"
+  local archive="$2"
+  local out_file="$3"
+  if xcrun -sdk "$sdk" nm --help 2>&1 | grep -q -- '--no-llvm-bc'; then
+    xcrun -sdk "$sdk" nm -gU --no-llvm-bc "$archive" > "$out_file"
+  elif xcrun -sdk "$sdk" -f nm-classic >/dev/null 2>&1; then
+    xcrun -sdk "$sdk" nm-classic -gU "$archive" > "$out_file"
+  else
+    local nm_err="$WORK_DIR/nm.err"
+    xcrun -sdk "$sdk" nm -gU "$archive" > "$out_file" 2>"$nm_err" || true
+    if [[ ! -s "$out_file" ]]; then
+      echo "ERROR: Failed to extract symbols from $archive:" >&2
+      cat "$nm_err" >&2
+      return 1
+    fi
+  fi
+}
+
 prelink_staticlib() {
   local sdk="$1"
   local input_a="$2"
@@ -63,10 +82,12 @@ prelink_staticlib() {
   local output_a="$4"
   local label="$5"
 
+  local raw_syms="$WORK_DIR/${label}.raw_syms.txt"
   local exports_txt="$WORK_DIR/${label}.exports.txt"
   local prelinked_o="$WORK_DIR/${label}.prelinked.o"
 
-  nm -gU "$input_a" | awk '{print $NF}' | grep -E "$export_regex" | sort -u > "$exports_txt"
+  read_global_symbols "$sdk" "$input_a" "$raw_syms"
+  awk 'NF >= 3 {print $NF}' "$raw_syms" | grep -E "$export_regex" | sort -u > "$exports_txt"
   if [[ ! -s "$exports_txt" ]]; then
     echo "ERROR: No exported symbols matched /$export_regex/ in $input_a" >&2
     exit 1
@@ -169,9 +190,13 @@ fi
 prelink_staticlib iphoneos "$SIGNER_DEV_RAW" "$SIGNER_EXPORT_REGEX" "$SIGNER_DEV_CLEAN" "mistakebook_signer_device"
 
 echo "==> Verifying zero global symbol overlap between MistakeCore and IosSigner"
+CORE_CLEAN_SYMS="$WORK_DIR/core_clean.syms.txt"
+SIGNER_CLEAN_SYMS="$WORK_DIR/signer_clean.syms.txt"
+read_global_symbols iphoneos "$CORE_DEV_CLEAN" "$CORE_CLEAN_SYMS"
+read_global_symbols iphoneos "$SIGNER_DEV_CLEAN" "$SIGNER_CLEAN_SYMS"
 OVERLAP="$(comm -12 \
-  <(nm -gU "$CORE_DEV_CLEAN" | awk '{print $NF}' | sort -u) \
-  <(nm -gU "$SIGNER_DEV_CLEAN" | awk '{print $NF}' | sort -u))"
+  <(awk 'NF >= 3 {print $NF}' "$CORE_CLEAN_SYMS" | sort -u) \
+  <(awk 'NF >= 3 {print $NF}' "$SIGNER_CLEAN_SYMS" | sort -u))"
 if [[ -n "$OVERLAP" ]]; then
   echo "ERROR: Global symbol overlap detected between MistakeCore and IosSigner:" >&2
   echo "$OVERLAP" >&2
