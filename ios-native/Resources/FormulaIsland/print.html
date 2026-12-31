@@ -1,0 +1,967 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; font-src 'self' data:; img-src 'self' data: blob:;" />
+  <title>MistakeBook Print</title>
+  <link rel="stylesheet" href="katex.min.css" />
+  <style id="mb-page-size-style">
+    @page { size: 210mm 297mm; margin: 0; }
+  </style>
+  <style>
+    *, *::before, *::after {
+      box-sizing: border-box;
+    }
+
+    html, body {
+      margin: 0;
+      padding: 0;
+      background: #ffffff;
+      color: #0f172a;
+      color-scheme: light;
+      font-family: "PingFang SC", "Hiragino Sans GB", "Noto Sans SC", -apple-system, BlinkMacSystemFont, sans-serif;
+      -webkit-text-size-adjust: 100%;
+      -webkit-print-color-adjust: exact;
+      print-color-adjust: exact;
+    }
+
+    /* Hidden exact-width measurement sandbox */
+    #mb-sandbox {
+      position: fixed;
+      left: -99999px;
+      top: 0;
+      visibility: hidden;
+      pointer-events: none;
+      z-index: -1;
+      height: auto !important;
+      overflow: visible !important;
+      background: #ffffff;
+    }
+
+    #mb-pages {
+      display: block;
+      margin: 0;
+      padding: 0;
+      background: #ffffff;
+    }
+
+    /* Zero orphan footer invariant: exact physical page box */
+    .page {
+      display: flex;
+      flex-direction: column;
+      box-sizing: border-box;
+      background: #ffffff;
+      color: #0f172a;
+      margin: 0;
+      overflow: hidden;
+      page-break-after: always;
+      break-after: page;
+    }
+
+    .page:last-child {
+      page-break-after: auto;
+      break-after: auto;
+    }
+
+    .page.paper-a4 {
+      width: 210mm;
+      height: 296.5mm;
+      min-height: 0;
+      max-height: 296.5mm;
+      padding: 12mm;
+    }
+
+    .page.paper-16k {
+      width: 185mm;
+      height: 259.5mm;
+      min-height: 0;
+      max-height: 259.5mm;
+      padding: 10mm;
+    }
+
+    .page-header {
+      flex-shrink: 0;
+      border-bottom: 1.5pt solid #14171f;
+      padding-bottom: 3mm;
+      margin-bottom: 4mm;
+      text-align: center;
+    }
+
+    .page-header-title {
+      margin: 0;
+      font-size: 1.45em;
+      font-weight: 700;
+      letter-spacing: 0.03em;
+      color: #14171f;
+    }
+
+    .page-header-meta {
+      margin-top: 1.8mm;
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: center;
+      gap: 1.5mm 6mm;
+      font-size: 0.84em;
+      color: #475569;
+    }
+
+    .answers-header {
+      flex-shrink: 0;
+      text-align: center;
+      margin-bottom: 3.5mm;
+      padding-bottom: 2mm;
+      border-bottom: 1pt solid #64748b;
+    }
+
+    .answers-header-title {
+      margin: 0;
+      font-size: 1.2em;
+      font-weight: 700;
+      color: #14171f;
+    }
+
+    .page-body {
+      flex: 1 1 auto;
+      min-height: 0;
+      overflow: hidden;
+    }
+
+    .page-footer {
+      flex-shrink: 0;
+      margin-top: 2.5mm;
+      padding-top: 1.6mm;
+      border-top: 0.5pt solid #cbd5e1;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 8pt;
+      line-height: 1.2;
+      color: #64748b;
+    }
+
+    /* Columns */
+    .cols-single {
+      display: block;
+      width: 100%;
+    }
+
+    .cols-double {
+      position: relative;
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+      column-gap: 7mm;
+      align-items: start;
+      width: 100%;
+    }
+
+    .cols-double::after {
+      content: "";
+      position: absolute;
+      top: 0;
+      bottom: 0;
+      left: 50%;
+      transform: translateX(-50%);
+      border-left: 0.7pt dotted #94a3b8;
+      pointer-events: none;
+    }
+
+    .col {
+      min-width: 0;
+      width: 100%;
+    }
+
+    /* Question / Answer items */
+    .q-item, .a-item {
+      display: block;
+      width: 100%;
+      box-sizing: border-box;
+      margin-bottom: 4mm;
+      padding-bottom: 2.8mm;
+      border-bottom: 0.5pt dashed #cbd5e1;
+      break-inside: avoid;
+      page-break-inside: avoid;
+    }
+
+    .col > .q-item:last-child,
+    .col > .a-item:last-child,
+    .cols-single > .q-item:last-child,
+    .cols-single > .a-item:last-child {
+      border-bottom: none;
+      margin-bottom: 0;
+    }
+
+    .q-head {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 1.5mm;
+      margin-bottom: 1.8mm;
+    }
+
+    .q-index {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-width: 5.2mm;
+      height: 5mm;
+      padding: 0 1.4mm;
+      border-radius: 1.2mm;
+      background: #0066cc;
+      color: #ffffff;
+      font-weight: 700;
+      font-size: 0.82em;
+      line-height: 1;
+    }
+
+    .q-badge {
+      display: inline-block;
+      padding: 0.3mm 1.6mm;
+      border: 0.5pt solid #94a3b8;
+      border-radius: 2px;
+      font-size: 0.76em;
+      line-height: 1.25;
+      color: #334155;
+    }
+
+    .q-tag {
+      font-size: 0.74em;
+      color: #64748b;
+    }
+
+    .q-cont-label {
+      font-size: 0.75em;
+      color: #64748b;
+      margin-bottom: 1.2mm;
+    }
+
+    .print-question-body p,
+    .print-inline-analysis p,
+    .print-answer-item p {
+      margin: 0 0 1.5mm 0;
+    }
+
+    .print-question-body p:last-child,
+    .print-inline-analysis p:last-child,
+    .print-answer-item p:last-child {
+      margin-bottom: 0;
+    }
+
+    .print-question-body ul,
+    .print-question-body ol {
+      margin: 1mm 0 1.5mm 0;
+      padding-left: 5mm;
+    }
+
+    .print-question-body table {
+      width: 100%;
+      border-collapse: collapse;
+      margin: 1.8mm 0;
+      font-size: 0.92em;
+    }
+
+    .print-question-body th,
+    .print-question-body td {
+      border: 0.5pt solid #64748b;
+      padding: 1mm 1.5mm;
+    }
+
+    .q-crop-img {
+      display: block;
+      max-width: 100%;
+      max-height: 110mm;
+      width: auto;
+      height: auto;
+      margin: 0 auto 1.5mm auto;
+    }
+
+    .mistake-fig {
+      margin: 1.8mm 0;
+      text-align: center;
+      break-inside: avoid;
+      page-break-inside: avoid;
+    }
+
+    .mistake-fig img {
+      display: block;
+      margin: 0 auto;
+      max-width: 100%;
+      max-height: 54mm;
+      width: auto;
+      height: auto;
+    }
+
+    .mistake-fig-vector-card {
+      display: inline-flex;
+      justify-content: center;
+      max-width: 100%;
+    }
+
+    .mistake-smiles-svg {
+      display: block;
+      max-width: 100%;
+      max-height: 34mm;
+      height: auto;
+    }
+
+    .mistake-fig-placeholder {
+      display: inline-block;
+      padding: 1.5mm 3mm;
+      border: 0.5pt dashed #94a3b8;
+      border-radius: 1.5mm;
+      font-size: 0.8em;
+      color: #64748b;
+    }
+
+    .mistake-choice-item,
+    .mistake-subq-item {
+      display: grid;
+      grid-template-columns: auto minmax(0, 1fr);
+      column-gap: 1.5mm;
+      align-items: baseline;
+      margin: 0.8mm 0;
+    }
+
+    .mistake-choice-label,
+    .mistake-subq-label {
+      font-weight: 500;
+      white-space: nowrap;
+    }
+
+    .mistake-blank {
+      display: inline-block;
+      min-width: 12mm;
+      height: 0.9em;
+      border-bottom: 0.6pt solid #14171f;
+      vertical-align: -1px;
+      margin: 0 0.8mm;
+    }
+
+    .mistake-math-block {
+      margin: 1.8mm 0;
+      max-width: 100%;
+      overflow: hidden;
+    }
+
+    .mistake-math-block .katex-display {
+      margin: 0;
+      text-align: left;
+    }
+
+    .mistake-math-inline {
+      display: inline;
+      vertical-align: baseline;
+    }
+
+    .katex {
+      font-size: 1.04em;
+      color: #0f172a;
+    }
+
+    .q-space {
+      width: 100%;
+      box-sizing: border-box;
+      margin-top: 2mm;
+      display: flex;
+      flex-direction: column;
+      justify-content: flex-start;
+    }
+
+    .q-space-line {
+      width: 100%;
+      height: 8.5mm;
+      flex-shrink: 0;
+      border-bottom: 0.6pt dotted #cbd5e1;
+    }
+
+    .print-inline-analysis {
+      margin-top: 2mm;
+      padding: 1.8mm 2.4mm;
+      border-left: 2pt solid #475569;
+      background: #f8fafc;
+      font-size: 0.9em;
+    }
+
+    .q-note {
+      margin-top: 1.5mm;
+      font-size: 0.86em;
+      color: #334155;
+    }
+
+    .analysis-label {
+      font-weight: 700;
+      margin-bottom: 1mm;
+      font-size: 0.92em;
+      color: #1e293b;
+    }
+
+    @media print {
+      .page {
+        box-shadow: none !important;
+        border-radius: 0 !important;
+      }
+      .page.paper-a4 {
+        width: 210mm !important;
+        height: 296.5mm !important;
+        max-height: 296.5mm !important;
+      }
+      .page.paper-16k {
+        width: 185mm !important;
+        height: 259.5mm !important;
+        max-height: 259.5mm !important;
+      }
+    }
+  </style>
+</head>
+<body>
+  <div id="mb-sandbox"></div>
+  <div id="mb-pages"></div>
+
+  <script src="katex.min.js"></script>
+  <script src="mhchem.min.js"></script>
+  <script src="auto-render.min.js"></script>
+  <script src="smiles-drawer.min.js"></script>
+  <script src="formula-island.js"></script>
+  <script>
+    (function () {
+      'use strict';
+
+      var CSS_PX_PER_MM = 96 / 25.4;
+      var PAPER_SPECS = {
+        a4: {
+          cssClass: 'paper-a4',
+          widthMm: 210,
+          heightMm: 297,
+          marginMm: 12,
+          contentWidthMm: 186,
+          contentHeightMm: 272.5,
+          colGapMm: 7,
+          pageSizeCss: '210mm 297mm',
+        },
+        '16k': {
+          cssClass: 'paper-16k',
+          widthMm: 185,
+          heightMm: 260,
+          marginMm: 10,
+          contentWidthMm: 165,
+          contentHeightMm: 239.5,
+          colGapMm: 7,
+          pageSizeCss: '185mm 260mm',
+        },
+      };
+
+      function mmToPx(mm) {
+        return mm * CSS_PX_PER_MM;
+      }
+
+      function setPageSizeRule(spec) {
+        var styleEl = document.getElementById('mb-page-size-style');
+        if (styleEl) {
+          styleEl.textContent = '@page { size: ' + spec.pageSizeCss + '; margin: 0; }';
+        }
+      }
+
+      function createHeaderNode(title, metaText) {
+        var header = document.createElement('div');
+        header.className = 'page-header';
+        var h1 = document.createElement('h1');
+        h1.className = 'page-header-title';
+        h1.textContent = title || '错题巩固练习卷';
+        header.appendChild(h1);
+        if (metaText) {
+          var meta = document.createElement('div');
+          meta.className = 'page-header-meta';
+          meta.textContent = metaText;
+          header.appendChild(meta);
+        }
+        return header;
+      }
+
+      function createAnswersHeaderNode(title) {
+        var header = document.createElement('div');
+        header.className = 'answers-header';
+        var h2 = document.createElement('h2');
+        h2.className = 'answers-header-title';
+        h2.textContent = title || '参考答案与解析';
+        header.appendChild(h2);
+        return header;
+      }
+
+      function createFooterNode(leftLabel, pageNum, totalPages) {
+        var footer = document.createElement('div');
+        footer.className = 'page-footer';
+        var left = document.createElement('span');
+        left.textContent = leftLabel || '错题本';
+        var right = document.createElement('span');
+        right.textContent = '第 ' + pageNum + ' 页 / 共 ' + totalPages + ' 页';
+        footer.appendChild(left);
+        footer.appendChild(right);
+        return footer;
+      }
+
+      function createSpaceNode(spaceMm, dotted) {
+        if (!spaceMm || spaceMm <= 0) return null;
+        var wrap = document.createElement('div');
+        wrap.className = 'q-space';
+        if (dotted) {
+          var lineCount = Math.max(1, Math.floor(spaceMm / 8.5));
+          for (var i = 0; i < lineCount; i++) {
+            var ln = document.createElement('div');
+            ln.className = 'q-space-line';
+            wrap.appendChild(ln);
+          }
+        } else {
+          wrap.style.height = spaceMm + 'mm';
+        }
+        return wrap;
+      }
+
+      function buildQuestionHead(q, index, isContinuation) {
+        var head = document.createElement('div');
+        head.className = 'q-head';
+        var idxBadge = document.createElement('span');
+        idxBadge.className = 'q-index';
+        idxBadge.textContent = String(index + 1);
+        head.appendChild(idxBadge);
+
+        if (isContinuation) {
+          var cont = document.createElement('span');
+          cont.className = 'q-badge';
+          cont.textContent = '续';
+          head.appendChild(cont);
+          return head;
+        }
+
+        if (q.subject) {
+          var sub = document.createElement('span');
+          sub.className = 'q-badge';
+          sub.textContent = q.subject;
+          head.appendChild(sub);
+        }
+        if (Array.isArray(q.tags)) {
+          q.tags.slice(0, 3).forEach(function (t) {
+            var tag = document.createElement('span');
+            tag.className = 'q-tag';
+            tag.textContent = '#' + t;
+            head.appendChild(tag);
+          });
+        }
+        return head;
+      }
+
+      function buildQuestionParts(q, index, cfg) {
+        var headEl = buildQuestionHead(q, index, false);
+        var contHeadEl = buildQuestionHead(q, index, true);
+        var units = [];
+
+        if (q.renderMode === 'crop_only' && q.cropDataUrl && window.FormulaIsland.isAllowedImageUrl(q.cropDataUrl)) {
+          var cropImg = document.createElement('img');
+          cropImg.className = 'q-crop-img';
+          cropImg.setAttribute('src', q.cropDataUrl);
+          cropImg.setAttribute('alt', '第 ' + (index + 1) + ' 题');
+          units.push(cropImg);
+        } else {
+          var temp = document.createElement('div');
+          temp.className = 'print-question-body';
+          window.FormulaIsland.renderMarkdownToElement(q.markdown || '', temp, {
+            isDark: false,
+            figures: q.figures || null,
+          });
+          Array.from(temp.childNodes).forEach(function (node) {
+            if (node.nodeType === 1) {
+              units.push(node);
+            } else if (node.nodeType === 3 && node.nodeValue.trim()) {
+              var p = document.createElement('p');
+              p.textContent = node.nodeValue;
+              units.push(p);
+            }
+          });
+        }
+
+        if (cfg.showNote && q.userNote && q.userNote.trim()) {
+          var noteEl = document.createElement('div');
+          noteEl.className = 'q-note';
+          noteEl.textContent = '笔记：' + q.userNote.trim();
+          units.push(noteEl);
+        }
+
+        var spaceMm = typeof q.spaceMm === 'number' ? q.spaceMm : cfg.defaultSpaceMm;
+        var spaceEl = createSpaceNode(spaceMm, cfg.dottedSpace);
+        if (spaceEl) {
+          units.push(spaceEl);
+        }
+
+        if (cfg.answerPosition === 'inline' && q.aiAnalysis && q.aiAnalysis.trim()) {
+          var ansWrap = document.createElement('div');
+          ansWrap.className = 'print-inline-analysis';
+          var ansLbl = document.createElement('div');
+          ansLbl.className = 'analysis-label';
+          ansLbl.textContent = '参考解析';
+          ansWrap.appendChild(ansLbl);
+          var ansBody = document.createElement('div');
+          window.FormulaIsland.renderMarkdownToElement(q.aiAnalysis, ansBody, {
+            isDark: false,
+            figures: q.figures || null,
+          });
+          ansWrap.appendChild(ansBody);
+          units.push(ansWrap);
+        }
+
+        return { headEl: headEl, contHeadEl: contHeadEl, units: units, kind: 'question', itemIndex: index };
+      }
+
+      function buildAnswerParts(q, index) {
+        var headEl = buildQuestionHead(q, index, false);
+        var contHeadEl = buildQuestionHead(q, index, true);
+        var units = [];
+        var body = document.createElement('div');
+        body.className = 'print-answer-item';
+        window.FormulaIsland.renderMarkdownToElement(q.aiAnalysis || '', body, {
+          isDark: false,
+          figures: q.figures || null,
+        });
+        Array.from(body.childNodes).forEach(function (node) {
+          if (node.nodeType === 1) {
+            units.push(node);
+          }
+        });
+        return { headEl: headEl, contHeadEl: contHeadEl, units: units, kind: 'answer', itemIndex: index };
+      }
+
+      function wrapSlice(part, unitSlice, isContinuation) {
+        var wrap = document.createElement('div');
+        wrap.className = part.kind === 'question' ? 'q-item' : 'a-item';
+        wrap.appendChild((isContinuation ? part.contHeadEl : part.headEl).cloneNode(true));
+        var body = document.createElement('div');
+        body.className = part.kind === 'question' ? 'print-question-body' : 'print-answer-item';
+        unitSlice.forEach(function (u) {
+          body.appendChild(u.cloneNode(true));
+        });
+        wrap.appendChild(body);
+        return wrap;
+      }
+
+      function waitForImagesAndFonts(root) {
+        var promises = [];
+        if (document.fonts && document.fonts.ready) {
+          promises.push(document.fonts.ready.catch(function () {}));
+        }
+        var imgs = root.querySelectorAll('img');
+        imgs.forEach(function (img) {
+          if (!img.complete) {
+            promises.push(new Promise(function (resolve) {
+              img.addEventListener('load', resolve, { once: true });
+              img.addEventListener('error', resolve, { once: true });
+              setTimeout(resolve, 4000);
+            }));
+          } else if (typeof img.decode === 'function') {
+            promises.push(img.decode().catch(function () {}));
+          }
+        });
+        return Promise.all(promises);
+      }
+
+      function doubleRaf() {
+        return new Promise(function (resolve) {
+          requestAnimationFrame(function () {
+            requestAnimationFrame(resolve);
+          });
+        });
+      }
+
+      function measureElementHeight(node, sandbox) {
+        sandbox.appendChild(node);
+        var h = node.getBoundingClientRect().height;
+        var cs = window.getComputedStyle(node);
+        var mt = parseFloat(cs.marginTop) || 0;
+        var mb = parseFloat(cs.marginBottom) || 0;
+        sandbox.removeChild(node);
+        return Math.ceil(h + mt + mb);
+      }
+
+      function packSection(parts, colCount, firstBodyH, normalBodyH, sandbox, gapPx) {
+        if (!parts.length) return [];
+
+        function makePage(showHeader) {
+          return {
+            showHeader: showHeader,
+            columns: colCount === 2 ? [[], []] : [[]],
+          };
+        }
+
+        var pages = [];
+        var current = makePage(true);
+        var colIdx = 0;
+        var usedH = 0;
+        var capH = firstBodyH;
+
+        function hasItems(p) {
+          return p.columns.some(function (c) { return c.length > 0; });
+        }
+
+        function nextPage() {
+          if (hasItems(current)) pages.push(current);
+          current = makePage(false);
+          colIdx = 0;
+          usedH = 0;
+          capH = normalBodyH;
+        }
+
+        function advanceCol() {
+          if (colIdx + 1 < colCount) {
+            colIdx += 1;
+            usedH = 0;
+          } else {
+            nextPage();
+          }
+        }
+
+        parts.forEach(function (part) {
+          var wholeEl = wrapSlice(part, part.units, false);
+          var wholeH = measureElementHeight(wholeEl, sandbox);
+          var fullFit = wholeH <= normalBodyH;
+
+          // Fits whole in current column?
+          if (usedH === 0 && wholeH <= capH) {
+            current.columns[colIdx].push(wholeEl);
+            usedH += wholeH + gapPx;
+            return;
+          }
+
+          if (usedH > 0 && usedH + wholeH <= capH) {
+            current.columns[colIdx].push(wholeEl);
+            usedH += wholeH + gapPx;
+            return;
+          }
+
+          // Doesn't fit remaining space in current col, but fits whole in a fresh col/page
+          if (fullFit) {
+            advanceCol();
+            if (current.showHeader && wholeH > capH) {
+              if (hasItems(current)) {
+                nextPage();
+              }
+            }
+            current.columns[colIdx].push(wholeEl);
+            usedH += wholeH + gapPx;
+            return;
+          }
+
+          // Oversized item: split by unit nodes so footer is never pushed off page
+          var unitIdx = 0;
+          var isCont = false;
+          while (unitIdx < part.units.length) {
+            var sliceUnits = [];
+            var avail = Math.max(40, capH - usedH);
+            while (unitIdx < part.units.length) {
+              sliceUnits.push(part.units[unitIdx]);
+              var cand = wrapSlice(part, sliceUnits, isCont);
+              var candH = measureElementHeight(cand, sandbox);
+              if (sliceUnits.length === 1 && candH > avail) {
+                if (usedH > 0) {
+                  sliceUnits.pop();
+                  break;
+                } else {
+                  // Single indivisible block taller than full page: clamp image/block max height to fit page safely
+                  var unitClone = part.units[unitIdx];
+                  if (unitClone.tagName === 'IMG') {
+                    unitClone.style.maxHeight = Math.max(80, avail - 48) + 'px';
+                  }
+                  unitIdx++;
+                  break;
+                }
+              }
+              if (candH > avail) {
+                sliceUnits.pop();
+                break;
+              }
+              unitIdx++;
+            }
+
+            if (sliceUnits.length === 0) {
+              advanceCol();
+              continue;
+            }
+
+            var sliceEl = wrapSlice(part, sliceUnits, isCont);
+            var sliceH = measureElementHeight(sliceEl, sandbox);
+            current.columns[colIdx].push(sliceEl);
+            usedH += sliceH + (unitIdx >= part.units.length ? gapPx : 0);
+            isCont = true;
+
+            if (unitIdx < part.units.length) {
+              advanceCol();
+            }
+          }
+        });
+
+        if (hasItems(current)) pages.push(current);
+        return pages;
+      }
+
+      window.__mbRenderPrint = function (payload) {
+        var cfg = payload || {};
+        var spec = PAPER_SPECS[cfg.paperType === '16k' ? '16k' : 'a4'];
+        var colCount = cfg.columnCount === 2 ? 2 : 1;
+        var fontPt = typeof cfg.fontSizePt === 'number' && isFinite(cfg.fontSizePt) ? cfg.fontSizePt : 9.5;
+        var questions = Array.isArray(cfg.questions) ? cfg.questions : [];
+        var answerPos = cfg.answerPosition || 'end';
+        var docTitle = cfg.docTitle || '错题巩固练习卷';
+        var metaText = cfg.metaText || '';
+        var footerLeft = cfg.footerLeft || docTitle;
+
+        setPageSizeRule(spec);
+        document.body.style.fontSize = fontPt + 'pt';
+        document.body.style.lineHeight = fontPt <= 8 ? '1.4' : fontPt <= 10 ? '1.54' : '1.64';
+
+        var sandbox = document.getElementById('mb-sandbox');
+        var pagesRoot = document.getElementById('mb-pages');
+        while (sandbox.firstChild) sandbox.removeChild(sandbox.firstChild);
+        while (pagesRoot.firstChild) pagesRoot.removeChild(pagesRoot.firstChild);
+
+        var colWidthMm = colCount === 2
+          ? (spec.contentWidthMm - spec.colGapMm) / 2
+          : spec.contentWidthMm;
+        sandbox.style.width = colWidthMm + 'mm';
+
+        var questionParts = questions.map(function (q, idx) {
+          return buildQuestionParts(q, idx, {
+            showNote: Boolean(cfg.showUserNote),
+            defaultSpaceMm: typeof cfg.defaultSpaceMm === 'number' ? cfg.defaultSpaceMm : 0,
+            dottedSpace: cfg.spaceStyle !== 'blank',
+            answerPosition: answerPos,
+          });
+        });
+
+        var answerParts = [];
+        if (answerPos === 'end') {
+          questions.forEach(function (q, idx) {
+            if (q.aiAnalysis && q.aiAnalysis.trim()) {
+              answerParts.push(buildAnswerParts(q, idx));
+            }
+          });
+        }
+
+        // Put all parts in sandbox temporarily so fonts/images/KaTeX can load & fit
+        var tempMeasureAll = document.createElement('div');
+        questionParts.forEach(function (p) {
+          p.units.forEach(function (u) { tempMeasureAll.appendChild(u.cloneNode(true)); });
+        });
+        answerParts.forEach(function (p) {
+          p.units.forEach(function (u) { tempMeasureAll.appendChild(u.cloneNode(true)); });
+        });
+        sandbox.appendChild(tempMeasureAll);
+
+        return waitForImagesAndFonts(sandbox)
+          .then(doubleRaf)
+          .then(function () {
+            sandbox.removeChild(tempMeasureAll);
+
+            // Fit overflowing KaTeX inside each part unit using exact column width
+            questionParts.concat(answerParts).forEach(function (p) {
+              p.units.forEach(function (u) {
+                sandbox.appendChild(u);
+                window.FormulaIsland.fitOverflowingKatex(u, 0.45);
+                sandbox.removeChild(u);
+              });
+            });
+
+            var contentHpx = mmToPx(spec.contentHeightMm);
+            var headerH = measureElementHeight(createHeaderNode(docTitle, metaText), sandbox);
+            var answersHeaderH = measureElementHeight(createAnswersHeaderNode('参考答案与解析'), sandbox);
+            var footerH = measureElementHeight(createFooterNode(footerLeft, 1, 1), sandbox);
+            var safetyPx = 10;
+
+            var normalBodyH = Math.max(120, contentHpx - footerH - safetyPx);
+            var firstQuestionBodyH = Math.max(100, normalBodyH - headerH);
+            var firstAnswerBodyH = Math.max(100, normalBodyH - answersHeaderH);
+            var gapPx = Math.round(mmToPx(4));
+
+            var qPages = packSection(questionParts, colCount, firstQuestionBodyH, normalBodyH, sandbox, gapPx);
+            var aPages = answerParts.length > 0
+              ? packSection(answerParts, colCount, firstAnswerBodyH, normalBodyH, sandbox, gapPx)
+              : [];
+
+            var totalPages = qPages.length + aPages.length;
+            var allEntries = qPages.map(function (p) { return { kind: 'questions', data: p }; })
+              .concat(aPages.map(function (p) { return { kind: 'answers', data: p }; }));
+
+            allEntries.forEach(function (entry, idx) {
+              var pageEl = document.createElement('section');
+              pageEl.className = 'page ' + spec.cssClass;
+
+              if (entry.kind === 'questions' && entry.data.showHeader) {
+                pageEl.appendChild(createHeaderNode(docTitle, metaText));
+              } else if (entry.kind === 'answers' && entry.data.showHeader) {
+                pageEl.appendChild(createAnswersHeaderNode('参考答案与解析'));
+              }
+
+              var bodyEl = document.createElement('div');
+              bodyEl.className = 'page-body';
+              var colsWrap = document.createElement('div');
+              colsWrap.className = colCount === 2 ? 'cols-double' : 'cols-single';
+
+              if (colCount === 2) {
+                entry.data.columns.forEach(function (colNodes) {
+                  var colEl = document.createElement('div');
+                  colEl.className = 'col';
+                  colNodes.forEach(function (n) { colEl.appendChild(n); });
+                  colsWrap.appendChild(colEl);
+                });
+              } else {
+                entry.data.columns[0].forEach(function (n) { colsWrap.appendChild(n); });
+              }
+
+              bodyEl.appendChild(colsWrap);
+              pageEl.appendChild(bodyEl);
+              pageEl.appendChild(createFooterNode(footerLeft, idx + 1, totalPages));
+              pagesRoot.appendChild(pageEl);
+            });
+
+            return doubleRaf();
+          })
+          .then(function () {
+            var pageNodes = Array.from(pagesRoot.querySelectorAll('.page'));
+            var pageRects = pageNodes.map(function (node) {
+              var r = node.getBoundingClientRect();
+              return {
+                x: Number((r.left + window.scrollX).toFixed(2)),
+                y: Number((r.top + window.scrollY).toFixed(2)),
+                width: Number(r.width.toFixed(2)),
+                height: Number(r.height.toFixed(2)),
+              };
+            });
+            var result = {
+              pageCount: pageNodes.length,
+              paperWidthPt: spec.widthMm * (72 / 25.4),
+              paperHeightPt: spec.heightMm * (72 / 25.4),
+              pageRects: pageRects,
+            };
+            try {
+              if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.printReady) {
+                window.webkit.messageHandlers.printReady.postMessage(result);
+              }
+            } catch (_err) {
+              // ignore outside WKWebView
+            }
+            return result;
+          });
+      };
+
+      window.__mbGetPageRects = function () {
+        var pagesRoot = document.getElementById('mb-pages');
+        if (!pagesRoot) return [];
+        return Array.from(pagesRoot.querySelectorAll('.page')).map(function (node) {
+          var r = node.getBoundingClientRect();
+          return {
+            x: Number((r.left + window.scrollX).toFixed(2)),
+            y: Number((r.top + window.scrollY).toFixed(2)),
+            width: Number(r.width.toFixed(2)),
+            height: Number(r.height.toFixed(2)),
+          };
+        });
+      };
+    })();
+  </script>
+</body>
+</html>
