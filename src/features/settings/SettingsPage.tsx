@@ -21,6 +21,7 @@ import {
   Archive,
   ChevronRight,
   Cloud,
+  Copy,
   Download,
   ExternalLink,
   Loader2,
@@ -74,6 +75,7 @@ import {
   type SyncLogEntry,
   type ZipBackupPreflightReport,
 } from '../../services/sync';
+import { isOfficialGitHubUrl } from '../../services/update/githubUrlGuards';
 import {
   GITHUB_REPO,
   getCurrentAppVersion,
@@ -1341,6 +1343,45 @@ export function SettingsPage({
     }
   }, []);
 
+  const handleOpenHarmonyHapDownload = useCallback((release: AppReleaseInfo) => {
+    const url = release.downloadUrl?.trim() ?? '';
+    if (!url || !isOfficialGitHubUrl(url)) {
+      handleOpenReleaseDownload(release);
+      return;
+    }
+    void haptics.selection();
+    if (isNativeHarmonyPlatform()) {
+      window.location.href = url;
+      return;
+    }
+    const opened = window.open(url, '_blank', 'noopener,noreferrer');
+    if (!opened) {
+      window.location.href = url;
+    }
+  }, [handleOpenReleaseDownload]);
+
+  const handleCopyReleaseSha256 = useCallback(async (sha256: string) => {
+    const cleaned = sha256.trim();
+    if (!cleaned) return;
+    void haptics.selection();
+    try {
+      await navigator.clipboard.writeText(cleaned);
+    } catch {
+      const ta = document.createElement('textarea');
+      ta.value = cleaned;
+      ta.setAttribute('readonly', '');
+      ta.style.cssText = 'position:fixed;opacity:0;pointer-events:none;';
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand('copy');
+      ta.remove();
+    }
+    const copiedMsg = i18nT('settings.harmonyUpdate.sha256Copied');
+    if (!(isNativeHarmonyPlatform() && harmonyShowToast(copiedMsg, 2000))) {
+      setPlatformUpdateNotice({ type: 'success', text: copiedMsg });
+    }
+  }, []);
+
   const handleCheckPlatformUpdate = useCallback(
     async (channelOverride?: UpdateChannel) => {
       if (!channelOverride && checkingUpdate) return;
@@ -1773,17 +1814,82 @@ export function SettingsPage({
                         </div>
 
                         {!hasNativeAndroidUpdater && (
-                          <button
-                            type="button"
-                            disabled={checkingUpdate}
-                            onClick={() => handleOpenReleaseDownload(release)}
-                            className="lg-primary-pill min-h-[44px] shrink-0 px-3.5 text-[13px] font-semibold"
-                          >
-                            <ExternalLink className="h-3.5 w-3.5" />
-                            <span>{t('settings.harmonyUpdate.openReleases')}</span>
-                          </button>
+                          <div className="flex flex-wrap items-center gap-2">
+                            {isNativeHarmonyPlatform() &&
+                            release.downloadUrl &&
+                            isOfficialGitHubUrl(release.downloadUrl) &&
+                            release.assetName.toLowerCase().endsWith('.hap') ? (
+                              <>
+                                <button
+                                  type="button"
+                                  disabled={checkingUpdate}
+                                  onClick={() => handleOpenHarmonyHapDownload(release)}
+                                  className="lg-primary-pill min-h-[44px] shrink-0 px-3.5 text-[13px] font-semibold"
+                                >
+                                  <Download className="h-3.5 w-3.5" />
+                                  <span>{t('settings.harmonyUpdate.downloadHap')}</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={checkingUpdate}
+                                  onClick={() => handleOpenReleaseDownload(release)}
+                                  className="lg-pill-btn min-h-[44px] shrink-0 px-3 text-[12.5px] font-medium text-[var(--lg-text-secondary)]"
+                                >
+                                  <ExternalLink className="h-3.5 w-3.5" />
+                                  <span>{t('settings.harmonyUpdate.openReleases')}</span>
+                                </button>
+                              </>
+                            ) : (
+                              <button
+                                type="button"
+                                disabled={checkingUpdate}
+                                onClick={() => handleOpenReleaseDownload(release)}
+                                className="lg-primary-pill min-h-[44px] shrink-0 px-3.5 text-[13px] font-semibold"
+                              >
+                                <ExternalLink className="h-3.5 w-3.5" />
+                                <span>{t('settings.harmonyUpdate.openReleases')}</span>
+                              </button>
+                            )}
+                          </div>
                         )}
                       </div>
+
+                      {!hasNativeAndroidUpdater &&
+                        isNativeHarmonyPlatform() &&
+                        (release.notes?.trim() || (release.sha256Official && release.sha256)) && (
+                          <div className="space-y-2 rounded-xl bg-[var(--lg-surface-secondary)]/70 p-3 text-[12px] text-[var(--lg-text-secondary)]">
+                            {release.notes?.trim() && (
+                              <div className="space-y-1">
+                                <div className="font-semibold text-[var(--lg-text)]">
+                                  {t('settings.harmonyUpdate.releaseNotes')}
+                                </div>
+                                <p className="whitespace-pre-line break-words leading-relaxed">
+                                  {release.notes.trim().slice(0, 600)}
+                                </p>
+                              </div>
+                            )}
+                            {release.sha256Official && release.sha256 && (
+                              <div className="space-y-1">
+                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                  <span className="font-semibold text-[var(--lg-text)]">
+                                    {t('settings.harmonyUpdate.sha256Label')}
+                                  </span>
+                                  <button
+                                    type="button"
+                                    onClick={() => void handleCopyReleaseSha256(release.sha256!)}
+                                    className="inline-flex min-h-[32px] items-center gap-1 rounded-full bg-[var(--lg-accent-soft)] px-2.5 text-[11.5px] font-semibold text-[var(--lg-accent)] active:opacity-70"
+                                  >
+                                    <Copy className="h-3 w-3" />
+                                    <span>{t('settings.harmonyUpdate.copySha256')}</span>
+                                  </button>
+                                </div>
+                                <code className="block break-all font-mono text-[11px] leading-snug text-[var(--lg-text-secondary)]">
+                                  {release.sha256}
+                                </code>
+                              </div>
+                            )}
+                          </div>
+                        )}
 
                       {hasNativeAndroidUpdater && (
                         <div className="space-y-2.5">
