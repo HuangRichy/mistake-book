@@ -22,6 +22,7 @@ public class NativeIOSKitPlugin: CAPPlugin, CAPBridgedPlugin {
         CAPPluginMethod(name: "showTabBar", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "hideTabBar", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "setActiveTab", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "setSwipeBackProgress", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "setGlassStyle", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "getSystemGlassPreferences", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "resetAllOverlays", returnType: CAPPluginReturnPromise),
@@ -767,6 +768,19 @@ public class NativeIOSKitPlugin: CAPPlugin, CAPBridgedPlugin {
         DispatchQueue.main.async { [weak self] in
             MainActor.assumeIsolated {
                 self?.tabBarCoordinator?.setActiveTab(index: requestedIndex)
+                call.resolve()
+            }
+        }
+    }
+
+    @objc public func setSwipeBackProgress(_ call: CAPPluginCall) {
+        let rawProgress = call.getDouble("progress") ?? 0
+        let clamped = rawProgress.isFinite ? min(max(rawProgress, 0.0), 1.0) : 0.0
+        let active = call.getBool("active") ?? false
+
+        DispatchQueue.main.async { [weak self] in
+            MainActor.assumeIsolated {
+                self?.tabBarCoordinator?.setSwipeBackProgress(progress: clamped, active: active)
                 call.resolve()
             }
         }
@@ -4219,6 +4233,7 @@ private final class NativeTabBarCoordinator: NSObject, UITabBarControllerDelegat
     private var suppressTopBarAnimationUntil: TimeInterval = 0
     private var isTabBarVisible = false
     private var visibilityTransitionToken = 0
+    private var swipeBackGestureActive = false
     private var currentVerticalBarEdge: NativeVerticalBarEdge = .none
     private var currentVerticalBarInsetPt: CGFloat = 0
     private var isUsingVerticalDock: Bool {
@@ -4361,6 +4376,7 @@ private final class NativeTabBarCoordinator: NSObject, UITabBarControllerDelegat
 
         isFloatingBarVisible = false
         isTopBarVisible = false
+        swipeBackGestureActive = false
         currentTopBarSnapshot = nil
         lastTopBarCenterSuppressed = false
         suppressTopBarAnimationUntil = 0
@@ -4700,6 +4716,7 @@ private final class NativeTabBarCoordinator: NSObject, UITabBarControllerDelegat
         isTabBarVisible = false
         isFloatingBarVisible = false
         isTopBarVisible = false
+        swipeBackGestureActive = false
         currentVerticalBarEdge = .none
         currentVerticalBarInsetPt = 0
         currentTopBarSnapshot = nil
@@ -4813,15 +4830,107 @@ private final class NativeTabBarCoordinator: NSObject, UITabBarControllerDelegat
         }
     }
 
+    func setSwipeBackProgress(progress: Double, active: Bool) {
+        guard let overlay = tabBarOverlayView else {
+            if !active {
+                swipeBackGestureActive = false
+            }
+            return
+        }
+
+        let p = CGFloat(progress.isFinite ? min(max(progress, 0.0), 1.0) : 0.0)
+        var topSlots: [(view: UIView, hasContent: Bool, interactive: Bool)] = []
+        if let leftView = topLeftHostController?.view {
+            topSlots.append((leftView, !topLeftModel.items.isEmpty, true))
+        }
+        if let centerView = topCenterHostController?.view {
+            topSlots.append((centerView, !topCenterModel.title.isEmpty || !topCenterModel.badge.isEmpty, false))
+        }
+        if let rightView = topRightHostController?.view {
+            topSlots.append((rightView, !topRightModel.items.isEmpty, true))
+        }
+
+        if active {
+            if !swipeBackGestureActive {
+                swipeBackGestureActive = true
+                visibilityTransitionToken += 1
+            }
+            performWithoutImplicitAnimation {
+                let dx = overlay.bounds.width * 0.28 * p
+                let topAlpha = max(0, 1 - p * 1.15)
+                for slot in topSlots {
+                    slot.view.layer.removeAllAnimations()
+                    if isTopBarVisible && slot.hasContent {
+                        slot.view.isHidden = false
+                        slot.view.transform = CGAffineTransform(translationX: dx, y: 0)
+                        slot.view.alpha = topAlpha
+                        slot.view.isUserInteractionEnabled = false
+                    }
+                }
+
+                if let tabVC = tabBarController, !isTabBarVisible {
+                    let dockView = verticalDockHostController?.view
+                    let activeBarView: UIView? = isUsingVerticalDock ? dockView : tabVC.view
+                    let inactiveBarView: UIView? = isUsingVerticalDock ? tabVC.view : dockView
+
+                    inactiveBarView?.layer.removeAllAnimations()
+                    inactiveBarView?.isUserInteractionEnabled = false
+                    inactiveBarView?.alpha = 0
+                    inactiveBarView?.transform = .identity
+                    inactiveBarView?.isHidden = true
+
+                    if let activeBarView = activeBarView {
+                        overlay.layer.removeAllAnimations()
+                        overlay.isHidden = false
+                        overlay.alpha = 1
+                        overlay.isUserInteractionEnabled = false
+
+                        activeBarView.layer.removeAllAnimations()
+                        activeBarView.isHidden = false
+                        activeBarView.isUserInteractionEnabled = false
+                        activeBarView.alpha = p
+                        if isUsingVerticalDock {
+                            let slideSign: CGFloat = currentVerticalBarEdge == .left ? -1 : 1
+                            activeBarView.transform = CGAffineTransform(translationX: slideSign * (1 - p) * 18, y: 0)
+                        } else {
+                            tabVC.tabBar.isHidden = false
+                            tabVC.tabBar.alpha = 1
+                            activeBarView.transform = CGAffineTransform(translationX: 0, y: (1 - p) * 18)
+                        }
+                    }
+                }
+            }
+            return
+        }
+
+        guard swipeBackGestureActive else {
+            return
+        }
+        swipeBackGestureActive = false
+
+        performWithoutImplicitAnimation {
+            for slot in topSlots {
+                slot.view.layer.removeAllAnimations()
+                slot.view.transform = .identity
+                let visible = isTopBarVisible && slot.hasContent
+                slot.view.isHidden = !visible
+                slot.view.alpha = visible ? 1 : 0
+                slot.view.isUserInteractionEnabled = visible && slot.interactive
+            }
+
+            tabBarController?.view.transform = .identity
+            verticalDockHostController?.view.transform = .identity
+            visibilityTransitionToken += 1
+            syncTabBarPresentationMode(animated: false, token: visibilityTransitionToken)
+        }
+    }
+
     // MARK: - Top Bar
 
-    /// 切 Tab 瞬间在同一主线程周期内立即隐藏前一个 Tab 的顶栏与悬浮操作栏，
-    /// 不提前抢跑渲染目标 Tab 缓存顶栏，等待 Web 首帧完成 DOM 切换与合成后再提交唯一最终态 TopBar，
-    /// 彻底杜绝原生按钮抢跑压在上一页大标题上叠字与二次跳变闪烁。
+    /// 切 Tab 瞬间仅打开短窗口抑制过渡动画，不再提前隐藏当前顶栏与悬浮操作栏；
+    /// 等待 Web 在同一 React commit 帧提交目标 Tab 的最终态后零动画直切或收起，避免提前抽走造成空白闪烁。
     private func applyCachedTopBarForTabSwitch(to targetIndex: Int) {
-        suppressTopBarAnimationUntil = ProcessInfo.processInfo.systemUptime + 0.40
-        hideFloatingActionBar(animated: false)
-        hideTopBar(clearTabIndex: nil, animated: false)
+        suppressTopBarAnimationUntil = ProcessInfo.processInfo.systemUptime + 0.25
     }
 
     func setTopBar(

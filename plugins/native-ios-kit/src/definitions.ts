@@ -115,6 +115,11 @@ export interface HideFloatingActionBarOptions {
   animated?: boolean;
 }
 
+export interface SetSwipeBackProgressOptions {
+  progress: number;
+  active: boolean;
+}
+
 export interface NativeLiveActivityLocaleStrings {
   defaultSingleTitle?: string;
   defaultBatchTitle?: string;
@@ -579,6 +584,7 @@ export interface NativeIOSKitPlugin {
   showTabBar(options: ShowTabBarOptions): Promise<void>;
   hideTabBar(): Promise<void>;
   setActiveTab(options: SetActiveTabOptions): Promise<void>;
+  setSwipeBackProgress(options: SetSwipeBackProgressOptions): Promise<void>;
   setGlassStyle(options: SetGlassStyleOptions): Promise<void>;
   getSystemGlassPreferences(): Promise<SystemGlassPreferences>;
   resetAllOverlays(options?: ResetAllOverlaysOptions): Promise<void>;

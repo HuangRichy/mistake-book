@@ -44,6 +44,7 @@ import type {
   SetActiveTabOptions,
   SetGlassStyleOptions,
   SetSecureSecretOptions,
+  SetSwipeBackProgressOptions,
   SetTopBarOptions,
   ShowFloatingActionBarOptions,
   ShowTabBarOptions,
@@ -71,6 +72,10 @@ class NativeIOSKitWeb extends WebPlugin implements NativeIOSKitPlugin {
   }
 
   async setActiveTab(_options: SetActiveTabOptions): Promise<void> {
+    // Web / 非 iOS 平台静默降级
+  }
+
+  async setSwipeBackProgress(_options: SetSwipeBackProgressOptions): Promise<void> {
     // Web / 非 iOS 平台静默降级
   }
 

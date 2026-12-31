@@ -46,9 +46,12 @@ export function resetTabBarLocks(): void {
  * 当 options.preserveTabBar 为 true（常规主 Tab 切换）时，仅清理顶栏/悬浮栏/弹窗与顶栏缓存并保持底栏可见。
  */
 export function resetAllOverlays(options?: ResetAllOverlaysOptions): Promise<void> {
+  const hadLocks = modalOverlayLockCount > 0 || subpageTabBarLockCount > 0;
   modalOverlayLockCount = 0;
   subpageTabBarLockCount = 0;
-  emit();
+  if (hadLocks) {
+    emit();
+  }
   overlayCacheResetters.forEach((resetter) => {
     try {
       resetter();

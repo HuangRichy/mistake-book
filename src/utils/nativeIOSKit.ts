@@ -230,62 +230,22 @@ let globalOverlaySuppressed = false;
 
 let topBarFlushScheduled = false;
 let topBarForcePending = false;
-let tabSwitchSyncPending = false;
-let topBarRafOuter: number | null = null;
-let topBarRafInner: number | null = null;
 const pendingClearTabIndices = new Set<number>();
 let floatingBarFlushScheduled = false;
 let floatingBarForcePending = false;
-let floatingBarTabSwitchPending = false;
-let floatingBarRafOuter: number | null = null;
-let floatingBarRafInner: number | null = null;
 let isAlertPresenting = false;
-
-function cancelPendingTopBarRaf(): void {
-  if (typeof window === 'undefined' || typeof window.cancelAnimationFrame !== 'function') {
-    topBarRafOuter = null;
-    topBarRafInner = null;
-    return;
-  }
-  if (topBarRafOuter !== null) {
-    window.cancelAnimationFrame(topBarRafOuter);
-    topBarRafOuter = null;
-  }
-  if (topBarRafInner !== null) {
-    window.cancelAnimationFrame(topBarRafInner);
-    topBarRafInner = null;
-  }
-}
-
-function cancelPendingFloatingBarRaf(): void {
-  if (typeof window === 'undefined' || typeof window.cancelAnimationFrame !== 'function') {
-    floatingBarRafOuter = null;
-    floatingBarRafInner = null;
-    return;
-  }
-  if (floatingBarRafOuter !== null) {
-    window.cancelAnimationFrame(floatingBarRafOuter);
-    floatingBarRafOuter = null;
-  }
-  if (floatingBarRafInner !== null) {
-    window.cancelAnimationFrame(floatingBarRafInner);
-    floatingBarRafInner = null;
-  }
-}
+let lastSwipeBackActive = false;
+let lastSwipeBackProgress = -1;
 
 function isInTabSwitchWindow(): boolean {
   return Date.now() < tabSwitchInstantUntil;
 }
 
 registerOverlayCacheResetter(() => {
-  cancelPendingTopBarRaf();
-  cancelPendingFloatingBarRaf();
   topBarFlushScheduled = false;
   topBarForcePending = false;
-  tabSwitchSyncPending = false;
   floatingBarFlushScheduled = false;
   floatingBarForcePending = false;
-  floatingBarTabSwitchPending = false;
   pendingClearTabIndices.clear();
   lastPushedTopBarSig = null;
   lastPushedFloatingBarSig = null;
@@ -296,24 +256,67 @@ registerOverlayCacheResetter(() => {
   isPdfExportSuppressed = false;
   isAlertPresenting = false;
   tabSwitchInstantUntil = 0;
+  lastSwipeBackActive = false;
+  lastSwipeBackProgress = -1;
 });
 
 /**
  * 切主 Tab 时调用：
- * - 使已下发签名失效并取消上一轮未绘制完成的 rAF 调度，避免快速连切时旧配置回写；
- * - 短窗口内强制无动画替换/隐藏顶栏与悬浮栏，并等待双 rAF（目标 Tab DOM 提交并完成首帧绘制合成）后再下发唯一最终态。
+ * - 使已下发签名失效并标记 forcePending，确保即使目标 Tab 无顶栏也能在同帧 commit 时精确收起旧顶栏；
+ * - 短窗口内强制无动画替换/隐藏顶栏与悬浮栏，配合 queueMicrotask 合批在同一 React commit 帧直出最终态。
  */
 export function notifyNativeTabSwitched(_nextTabIndex?: number): void {
   if (!hasNativeShellChrome()) return;
   tabSwitchInstantUntil = Date.now() + 500;
-  tabSwitchSyncPending = true;
-  floatingBarTabSwitchPending = true;
+  topBarForcePending = true;
+  floatingBarForcePending = true;
   lastPushedTopBarSig = null;
   lastPushedFloatingBarSig = null;
-  cancelPendingTopBarRaf();
-  cancelPendingFloatingBarRaf();
-  topBarFlushScheduled = false;
-  floatingBarFlushScheduled = false;
+}
+
+/**
+ * 将网页侧滑返回手势进度（0..1）实时同步至原生 TopBar / TabBar / VerticalDock（零抛错、带节流去重）。
+ */
+export function setNativeSwipeBackProgress(progress: number, active: boolean): void {
+  if (!isNativeIOSPlatform()) return;
+  const clamped = Number.isFinite(progress) ? Math.min(1, Math.max(0, progress)) : 0;
+
+  if (!active) {
+    if (!lastSwipeBackActive) return;
+    lastSwipeBackActive = false;
+    lastSwipeBackProgress = -1;
+    try {
+      void NativeIOSKit.setSwipeBackProgress({ progress: 0, active: false }).catch(
+        () => undefined,
+      );
+    } catch {
+      // zero-throw guard
+    }
+    return;
+  }
+
+  const isBoundary = clamped === 0 || clamped === 1;
+  const activeChanged = !lastSwipeBackActive;
+  if (
+    !activeChanged &&
+    !isBoundary &&
+    Math.abs(clamped - lastSwipeBackProgress) < 0.004
+  ) {
+    return;
+  }
+  if (!activeChanged && isBoundary && clamped === lastSwipeBackProgress) {
+    return;
+  }
+
+  lastSwipeBackActive = true;
+  lastSwipeBackProgress = clamped;
+  try {
+    void NativeIOSKit.setSwipeBackProgress({ progress: clamped, active: true }).catch(
+      () => undefined,
+    );
+  } catch {
+    // zero-throw guard
+  }
 }
 
 /**
@@ -594,32 +597,8 @@ function scheduleTopBarSync(force = false): void {
   if (topBarFlushScheduled) return;
   topBarFlushScheduled = true;
 
-  const canUseRaf =
-    tabSwitchSyncPending &&
-    typeof window !== 'undefined' &&
-    typeof window.requestAnimationFrame === 'function' &&
-    typeof document !== 'undefined' &&
-    document.visibilityState === 'visible';
-
-  if (canUseRaf) {
-    cancelPendingTopBarRaf();
-    topBarRafOuter = window.requestAnimationFrame(() => {
-      topBarRafOuter = null;
-      topBarRafInner = window.requestAnimationFrame(() => {
-        topBarRafInner = null;
-        const shouldForce = topBarForcePending;
-        tabSwitchSyncPending = false;
-        topBarFlushScheduled = false;
-        topBarForcePending = false;
-        flushTopBarNow(shouldForce);
-      });
-    });
-    return;
-  }
-
   queueMicrotask(() => {
     const shouldForce = topBarForcePending;
-    tabSwitchSyncPending = false;
     topBarFlushScheduled = false;
     topBarForcePending = false;
     flushTopBarNow(shouldForce);
@@ -632,32 +611,8 @@ function scheduleFloatingBarSync(force = false): void {
   if (floatingBarFlushScheduled) return;
   floatingBarFlushScheduled = true;
 
-  const canUseRaf =
-    floatingBarTabSwitchPending &&
-    typeof window !== 'undefined' &&
-    typeof window.requestAnimationFrame === 'function' &&
-    typeof document !== 'undefined' &&
-    document.visibilityState === 'visible';
-
-  if (canUseRaf) {
-    cancelPendingFloatingBarRaf();
-    floatingBarRafOuter = window.requestAnimationFrame(() => {
-      floatingBarRafOuter = null;
-      floatingBarRafInner = window.requestAnimationFrame(() => {
-        floatingBarRafInner = null;
-        const shouldForce = floatingBarForcePending;
-        floatingBarTabSwitchPending = false;
-        floatingBarFlushScheduled = false;
-        floatingBarForcePending = false;
-        flushFloatingBarNow(shouldForce);
-      });
-    });
-    return;
-  }
-
   queueMicrotask(() => {
     const shouldForce = floatingBarForcePending;
-    floatingBarTabSwitchPending = false;
     floatingBarFlushScheduled = false;
     floatingBarForcePending = false;
     flushFloatingBarNow(shouldForce);
