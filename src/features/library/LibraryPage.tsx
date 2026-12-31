@@ -659,7 +659,7 @@ export function LibraryPage({
 
   // iOS 原生多选批量操作悬浮栏（GlassEffectContainer 承载：移动 / 删除(红) / 打印(蓝)）
   const nativeLibraryFloatingBar = useMemo(() => {
-    if (!isNativeIOS || !hasFloatingBar) return null;
+    if (!isNativeIOS || !isTabActive || !hasFloatingBar) return null;
     return {
       mode: 'actions' as const,
       priority: 15,
@@ -694,6 +694,7 @@ export function LibraryPage({
     };
   }, [
     isNativeIOS,
+    isTabActive,
     hasFloatingBar,
     t,
     validSelectedIds,

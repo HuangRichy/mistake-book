@@ -1,4 +1,4 @@
-import { createContext, useContext, type ReactNode } from 'react';
+import { createContext, useContext, type ReactNode, type RefObject } from 'react';
 import { AlertCircle, CheckCircle2, Info } from 'lucide-react';
 import { SubpageShell as BaseSubpageShell } from '../../../components/SubpageShell';
 import { t } from '../../../i18n';
@@ -116,6 +116,8 @@ interface SubpageShellProps {
   allowNativeTopBarWhileTabBarHidden?: boolean;
   nativeRightItems?: NativeTopBarItem[];
   onNativeRightItemPress?: (itemId: string) => void;
+  underlayLayerRef?: RefObject<HTMLDivElement | null>;
+  scrimLayerRef?: RefObject<HTMLDivElement | null>;
   children: ReactNode;
 }
 

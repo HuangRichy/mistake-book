@@ -1,4 +1,18 @@
-import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import {
+  Component,
+  lazy,
+  Suspense,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+  type ErrorInfo,
+  type ReactNode,
+  type UIEvent,
+} from 'react';
 import { App as CapacitorApp } from '@capacitor/app';
 import { Capacitor } from '@capacitor/core';
 import { BookOpen, Camera, PanelLeftClose, PanelLeftOpen, Settings } from 'lucide-react';
@@ -71,6 +85,96 @@ type TabKey = 'capture' | 'library' | 'print' | 'settings';
 type NavTabKey = Exclude<TabKey, 'print'>;
 
 const NAV_TAB_KEYS: NavTabKey[] = ['capture', 'library', 'settings'];
+
+interface TabErrorBoundaryProps {
+  title: string;
+  retryLabel: string;
+  compact?: boolean;
+  children: ReactNode;
+}
+
+interface TabErrorBoundaryState {
+  hasError: boolean;
+  errorMessage: string;
+}
+
+/**
+ * 轻量级懒加载 Tab / 浮层错误边界：局部捕获 chunk 加载或渲染异常并提供原地重试，
+ * 避免单个分包失败导致整个应用白屏。
+ */
+class TabErrorBoundary extends Component<TabErrorBoundaryProps, TabErrorBoundaryState> {
+  state: TabErrorBoundaryState = { hasError: false, errorMessage: '' };
+
+  static getDerivedStateFromError(error: Error): TabErrorBoundaryState {
+    return {
+      hasError: true,
+      errorMessage: error instanceof Error ? error.message : '',
+    };
+  }
+
+  componentDidCatch(error: Error, info: ErrorInfo): void {
+    console.error('[TabErrorBoundary]', error, info.componentStack);
+  }
+
+  private handleRetry = (): void => {
+    this.setState({ hasError: false, errorMessage: '' });
+  };
+
+  render(): ReactNode {
+    if (!this.state.hasError) {
+      return this.props.children;
+    }
+    if (this.props.compact) {
+      return null;
+    }
+    return (
+      <div className="flex min-h-[240px] flex-col items-center justify-center px-6 py-16 text-center">
+        <div className="lg-card w-full max-w-sm space-y-3 p-5">
+          <h2 className="text-[16px] font-semibold text-[var(--lg-text)]">{this.props.title}</h2>
+          {this.state.errorMessage && (
+            <p className="break-words text-[13px] leading-relaxed text-[var(--lg-text-secondary)]">
+              {this.state.errorMessage}
+            </p>
+          )}
+          <div className="pt-1">
+            <button
+              type="button"
+              onClick={this.handleRetry}
+              className="lg-primary-pill min-h-[40px] px-5 text-[14px] font-semibold"
+            >
+              {this.props.retryLabel}
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+}
+
+function getTabLayerStyle(isActive: boolean): CSSProperties {
+  return isActive
+    ? {
+        visibility: 'visible',
+        pointerEvents: 'auto',
+        position: 'absolute',
+        inset: 0,
+        zIndex: 1,
+        overflowY: 'auto',
+        overflowX: 'hidden',
+        overscrollBehaviorY: 'contain',
+        contain: 'layout style paint',
+      }
+    : {
+        visibility: 'hidden',
+        pointerEvents: 'none',
+        position: 'absolute',
+        inset: 0,
+        zIndex: 0,
+        overflowY: 'auto',
+        overflowX: 'hidden',
+        contain: 'layout style paint',
+      };
+}
 
 /**
  * Material Symbols 风格导航图标：未选中为线框，选中切换为实心填充（遵循 M3 Navigation Bar / Rail 规范）
@@ -153,9 +257,12 @@ export function App() {
   );
 
   const [activeTab, setActiveTab] = useState<TabKey>('capture');
-  // 首帧绘制后静默预热「错题本」Tab；设置页仅在首次访问时懒加载挂载
-  const [warmedTabs, setWarmedTabs] = useState(false);
-  const [settingsVisited, setSettingsVisited] = useState(false);
+  // 按需懒加载主 Tab，首次访问后永久 Keep-Alive 常驻后台
+  const [visitedTabs, setVisitedTabs] = useState<Record<NavTabKey, boolean>>({
+    capture: true,
+    library: false,
+    settings: false,
+  });
   const [selectedPrintIds, setSelectedPrintIds] = useState<string[]>([]);
   const [printFolderId, setPrintFolderId] = useState<string | null>(null);
   const [isScrolled, setIsScrolled] = useState(false);
@@ -174,20 +281,12 @@ export function App() {
   const hasNativeChrome = hasNativeShellChrome();
 
   useEffect(() => {
-    if (activeTab === 'settings') {
-      setSettingsVisited(true);
-    }
+    if (activeTab === 'print') return;
+    setVisitedTabs((prev) => (prev[activeTab] ? prev : { ...prev, [activeTab]: true }));
   }, [activeTab]);
 
   useEffect(() => {
     return startAutoUpdateWatcher();
-  }, []);
-
-  useEffect(() => {
-    const rafId = window.requestAnimationFrame(() => {
-      setWarmedTabs(true);
-    });
-    return () => window.cancelAnimationFrame(rafId);
   }, []);
 
   // iOS 原生端：首帧无条件复位所有原生浮层与锁计数，根治后台挂起后 WKWebView 重载导致的串页残留；监听原生崩溃复位以重新下发底栏可见态
@@ -292,9 +391,10 @@ export function App() {
   const showCollapsibleSidebar =
     isWideShell && viewport.navLayout === 'collapsible-sidebar' && !sidebarCollapsed;
   const isPrintPreview = activeTab === 'print';
-  // iOS / HarmonyOS 原生端拍题工作台与错题本已接入原生顶栏，不再叠加网页悬浮标题胶囊
+  // iOS / HarmonyOS 原生端拍题工作台与错题本已接入原生顶栏，不再叠加网页悬浮标题胶囊；移动端二级子页或底栏隐藏态同样隐藏
   const showFloatingTitle =
     isScrolled &&
+    !isTabBarHidden &&
     !(activeTab === 'capture' && hasCapturePages) &&
     !(hasNativeChrome && activeTab === 'library');
   const foundNavIndex = navTabs.findIndex((item) => item.key === activeTab);
@@ -303,6 +403,10 @@ export function App() {
   const shouldHideNativeTabBar = isPrintPreview || isTabBarHidden || isWideShell;
   const hasCapturePagesRef = useRef(hasCapturePages);
   hasCapturePagesRef.current = hasCapturePages;
+  const isPrintPreviewRef = useRef(isPrintPreview);
+  isPrintPreviewRef.current = isPrintPreview;
+  const isTabBarHiddenRef = useRef(isTabBarHidden);
+  isTabBarHiddenRef.current = isTabBarHidden;
 
   // 启动与语言切换时同步原生壳（iOS TabBar / TopBar 缓存 / Alert 按钮 / 灵动岛文案 / 到期提醒，及鸿蒙原生导航壳）
   useLayoutEffect(() => {
@@ -317,63 +421,82 @@ export function App() {
     setNativeOverlaysSuppressed(isOverlayOpen);
   }, [hasNativeChrome, isOverlayOpen]);
 
-  const scrollPositionsRef = useRef<Record<TabKey, number>>({
+  const tabScrollRefs = useRef<Record<NavTabKey, HTMLDivElement | null>>({
+    capture: null,
+    library: null,
+    settings: null,
+  });
+  const tabScrollTopsRef = useRef<Record<NavTabKey, number>>({
     capture: 0,
     library: 0,
-    print: 0,
     settings: 0,
   });
 
-  // 监听文档滚动以驱动顶部渐隐遮罩与 iOS 动态收敛大标题，并在切 Tab 时恢复常驻页滚动位置
+  const syncTopScrollVisual = useCallback((y: number, hideEdge = false) => {
+    const opacity = hideEdge ? 0 : Math.min(1, Math.max(0, y / 28));
+    if (topScrollEdgeRef.current) {
+      topScrollEdgeRef.current.style.opacity = String(opacity);
+    }
+    const nextScrolled = !hideEdge && y > 54;
+    setIsScrolled((prev) => (prev === nextScrolled ? prev : nextScrolled));
+  }, []);
+
+  const handleTabScroll = useCallback(
+    (tab: NavTabKey, e: UIEvent<HTMLDivElement>) => {
+      const y = e.currentTarget.scrollTop;
+      tabScrollTopsRef.current[tab] = y;
+      if (activeTabRef.current === tab && !isPrintPreviewRef.current) {
+        syncTopScrollVisual(y, isTabBarHiddenRef.current);
+      }
+    },
+    [syncTopScrollVisual],
+  );
+
+  // 非打印页使用各 Tab 独立滚动容器；切 Tab 同步读取对应 scrollTop 驱动顶部渐隐遮罩与动态收敛标题
   useLayoutEffect(() => {
     if (isPrintPreview) {
       window.scrollTo({ top: 0, behavior: 'auto' });
-      setIsScrolled(false);
-      if (topScrollEdgeRef.current) {
-        topScrollEdgeRef.current.style.opacity = '0';
-      }
+      syncTopScrollVisual(0, true);
       return;
     }
 
-    const savedY = scrollPositionsRef.current[activeTab] ?? 0;
-    window.scrollTo({ top: savedY, behavior: 'auto' });
+    const y = tabScrollRefs.current[activeTab]?.scrollTop ?? tabScrollTopsRef.current[activeTab] ?? 0;
+    tabScrollTopsRef.current[activeTab] = y;
+    syncTopScrollVisual(y, isTabBarHidden);
+  }, [isPrintPreview, activeTab, isTabBarHidden, syncTopScrollVisual]);
 
-    const handleScroll = () => {
-      const y = window.scrollY;
-      scrollPositionsRef.current[activeTab] = y;
-      const opacity = Math.min(1, Math.max(0, y / 28));
-      if (topScrollEdgeRef.current) {
-        topScrollEdgeRef.current.style.opacity = String(opacity);
-      }
-      setIsScrolled(y > 34);
-    };
-    handleScroll();
-
-    window.addEventListener('scroll', handleScroll, { passive: true });
-    return () => {
-      window.removeEventListener('scroll', handleScroll);
-    };
-  }, [isPrintPreview, activeTab]);
-
-  // 切换 Tab 时保存当前页滚动位置并在切回时恢复，再次点击当前 Tab 平滑滚回顶部
+  // 切换 Tab 时各容器天然保持自身滚动位置，同步更新顶栏状态；再次点击当前 Tab 平滑滚回顶部
   const switchTab = useCallback(
     (nextTab: TabKey, options?: { skipHaptics?: boolean }) => {
       if (nextTab === activeTab) {
-        if (!isPrintPreview && window.scrollY > 10) {
-          if (!options?.skipHaptics) {
-            void haptics.impactLight();
+        if (!isPrintPreview) {
+          const scroller = tabScrollRefs.current[activeTab as NavTabKey];
+          if (scroller && scroller.scrollTop > 10) {
+            if (!options?.skipHaptics) {
+              void haptics.impactLight();
+            }
+            tabScrollTopsRef.current[activeTab as NavTabKey] = 0;
+            scroller.scrollTo({ top: 0, behavior: 'smooth' });
           }
-          scrollPositionsRef.current[activeTab] = 0;
-          window.scrollTo({ top: 0, behavior: 'smooth' });
         }
         return;
       }
-      scrollPositionsRef.current[activeTab] = window.scrollY;
+      if (activeTab !== 'print') {
+        const curScroller = tabScrollRefs.current[activeTab];
+        if (curScroller) {
+          tabScrollTopsRef.current[activeTab] = curScroller.scrollTop;
+        }
+      }
       if (!options?.skipHaptics) {
         void haptics.selection();
       }
-      if (activeTab === 'library' && nextTab !== 'library' && isNativeIOS) {
-        resetAllOverlays({ preserveTabBar: true });
+      if (nextTab !== 'print') {
+        setVisitedTabs((prev) => (prev[nextTab] ? prev : { ...prev, [nextTab]: true }));
+        const nextY =
+          tabScrollRefs.current[nextTab]?.scrollTop ?? tabScrollTopsRef.current[nextTab] ?? 0;
+        syncTopScrollVisual(nextY, isTabBarHiddenRef.current);
+      } else {
+        syncTopScrollVisual(0, true);
       }
       const nextNavIdx = NAV_TAB_KEYS.indexOf(nextTab as NavTabKey);
       if (nextNavIdx >= 0) {
@@ -381,7 +504,7 @@ export function App() {
       }
       setActiveTab(nextTab);
     },
-    [activeTab, isNativeIOS, isPrintPreview],
+    [activeTab, isPrintPreview, syncTopScrollVisual],
   );
 
   const switchTabRef = useRef(switchTab);
@@ -795,8 +918,16 @@ export function App() {
     if (ids.length > 0) {
       setSelectedPrintIds((prev) => Array.from(new Set([...prev, ...ids])));
     }
-    scrollPositionsRef.current[activeTabRef.current] = window.scrollY;
-    scrollPositionsRef.current.library = 0;
+    const curTab = activeTabRef.current;
+    if (curTab !== 'print') {
+      const curScroller = tabScrollRefs.current[curTab];
+      if (curScroller) {
+        tabScrollTopsRef.current[curTab] = curScroller.scrollTop;
+      }
+    }
+    tabScrollTopsRef.current.library = 0;
+    tabScrollRefs.current.library?.scrollTo({ top: 0, behavior: 'auto' });
+    setVisitedTabs((prev) => (prev.library ? prev : { ...prev, library: true }));
     notifyNativeTabSwitched(1);
     setActiveTab('library');
   };
@@ -810,8 +941,13 @@ export function App() {
 
   const handleGoPrint = (ids: string[], folderId?: string | null) => {
     void haptics.impactMedium();
-    scrollPositionsRef.current[activeTabRef.current] = window.scrollY;
-    scrollPositionsRef.current.print = 0;
+    const curTab = activeTabRef.current;
+    if (curTab !== 'print') {
+      const curScroller = tabScrollRefs.current[curTab];
+      if (curScroller) {
+        tabScrollTopsRef.current[curTab] = curScroller.scrollTop;
+      }
+    }
     setSelectedPrintIds(ids);
     setPrintFolderId(folderId ?? null);
     setActiveTab('print');
@@ -823,18 +959,26 @@ export function App() {
     setActiveTab('library');
   };
 
+  const tabInnerPaddingClass = isWideShell
+    ? 'min-h-full'
+    : isAndroidM3
+      ? 'm3-main-content min-h-full'
+      : isHarmonyDesign
+        ? 'hm-main-content min-h-full pb-[calc(6rem+var(--safe-bottom))]'
+        : 'min-h-full pb-[calc(6.25rem+var(--safe-bottom))]';
+
   return (
     <div
-      className={`app-shell lg-canvas flex min-h-[100dvh] w-full flex-col ${
+      className={`app-shell lg-canvas flex w-full flex-col ${
         isPrintPreview
-          ? 'max-w-none print-mode-shell'
+          ? 'min-h-[100dvh] max-w-none print-mode-shell'
           : isWideShell
-            ? 'max-w-none'
+            ? 'h-[100dvh] max-w-none overflow-hidden'
             : isAndroidM3
-              ? 'm3-app-shell'
+              ? 'm3-app-shell h-[100dvh] overflow-hidden'
               : isHarmonyDesign
-                ? 'hm-app-shell'
-                : 'mx-auto max-w-md'
+                ? 'hm-app-shell h-[100dvh] overflow-hidden'
+                : 'mx-auto h-[100dvh] max-w-md overflow-hidden'
       }`}
     >
       {/* 独立固定环境背景层（替代 background-attachment: fixed，消除 iOS 滚动重绘掉帧） */}
@@ -847,7 +991,11 @@ export function App() {
             <>
               <TopScrollEdge
                 ref={topScrollEdgeRef}
-                style={{ opacity: 0 }}
+                data-hidden={isTabBarHidden ? 'true' : undefined}
+                style={{
+                  opacity: 0,
+                  visibility: isTabBarHidden ? 'hidden' : undefined,
+                }}
                 className={`${isNativeIOS ? 'ios-scroll-edge-top' : 'lg-fade-top'} no-print`}
               />
               {!isTabBarHidden && (
@@ -859,16 +1007,36 @@ export function App() {
             </>
           )}
 
-          {/* 顶部悬浮动态收敛导航栏：下滑后中央浮现紧凑标题胶囊（拍题工作台与原生错题本顶栏态自动避让） */}
+          {/* 顶部悬浮动态收敛导航栏：下滑过 54px 后中央浮现紧凑标题胶囊（拍题工作台、原生错题本顶栏与二级子页自动避让） */}
           <header
             className="no-print pointer-events-none fixed left-1/2 top-0 z-[26] flex w-full max-w-md -translate-x-1/2 items-center justify-center px-4"
             style={{ paddingTop: 'calc(var(--safe-top) + 10px)' }}
           >
+            {/* 强化顶部安全区保护性模糊与渐变衬底，防止紧凑胶囊「设置」与卡片分组标题重叠 */}
+            <div
+              aria-hidden="true"
+              className={`pointer-events-none absolute inset-x-0 top-0 -z-10 h-[calc(var(--safe-top)+62px)] transition-opacity duration-200 ${
+                showFloatingTitle ? 'opacity-100' : 'opacity-0'
+              }`}
+              style={{
+                background:
+                  'linear-gradient(to bottom, rgba(var(--lg-scroll-edge-rgb), 0.96) 0%, rgba(var(--lg-scroll-edge-rgb), 0.88) 58%, rgba(var(--lg-scroll-edge-rgb), 0) 100%)',
+                backdropFilter: showFloatingTitle ? 'blur(12px) saturate(160%)' : 'none',
+                WebkitBackdropFilter: showFloatingTitle ? 'blur(12px) saturate(160%)' : 'none',
+                maskImage: 'linear-gradient(to bottom, #000 0%, #000 68%, transparent 100%)',
+                WebkitMaskImage: 'linear-gradient(to bottom, #000 0%, #000 68%, transparent 100%)',
+              }}
+            />
             <button
               type="button"
               onClick={() => {
                 void haptics.impactLight();
-                window.scrollTo({ top: 0, behavior: 'smooth' });
+                if (!isPrintPreview) {
+                  tabScrollRefs.current[activeTab as NavTabKey]?.scrollTo({
+                    top: 0,
+                    behavior: 'smooth',
+                  });
+                }
               }}
               aria-hidden={!showFloatingTitle}
               tabIndex={showFloatingTitle ? 0 : -1}
@@ -889,8 +1057,9 @@ export function App() {
         </>
       )}
 
-      {/* Android M3 顶栏：空态拍题页与设置首页统一使用 M3 64dp Top App Bar（滚动时平滑切至 surfaceContainer） */}
+      {/* Android M3 顶栏：空态拍题页与设置首页统一使用 M3 64dp Top App Bar（滚动时平滑切至 surfaceContainer；二级子页由 SubpageShell 接管） */}
       {!isPrintPreview &&
+        !isTabBarHidden &&
         isAndroidM3 &&
         activeTab !== 'library' &&
         !(activeTab === 'capture' && hasCapturePages) && (
@@ -904,7 +1073,7 @@ export function App() {
           </header>
         )}
 
-      {/* 主内容区域：Edge-to-Edge 自然文档流滚动；wide 模式自动避让左侧 Side Rail / Sidebar */}
+      {/* 主内容区域：非打印态使用独立合成层 + 各 Tab 独立滚动容器 Keep-Alive；打印态保持自然文档流 */}
       <main
         className={
           isPrintPreview
@@ -915,80 +1084,113 @@ export function App() {
               : 'min-w-0 flex-1'
             : isWideShell
               ? showCollapsibleSidebar
-                ? 'min-w-0 flex-1 workbench-main-with-sidebar'
-                : 'min-w-0 flex-1 workbench-main-with-rail'
-              : isAndroidM3
-                ? 'm3-main-content min-w-0 flex-1'
-                : isHarmonyDesign
-                  ? 'hm-main-content min-w-0 flex-1 pb-[calc(6rem+var(--safe-bottom))]'
-                  : 'min-w-0 flex-1 pb-[calc(6.25rem+var(--safe-bottom))]'
+                ? 'relative min-h-0 min-w-0 flex-1 overflow-hidden workbench-main-with-sidebar'
+                : 'relative min-h-0 min-w-0 flex-1 overflow-hidden workbench-main-with-rail'
+              : 'relative min-h-0 min-w-0 flex-1 overflow-hidden'
         }
       >
-        {/* iOS / HarmonyOS / Web 动态收敛大标题头部（Android 已由上方 M3 Top App Bar 接管） */}
-        {!isPrintPreview &&
-          !isAndroidM3 &&
-          activeTab !== 'library' &&
-          !(activeTab === 'capture' && hasCapturePages) && (
-            <div
-              className="no-print px-5 pb-3 transition-[opacity,transform] duration-200"
-              style={{
-                paddingTop: 'calc(var(--safe-top) + 20px)',
-                opacity: isScrolled ? 0.18 : 1,
-                transform: isScrolled ? 'translateY(-4px) scale(0.985)' : 'translateY(0) scale(1)',
-                transformOrigin: 'left center',
-              }}
-            >
-              <h1 className="lg-large-title">{currentTabMeta.pageTitle}</h1>
-            </div>
+        {/* 非打印态 3 主 Tab Keep-Alive 层容器：打印预览时整体离流 hidden no-print，确保 printAdapter 与 window.print 文档高度精确匹配 PrintPage */}
+        <div className={isPrintPreview ? 'hidden no-print' : 'relative h-full w-full'}>
+          {visitedTabs.capture && (
+            <TabActiveProvider active={activeTab === 'capture'}>
+              <div
+                ref={(el) => {
+                  tabScrollRefs.current.capture = el;
+                }}
+                onScroll={(e) => handleTabScroll('capture', e)}
+                style={getTabLayerStyle(activeTab === 'capture')}
+                aria-hidden={activeTab === 'capture' ? undefined : true}
+              >
+                <div className={tabInnerPaddingClass}>
+                  {!isAndroidM3 && !hasCapturePages && (
+                    <div
+                      className="no-print px-5 pb-3 transition-[opacity,transform] duration-200"
+                      style={{
+                        paddingTop: 'calc(var(--safe-top) + 20px)',
+                        opacity: activeTab === 'capture' && isScrolled ? 0.18 : 1,
+                        transform:
+                          activeTab === 'capture' && isScrolled
+                            ? 'translateY(-4px) scale(0.985)'
+                            : 'translateY(0) scale(1)',
+                        transformOrigin: 'left center',
+                      }}
+                    >
+                      <h1 className="lg-large-title">{t('app.tab.capture')}</h1>
+                    </div>
+                  )}
+                  <TabErrorBoundary title={t('errorBoundary.title')} retryLabel={t('common.retry')}>
+                    <Suspense fallback={null}>
+                      <CapturePage
+                        isScrolled={activeTab === 'capture' ? isScrolled : false}
+                        viewport={viewport}
+                        onSaved={handleSaved}
+                        onOpenSettings={handleOpenSettings}
+                      />
+                    </Suspense>
+                  </TabErrorBoundary>
+                </div>
+              </div>
+            </TabActiveProvider>
           )}
-
-        {/* 首帧绘制后静默预热拍题与错题本 Tab 并常驻保活；设置页与打印页按需懒加载 */}
-        {(warmedTabs || activeTab === 'capture') && (
-          <TabActiveProvider active={activeTab === 'capture'}>
-            <div className={activeTab === 'capture' ? '' : 'hidden no-print'}>
-              <Suspense fallback={null}>
-                <CapturePage
-                  isScrolled={activeTab === 'capture' ? isScrolled : false}
-                  viewport={viewport}
-                  onSaved={handleSaved}
-                  onOpenSettings={handleOpenSettings}
-                />
-              </Suspense>
-            </div>
-          </TabActiveProvider>
-        )}
-        {(warmedTabs || activeTab === 'library') && (
-          <TabActiveProvider active={activeTab === 'library'}>
-            <div className={activeTab === 'library' ? '' : 'hidden no-print'}>
-              <LibraryPage
-                selectedIds={selectedPrintIds}
-                isScrolled={activeTab === 'library' ? isScrolled : false}
-                viewport={viewport}
-                onToggleSelect={handleToggleSelect}
-                onSetSelectedIds={setSelectedPrintIds}
-                onGoPrint={handleGoPrint}
-              />
-            </div>
-          </TabActiveProvider>
-        )}
+          {visitedTabs.library && (
+            <TabActiveProvider active={activeTab === 'library'}>
+              <div
+                ref={(el) => {
+                  tabScrollRefs.current.library = el;
+                }}
+                onScroll={(e) => handleTabScroll('library', e)}
+                style={getTabLayerStyle(activeTab === 'library')}
+                aria-hidden={activeTab === 'library' ? undefined : true}
+              >
+                <div className={tabInnerPaddingClass}>
+                  <LibraryPage
+                    selectedIds={selectedPrintIds}
+                    isScrolled={activeTab === 'library' ? isScrolled : false}
+                    viewport={viewport}
+                    onToggleSelect={handleToggleSelect}
+                    onSetSelectedIds={setSelectedPrintIds}
+                    onGoPrint={handleGoPrint}
+                  />
+                </div>
+              </div>
+            </TabActiveProvider>
+          )}
+          {visitedTabs.settings && (
+            <TabActiveProvider active={activeTab === 'settings'}>
+              <div
+                ref={(el) => {
+                  tabScrollRefs.current.settings = el;
+                }}
+                onScroll={(e) => handleTabScroll('settings', e)}
+                style={getTabLayerStyle(activeTab === 'settings')}
+                aria-hidden={activeTab === 'settings' ? undefined : true}
+              >
+                <div className={tabInnerPaddingClass}>
+                  <TabErrorBoundary title={t('errorBoundary.title')} retryLabel={t('common.retry')}>
+                    <Suspense fallback={null}>
+                      <SettingsPage
+                        viewport={viewport}
+                        showLargeTitle={!isAndroidM3}
+                        isScrolled={activeTab === 'settings' ? isScrolled : false}
+                      />
+                    </Suspense>
+                  </TabErrorBoundary>
+                </div>
+              </div>
+            </TabActiveProvider>
+          )}
+        </div>
         {activeTab === 'print' && (
-          <Suspense fallback={null}>
-            <PrintPage
-              questionIds={selectedPrintIds}
-              initialFolderId={printFolderId}
-              viewport={viewport}
-              onBack={handleBackFromPrint}
-            />
-          </Suspense>
-        )}
-        {(settingsVisited || activeTab === 'settings') && (
-          <TabActiveProvider active={activeTab === 'settings'}>
-            <div className={activeTab === 'settings' ? '' : 'hidden no-print'}>
-              <Suspense fallback={null}>
-                <SettingsPage viewport={viewport} />
-              </Suspense>
-            </div>
-          </TabActiveProvider>
+          <TabErrorBoundary title={t('errorBoundary.title')} retryLabel={t('common.retry')}>
+            <Suspense fallback={null}>
+              <PrintPage
+                questionIds={selectedPrintIds}
+                initialFolderId={printFolderId}
+                viewport={viewport}
+                onBack={handleBackFromPrint}
+              />
+            </Suspense>
+          </TabErrorBoundary>
         )}
       </main>
 
@@ -1347,9 +1549,11 @@ export function App() {
 
       {/* iOS 自签名全局 2FA 弹窗与 DeepLink 配对确认浮层 */}
       {caps.supportsIosSelfSigning && (
-        <Suspense fallback={null}>
-          <SelfSigningGlobalOverlays />
-        </Suspense>
+        <TabErrorBoundary title={t('errorBoundary.title')} retryLabel={t('common.retry')} compact>
+          <Suspense fallback={null}>
+            <SelfSigningGlobalOverlays />
+          </Suspense>
+        </TabErrorBoundary>
       )}
     </div>
   );

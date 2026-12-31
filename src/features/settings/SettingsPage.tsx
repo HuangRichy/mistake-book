@@ -32,6 +32,7 @@ import { isNativeIOSPlatform } from 'native-ios-kit';
 import { LiquidSegmented } from '../../components/LiquidSegmented';
 import { ModalShell } from '../../components/ModalShell';
 import { PlatformSwitch } from '../../components/PlatformSwitch';
+import { SwipeBackUnderlayContext } from '../../components/SwipeBackContainer';
 import {
   cancelAndroidUpdate,
   isNativeAndroidUpdaterAvailable,
@@ -244,14 +245,29 @@ function SettingsIndexRow({
 
 export interface SettingsPageProps {
   viewport?: import('../../hooks/useViewportMode').ViewportState;
+  showLargeTitle?: boolean;
+  isScrolled?: boolean;
 }
 
-export function SettingsPage({ viewport }: SettingsPageProps = {}) {
+export function SettingsPage({
+  viewport,
+  showLargeTitle = false,
+  isScrolled = false,
+}: SettingsPageProps = {}) {
   const { t } = useI18n();
   const isAndroidM3 = useIsAndroidM3();
   const caps = usePlatformCapabilities();
   const isTabActive = useIsTabActive();
   const isDualSettings = viewport?.mode === 'expanded-dual';
+  const overviewLayerRef = useRef<HTMLDivElement | null>(null);
+  const overviewScrimRef = useRef<HTMLDivElement | null>(null);
+  const swipeBackUnderlayCtx = useMemo(
+    () => ({
+      underlayLayerRef: overviewLayerRef,
+      scrimLayerRef: overviewScrimRef,
+    }),
+    [],
+  );
   const mountedRef = useRef(true);
   useEffect(() => {
     mountedRef.current = true;
@@ -1111,7 +1127,18 @@ export function SettingsPage({ viewport }: SettingsPageProps = {}) {
 
   useEffect(() => {
     if (!isTabActive || (!isDualSettings && enteredSubpage !== null)) return;
-    void refreshStorageStats();
+    let innerRafId: number | null = null;
+    const outerRafId = window.requestAnimationFrame(() => {
+      innerRafId = window.requestAnimationFrame(() => {
+        void refreshStorageStats();
+      });
+    });
+    return () => {
+      window.cancelAnimationFrame(outerRafId);
+      if (innerRafId !== null) {
+        window.cancelAnimationFrame(innerRafId);
+      }
+    };
   }, [isTabActive, isDualSettings, enteredSubpage, refreshStorageStats]);
 
   useEffect(() => {
@@ -1428,7 +1455,7 @@ export function SettingsPage({ viewport }: SettingsPageProps = {}) {
       className={
         isDualSettings
           ? 'settings-overview workbench-dual-grid px-4 pb-8 pt-1.5'
-          : 'settings-overview space-y-6 px-4 pb-8 pt-1.5'
+          : 'relative min-h-full overflow-x-hidden'
       }
       style={
         isDualSettings
@@ -1441,7 +1468,39 @@ export function SettingsPage({ viewport }: SettingsPageProps = {}) {
           : undefined
       }
     >
-      <div className={isDualSettings ? 'workbench-dual-pane space-y-6' : 'space-y-6'}>
+      <div
+        ref={isDualSettings ? undefined : overviewLayerRef}
+        aria-hidden={!isDualSettings && enteredSubpage !== null ? 'true' : undefined}
+        className={
+          isDualSettings
+            ? 'workbench-dual-pane space-y-6'
+            : `settings-overview space-y-6 px-4 pb-8 will-change-transform ${
+                showLargeTitle && !isAndroidM3 ? 'pt-0' : 'pt-1.5'
+              }`
+        }
+        style={
+          !isDualSettings && enteredSubpage !== null
+            ? isAndroidM3
+              ? { pointerEvents: 'none' }
+              : { pointerEvents: 'none', transform: 'translate3d(-24%, 0, 0)' }
+            : undefined
+        }
+      >
+      {showLargeTitle && !isAndroidM3 && (
+        <div
+          className={`no-print pb-3 transition-[opacity,transform] duration-200 ${
+            isDualSettings ? 'px-1' : '-mx-4 px-5'
+          }`}
+          style={{
+            paddingTop: 'calc(var(--safe-top) + 20px)',
+            opacity: isScrolled ? 0.18 : 1,
+            transform: isScrolled ? 'translateY(-4px) scale(0.985)' : 'translateY(0) scale(1)',
+            transformOrigin: 'left center',
+          }}
+        >
+          <h1 className="lg-large-title">{t('app.tab.settings')}</h1>
+        </div>
+      )}
       {configLoadError && (
         <div className="space-y-2.5">
           <NoticeBanner notice={{ type: 'error', text: configLoadError }} />
@@ -1956,7 +2015,17 @@ export function SettingsPage({ viewport }: SettingsPageProps = {}) {
       )}
       </div>
 
+      {!isDualSettings && enteredSubpage !== null && !isAndroidM3 && (
+        <div
+          ref={overviewScrimRef}
+          aria-hidden="true"
+          className="pointer-events-none fixed inset-0 z-[27] bg-black will-change-[opacity]"
+          style={{ opacity: 0.24 }}
+        />
+      )}
+
       <SettingsDualPaneContext.Provider value={isDualSettings}>
+      <SwipeBackUnderlayContext.Provider value={isDualSettings ? null : swipeBackUnderlayCtx}>
       <div className={isDualSettings ? 'workbench-dual-pane workbench-dual-pane-sticky' : ''}>
       {/* ==================== 原生风格二级子页 ==================== */}
       {activeSubpage === 'appearance' && (
@@ -2161,6 +2230,7 @@ export function SettingsPage({ viewport }: SettingsPageProps = {}) {
             </>
           ))}
       </ModalShell>
+      </SwipeBackUnderlayContext.Provider>
       </SettingsDualPaneContext.Provider>
     </div>
   );

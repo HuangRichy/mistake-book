@@ -789,6 +789,7 @@
   :root.native-pdf-export .lg-sheet,
   :root.native-pdf-export .lg-popover,
   :root.native-pdf-export .ios-scroll-edge-top,
+  :root.native-pdf-export .lg-scroll-edge-top,
   :root.native-pdf-export .print-measure-sandbox,
   :root.native-pdf-export .print-item-quick-actions {
     display: none !important;
@@ -932,6 +933,7 @@
   .lg-sheet,
   .lg-popover,
   .ios-scroll-edge-top,
+  .lg-scroll-edge-top,
   .print-measure-sandbox,
   .print-item-quick-actions {
     display: none !important;

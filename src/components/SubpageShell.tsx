@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState, type ReactNode } from 'react';
+import { useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { ArrowLeft, ChevronLeft } from 'lucide-react';
 import { isNativeIOSPlatform } from 'native-ios-kit';
 import { useI18n } from '../i18n';
@@ -24,6 +24,8 @@ export interface SubpageShellProps {
   onNativeRightItemPress?: (itemId: string) => void;
   isDualPane?: boolean;
   enableSwipeBack?: boolean;
+  underlayLayerRef?: RefObject<HTMLDivElement | null>;
+  scrimLayerRef?: RefObject<HTMLDivElement | null>;
   children: ReactNode;
 }
 
@@ -45,6 +47,8 @@ export function SubpageShell({
   onNativeRightItemPress,
   isDualPane = false,
   enableSwipeBack = true,
+  underlayLayerRef,
+  scrimLayerRef,
   children,
 }: SubpageShellProps) {
   const isNativeIOS = isNativeIOSPlatform();
@@ -149,13 +153,18 @@ export function SubpageShell({
 
   return (
     <div
-      className={`settings-detail fixed inset-x-0 bottom-0 top-0 ${resolvedZIndexClass} mx-auto w-full overflow-hidden bg-[var(--lg-bg)] ${
+      className={`settings-detail fixed inset-x-0 bottom-0 top-0 ${resolvedZIndexClass} mx-auto w-full overflow-hidden bg-[var(--lg-bg)] will-change-transform ${
         isHarmonyDesign ? 'hm-subpage-shell' : 'max-w-md'
       }`}
       role="region"
       aria-label={title}
     >
-      <SwipeBackContainer enabled={enableSwipeBack} onBack={onBack}>
+      <SwipeBackContainer
+        enabled={enableSwipeBack}
+        onBack={onBack}
+        underlayLayerRef={underlayLayerRef}
+        scrimLayerRef={scrimLayerRef}
+      >
         {hasNativeChrome && isNativeIOS && (
           <TopScrollEdge
             ref={subpageTopEdgeRef}
