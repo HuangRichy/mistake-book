@@ -792,7 +792,7 @@ object AndroidAppUpdater {
             if (line.isEmpty()) return@forEach
             val match = SUMS_LINE_REGEX.matchEntire(line) ?: return@forEach
             val hash = match.groupValues[1].lowercase()
-            val fileToken = match.groupValues[2].trim().substringAfterLast('/')
+            val fileToken = match.groupValues[2].trim().substringAfterLast('/').substringAfterLast('\\')
             if (fileToken == targetAssetName) {
                 return hash
             }
@@ -814,6 +814,17 @@ object AndroidAppUpdater {
         val patch = m.groupValues[3].toIntOrNull() ?: return null
         val pre = m.groupValues[4].takeIf { it.isNotEmpty() }?.split('.')
         return SemVer(major, minor, patch, pre)
+    }
+
+    private fun prereleaseStageRank(id: String): Int? = when (id.lowercase()) {
+        "snapshot" -> 0
+        "dev" -> 1
+        "nightly" -> 2
+        "canary" -> 3
+        "alpha" -> 4
+        "beta" -> 5
+        "rc" -> 6
+        else -> null
     }
 
     internal fun compareSemVer(a: SemVer, b: SemVer): Int {
@@ -838,7 +849,15 @@ object AndroidAppUpdater {
                 numA != null && numB != null -> numA.compareTo(numB)
                 numA != null -> -1
                 numB != null -> 1
-                else -> idA.compareTo(idB)
+                else -> {
+                    val rankA = prereleaseStageRank(idA)
+                    val rankB = prereleaseStageRank(idB)
+                    if (rankA != null && rankB != null && rankA != rankB) {
+                        rankA.compareTo(rankB)
+                    } else {
+                        idA.compareTo(idB)
+                    }
+                }
             }
         }
         return preA.size.compareTo(preB.size)

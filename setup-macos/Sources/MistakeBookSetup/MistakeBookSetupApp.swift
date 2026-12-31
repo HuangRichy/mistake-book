@@ -16,6 +16,11 @@ struct MistakeBookSetupApp: App {
                 .frame(minWidth: 860, minHeight: 600)
                 .task {
                     await core.refreshAll()
+                    await core.cleanupDesktopUpdateCache()
+                    let settings = await core.loadSettings()
+                    if settings.auto_check_updates {
+                        await core.checkDesktopSelfUpdate(channel: settings.update_channel)
+                    }
                     await core.pollAutoBackup()
                 }
                 .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in
@@ -43,6 +48,16 @@ struct MistakeBookSetupApp: App {
             VStack(alignment: .leading, spacing: 6) {
                 Text("错题本安装助手 v\(core.appVersion)")
                     .font(.headline)
+                if let update = core.desktopUpdate, update.has_update {
+                    Divider()
+                    Text("发现桌面端新版本 \(update.tag)")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.blue)
+                    Button("前往更新") {
+                        selectedSection = .settings
+                        NSApp.activate(ignoringOtherApps: true)
+                    }
+                }
                 Divider()
                 Text("续签倒计时：\(core.earliestReminderText)")
                     .font(.subheadline)

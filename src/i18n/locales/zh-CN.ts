@@ -1457,6 +1457,11 @@ const zhCN = {
   'settings.harmonyUpdate.dialogMessage': '当前版本 v{current}，官方最新为 {tag}。是否前往 GitHub Releases 查看并下载更新？',
   'settings.harmonyUpdate.openReleases': '前往查看',
   'settings.harmonyUpdate.failed': '版本检测失败，请检查网络后重试',
+  'settings.harmonyUpdate.downloadHap': '下载 HAP 安装包',
+  'settings.harmonyUpdate.sha256Label': '官方 SHA-256',
+  'settings.harmonyUpdate.copySha256': '复制校验值',
+  'settings.harmonyUpdate.sha256Copied': '已复制 SHA-256 校验值',
+  'settings.harmonyUpdate.releaseNotes': '更新说明',
 
   // ---------------- Android 应用内更新 ----------------
   'androidUpdate.updateNow': '立即更新',

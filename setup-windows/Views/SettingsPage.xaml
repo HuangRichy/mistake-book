@@ -45,6 +45,35 @@
                     <Button x:Name="SaveSettingsBtn" Content="保存设置" Style="{ThemeResource AccentButtonStyle}" Click="SaveSettingsBtn_Click" />
                 </StackPanel>
             </Expander>
+
+            <!-- Desktop Self-Update -->
+            <Expander Header="桌面端版本与自动更新" IsExpanded="True" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch">
+                <StackPanel Spacing="10">
+                    <StackPanel Orientation="Horizontal" Spacing="12">
+                        <TextBlock x:Name="DesktopCurrentVersionText" Text="当前版本：v0.4.2-beta.2" VerticalAlignment="Center" FontWeight="SemiBold" />
+                        <Button x:Name="CheckDesktopUpdateBtn" Content="检查桌面端更新" Click="CheckDesktopUpdateBtn_Click" />
+                        <ProgressRing x:Name="DesktopCheckRing" IsActive="False" Width="20" Height="20" />
+                    </StackPanel>
+
+                    <TextBlock x:Name="DesktopUpdateStatusText" Text="点击「检查桌面端更新」查询官方 GitHub Releases。" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+
+                    <StackPanel x:Name="DesktopUpdateDetailsPanel" Spacing="8" Visibility="Collapsed">
+                        <TextBlock x:Name="DesktopUpdateVersionText" FontWeight="SemiBold" TextWrapping="Wrap" />
+                        <TextBlock x:Name="DesktopUpdateNotesText" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" MaxLines="8" TextTrimming="CharacterEllipsis" />
+                        <TextBlock x:Name="DesktopUpdateSha256Text" Style="{ThemeResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" IsTextSelectionEnabled="True" FontFamily="Consolas" />
+
+                        <StackPanel x:Name="DesktopUpdateProgressPanel" Spacing="6" Visibility="Collapsed">
+                            <ProgressBar x:Name="DesktopUpdateProgressBar" Minimum="0" Maximum="100" Value="0" HorizontalAlignment="Stretch" />
+                            <TextBlock x:Name="DesktopUpdateProgressText" Style="{ThemeResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                        </StackPanel>
+
+                        <StackPanel Orientation="Horizontal" Spacing="10">
+                            <Button x:Name="DownloadInstallUpdateBtn" Content="下载并安装更新" Style="{ThemeResource AccentButtonStyle}" Click="DownloadInstallUpdateBtn_Click" />
+                            <Button x:Name="CancelDesktopUpdateBtn" Content="取消下载" Visibility="Collapsed" Click="CancelDesktopUpdateBtn_Click" />
+                        </StackPanel>
+                    </StackPanel>
+                </StackPanel>
+            </Expander>
         </StackPanel>
     </ScrollViewer>
 </Page>

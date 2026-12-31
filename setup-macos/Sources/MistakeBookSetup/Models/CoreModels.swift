@@ -143,6 +143,37 @@ struct CertRevokeEventDTO: Codable, Identifiable {
     let certs: [CertItemDTO]
 }
 
+struct DesktopSelfUpdateInfoDTO: Codable {
+    let has_update: Bool
+    let current_version: String
+    let latest_version: String
+    let tag: String
+    let channel: String
+    let asset_name: String
+    let download_url: String
+    let size_bytes: UInt64
+    let sha256: String?
+    let sha256_official: Bool
+    let release_notes: String
+    let release_url: String
+    let is_prerelease: Bool
+}
+
+struct DesktopUpdateDownloadResultDTO: Codable {
+    let file_path: String
+    let file_name: String
+    let sha256: String
+    let size_bytes: UInt64
+}
+
+struct DesktopUpdateProgressEventDTO: Codable {
+    let percent: UInt32
+    let downloaded_bytes: UInt64
+    let total_bytes: UInt64
+    let stage: String
+    let message: String
+}
+
 enum SidebarSection: String, CaseIterable, Identifiable {
     case install = "一键安装"
     case devices = "我的设备"

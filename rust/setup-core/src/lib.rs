@@ -12,7 +12,10 @@ pub use backup::{
 };
 pub use health::WindowsDriverHealth;
 pub use redaction::{humanize_sideload_error, redact_sensitive_text};
-pub use release::{DualUpdateCheckResult, DualUpdateTarget, ReleaseInfo};
+pub use release::{
+    DesktopSelfUpdateInfo, DesktopUpdateDownloadResult, DualUpdateCheckResult, DualUpdateTarget,
+    ReleaseInfo, match_desktop_asset_name,
+};
 pub use state::{
     AppSettings, AppState, BUNDLE_ID, DeviceRecord, ExpiryReminder, GITHUB_REPO,
     compute_expiry_reminders, is_setup_tag,

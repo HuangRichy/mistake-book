@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using MistakeBook.Setup.Backdrop;
@@ -9,13 +10,24 @@ namespace MistakeBook.Setup.Views;
 public sealed partial class SettingsPage : Page
 {
     private bool _loading;
+    private bool _desktopUpdateDownloading;
     private AppSettingsDto _settings = new();
+    private DesktopSelfUpdateInfoDto? _desktopUpdate;
     private IReadOnlyList<BackdropOption> _backdropOptions = Array.Empty<BackdropOption>();
 
     public SettingsPage()
     {
         InitializeComponent();
-        Loaded += async (_, _) => await LoadAsync();
+        Loaded += async (_, _) =>
+        {
+            SetupCoreService.Shared.DesktopUpdateProgressReceived -= OnDesktopUpdateProgress;
+            SetupCoreService.Shared.DesktopUpdateProgressReceived += OnDesktopUpdateProgress;
+            await LoadAsync();
+        };
+        Unloaded += (_, _) =>
+        {
+            SetupCoreService.Shared.DesktopUpdateProgressReceived -= OnDesktopUpdateProgress;
+        };
     }
 
     private void ShowBanner(InfoBarSeverity severity, string title, string message)
@@ -31,6 +43,9 @@ public sealed partial class SettingsPage : Page
         _loading = true;
         try
         {
+            var info = await SetupCoreService.Shared.GetAppInfoAsync();
+            DesktopCurrentVersionText.Text = $"当前版本：v{info.Version}";
+
             _backdropOptions = BackdropManager.AvailableOptions;
             BackdropCombo.Items.Clear();
             foreach (var opt in _backdropOptions)
@@ -155,4 +170,139 @@ public sealed partial class SettingsPage : Page
 
     private async void RunHealthBtn_Click(object sender, RoutedEventArgs e) =>
         await RunDriverHealthCheckAsync();
+
+    private void OnDesktopUpdateProgress(DesktopUpdateProgressEventDto ev)
+    {
+        DispatcherQueue.TryEnqueue(() =>
+        {
+            DesktopUpdateProgressPanel.Visibility = Visibility.Visible;
+            DesktopUpdateProgressBar.Value = Math.Clamp(ev.Percent, 0u, 100u);
+            var stageLabel = ev.Stage switch
+            {
+                "verifying" => "校验中",
+                "done" => "校验完成",
+                "cancelled" => "已取消",
+                "error" => "失败",
+                _ => "下载中"
+            };
+            DesktopUpdateProgressText.Text = string.IsNullOrWhiteSpace(ev.Message)
+                ? $"{stageLabel} · {ev.Percent}%"
+                : $"{ev.Percent}% · {ev.Message}";
+        });
+    }
+
+    private async void CheckDesktopUpdateBtn_Click(object sender, RoutedEventArgs e)
+    {
+        if (_desktopUpdateDownloading) return;
+        CheckDesktopUpdateBtn.IsEnabled = false;
+        DesktopCheckRing.IsActive = true;
+        DesktopUpdateStatusText.Text = "正在查询官方 GitHub Releases…";
+        try
+        {
+            var channel = ChannelCombo.SelectedIndex == 1 ? "snapshot" : "stable";
+            var info = await SetupCoreService.Shared.CheckDesktopSelfUpdateAsync(null, channel);
+            _desktopUpdate = info;
+            DesktopCurrentVersionText.Text = $"当前版本：v{info.CurrentVersion}";
+
+            if (!info.HasUpdate)
+            {
+                DesktopUpdateDetailsPanel.Visibility = Visibility.Collapsed;
+                DesktopUpdateStatusText.Text = string.IsNullOrEmpty(info.Tag)
+                    ? $"当前通道（{info.Channel}）暂未发布可用的桌面端安装包。"
+                    : $"已是最新版本（v{info.CurrentVersion}，通道：{info.Channel}）。";
+                return;
+            }
+
+            DesktopUpdateStatusText.Text = $"发现新版本 {info.Tag}（通道：{info.Channel}）";
+            DesktopUpdateVersionText.Text = info.SizeBytes > 0
+                ? $"{info.AssetName}（约 {info.SizeBytes / (1024.0 * 1024.0):F1} MB）"
+                : info.AssetName;
+            DesktopUpdateNotesText.Text = string.IsNullOrWhiteSpace(info.ReleaseNotes)
+                ? "该版本暂无更新说明。"
+                : info.ReleaseNotes;
+            DesktopUpdateSha256Text.Text = info.Sha256Official && !string.IsNullOrWhiteSpace(info.Sha256)
+                ? $"官方 SHA-256：{info.Sha256}"
+                : "警告：暂未从官方 GitHub 获取到 SHA-256 校验值，已禁用一键下载安装。";
+            DownloadInstallUpdateBtn.IsEnabled = info.Sha256Official && !string.IsNullOrWhiteSpace(info.Sha256);
+            DesktopUpdateProgressPanel.Visibility = Visibility.Collapsed;
+            DesktopUpdateDetailsPanel.Visibility = Visibility.Visible;
+        }
+        catch (Exception ex)
+        {
+            DesktopUpdateStatusText.Text = $"检查更新失败：{ex.Message}";
+            DesktopUpdateDetailsPanel.Visibility = Visibility.Collapsed;
+        }
+        finally
+        {
+            DesktopCheckRing.IsActive = false;
+            CheckDesktopUpdateBtn.IsEnabled = true;
+        }
+    }
+
+    private async void DownloadInstallUpdateBtn_Click(object sender, RoutedEventArgs e)
+    {
+        if (_desktopUpdateDownloading || _desktopUpdate is null) return;
+        if (!_desktopUpdate.Sha256Official || string.IsNullOrWhiteSpace(_desktopUpdate.Sha256))
+        {
+            ShowBanner(InfoBarSeverity.Warning, "无法下载更新", "缺少官方 SHA-256 校验值，已拒绝下载。");
+            return;
+        }
+
+        _desktopUpdateDownloading = true;
+        CheckDesktopUpdateBtn.IsEnabled = false;
+        DownloadInstallUpdateBtn.IsEnabled = false;
+        CancelDesktopUpdateBtn.Visibility = Visibility.Visible;
+        DesktopUpdateProgressPanel.Visibility = Visibility.Visible;
+        DesktopUpdateProgressBar.Value = 0;
+        DesktopUpdateProgressText.Text = "0% · 正在准备下载…";
+
+        try
+        {
+            var result = await SetupCoreService.Shared.DownloadAndVerifyDesktopUpdateAsync(
+                _desktopUpdate.DownloadUrl,
+                _desktopUpdate.Sha256,
+                _desktopUpdate.AssetName,
+                string.IsNullOrWhiteSpace(_settings.GithubMirror) ? null : _settings.GithubMirror
+            );
+
+            DesktopUpdateProgressBar.Value = 100;
+            DesktopUpdateProgressText.Text = "100% · 校验通过，正在启动安装向导…";
+
+            Process.Start(new ProcessStartInfo(result.FilePath)
+            {
+                UseShellExecute = true
+            });
+            Application.Current.Exit();
+        }
+        catch (Exception ex)
+        {
+            DesktopUpdateProgressText.Text = ex.Message;
+            ShowBanner(InfoBarSeverity.Warning, "更新未完成", ex.Message);
+        }
+        finally
+        {
+            _desktopUpdateDownloading = false;
+            CancelDesktopUpdateBtn.Visibility = Visibility.Collapsed;
+            CheckDesktopUpdateBtn.IsEnabled = true;
+            DownloadInstallUpdateBtn.IsEnabled = _desktopUpdate?.Sha256Official == true &&
+                                                 !string.IsNullOrWhiteSpace(_desktopUpdate.Sha256);
+        }
+    }
+
+    private async void CancelDesktopUpdateBtn_Click(object sender, RoutedEventArgs e)
+    {
+        CancelDesktopUpdateBtn.IsEnabled = false;
+        try
+        {
+            await SetupCoreService.Shared.CancelDesktopSelfUpdateAsync();
+        }
+        catch
+        {
+            // Ignore cancel errors
+        }
+        finally
+        {
+            CancelDesktopUpdateBtn.IsEnabled = true;
+        }
+    }
 }

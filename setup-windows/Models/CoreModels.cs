@@ -358,3 +358,78 @@ public sealed class PushRestoreResultDto
     [JsonPropertyName("sha256")]
     public string Sha256 { get; set; } = string.Empty;
 }
+
+public sealed class DesktopSelfUpdateInfoDto
+{
+    [JsonPropertyName("has_update")]
+    public bool HasUpdate { get; set; }
+
+    [JsonPropertyName("current_version")]
+    public string CurrentVersion { get; set; } = string.Empty;
+
+    [JsonPropertyName("latest_version")]
+    public string LatestVersion { get; set; } = string.Empty;
+
+    [JsonPropertyName("tag")]
+    public string Tag { get; set; } = string.Empty;
+
+    [JsonPropertyName("channel")]
+    public string Channel { get; set; } = "snapshot";
+
+    [JsonPropertyName("asset_name")]
+    public string AssetName { get; set; } = string.Empty;
+
+    [JsonPropertyName("download_url")]
+    public string DownloadUrl { get; set; } = string.Empty;
+
+    [JsonPropertyName("size_bytes")]
+    public ulong SizeBytes { get; set; }
+
+    [JsonPropertyName("sha256")]
+    public string? Sha256 { get; set; }
+
+    [JsonPropertyName("sha256_official")]
+    public bool Sha256Official { get; set; }
+
+    [JsonPropertyName("release_notes")]
+    public string ReleaseNotes { get; set; } = string.Empty;
+
+    [JsonPropertyName("release_url")]
+    public string ReleaseUrl { get; set; } = string.Empty;
+
+    [JsonPropertyName("is_prerelease")]
+    public bool IsPrerelease { get; set; }
+}
+
+public sealed class DesktopUpdateDownloadResultDto
+{
+    [JsonPropertyName("file_path")]
+    public string FilePath { get; set; } = string.Empty;
+
+    [JsonPropertyName("file_name")]
+    public string FileName { get; set; } = string.Empty;
+
+    [JsonPropertyName("sha256")]
+    public string Sha256 { get; set; } = string.Empty;
+
+    [JsonPropertyName("size_bytes")]
+    public ulong SizeBytes { get; set; }
+}
+
+public sealed class DesktopUpdateProgressEventDto
+{
+    [JsonPropertyName("percent")]
+    public uint Percent { get; set; }
+
+    [JsonPropertyName("downloaded_bytes")]
+    public ulong DownloadedBytes { get; set; }
+
+    [JsonPropertyName("total_bytes")]
+    public ulong TotalBytes { get; set; }
+
+    [JsonPropertyName("stage")]
+    public string Stage { get; set; } = "downloading";
+
+    [JsonPropertyName("message")]
+    public string Message { get; set; } = string.Empty;
+}

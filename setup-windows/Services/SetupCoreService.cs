@@ -12,6 +12,7 @@ public sealed class SetupCoreService : IDisposable
     private bool _initialized;
 
     public event Action<ProgressEventDto>? ProgressReceived;
+    public event Action<DesktopUpdateProgressEventDto>? DesktopUpdateProgressReceived;
     public event Action<TwoFactorEventDto>? TwoFactorRequired;
     public event Action<CertRevokeEventDto>? CertRevokeRequired;
     public event Action<AutoBackupPullResultDto>? AutoBackupUpdated;
@@ -45,6 +46,10 @@ public sealed class SetupCoreService : IDisposable
                 case "progress":
                     var p = JsonSerializer.Deserialize<ProgressEventDto>(payloadJson);
                     if (p is not null) ProgressReceived?.Invoke(p);
+                    break;
+                case "desktop-update-progress":
+                    var du = JsonSerializer.Deserialize<DesktopUpdateProgressEventDto>(payloadJson);
+                    if (du is not null) DesktopUpdateProgressReceived?.Invoke(du);
                     break;
                 case "twofa-required":
                     var t = JsonSerializer.Deserialize<TwoFactorEventDto>(payloadJson);
@@ -158,6 +163,32 @@ public sealed class SetupCoreService : IDisposable
 
     public Task<WindowsDriverHealthDto> CheckDriverHealthAsync() =>
         InvokeAsync<WindowsDriverHealthDto>("check_windows_driver_health");
+
+    public Task<DesktopSelfUpdateInfoDto> CheckDesktopSelfUpdateAsync(string? currentVersion = null, string? channel = null) =>
+        InvokeAsync<DesktopSelfUpdateInfoDto>("check_desktop_self_update", new
+        {
+            current_version = currentVersion,
+            channel
+        });
+
+    public Task<DesktopUpdateDownloadResultDto> DownloadAndVerifyDesktopUpdateAsync(
+        string url,
+        string expectedSha256,
+        string? destPath = null,
+        string? mirror = null) =>
+        InvokeAsync<DesktopUpdateDownloadResultDto>("download_and_verify_desktop_update", new
+        {
+            url,
+            expected_sha256 = expectedSha256,
+            dest_path = destPath,
+            mirror
+        });
+
+    public Task CancelDesktopSelfUpdateAsync() =>
+        InvokeVoidAsync("cancel_desktop_self_update");
+
+    public Task<int> CleanupDesktopUpdateCacheAsync() =>
+        InvokeAsync<int>("cleanup_desktop_update_cache");
 
     public void Dispose()
     {

@@ -1459,6 +1459,11 @@ const zhTW: Record<TranslationKey, string> = {
   'settings.harmonyUpdate.dialogMessage': '目前版本 v{current}，官方最新為 {tag}。是否前往 GitHub Releases 檢視並下載更新？',
   'settings.harmonyUpdate.openReleases': '前往檢視',
   'settings.harmonyUpdate.failed': '版本檢測失敗，請檢查網路後重試',
+  'settings.harmonyUpdate.downloadHap': '下載 HAP 安裝包',
+  'settings.harmonyUpdate.sha256Label': '官方 SHA-256',
+  'settings.harmonyUpdate.copySha256': '複製校驗值',
+  'settings.harmonyUpdate.sha256Copied': '已複製 SHA-256 校驗值',
+  'settings.harmonyUpdate.releaseNotes': '更新說明',
 
   // ---------------- Android 應用程式內更新 ----------------
   'androidUpdate.updateNow': '立即更新',

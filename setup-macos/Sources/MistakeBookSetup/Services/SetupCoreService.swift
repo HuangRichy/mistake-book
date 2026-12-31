@@ -18,6 +18,11 @@ final class SetupCoreService: ObservableObject {
     @Published var lastStatusMessage: String?
     @Published var pendingTwoFactor: TwoFactorEventDTO?
     @Published var pendingCertRevoke: CertRevokeEventDTO?
+    @Published var desktopUpdate: DesktopSelfUpdateInfoDTO?
+    @Published var desktopUpdateChecking: Bool = false
+    @Published var desktopUpdateDownloading: Bool = false
+    @Published var desktopUpdateProgress: Double = 0
+    @Published var desktopUpdateStatus: String = ""
 
     private let decoder = JSONDecoder()
     private let encoder = JSONEncoder()
@@ -51,6 +56,14 @@ final class SetupCoreService: ObservableObject {
             if let ev = try? decoder.decode(ProgressEventDTO.self, from: data) {
                 progressMessage = ev.text
                 progressPercent = Double(ev.pct)
+            }
+        case "desktop-update-progress":
+            if let ev = try? decoder.decode(DesktopUpdateProgressEventDTO.self, from: data) {
+                desktopUpdateProgress = Double(min(ev.percent, 100))
+                desktopUpdateStatus = ev.message
+                if ev.stage == "cancelled" || ev.stage == "error" {
+                    desktopUpdateDownloading = false
+                }
             }
         case "twofa-required":
             if let ev = try? decoder.decode(TwoFactorEventDTO.self, from: data) {
@@ -303,6 +316,89 @@ final class SetupCoreService: ObservableObject {
         } catch {
             lastErrorMessage = error.localizedDescription
         }
+    }
+
+    func checkDesktopSelfUpdate(channel: String? = nil) async {
+        guard !desktopUpdateChecking && !desktopUpdateDownloading else { return }
+        desktopUpdateChecking = true
+        desktopUpdateStatus = "正在查询官方 GitHub Releases…"
+        defer { desktopUpdateChecking = false }
+
+        do {
+            var args: [String: Any] = ["current_version": appVersion]
+            if let channel { args["channel"] = channel }
+            let info: DesktopSelfUpdateInfoDTO = try await invoke("check_desktop_self_update", args: args)
+            desktopUpdate = info
+            if info.has_update {
+                desktopUpdateStatus = info.sha256_official
+                    ? "发现新版本 \(info.tag)（通道：\(info.channel)）"
+                    : "发现新版本 \(info.tag)，暂未获取到官方 SHA-256，请前往发布页查看。"
+            } else if info.tag.isEmpty {
+                desktopUpdateStatus = "当前通道（\(info.channel)）暂未发布可用的 macOS 安装包。"
+            } else {
+                desktopUpdateStatus = "已是最新版本（v\(info.current_version)，通道：\(info.channel)）。"
+            }
+        } catch {
+            desktopUpdateStatus = "检查更新失败：\(error.localizedDescription)"
+        }
+    }
+
+    func downloadAndInstallDesktopUpdate() async {
+        guard !desktopUpdateDownloading, let info = desktopUpdate, info.has_update else { return }
+        guard info.sha256_official, let sha256 = info.sha256, !sha256.isEmpty else {
+            lastErrorMessage = "缺少官方 SHA-256 校验值，已拒绝下载。"
+            desktopUpdateStatus = "缺少官方 SHA-256 校验值，已拒绝下载。"
+            return
+        }
+
+        desktopUpdateDownloading = true
+        desktopUpdateProgress = 0
+        desktopUpdateStatus = "正在准备下载更新包…"
+
+        do {
+            let settings = await loadSettings()
+            var args: [String: Any] = [
+                "url": info.download_url,
+                "expected_sha256": sha256,
+                "dest_path": info.asset_name,
+            ]
+            if !settings.github_mirror.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                args["mirror"] = settings.github_mirror
+            }
+            let downloaded: DesktopUpdateDownloadResultDTO = try await invoke(
+                "download_and_verify_desktop_update",
+                args: args
+            )
+            desktopUpdateProgress = 100
+            desktopUpdateStatus = "校验通过，正在挂载镜像并准备升级…"
+
+            let dmgURL = URL(fileURLWithPath: downloaded.file_path)
+            let outcome = try await Task.detached(priority: .userInitiated) {
+                try DesktopUpdaterHelper.installFromVerifiedDmg(dmgURL: dmgURL)
+            }.value
+
+            switch outcome {
+            case .replacedAndRelaunching:
+                desktopUpdateStatus = "升级完成，正在重启应用…"
+            case .openedDmgManually(let message):
+                desktopUpdateStatus = message
+                lastStatusMessage = message
+            }
+        } catch {
+            desktopUpdateStatus = error.localizedDescription
+            lastErrorMessage = error.localizedDescription
+        }
+        desktopUpdateDownloading = false
+    }
+
+    func cancelDesktopSelfUpdate() async {
+        try? await invokeVoid("cancel_desktop_self_update")
+        desktopUpdateDownloading = false
+        desktopUpdateStatus = "已取消下载桌面端更新。"
+    }
+
+    func cleanupDesktopUpdateCache() async {
+        let _: Int? = try? await invoke("cleanup_desktop_update_cache")
     }
 
     var earliestReminderText: String {

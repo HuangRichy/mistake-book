@@ -1459,6 +1459,11 @@ const enUS: Record<TranslationKey, string> = {
   'settings.harmonyUpdate.dialogMessage': 'Current version is v{current}; latest official release is {tag}. Open GitHub Releases to download?',
   'settings.harmonyUpdate.openReleases': 'View Releases',
   'settings.harmonyUpdate.failed': 'Update check failed. Please check your network and retry.',
+  'settings.harmonyUpdate.downloadHap': 'Download HAP Package',
+  'settings.harmonyUpdate.sha256Label': 'Official SHA-256',
+  'settings.harmonyUpdate.copySha256': 'Copy checksum',
+  'settings.harmonyUpdate.sha256Copied': 'SHA-256 checksum copied',
+  'settings.harmonyUpdate.releaseNotes': 'Release Notes',
 
   // ---------------- Android In-App Update ----------------
   'androidUpdate.updateNow': 'Update Now',

@@ -118,6 +118,7 @@ export interface AppReleaseInfo {
   checkedAt: number;
   isPrerelease: boolean;
   channel: UpdateChannel;
+  notes?: string;
 }
 
 interface ReleaseCacheEntry {
@@ -136,6 +137,7 @@ interface GhAsset {
 interface GhRelease {
   tag_name?: string;
   name?: string | null;
+  body?: string | null;
   published_at?: string | null;
   draft?: boolean;
   prerelease?: boolean;
@@ -995,9 +997,16 @@ export async function fetchLatestAppRelease(
       : canonicalSumsUrl;
 
   let officialSha = fromOfficialApi ? parseSha256Hex(targetAsset.digest) : null;
-  if (!officialSha && sumsUrl && (platform === 'ios' || platform === 'android')) {
+  if (
+    !officialSha &&
+    sumsUrl &&
+    (platform === 'ios' || platform === 'android' || platform === 'harmonyos')
+  ) {
     officialSha = await fetchOfficialSha256FromSums(sumsUrl, assetName);
   }
+
+  const rawNotes = typeof bestRel.body === 'string' ? bestRel.body.trim() : '';
+  const notes = rawNotes.length > 2000 ? `${rawNotes.slice(0, 2000)}…` : rawNotes;
 
   const info: AppReleaseInfo = {
     tag,
@@ -1014,6 +1023,7 @@ export async function fetchLatestAppRelease(
     checkedAt: Date.now(),
     isPrerelease: Boolean(bestRel.prerelease) || isPrereleaseVersion(tag),
     channel,
+    ...(notes ? { notes } : {}),
   };
   writeCachedRelease(cacheKey, info);
   return info;

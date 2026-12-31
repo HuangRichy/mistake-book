@@ -1,7 +1,7 @@
 use crate::state::{
-    AppState, GITHUB_REPO, apply_file_permissions, ensure_dir, is_disallowed_ip,
-    is_disallowed_mirror_host, is_disallowed_mirror_host_with_dns, is_setup_tag, load_settings,
-    rename_with_retry, validate_https_mirror, validate_update_channel,
+    AppState, GITHUB_REPO, apply_file_permissions, desktop_updates_cache_dir, ensure_dir,
+    is_disallowed_ip, is_disallowed_mirror_host, is_disallowed_mirror_host_with_dns, is_setup_tag,
+    load_settings, rename_with_retry, validate_https_mirror, validate_update_channel,
 };
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
@@ -10,6 +10,7 @@ use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::Ordering as AtomicOrdering;
 use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant};
 use tokio::sync::Mutex;
@@ -69,10 +70,38 @@ pub struct DualUpdateCheckResult {
     pub mobile: Option<DualUpdateTarget>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DesktopSelfUpdateInfo {
+    pub has_update: bool,
+    pub current_version: String,
+    pub latest_version: String,
+    pub tag: String,
+    pub channel: String,
+    pub asset_name: String,
+    pub download_url: String,
+    pub size_bytes: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sha256: Option<String>,
+    pub sha256_official: bool,
+    pub release_notes: String,
+    pub release_url: String,
+    pub is_prerelease: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DesktopUpdateDownloadResult {
+    pub file_path: String,
+    pub file_name: String,
+    pub sha256: String,
+    pub size_bytes: u64,
+}
+
 #[derive(Deserialize)]
 struct GhRelease {
     tag_name: String,
     name: Option<String>,
+    #[serde(default)]
+    body: Option<String>,
     published_at: Option<String>,
     draft: Option<bool>,
     #[serde(default)]
@@ -1794,6 +1823,729 @@ pub async fn check_dual_updates(
     Err(format!("检查更新失败：{last_err}"))
 }
 
+const MAX_DESKTOP_INSTALLER_BYTES: u64 = 512 * 1024 * 1024;
+const MIN_DESKTOP_INSTALLER_BYTES: u64 = 1024;
+const MAX_RELEASE_NOTES_CHARS: usize = 2000;
+const DESKTOP_UPDATE_CANCELLED_MSG: &str = "已取消下载桌面端更新。";
+const DESKTOP_MISSING_OFFICIAL_SHA_MSG: &str =
+    "无法从官方 GitHub 获取该桌面端版本的 SHA-256 校验值，已拒绝下载。";
+
+fn desktop_target_os() -> &'static str {
+    if cfg!(target_os = "windows") {
+        "windows"
+    } else if cfg!(target_os = "macos") {
+        "macos"
+    } else {
+        std::env::consts::OS
+    }
+}
+
+fn normalize_version_str(raw: &str) -> String {
+    let trimmed = raw.trim();
+    let stripped = if is_setup_tag(trimmed) {
+        &trimmed[7..]
+    } else {
+        trimmed
+    };
+    stripped.trim_start_matches(['v', 'V']).trim().to_string()
+}
+
+fn trim_release_notes(raw: Option<&str>) -> String {
+    let trimmed = raw.unwrap_or("").trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let mut chars = trimmed.chars();
+    let collected: String = chars.by_ref().take(MAX_RELEASE_NOTES_CHARS).collect();
+    if chars.next().is_some() {
+        format!("{collected}…")
+    } else {
+        collected
+    }
+}
+
+/// Matches canonical desktop installer filenames for the requested OS (case-insensitive).
+/// - Windows (`"windows"`): `MistakeBook-Setup-v*-Windows-x64-setup.exe`
+/// - macOS (`"macos"`): `MistakeBook-Setup-v*-macOS-universal.dmg`
+pub fn match_desktop_asset_name(name: &str, target_os: &str) -> bool {
+    let trimmed = name.trim();
+    if !is_safe_url_path_segment(trimmed) {
+        return false;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    let os_lower = target_os.trim().to_ascii_lowercase();
+    let prefix = "mistakebook-setup-v";
+    let suffix = match os_lower.as_str() {
+        "windows" => "-windows-x64-setup.exe",
+        "macos" => "-macos-universal.dmg",
+        _ => return false,
+    };
+    if let Some(rest) = lower.strip_prefix(prefix)
+        && let Some(ver) = rest.strip_suffix(suffix)
+    {
+        return !ver.is_empty();
+    }
+    false
+}
+
+fn is_valid_desktop_installer_filename(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    if !is_safe_url_path_segment(trimmed) {
+        return false;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    lower.ends_with(".exe") || lower.ends_with(".dmg")
+}
+
+fn resolve_desktop_destination(
+    url: &str,
+    dest_path: Option<&str>,
+) -> Result<(String, PathBuf), String> {
+    let candidate = if let Some(custom) = dest_path.map(str::trim).filter(|s| !s.is_empty()) {
+        custom.to_string()
+    } else {
+        let parsed = url::Url::parse(url).map_err(|_| "更新包下载地址格式无效。".to_string())?;
+        parsed
+            .path_segments()
+            .and_then(|mut segs| segs.next_back())
+            .map(ToString::to_string)
+            .unwrap_or_default()
+    };
+    if !is_valid_desktop_installer_filename(&candidate) {
+        return Err("目标文件名不合法（仅允许单个安全的 .exe 或 .dmg 文件名）。".into());
+    }
+    let cache_dir = desktop_updates_cache_dir();
+    let dest = cache_dir.join(&candidate);
+    if dest.parent() != Some(cache_dir.as_path()) {
+        return Err("检测到异常下载路径，已拒绝写入。".into());
+    }
+    Ok((candidate, dest))
+}
+
+fn select_best_desktop_release<'a>(
+    releases: &'a [GhRelease],
+    channel: &str,
+    target_os: &str,
+) -> Option<(&'a GhRelease, &'a GhAsset)> {
+    let mut best: Option<(&'a GhRelease, &'a GhAsset)> = None;
+    for rel in releases {
+        if !release_matches_channel(rel, channel) || !is_safe_url_path_segment(&rel.tag_name) {
+            continue;
+        }
+        let Some(asset) = rel
+            .assets
+            .iter()
+            .find(|a| match_desktop_asset_name(&a.name, target_os))
+        else {
+            continue;
+        };
+        let replace = best.is_none_or(|(cur, _)| {
+            compare_semver_tags(&rel.tag_name, &cur.tag_name) == Ordering::Greater
+        });
+        if replace {
+            best = Some((rel, asset));
+        }
+    }
+    best
+}
+
+fn extract_setup_tag_from_atom(xml: &str, channel: &str) -> Option<String> {
+    let mut search_from = 0usize;
+    let marker = "/releases/tag/";
+    while let Some(pos) = xml[search_from..].find(marker) {
+        let abs = search_from + pos;
+        if let Some(tag) = extract_raw_tag_from_release_url(&xml[abs..])
+            && is_setup_tag(&tag)
+            && (channel != "stable" || is_stable_semver_tag(&tag))
+        {
+            return Some(tag);
+        }
+        search_from = abs + marker.len();
+    }
+    None
+}
+
+fn extract_desktop_asset_from_expanded_assets(
+    html: &str,
+    tag: &str,
+    target_os: &str,
+) -> Option<String> {
+    if !is_safe_url_path_segment(tag) {
+        return None;
+    }
+    let prefix = format!("/releases/download/{tag}/");
+    let mut search_from = 0usize;
+    while let Some(pos) = html[search_from..].find(&prefix) {
+        let start = search_from + pos + prefix.len();
+        let tail = &html[start..];
+        let raw_name = tail
+            .split(['"', '\'', '?', '#', '<', '>', ' ', '\t', '\r', '\n'])
+            .next()
+            .unwrap_or("")
+            .trim();
+        if match_desktop_asset_name(raw_name, target_os) {
+            return Some(raw_name.to_string());
+        }
+        search_from = start;
+    }
+    None
+}
+
+async fn discover_desktop_release_via_mirror(
+    client: &reqwest::Client,
+    mirror_key: &str,
+    channel: &str,
+    target_os: &str,
+    current_version: &str,
+) -> Option<DesktopSelfUpdateInfo> {
+    let atom_url = format!("https://github.com/{GITHUB_REPO}/releases.atom");
+    let mirrored_atom = apply_mirror(&atom_url, mirror_key).ok()?;
+    let resp = client.get(&mirrored_atom).send().await.ok()?;
+    if !resp.status().is_success() || !is_xml_or_atom_content_type(&resp) {
+        return None;
+    }
+    let xml = read_response_text_limited(resp, MAX_METADATA_BODY_BYTES)
+        .await
+        .ok()?;
+    let tag = extract_setup_tag_from_atom(&xml, channel)?;
+    if !is_safe_url_path_segment(&tag) {
+        return None;
+    }
+
+    let expanded_url = format!("https://github.com/{GITHUB_REPO}/releases/expanded_assets/{tag}");
+    let mirrored_expanded = apply_mirror(&expanded_url, mirror_key).ok()?;
+    let exp_resp = client.get(&mirrored_expanded).send().await.ok()?;
+    if !exp_resp.status().is_success() {
+        return None;
+    }
+    let html = read_response_text_limited(exp_resp, MAX_METADATA_BODY_BYTES)
+        .await
+        .ok()?;
+    let asset_name = extract_desktop_asset_from_expanded_assets(&html, &tag, target_os)?;
+
+    let download_url =
+        format!("https://github.com/{GITHUB_REPO}/releases/download/{tag}/{asset_name}");
+    let release_url = format!("https://github.com/{GITHUB_REPO}/releases/tag/{tag}");
+    let sums_url =
+        format!("https://github.com/{GITHUB_REPO}/releases/download/{tag}/SHA256SUMS.txt");
+    // Fail-Closed: SHA-256 is ALWAYS fetched directly from official GitHub, never via mirror.
+    let official_sha256 = fetch_official_sha256_from_sums(&sums_url, &asset_name).await;
+    let has_update = compare_semver_tags(&tag, current_version) == Ordering::Greater;
+    let is_prerelease = parse_semver_tag(&tag).is_some_and(|p| !p.prerelease.is_empty());
+
+    Some(DesktopSelfUpdateInfo {
+        has_update,
+        current_version: normalize_version_str(current_version),
+        latest_version: normalize_version_str(&tag),
+        tag,
+        channel: channel.to_string(),
+        asset_name,
+        download_url,
+        size_bytes: 0,
+        sha256_official: official_sha256.is_some(),
+        sha256: official_sha256,
+        release_notes: String::new(),
+        release_url,
+        is_prerelease,
+    })
+}
+
+fn no_desktop_update_info(current_version: &str, channel: &str) -> DesktopSelfUpdateInfo {
+    let norm = normalize_version_str(current_version);
+    DesktopSelfUpdateInfo {
+        has_update: false,
+        current_version: norm.clone(),
+        latest_version: norm,
+        tag: String::new(),
+        channel: channel.to_string(),
+        asset_name: String::new(),
+        download_url: String::new(),
+        size_bytes: 0,
+        sha256: None,
+        sha256_official: false,
+        release_notes: String::new(),
+        release_url: String::new(),
+        is_prerelease: false,
+    }
+}
+
+pub async fn check_desktop_self_update(
+    current_version: &str,
+    channel_override: Option<String>,
+) -> Result<DesktopSelfUpdateInfo, String> {
+    if active_backoff_remaining().await.is_some() {
+        return Err(RATE_LIMIT_BACKOFF_MSG.into());
+    }
+
+    let settings = load_settings();
+    let mirror_key = settings.github_mirror.trim().to_string();
+    let channel = match channel_override {
+        Some(raw) => validate_update_channel(&raw),
+        None => validate_update_channel(&settings.update_channel),
+    };
+    let target_os = desktop_target_os();
+
+    let client = metadata_client()?;
+    let api_url = format!("https://api.github.com/repos/{GITHUB_REPO}/releases?per_page=30");
+    let mut candidate_urls: Vec<(String, bool)> = vec![(api_url.clone(), true)];
+    if !mirror_key.is_empty()
+        && let Ok(mirrored) = apply_mirror(&api_url, &mirror_key)
+        && mirrored != api_url
+    {
+        candidate_urls.push((mirrored, false));
+    }
+
+    let mut last_err = String::new();
+    let mut releases_opt: Option<(Vec<GhRelease>, bool)> = None;
+
+    for (url, is_official_source) in candidate_urls {
+        match client
+            .get(&url)
+            .header("Accept", "application/vnd.github+json")
+            .send()
+            .await
+        {
+            Ok(resp) => {
+                let status = resp.status().as_u16();
+                if status == 403 || status == 429 {
+                    record_backoff(parse_retry_after_duration(&resp)).await;
+                    last_err = RATE_LIMIT_BACKOFF_MSG.into();
+                    continue;
+                }
+                if !resp.status().is_success() {
+                    last_err = format!("HTTP {status}");
+                    continue;
+                }
+                match read_response_text_limited(resp, MAX_METADATA_BODY_BYTES).await {
+                    Ok(body) => match serde_json::from_str::<Vec<GhRelease>>(&body) {
+                        Ok(list) => {
+                            releases_opt = Some((list, is_official_source));
+                            break;
+                        }
+                        Err(e) => {
+                            last_err = format!("解析 GitHub Releases 响应失败：{e}");
+                        }
+                    },
+                    Err(e) => {
+                        last_err = e;
+                    }
+                }
+            }
+            Err(e) => {
+                last_err = e.to_string();
+            }
+        }
+    }
+
+    if releases_opt.is_none()
+        && !mirror_key.is_empty()
+        && let Some(fallback) = discover_desktop_release_via_mirror(
+            &client,
+            &mirror_key,
+            &channel,
+            target_os,
+            current_version,
+        )
+        .await
+    {
+        return Ok(fallback);
+    }
+
+    let (releases, from_official_api) =
+        releases_opt.ok_or_else(|| format!("检查桌面端更新失败：{last_err}"))?;
+
+    clear_backoff().await;
+
+    let Some((best_rel, best_asset)) = select_best_desktop_release(&releases, &channel, target_os)
+    else {
+        return Ok(no_desktop_update_info(current_version, &channel));
+    };
+
+    if !is_safe_url_path_segment(&best_rel.tag_name) || !is_safe_url_path_segment(&best_asset.name)
+    {
+        return Ok(no_desktop_update_info(current_version, &channel));
+    }
+
+    let canonical_dl = format!(
+        "https://github.com/{GITHUB_REPO}/releases/download/{}/{}",
+        best_rel.tag_name, best_asset.name
+    );
+    let download_url =
+        if from_official_api && is_official_github_url(&best_asset.browser_download_url) {
+            best_asset.browser_download_url.clone()
+        } else {
+            canonical_dl
+        };
+
+    let canonical_page = format!(
+        "https://github.com/{GITHUB_REPO}/releases/tag/{}",
+        best_rel.tag_name
+    );
+    let release_url = if from_official_api {
+        best_rel
+            .html_url
+            .as_deref()
+            .filter(|u| is_official_github_release_page_url(u))
+            .map(ToString::to_string)
+            .unwrap_or(canonical_page)
+    } else {
+        canonical_page
+    };
+
+    // Fail-Closed SHA-256: ONLY accept official GitHub API asset digest or direct official SHA256SUMS.txt.
+    let mut official_sha256 = if from_official_api {
+        best_asset.digest.as_deref().and_then(parse_sha256_hex)
+    } else {
+        None
+    };
+    if official_sha256.is_none() {
+        let sums_url = format!(
+            "https://github.com/{GITHUB_REPO}/releases/download/{}/SHA256SUMS.txt",
+            best_rel.tag_name
+        );
+        official_sha256 = fetch_official_sha256_from_sums(&sums_url, &best_asset.name).await;
+    }
+
+    let has_update = compare_semver_tags(&best_rel.tag_name, current_version) == Ordering::Greater;
+    let is_prerelease = is_prerelease_release(best_rel);
+
+    Ok(DesktopSelfUpdateInfo {
+        has_update,
+        current_version: normalize_version_str(current_version),
+        latest_version: normalize_version_str(&best_rel.tag_name),
+        tag: best_rel.tag_name.clone(),
+        channel,
+        asset_name: best_asset.name.clone(),
+        download_url,
+        size_bytes: best_asset.size,
+        sha256_official: official_sha256.is_some(),
+        sha256: official_sha256,
+        release_notes: trim_release_notes(best_rel.body.as_deref()),
+        release_url,
+        is_prerelease,
+    })
+}
+
+fn emit_desktop_update_progress(
+    state: &AppState,
+    percent: u32,
+    downloaded_bytes: u64,
+    total_bytes: u64,
+    stage: &str,
+    message: impl Into<String>,
+) {
+    state.emit_event(
+        "desktop-update-progress",
+        serde_json::json!({
+            "percent": percent.min(100),
+            "downloaded_bytes": downloaded_bytes,
+            "total_bytes": total_bytes,
+            "stage": stage,
+            "message": message.into(),
+        }),
+    );
+}
+
+async fn download_desktop_update_stream(
+    state: &AppState,
+    client: &reqwest::Client,
+    request_url: &str,
+    expected_sha256_lower: &str,
+    dest: &Path,
+    file_name: &str,
+) -> Result<DesktopUpdateDownloadResult, String> {
+    if state.desktop_update_cancel.load(AtomicOrdering::SeqCst) {
+        emit_desktop_update_progress(state, 0, 0, 0, "cancelled", DESKTOP_UPDATE_CANCELLED_MSG);
+        return Err(DESKTOP_UPDATE_CANCELLED_MSG.into());
+    }
+
+    let part_path = dest.with_file_name(format!("{file_name}.part"));
+    let _ = std::fs::remove_file(&part_path);
+    let mut guard = TempFileGuard::new(part_path.clone());
+
+    let resp = client.get(request_url).send().await.map_err(|e| {
+        let msg = format!("下载桌面端更新失败：{e}");
+        emit_desktop_update_progress(state, 0, 0, 0, "error", &msg);
+        msg
+    })?;
+    if !resp.status().is_success() {
+        let msg = format!("下载桌面端更新失败（HTTP {}）。", resp.status());
+        emit_desktop_update_progress(state, 0, 0, 0, "error", &msg);
+        return Err(msg);
+    }
+
+    let total_bytes = resp.content_length().unwrap_or(0);
+    if total_bytes > MAX_DESKTOP_INSTALLER_BYTES {
+        let msg = "桌面端安装包体积超过安全上限（512 MB），已中止下载。".to_string();
+        emit_desktop_update_progress(state, 0, 0, total_bytes, "error", &msg);
+        return Err(msg);
+    }
+
+    emit_desktop_update_progress(state, 0, 0, total_bytes, "downloading", "正在下载更新包…");
+
+    let mut file = tokio::fs::File::create(&part_path)
+        .await
+        .map_err(|e| format!("创建临时更新文件失败：{e}"))?;
+    let mut stream = resp.bytes_stream();
+    let mut hasher = Sha256::new();
+    let mut downloaded: u64 = 0;
+    let mut last_pct: u32 = 0;
+    let mut last_emit = Instant::now();
+
+    while let Some(chunk) = stream.next().await {
+        if state.desktop_update_cancel.load(AtomicOrdering::SeqCst) {
+            drop(file);
+            let _ = std::fs::remove_file(&part_path);
+            emit_desktop_update_progress(
+                state,
+                last_pct,
+                downloaded,
+                total_bytes,
+                "cancelled",
+                DESKTOP_UPDATE_CANCELLED_MSG,
+            );
+            return Err(DESKTOP_UPDATE_CANCELLED_MSG.into());
+        }
+        let bytes = match chunk {
+            Ok(b) => b,
+            Err(e) => {
+                drop(file);
+                let _ = std::fs::remove_file(&part_path);
+                let msg = format!("下载中断：{e}");
+                emit_desktop_update_progress(
+                    state,
+                    last_pct,
+                    downloaded,
+                    total_bytes,
+                    "error",
+                    &msg,
+                );
+                return Err(msg);
+            }
+        };
+        downloaded = downloaded.saturating_add(bytes.len() as u64);
+        if downloaded > MAX_DESKTOP_INSTALLER_BYTES {
+            drop(file);
+            let _ = std::fs::remove_file(&part_path);
+            let msg = "下载文件超过安全上限（512 MB），已中止并删除临时文件。".to_string();
+            emit_desktop_update_progress(state, last_pct, downloaded, total_bytes, "error", &msg);
+            return Err(msg);
+        }
+        hasher.update(&bytes);
+        if let Err(e) = tokio::io::AsyncWriteExt::write_all(&mut file, &bytes).await {
+            drop(file);
+            let _ = std::fs::remove_file(&part_path);
+            let msg = format!("写入临时更新文件失败：{e}");
+            emit_desktop_update_progress(state, last_pct, downloaded, total_bytes, "error", &msg);
+            return Err(msg);
+        }
+
+        let pct = if total_bytes > 0 {
+            ((downloaded as f64 / total_bytes as f64) * 100.0).min(99.0) as u32
+        } else {
+            0
+        };
+        if pct != last_pct || last_emit.elapsed() >= Duration::from_millis(150) {
+            last_pct = pct;
+            last_emit = Instant::now();
+            emit_desktop_update_progress(
+                state,
+                pct,
+                downloaded,
+                total_bytes,
+                "downloading",
+                format!("正在下载 {file_name}…"),
+            );
+        }
+    }
+
+    if let Err(e) = tokio::io::AsyncWriteExt::flush(&mut file).await {
+        drop(file);
+        let _ = std::fs::remove_file(&part_path);
+        let msg = format!("刷新临时更新文件失败：{e}");
+        emit_desktop_update_progress(state, last_pct, downloaded, total_bytes, "error", &msg);
+        return Err(msg);
+    }
+    drop(file);
+
+    if state.desktop_update_cancel.load(AtomicOrdering::SeqCst) {
+        let _ = std::fs::remove_file(&part_path);
+        emit_desktop_update_progress(
+            state,
+            last_pct,
+            downloaded,
+            total_bytes,
+            "cancelled",
+            DESKTOP_UPDATE_CANCELLED_MSG,
+        );
+        return Err(DESKTOP_UPDATE_CANCELLED_MSG.into());
+    }
+
+    if downloaded < MIN_DESKTOP_INSTALLER_BYTES && total_bytes == 0 {
+        let _ = std::fs::remove_file(&part_path);
+        let msg = "下载的更新包体积异常过小，已自动删除。".to_string();
+        emit_desktop_update_progress(state, 0, downloaded, total_bytes, "error", &msg);
+        return Err(msg);
+    }
+
+    let final_total = if total_bytes > 0 {
+        total_bytes
+    } else {
+        downloaded
+    };
+    emit_desktop_update_progress(
+        state,
+        100,
+        downloaded,
+        final_total,
+        "verifying",
+        "正在校验官方 SHA-256…",
+    );
+
+    let actual_sha = hex::encode(hasher.finalize());
+    if !actual_sha.eq_ignore_ascii_case(expected_sha256_lower) {
+        let _ = std::fs::remove_file(&part_path);
+        let msg = "安装包 SHA-256 校验不匹配，已立即删除临时文件以防篡改。".to_string();
+        emit_desktop_update_progress(state, 0, downloaded, final_total, "error", &msg);
+        return Err(msg);
+    }
+
+    apply_file_permissions(&part_path);
+    rename_with_retry(&part_path, dest)?;
+    guard.disarm();
+
+    emit_desktop_update_progress(
+        state,
+        100,
+        downloaded,
+        final_total,
+        "done",
+        "更新包下载并校验完成。",
+    );
+
+    Ok(DesktopUpdateDownloadResult {
+        file_path: dest.to_string_lossy().to_string(),
+        file_name: file_name.to_string(),
+        sha256: actual_sha.to_ascii_lowercase(),
+        size_bytes: downloaded,
+    })
+}
+
+pub async fn download_and_verify_desktop_update(
+    state: Arc<AppState>,
+    url: &str,
+    expected_sha256: &str,
+    dest_path: Option<&str>,
+    mirror_override: Option<&str>,
+) -> Result<DesktopUpdateDownloadResult, String> {
+    state
+        .desktop_update_cancel
+        .store(false, AtomicOrdering::SeqCst);
+
+    // Fail-Closed: validate 64-char hex SHA-256 and official GitHub HTTPS URL BEFORE starting.
+    let expected_trimmed = expected_sha256.trim();
+    if !is_valid_sha256_hex(expected_trimmed) {
+        emit_desktop_update_progress(&state, 0, 0, 0, "error", DESKTOP_MISSING_OFFICIAL_SHA_MSG);
+        return Err(DESKTOP_MISSING_OFFICIAL_SHA_MSG.into());
+    }
+    let expected_lower = expected_trimmed.to_ascii_lowercase();
+
+    let clean_url = url.trim();
+    if !is_official_github_url(clean_url) {
+        let msg = "更新包下载地址必须来自官方 GitHub Releases（HTTPS）。".to_string();
+        emit_desktop_update_progress(&state, 0, 0, 0, "error", &msg);
+        return Err(msg);
+    }
+
+    let (file_name, dest) = resolve_desktop_destination(clean_url, dest_path)?;
+
+    let mirror = match mirror_override {
+        Some(raw) => validate_https_mirror(raw)?,
+        None => {
+            let s = load_settings();
+            validate_https_mirror(&s.github_mirror)?
+        }
+    };
+
+    let client = download_client()?;
+    let mut attempts: Vec<(String, bool)> = Vec::new();
+    if !mirror.is_empty()
+        && let Ok(mirrored_url) = apply_mirror(clean_url, &mirror)
+        && mirrored_url != clean_url
+    {
+        attempts.push((mirrored_url, true));
+    }
+    attempts.push((clean_url.to_string(), false));
+
+    let mut last_err = String::new();
+    for (idx, (attempt_url, is_mirror_attempt)) in attempts.iter().enumerate() {
+        match download_desktop_update_stream(
+            &state,
+            &client,
+            attempt_url,
+            &expected_lower,
+            &dest,
+            &file_name,
+        )
+        .await
+        {
+            Ok(res) => return Ok(res),
+            Err(e) => {
+                if state.desktop_update_cancel.load(AtomicOrdering::SeqCst)
+                    || e == DESKTOP_UPDATE_CANCELLED_MSG
+                {
+                    return Err(DESKTOP_UPDATE_CANCELLED_MSG.into());
+                }
+                log::warn!(
+                    "Desktop update attempt {} (mirror={}) failed: {}",
+                    idx + 1,
+                    is_mirror_attempt,
+                    e
+                );
+                last_err = e;
+                if *is_mirror_attempt && idx + 1 < attempts.len() {
+                    emit_desktop_update_progress(
+                        &state,
+                        0,
+                        0,
+                        0,
+                        "downloading",
+                        "镜像下载或校验失败，正在自动回退官方直连…",
+                    );
+                }
+            }
+        }
+    }
+
+    Err(last_err)
+}
+
+/// Removes stale `.exe`, `.dmg`, and `.part` files inside `desktop_updates_cache_dir()`.
+pub fn cleanup_desktop_update_cache() -> usize {
+    let dir = desktop_updates_cache_dir();
+    let Ok(entries) = std::fs::read_dir(&dir) else {
+        return 0;
+    };
+    let mut removed = 0usize;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_file() {
+            continue;
+        }
+        let lower = path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .map(|s| s.to_ascii_lowercase())
+            .unwrap_or_default();
+        if (lower.ends_with(".exe") || lower.ends_with(".dmg") || lower.ends_with(".part"))
+            && std::fs::remove_file(&path).is_ok()
+        {
+            removed += 1;
+        }
+    }
+    removed
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1853,6 +2605,7 @@ mod tests {
             GhRelease {
                 tag_name: "SETUP-V9.9.9".into(),
                 name: None,
+                body: None,
                 published_at: None,
                 draft: Some(false),
                 prerelease: Some(false),
@@ -1867,6 +2620,7 @@ mod tests {
             GhRelease {
                 tag_name: "v0.4.1".into(),
                 name: None,
+                body: None,
                 published_at: None,
                 draft: Some(false),
                 prerelease: Some(false),
@@ -2058,5 +2812,219 @@ mod tests {
 
         invalidate_cache().await;
         assert!(active_backoff_remaining().await.is_none());
+    }
+
+    #[test]
+    fn desktop_asset_matching_handles_windows_and_macos_case_insensitively() {
+        assert!(match_desktop_asset_name(
+            "MistakeBook-Setup-v0.4.2-beta.2-Windows-x64-setup.exe",
+            "windows"
+        ));
+        assert!(match_desktop_asset_name(
+            "mistakebook-setup-v0.4.3-windows-x64-setup.exe",
+            "WINDOWS"
+        ));
+        assert!(!match_desktop_asset_name(
+            "MistakeBook-Setup-v0.4.2-macOS-universal.dmg",
+            "windows"
+        ));
+        assert!(!match_desktop_asset_name(
+            "MistakeBook-Setup-v-Windows-x64-setup.exe",
+            "windows"
+        ));
+        assert!(!match_desktop_asset_name(
+            "../MistakeBook-Setup-v0.4.2-Windows-x64-setup.exe",
+            "windows"
+        ));
+
+        assert!(match_desktop_asset_name(
+            "MistakeBook-Setup-v0.4.2-beta.2-macOS-universal.dmg",
+            "macos"
+        ));
+        assert!(match_desktop_asset_name(
+            "MISTAKEBOOK-SETUP-V1.0.0-MACOS-UNIVERSAL.DMG",
+            "macOS"
+        ));
+        assert!(!match_desktop_asset_name(
+            "MistakeBook-Setup-v0.4.2-Windows-x64-setup.exe",
+            "macos"
+        ));
+        assert!(!match_desktop_asset_name(
+            "MistakeBook-v0.4.2-android.apk",
+            "macos"
+        ));
+        assert!(!match_desktop_asset_name(
+            "MistakeBook-Setup-v0.4.2-macOS-universal.dmg",
+            "linux"
+        ));
+    }
+
+    #[test]
+    fn desktop_destination_validation_rejects_traversal_and_bad_extensions() {
+        let valid_url = "https://github.com/HuangRichy/mistake-book/releases/download/setup-v0.4.2/MistakeBook-Setup-v0.4.2-Windows-x64-setup.exe";
+        assert!(resolve_desktop_destination(valid_url, None).is_ok());
+        assert!(resolve_desktop_destination(valid_url, Some("update.dmg")).is_ok());
+        assert!(resolve_desktop_destination(valid_url, Some("../evil.exe")).is_err());
+        assert!(resolve_desktop_destination(valid_url, Some("sub/dir.exe")).is_err());
+        assert!(resolve_desktop_destination(valid_url, Some("dir\\file.exe")).is_err());
+        assert!(resolve_desktop_destination(valid_url, Some("script.sh")).is_err());
+        assert!(resolve_desktop_destination(valid_url, Some("archive.zip")).is_err());
+    }
+
+    #[test]
+    fn desktop_channel_filtering_distinguishes_stable_and_snapshot() {
+        let releases = vec![
+            GhRelease {
+                tag_name: "setup-v0.4.2-beta.2".into(),
+                name: Some("Setup Beta".into()),
+                body: Some("Beta notes".into()),
+                published_at: None,
+                draft: Some(false),
+                prerelease: Some(true),
+                html_url: None,
+                assets: vec![GhAsset {
+                    name: "MistakeBook-Setup-v0.4.2-beta.2-Windows-x64-setup.exe".into(),
+                    browser_download_url: "https://github.com/HuangRichy/mistake-book/releases/download/setup-v0.4.2-beta.2/MistakeBook-Setup-v0.4.2-beta.2-Windows-x64-setup.exe".into(),
+                    size: 1000,
+                    digest: None,
+                }],
+            },
+            GhRelease {
+                tag_name: "setup-v0.4.1".into(),
+                name: Some("Setup Stable".into()),
+                body: Some("Stable notes".into()),
+                published_at: None,
+                draft: Some(false),
+                prerelease: Some(false),
+                html_url: None,
+                assets: vec![GhAsset {
+                    name: "MistakeBook-Setup-v0.4.1-Windows-x64-setup.exe".into(),
+                    browser_download_url: "https://github.com/HuangRichy/mistake-book/releases/download/setup-v0.4.1/MistakeBook-Setup-v0.4.1-Windows-x64-setup.exe".into(),
+                    size: 1000,
+                    digest: None,
+                }],
+            },
+            GhRelease {
+                tag_name: "setup-v0.5.0-alpha.1".into(),
+                name: Some("Setup Draft".into()),
+                body: Some("Draft notes".into()),
+                published_at: None,
+                draft: Some(true),
+                prerelease: Some(true),
+                html_url: None,
+                assets: vec![GhAsset {
+                    name: "MistakeBook-Setup-v0.5.0-alpha.1-Windows-x64-setup.exe".into(),
+                    browser_download_url: "https://github.com/HuangRichy/mistake-book/releases/download/setup-v0.5.0-alpha.1/MistakeBook-Setup-v0.5.0-alpha.1-Windows-x64-setup.exe".into(),
+                    size: 1000,
+                    digest: None,
+                }],
+            },
+        ];
+
+        let (stable_rel, _) = select_best_desktop_release(&releases, "stable", "windows").unwrap();
+        assert_eq!(stable_rel.tag_name, "setup-v0.4.1");
+
+        let (snapshot_rel, _) =
+            select_best_desktop_release(&releases, "snapshot", "windows").unwrap();
+        assert_eq!(snapshot_rel.tag_name, "setup-v0.4.2-beta.2");
+
+        assert!(compare_semver_tags("setup-v0.4.2-beta.2", "0.4.2-beta.1") == Ordering::Greater);
+        assert!(compare_semver_tags("setup-v0.4.1", "0.4.2-beta.2") == Ordering::Less);
+    }
+
+    #[tokio::test]
+    async fn download_and_verify_desktop_update_fails_closed_on_bad_hash_or_url() {
+        let state = Arc::new(AppState::new());
+        let good_url = "https://github.com/HuangRichy/mistake-book/releases/download/setup-v0.4.2/MistakeBook-Setup-v0.4.2-Windows-x64-setup.exe";
+        let good_sha = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+        assert!(
+            download_and_verify_desktop_update(state.clone(), good_url, "", None, None)
+                .await
+                .is_err()
+        );
+        assert!(
+            download_and_verify_desktop_update(state.clone(), good_url, "not-hex", None, None)
+                .await
+                .is_err()
+        );
+        assert!(
+            download_and_verify_desktop_update(
+                state.clone(),
+                good_url,
+                &format!("sha256:{good_sha}"),
+                None,
+                None
+            )
+            .await
+            .is_err()
+        );
+        assert!(
+            download_and_verify_desktop_update(
+                state,
+                "https://evil.example/MistakeBook-Setup-v0.4.2-Windows-x64-setup.exe",
+                good_sha,
+                None,
+                None
+            )
+            .await
+            .is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn desktop_stream_sha256_mismatch_deletes_part_file_and_succeeds_on_match() {
+        use tokio::io::AsyncWriteExt;
+
+        let payload = vec![0x4Du8; 2048];
+        let mut hasher = Sha256::new();
+        hasher.update(&payload);
+        let actual_sha = hex::encode(hasher.finalize());
+        let wrong_sha = "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff";
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let payload_srv = payload.clone();
+        let server = tokio::spawn(async move {
+            for _ in 0..2 {
+                let (mut sock, _) = listener.accept().await.unwrap();
+                let header = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    payload_srv.len()
+                );
+                sock.write_all(header.as_bytes()).await.unwrap();
+                sock.write_all(&payload_srv).await.unwrap();
+                let _ = sock.shutdown().await;
+            }
+        });
+
+        let temp_dir = std::env::temp_dir().join(format!("mb_desk_upd_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&temp_dir).unwrap();
+        let file_name = "MistakeBook-Setup-v0.4.2-Windows-x64-setup.exe";
+        let dest = temp_dir.join(file_name);
+        let part = temp_dir.join(format!("{file_name}.part"));
+        let state = Arc::new(AppState::new());
+        let client = reqwest::Client::new();
+        let url = format!("http://{addr}/{file_name}");
+
+        let err =
+            download_desktop_update_stream(&state, &client, &url, wrong_sha, &dest, file_name)
+                .await
+                .unwrap_err();
+        assert!(err.contains("SHA-256"));
+        assert!(!part.exists(), ".part file must be deleted on mismatch");
+        assert!(!dest.exists(), "dest file must not exist on mismatch");
+
+        let ok =
+            download_desktop_update_stream(&state, &client, &url, &actual_sha, &dest, file_name)
+                .await
+                .unwrap();
+        assert_eq!(ok.sha256, actual_sha);
+        assert_eq!(ok.size_bytes, payload.len() as u64);
+        assert!(dest.exists());
+        assert!(!part.exists());
+
+        server.await.unwrap();
+        let _ = std::fs::remove_dir_all(&temp_dir);
     }
 }

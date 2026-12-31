@@ -2,7 +2,9 @@ use crate::backup::{self, AutoBackupPullResult, LocalBackupEntry, PushRestoreRes
 use crate::health::{self, WindowsDriverHealth};
 use crate::pairing;
 use crate::redaction::{humanize_sideload_error, redact_sensitive_text};
-use crate::release::{self, DualUpdateCheckResult, ReleaseInfo};
+use crate::release::{
+    self, DesktopSelfUpdateInfo, DesktopUpdateDownloadResult, DualUpdateCheckResult, ReleaseInfo,
+};
 use crate::state::{
     ActiveOperation, AppSettings, AppState, AuthSession, BUNDLE_ID, DEFAULT_ANISETTE_NODES,
     DEFAULT_ANISETTE_V3_URL, DeviceRecord, ExpiryReminder, FREE_CERT_VALID_DAYS, GITHUB_REPO,
@@ -747,6 +749,45 @@ pub async fn check_updates(
     release::check_dual_updates(channel, timeout_ms)
         .await
         .map_err(ApiError::msg)
+}
+
+pub async fn check_desktop_self_update(
+    current_version: Option<String>,
+    channel: Option<String>,
+) -> SvcResult<DesktopSelfUpdateInfo> {
+    let ver = current_version
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_string());
+    release::check_desktop_self_update(&ver, channel)
+        .await
+        .map_err(ApiError::msg)
+}
+
+pub async fn download_and_verify_desktop_update(
+    state: Arc<AppState>,
+    url: String,
+    expected_sha256: String,
+    dest_path: Option<String>,
+    mirror_override: Option<String>,
+) -> SvcResult<DesktopUpdateDownloadResult> {
+    release::download_and_verify_desktop_update(
+        state,
+        &url,
+        &expected_sha256,
+        dest_path.as_deref(),
+        mirror_override.as_deref(),
+    )
+    .await
+    .map_err(ApiError::msg)
+}
+
+pub fn cancel_desktop_self_update(state: Arc<AppState>) {
+    state.desktop_update_cancel.store(true, Ordering::SeqCst);
+}
+
+pub fn cleanup_desktop_update_cache() -> usize {
+    release::cleanup_desktop_update_cache()
 }
 
 pub fn get_settings() -> AppSettings {

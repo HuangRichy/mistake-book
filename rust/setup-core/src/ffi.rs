@@ -202,6 +202,46 @@ fn dispatch_json(method: &str, args_json: &str) -> String {
                 Err(e) => err_envelope(e),
             }
         }
+        "check_desktop_self_update" => {
+            let current_version = opt_str(&args, "current_version");
+            let channel = opt_str(&args, "channel");
+            match rt
+                .runtime
+                .block_on(service::check_desktop_self_update(current_version, channel))
+            {
+                Ok(v) => ok_envelope(&v),
+                Err(e) => err_envelope(e),
+            }
+        }
+        "download_and_verify_desktop_update" => {
+            let url = match req_str(&args, "url") {
+                Ok(v) => v,
+                Err(e) => return err_envelope(e),
+            };
+            let expected_sha256 = match req_str(&args, "expected_sha256") {
+                Ok(v) => v,
+                Err(e) => return err_envelope(e),
+            };
+            let dest_path = opt_str(&args, "dest_path");
+            let mirror = opt_str(&args, "mirror");
+            match rt
+                .runtime
+                .block_on(service::download_and_verify_desktop_update(
+                    state,
+                    url,
+                    expected_sha256,
+                    dest_path,
+                    mirror,
+                )) {
+                Ok(v) => ok_envelope(&v),
+                Err(e) => err_envelope(e),
+            }
+        }
+        "cancel_desktop_self_update" => {
+            service::cancel_desktop_self_update(state);
+            ok_envelope(&Value::Null)
+        }
+        "cleanup_desktop_update_cache" => ok_envelope(&service::cleanup_desktop_update_cache()),
         "get_settings" => ok_envelope(&service::get_settings()),
         "update_settings" => {
             let settings: AppSettings = match args

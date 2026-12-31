@@ -36,6 +36,7 @@ public sealed partial class MainWindow : Window
         _backgroundPollTimer.Start();
 
         NavView.SelectedItem = NavView.MenuItems[0];
+        _ = RunStartupDesktopUpdateTasksAsync();
         _ = RunBackgroundMaintenanceAsync();
     }
 
@@ -104,6 +105,55 @@ public sealed partial class MainWindow : Window
         if (ContentFrame.CurrentSourcePageType != targetPage)
         {
             ContentFrame.Navigate(targetPage);
+        }
+    }
+
+    private void OpenSettingsForUpdate_Click(object sender, RoutedEventArgs e)
+    {
+        if (NavView.MenuItems.Count > 3)
+        {
+            NavView.SelectedItem = NavView.MenuItems[3];
+        }
+        if (ContentFrame.CurrentSourcePageType != typeof(SettingsPage))
+        {
+            ContentFrame.Navigate(typeof(SettingsPage));
+        }
+    }
+
+    private async Task RunStartupDesktopUpdateTasksAsync()
+    {
+        try
+        {
+            await SetupCoreService.Shared.CleanupDesktopUpdateCacheAsync();
+        }
+        catch
+        {
+            // Ignore cache cleanup failure at startup
+        }
+
+        try
+        {
+            var settings = await SetupCoreService.Shared.GetSettingsAsync();
+            if (!settings.AutoCheckUpdates) return;
+
+            var update = await SetupCoreService.Shared.CheckDesktopSelfUpdateAsync();
+            if (!update.HasUpdate) return;
+
+            DispatcherQueue.TryEnqueue(() =>
+            {
+                DesktopUpdateInfoBar.Title = $"发现桌面端新版本 {update.Tag}";
+                DesktopUpdateInfoBar.Message = update.Sha256Official
+                    ? $"当前版本 v{update.CurrentVersion}，可前往「设置与驱动体检」一键下载并校验更新。"
+                    : $"当前版本 v{update.CurrentVersion}，暂未获取到官方 SHA-256，请前往发布页手动查看。";
+                DesktopUpdateInfoBar.Severity = update.Sha256Official
+                    ? InfoBarSeverity.Informational
+                    : InfoBarSeverity.Warning;
+                DesktopUpdateInfoBar.IsOpen = true;
+            });
+        }
+        catch
+        {
+            // Silent startup update check
         }
     }
 

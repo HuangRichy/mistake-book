@@ -3,7 +3,7 @@ use isideload::sideload::sideloader::Sideloader;
 use isideload::util::callbacks::{ExtensionsBehaviorCallbackBox, MaxCertsCallbackBox};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::AtomicU64;
+use std::sync::atomic::{AtomicBool, AtomicU64};
 use std::sync::{Arc, LazyLock, Mutex as StdMutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::sync::{Mutex, RwLock, oneshot};
@@ -77,6 +77,13 @@ pub fn data_dir() -> PathBuf {
 
 pub fn ensure_dir(sub: &str) -> PathBuf {
     let dir = data_dir().join(sub);
+    let _ = std::fs::create_dir_all(&dir);
+    apply_dir_permissions(&dir);
+    dir
+}
+
+pub(crate) fn desktop_updates_cache_dir() -> PathBuf {
+    let dir = ensure_dir("cache").join("desktop-updates");
     let _ = std::fs::create_dir_all(&dir);
     apply_dir_permissions(&dir);
     dir
@@ -599,6 +606,7 @@ pub struct AppState {
     pub clipboard_clear_gen: AtomicU64,
     pub pending_clipboard: StdMutex<Option<(u64, Zeroizing<String>)>>,
     pub backup_poll_lock: Mutex<()>,
+    pub desktop_update_cancel: Arc<AtomicBool>,
     event_emitter: StdMutex<Option<EventEmitterFn>>,
     #[cfg(target_os = "linux")]
     pub linux_clipboard: StdMutex<Option<arboard::Clipboard>>,
@@ -626,6 +634,7 @@ impl AppState {
             clipboard_clear_gen: AtomicU64::new(0),
             pending_clipboard: StdMutex::new(None),
             backup_poll_lock: Mutex::new(()),
+            desktop_update_cancel: Arc::new(AtomicBool::new(false)),
             event_emitter: StdMutex::new(None),
             #[cfg(target_os = "linux")]
             linux_clipboard: StdMutex::new(None),
