@@ -1702,9 +1702,12 @@ export async function cropAndCleanBBox(
   }
 }
 
+const IMAGE_WORKER_TASK_TIMEOUT_MS = 15_000;
+
 interface WorkerPendingTask {
   resolve: (value: ArrayBuffer) => void;
   reject: (err: Error) => void;
+  timer: ReturnType<typeof setTimeout>;
 }
 
 let sharedImageWorker: Worker | null = null;
@@ -1716,9 +1719,27 @@ function canUseImageWorker(): boolean {
   return (
     !imageWorkerDisabled &&
     typeof window !== 'undefined' &&
-    typeof Worker !== 'undefined' &&
-    typeof OffscreenCanvas !== 'undefined'
+    typeof Worker !== 'undefined'
   );
+}
+
+function teardownImageWorker(reason: string, disable = true): void {
+  if (disable) {
+    imageWorkerDisabled = true;
+  }
+  for (const [, pending] of imageWorkerPending) {
+    clearTimeout(pending.timer);
+    pending.reject(new Error(reason));
+  }
+  imageWorkerPending.clear();
+  if (sharedImageWorker) {
+    try {
+      sharedImageWorker.terminate();
+    } catch {
+      // ignore
+    }
+    sharedImageWorker = null;
+  }
 }
 
 function getOrCreateImageWorker(): Worker | null {
@@ -1733,6 +1754,7 @@ function getOrCreateImageWorker(): Worker | null {
       if (!msg || typeof msg.id !== 'number') return;
       const pending = imageWorkerPending.get(msg.id);
       if (!pending) return;
+      clearTimeout(pending.timer);
       imageWorkerPending.delete(msg.id);
       if (msg.ok && msg.buffer) {
         pending.resolve(msg.buffer);
@@ -1741,17 +1763,7 @@ function getOrCreateImageWorker(): Worker | null {
       }
     };
     worker.onerror = () => {
-      imageWorkerDisabled = true;
-      for (const [, pending] of imageWorkerPending) {
-        pending.reject(new Error('imageWorker_error'));
-      }
-      imageWorkerPending.clear();
-      try {
-        worker.terminate();
-      } catch {
-        // ignore
-      }
-      sharedImageWorker = null;
+      teardownImageWorker('imageWorker_error', true);
     };
     sharedImageWorker = worker;
     return worker;
@@ -1774,24 +1786,36 @@ async function runCleanAndEraseOffMainThread(
     const id = (imageWorkerSeq += 1);
     try {
       const outBuffer = await new Promise<ArrayBuffer>((resolve, reject) => {
-        imageWorkerPending.set(id, { resolve, reject });
-        worker.postMessage(
-          {
-            id,
-            type: 'clean_and_erase',
-            width: imageData.width,
-            height: imageData.height,
-            buffer: copy.buffer,
-            cleanMode,
-            cropExclusions,
-            figureCoreRect,
-          },
-          [copy.buffer],
-        );
+        const timer = setTimeout(() => {
+          if (!imageWorkerPending.has(id)) return;
+          imageWorkerPending.delete(id);
+          teardownImageWorker('imageWorker_timeout', true);
+          reject(new Error('imageWorker_timeout'));
+        }, IMAGE_WORKER_TASK_TIMEOUT_MS);
+        imageWorkerPending.set(id, { resolve, reject, timer });
+        try {
+          worker.postMessage(
+            {
+              id,
+              type: 'clean_and_erase',
+              width: imageData.width,
+              height: imageData.height,
+              buffer: copy.buffer,
+              cleanMode,
+              cropExclusions,
+              figureCoreRect,
+            },
+            [copy.buffer],
+          );
+        } catch (err) {
+          clearTimeout(timer);
+          imageWorkerPending.delete(id);
+          reject(err instanceof Error ? err : new Error(String(err)));
+        }
       });
       return new ImageData(new Uint8ClampedArray(outBuffer), imageData.width, imageData.height);
     } catch {
-      // Worker 失败时自动回退至主线程同步执行，绝不阻断裁剪流程
+      // Worker 失败或超时时自动回退至主线程同步执行，绝不阻断裁剪流程
     }
   }
 

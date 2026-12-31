@@ -34,6 +34,7 @@ export const DEFAULT_WEBDAV_FORM = {
   username: '',
   password: '',
   remoteDir: '/MistakeBook',
+  allowLanHttp: false,
 };
 
 export const DEFAULT_SUPABASE_FORM = {

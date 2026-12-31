@@ -161,6 +161,41 @@ export function getActiveVaultBackend(): NativeVaultAdapter['backend'] | 'web-me
   return resolveNativeVaultAdapter()?.backend ?? 'web-memory';
 }
 
+const VAULT_ERROR_CODES = {
+  unavailable: 'VAULT_UNAVAILABLE',
+  readFailed: 'VAULT_READ_FAILED',
+  writeFailed: 'VAULT_WRITE_FAILED',
+  deleteFailed: 'VAULT_DELETE_FAILED',
+} as const;
+
+type VaultErrorCode = (typeof VAULT_ERROR_CODES)[keyof typeof VAULT_ERROR_CODES];
+
+function normalizeVaultResult(
+  res: VaultResult | null | undefined,
+  fallbackError: VaultErrorCode,
+): VaultResult {
+  if (!res) {
+    return { supported: false, ok: false, error: VAULT_ERROR_CODES.unavailable };
+  }
+  if (!res.supported) {
+    return {
+      supported: false,
+      ok: false,
+      ...(typeof res.osStatus === 'number' ? { osStatus: res.osStatus } : {}),
+      error: VAULT_ERROR_CODES.unavailable,
+    };
+  }
+  if (!res.ok) {
+    return {
+      supported: true,
+      ok: false,
+      ...(typeof res.osStatus === 'number' ? { osStatus: res.osStatus } : {}),
+      error: fallbackError,
+    };
+  }
+  return res;
+}
+
 /**
  * 写入密钥到原生安全保险箱并同步更新内存热缓存。
  * 若当前环境无原生保险箱或写入失败，返回 { supported: false/true, ok: false }。
@@ -173,7 +208,7 @@ export async function setSecureSecret(key: string, value: string): Promise<Vault
   const adapter = resolveNativeVaultAdapter();
   if (!adapter) {
     secretHotCache.set(key, value);
-    return { supported: false, ok: false, error: 'native_vault_unavailable' };
+    return { supported: false, ok: false, error: VAULT_ERROR_CODES.unavailable };
   }
 
   try {
@@ -181,12 +216,12 @@ export async function setSecureSecret(key: string, value: string): Promise<Vault
     if (res && res.supported && res.ok) {
       secretHotCache.set(key, value);
     }
-    return res ?? { supported: false, ok: false, error: 'empty_vault_response' };
-  } catch (err) {
+    return normalizeVaultResult(res, VAULT_ERROR_CODES.writeFailed);
+  } catch {
     return {
       supported: true,
       ok: false,
-      error: err instanceof Error ? err.message : 'vault_write_failed',
+      error: VAULT_ERROR_CODES.writeFailed,
     };
   }
 }
@@ -212,7 +247,7 @@ export async function getSecureSecret(
 
   const adapter = resolveNativeVaultAdapter();
   if (!adapter) {
-    return { supported: false, ok: false, error: 'native_vault_unavailable' };
+    return { supported: false, ok: false, error: VAULT_ERROR_CODES.unavailable };
   }
 
   try {
@@ -220,12 +255,12 @@ export async function getSecureSecret(
     if (res && res.supported && res.ok && typeof res.value === 'string') {
       secretHotCache.set(key, res.value);
     }
-    return res ?? { supported: false, ok: false, error: 'empty_vault_response' };
-  } catch (err) {
+    return normalizeVaultResult(res, VAULT_ERROR_CODES.readFailed);
+  } catch {
     return {
       supported: true,
       ok: false,
-      error: err instanceof Error ? err.message : 'vault_read_failed',
+      error: VAULT_ERROR_CODES.readFailed,
     };
   }
 }
@@ -246,12 +281,12 @@ export async function deleteSecureSecret(key: string): Promise<VaultResult> {
 
   try {
     const res = await adapter.deleteSecureSecret({ key });
-    return res ?? { supported: false, ok: false, error: 'empty_vault_response' };
-  } catch (err) {
+    return normalizeVaultResult(res, VAULT_ERROR_CODES.deleteFailed);
+  } catch {
     return {
       supported: true,
       ok: false,
-      error: err instanceof Error ? err.message : 'vault_delete_failed',
+      error: VAULT_ERROR_CODES.deleteFailed,
     };
   }
 }
@@ -275,7 +310,7 @@ export interface MigrationVerifyResult {
  * 2. 立即绕过缓存回读
  * 3. 严格逐字符核验 `readBack === original`
  * 仅在 100% 相等时返回 `migrated: true` 允许调用方清空 IndexedDB 明文；
- * 任何失败或不一致都必须保留原 IndexedDB 明文不动。
+ * 任何失败或不一致都必须保留原 IndexedDB 明文不动，并尽力清理保险箱中损坏/半写入的条目。
  */
 export async function migrateSecretVerifyBeforeWipe(
   key: string,
@@ -308,16 +343,31 @@ export async function migrateSecretVerifyBeforeWipe(
     readBackRes = await adapter.getSecureSecret({ key });
   } catch {
     secretHotCache.delete(key);
+    try {
+      await deleteSecureSecret(key);
+    } catch {
+      // 尽力清理异常条目，原 IndexedDB 明文保持不动
+    }
     return { migrated: false, storedInVault: false, reason: 'readback_failed' };
   }
 
   if (!readBackRes?.supported || !readBackRes.ok || typeof readBackRes.value !== 'string') {
     secretHotCache.delete(key);
+    try {
+      await deleteSecureSecret(key);
+    } catch {
+      // 尽力清理异常条目，原 IndexedDB 明文保持不动
+    }
     return { migrated: false, storedInVault: false, reason: 'readback_failed' };
   }
 
   if (readBackRes.value !== originalPlaintext) {
     secretHotCache.delete(key);
+    try {
+      await deleteSecureSecret(key);
+    } catch {
+      // 尽力清理不一致条目，原 IndexedDB 明文保持不动
+    }
     return { migrated: false, storedInVault: false, reason: 'readback_mismatch' };
   }
 

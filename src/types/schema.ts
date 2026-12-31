@@ -236,6 +236,7 @@ export interface SyncConfig {
     username: string;
     password: string;
     remoteDir: string;
+    allowLanHttp?: boolean;
     secretStoredInVault?: boolean;
   };
   supabase?: {

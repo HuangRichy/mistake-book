@@ -963,6 +963,9 @@ const enUS: Record<TranslationKey, string> = {
   'sync.webdavPass': 'App Password',
   'sync.webdavPassPlaceholder': 'Use an app-specific password',
   'sync.webdavDir': 'Remote Folder',
+  'sync.webdavAllowLanHttp': 'Allow Plaintext LAN HTTP',
+  'sync.webdavAllowLanHttpAria': 'Allow plaintext HTTP connections to self-hosted LAN WebDAV servers',
+  'sync.webdavAllowLanHttpWarning': 'Warning: Plaintext HTTP sends your WebDAV credentials and mistake data unencrypted. Only enable for trusted local NAS/WebDAV servers (10.x / 172.16-31.x / 192.168.x / *.local).',
   'sync.supabaseHeader': 'Supabase Storage',
   'sync.supabaseUrl': 'Project URL',
   'sync.supabaseKey': 'Anon / Service Key',
@@ -1468,6 +1471,7 @@ const enUS: Record<TranslationKey, string> = {
   'settings.harmonyUpdate.sha256Label': 'Official SHA-256',
   'settings.harmonyUpdate.copySha256': 'Copy checksum',
   'settings.harmonyUpdate.sha256Copied': 'SHA-256 checksum copied',
+  'settings.harmonyUpdate.sha256CopyFailed': 'Failed to copy SHA-256 checksum. Please copy it manually.',
   'settings.harmonyUpdate.releaseNotes': 'Release Notes',
 
   // ---------------- Android In-App Update ----------------

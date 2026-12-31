@@ -74,10 +74,8 @@ async function hasValidZipMagicHeader(
 
   if (header.byteLength < 4) return false;
   if (header[0] !== 0x50 || header[1] !== 0x4b) return false;
-  return (
-    (header[2] === 0x03 && header[3] === 0x04) ||
-    (header[2] === 0x05 && header[3] === 0x06)
-  );
+  // 拒绝空压缩包 EOCD 头（PK\x05\x06），仅接受包含文件条目的本地文件头（PK\x03\x04）
+  return header[2] === 0x03 && header[3] === 0x04;
 }
 
 function formatZipLimitLabel(bytes: number): string {
@@ -605,6 +603,70 @@ export interface BuiltBackupZipArchive {
   missingLocalBlobs: string[];
 }
 
+interface BackupZipDraft {
+  zip: JSZip;
+  fileName: string;
+  totalQuestions: number;
+  activeQuestions: number;
+  blobCount: number;
+  missingLocalBlobs: string[];
+}
+
+/**
+ * 未加锁的内部备份 ZIP 草稿构建器（调用方必须已持有 withSyncOperationLock 与 withBlobGcSuspended）
+ */
+async function createBackupZipDraft(
+  onProgress?: (message: string) => void,
+): Promise<BackupZipDraft> {
+  onProgress?.('正在读取本地错题与文件夹数据...');
+  const [questions, folders] = await Promise.all([
+    db.questions.toArray(),
+    db.folders.toArray(),
+  ]);
+  // 明确仅导出题目、文件夹与对应图片，绝不导出 API Key / WebDAV 密码 / Supabase 密钥
+  const manifest: SyncManifest = {
+    version: 1,
+    updatedAt: Date.now(),
+    questions,
+    folders,
+  };
+
+  const zip = new JSZip();
+  zip.file('manifest.json', JSON.stringify(manifest, null, 2), {
+    compression: 'DEFLATE',
+  });
+
+  const referencedKeys = Array.from(collectReferencedBlobKeys(questions));
+  const blobsFolder = zip.folder('blobs');
+  const missingLocalBlobs: string[] = [];
+  let blobCount = 0;
+
+  onProgress?.(`正在打包 ${referencedKeys.length} 份图片资源...`);
+  for (let i = 0; i < referencedKeys.length; i += 1) {
+    const key = referencedKeys[i];
+    if (!isValidBlobKey(key)) {
+      continue;
+    }
+    const blob = await getBlob(key);
+    if (!blob) {
+      missingLocalBlobs.push(key);
+      continue;
+    }
+    // 图片本身已压缩，STORE 模式可大幅加速打包并降低移动端内存峰值
+    blobsFolder?.file(key, blob, { compression: 'STORE' });
+    blobCount += 1;
+  }
+
+  return {
+    zip,
+    fileName: buildBackupFileName(),
+    totalQuestions: questions.length,
+    activeQuestions: questions.filter((q) => !q.deleted).length,
+    blobCount,
+    missingLocalBlobs,
+  };
+}
+
 /**
  * 构建不含任何密钥/凭据的错题备份 ZIP 字节包（受互斥锁与 GC 挂起保护，供手动导出与 iOS 自动备份复用）
  */
@@ -613,55 +675,16 @@ export async function buildBackupZipArchive(
 ): Promise<BuiltBackupZipArchive> {
   return withSyncOperationLock(() =>
     withBlobGcSuspended(async () => {
-      onProgress?.('正在读取本地错题与文件夹数据...');
-      const [questions, folders] = await Promise.all([
-        db.questions.toArray(),
-        db.folders.toArray(),
-      ]);
-      // 明确仅导出题目、文件夹与对应图片，绝不导出 API Key / WebDAV 密码 / Supabase 密钥
-      const manifest: SyncManifest = {
-        version: 1,
-        updatedAt: Date.now(),
-        questions,
-        folders,
-      };
-
-      const zip = new JSZip();
-      zip.file('manifest.json', JSON.stringify(manifest, null, 2), {
-        compression: 'DEFLATE',
-      });
-
-      const referencedKeys = Array.from(collectReferencedBlobKeys(questions));
-      const blobsFolder = zip.folder('blobs');
-      const missingLocalBlobs: string[] = [];
-      let blobCount = 0;
-
-      onProgress?.(`正在打包 ${referencedKeys.length} 份图片资源...`);
-      for (let i = 0; i < referencedKeys.length; i += 1) {
-        const key = referencedKeys[i];
-        if (!isValidBlobKey(key)) {
-          continue;
-        }
-        const blob = await getBlob(key);
-        if (!blob) {
-          missingLocalBlobs.push(key);
-          continue;
-        }
-        // 图片本身已压缩，STORE 模式可大幅加速打包并降低移动端内存峰值
-        blobsFolder?.file(key, blob, { compression: 'STORE' });
-        blobCount += 1;
-      }
-
-      const zipBytes = await zip.generateAsync({ type: 'uint8array' });
-      const activeQuestions = questions.filter((q) => !q.deleted).length;
+      const draft = await createBackupZipDraft(onProgress);
+      const zipBytes = await draft.zip.generateAsync({ type: 'uint8array' });
       return {
         zipBytes,
         sizeBytes: zipBytes.byteLength,
-        fileName: buildBackupFileName(),
-        totalQuestions: questions.length,
-        activeQuestions,
-        blobCount,
-        missingLocalBlobs,
+        fileName: draft.fileName,
+        totalQuestions: draft.totalQuestions,
+        activeQuestions: draft.activeQuestions,
+        blobCount: draft.blobCount,
+        missingLocalBlobs: draft.missingLocalBlobs,
       };
     }),
   );
@@ -677,46 +700,8 @@ export async function exportBackupZip(
 ): Promise<ExportBackupResult> {
   return withSyncOperationLock(() =>
     withBlobGcSuspended(async () => {
-      onProgress?.('正在读取本地错题与文件夹数据...');
-      const [questions, folders] = await Promise.all([
-        db.questions.toArray(),
-        db.folders.toArray(),
-      ]);
-      // 明确仅导出题目、文件夹与对应图片，绝不导出 API Key / WebDAV 密码 / Supabase 密钥
-      const manifest: SyncManifest = {
-        version: 1,
-        updatedAt: Date.now(),
-        questions,
-        folders,
-      };
-
-      const zip = new JSZip();
-      zip.file('manifest.json', JSON.stringify(manifest, null, 2), {
-        compression: 'DEFLATE',
-      });
-
-      const referencedKeys = Array.from(collectReferencedBlobKeys(questions));
-      const blobsFolder = zip.folder('blobs');
-      const missingLocalBlobs: string[] = [];
-      let blobCount = 0;
-
-      onProgress?.(`正在打包 ${referencedKeys.length} 份图片资源...`);
-      for (let i = 0; i < referencedKeys.length; i += 1) {
-        const key = referencedKeys[i];
-        if (!isValidBlobKey(key)) {
-          continue;
-        }
-        const blob = await getBlob(key);
-        if (!blob) {
-          missingLocalBlobs.push(key);
-          continue;
-        }
-        // 图片本身已压缩，STORE 模式可大幅加速打包并降低移动端内存峰值
-        blobsFolder?.file(key, blob, { compression: 'STORE' });
-        blobCount += 1;
-      }
-
-      const fileName = buildBackupFileName();
+      const { zip, fileName, totalQuestions, activeQuestions, blobCount, missingLocalBlobs } =
+        await createBackupZipDraft(onProgress);
       let sizeBytes = 0;
 
       if (isNativeHarmonyPlatform()) {
@@ -804,14 +789,13 @@ export async function exportBackupZip(
         triggerWebBlobDownload(zipBlob, fileName);
       }
 
-      const activeQuestions = questions.filter((q) => !q.deleted).length;
       onProgress?.(`导出完成：${fileName}`);
       appLogger.info(
         'sync',
         `ZIP 备份导出完成 (${fileName})`,
         {
           activeQuestions,
-          totalQuestions: questions.length,
+          totalQuestions,
           blobCount,
           sizeKb: Math.round(sizeBytes / 1024),
           missingLocalBlobs: missingLocalBlobs.length,
@@ -822,7 +806,7 @@ export async function exportBackupZip(
       return {
         fileName,
         sizeBytes,
-        totalQuestions: questions.length,
+        totalQuestions,
         activeQuestions,
         blobCount,
         missingLocalBlobs,

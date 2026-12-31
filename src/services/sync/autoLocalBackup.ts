@@ -5,6 +5,7 @@ import {
   buildBackupZipArchive,
   createDexieZipBackupStore,
   importBackupZipWithStore,
+  MAX_ZIP_ARCHIVE_BYTES,
   type ImportBackupResult,
 } from './zipBackup';
 
@@ -59,6 +60,13 @@ function uint8ArrayToBase64(bytes: Uint8Array): string {
 
 function base64ToUint8Array(base64: string): Uint8Array {
   const clean = base64.replace(/\s+/g, '');
+  const padding = clean.endsWith('==') ? 2 : clean.endsWith('=') ? 1 : 0;
+  const estimatedBytes = Math.max(0, Math.floor((clean.length * 3) / 4) - padding);
+  if (estimatedBytes > MAX_ZIP_ARCHIVE_BYTES) {
+    throw new Error(
+      `待恢复备份包超过大小上限（${Math.round(MAX_ZIP_ARCHIVE_BYTES / (1024 * 1024))} MB），已拒绝解码`,
+    );
+  }
   const binary = atob(clean);
   const bytes = new Uint8Array(binary.length);
   for (let i = 0; i < binary.length; i += 1) {

@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from 'react';
+import { App as CapacitorApp } from '@capacitor/app';
 import { Capacitor, registerPlugin, type PluginListenerHandle } from '@capacitor/core';
 import { t } from '../../i18n';
 import { appLogger } from '../../utils/appLogger';
@@ -72,8 +73,10 @@ const INITIAL_STATE: AndroidUpdateState = {
 
 let state: AndroidUpdateState = { ...INITIAL_STATE };
 const listeners = new Set<() => void>();
-let progressListenerPromise: Promise<PluginListenerHandle | null> | null = null;
+let activeProgressListener: PluginListenerHandle | null = null;
+let appStateListenerPromise: Promise<PluginListenerHandle | null> | null = null;
 let runGeneration = 0;
+let activeDownloadGeneration: number | null = null;
 let userCancelled = false;
 
 function emit(patch: Partial<AndroidUpdateState>): void {
@@ -147,15 +150,54 @@ function extractErrorCode(err: unknown): string {
   return '';
 }
 
-function ensureProgressListener(): Promise<PluginListenerHandle | null> {
+function ensureAppStateListener(): Promise<PluginListenerHandle | null> {
   if (!isNativeAndroidUpdaterAvailable()) {
     return Promise.resolve(null);
   }
-  if (!progressListenerPromise) {
-    progressListenerPromise = NativeAndroidUpdater.addListener(
+  if (!appStateListenerPromise) {
+    appStateListenerPromise = CapacitorApp.addListener(
+      'appStateChange',
+      ({ isActive }) => {
+        if (isActive && state.phase === 'installing') {
+          resetAndroidUpdateState();
+        }
+      },
+    ).catch((err) => {
+      appLogger.warn('system', '注册 Android 更新前后台监听失败', {
+        error: err instanceof Error ? err.message : String(err),
+      });
+      appStateListenerPromise = null;
+      return null;
+    });
+  }
+  return appStateListenerPromise;
+}
+
+async function detachProgressListener(): Promise<void> {
+  const handle = activeProgressListener;
+  activeProgressListener = null;
+  if (handle) {
+    await handle.remove().catch(() => undefined);
+  }
+}
+
+async function ensureProgressListener(gen: number): Promise<PluginListenerHandle | null> {
+  if (!isNativeAndroidUpdaterAvailable()) {
+    return null;
+  }
+  await detachProgressListener();
+  if (gen !== runGeneration || activeDownloadGeneration !== gen) {
+    return null;
+  }
+  try {
+    const handle = await NativeAndroidUpdater.addListener(
       'downloadProgress',
       (ev) => {
-        if (userCancelled && state.phase === 'cancelled') {
+        if (
+          gen !== runGeneration ||
+          activeDownloadGeneration !== gen ||
+          userCancelled
+        ) {
           return;
         }
         if (state.phase !== 'downloading' && state.phase !== 'verifying') {
@@ -187,18 +229,23 @@ function ensureProgressListener(): Promise<PluginListenerHandle | null> {
           });
         }
       },
-    ).catch((err) => {
-      appLogger.warn('system', '注册 Android 更新进度监听失败', {
-        error: err instanceof Error ? err.message : String(err),
-      });
-      progressListenerPromise = null;
+    );
+    if (gen !== runGeneration || activeDownloadGeneration !== gen) {
+      await handle.remove().catch(() => undefined);
       return null;
+    }
+    activeProgressListener = handle;
+    return handle;
+  } catch (err) {
+    appLogger.warn('system', '注册 Android 更新进度监听失败', {
+      error: err instanceof Error ? err.message : String(err),
     });
+    return null;
   }
-  return progressListenerPromise;
 }
 
 async function launchInstaller(filePath: string, gen: number): Promise<void> {
+  void ensureAppStateListener();
   emit({ phase: 'installing', errorMessage: null });
   try {
     await NativeAndroidUpdater.installApk({ filePath });
@@ -276,7 +323,9 @@ export async function startAndroidInAppUpdate(release: AppReleaseInfo): Promise<
   }
 
   const gen = ++runGeneration;
+  activeDownloadGeneration = gen;
   userCancelled = false;
+  void ensureAppStateListener();
   emit({
     phase: 'downloading',
     percent: 0,
@@ -287,7 +336,7 @@ export async function startAndroidInAppUpdate(release: AppReleaseInfo): Promise<
     targetRelease: release,
   });
 
-  await ensureProgressListener();
+  await ensureProgressListener(gen);
   if (gen !== runGeneration || userCancelled) {
     return;
   }
@@ -301,6 +350,11 @@ export async function startAndroidInAppUpdate(release: AppReleaseInfo): Promise<
     if (gen !== runGeneration || userCancelled) {
       return;
     }
+
+    if (activeDownloadGeneration === gen) {
+      activeDownloadGeneration = null;
+    }
+    void detachProgressListener();
 
     emit({
       phase: 'verifying',
@@ -333,6 +387,10 @@ export async function startAndroidInAppUpdate(release: AppReleaseInfo): Promise<
     if (gen !== runGeneration) {
       return;
     }
+    if (activeDownloadGeneration === gen) {
+      activeDownloadGeneration = null;
+    }
+    void detachProgressListener();
     const code = extractErrorCode(err);
     if (userCancelled || code === 'CANCELLED') {
       emit({
@@ -369,6 +427,8 @@ export async function startAndroidInAppUpdate(release: AppReleaseInfo): Promise<
 export async function cancelAndroidUpdate(): Promise<void> {
   userCancelled = true;
   runGeneration += 1;
+  activeDownloadGeneration = null;
+  void detachProgressListener();
   if (state.phase === 'downloading' || state.phase === 'verifying') {
     emit({
       phase: 'cancelled',
@@ -437,5 +497,7 @@ export async function requestUnknownSourcesAndInstall(): Promise<void> {
 export function resetAndroidUpdateState(): void {
   userCancelled = false;
   runGeneration += 1;
+  activeDownloadGeneration = null;
+  void detachProgressListener();
   emit({ ...INITIAL_STATE });
 }
