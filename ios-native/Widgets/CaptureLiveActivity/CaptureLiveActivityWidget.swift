@@ -17,7 +17,7 @@ struct CaptureLiveActivityWidget: Widget {
                 state: context.state
             )
             .activityBackgroundTint(Color(.systemBackground).opacity(0.92))
-            .activitySystemActionTint(Color(red: 0.0, green: 0.40, blue: 0.80))
+            .activitySystemActionForegroundColor(Color(red: 0.0, green: 0.40, blue: 0.80))
         } dynamicIsland: { context in
             DynamicIsland {
                 DynamicIslandExpandedRegion(.leading) {
