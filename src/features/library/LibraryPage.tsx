@@ -27,6 +27,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
+import { isNativeIOSPlatform } from 'native-ios-kit';
 import { ModalShell } from '../../components/ModalShell';
 import { db, FOLDER_COLOR_PRESETS, softDeleteQuestions } from '../../db';
 import type { FolderItem, MistakeQuestion } from '../../types/schema';
@@ -535,7 +536,9 @@ export function LibraryPage({
       ? folderMap.get(activeFolder)?.color
       : undefined;
 
+  const isNativeIOSOnly = isNativeIOSPlatform();
   const isNativeIOS = hasNativeShellChrome();
+  const useNativeLibraryTopBar = isNativeIOS && !isNativeIOSOnly;
   const hasFloatingBar = validSelectedIds.length > 0;
 
   const handleRequestBatchDelete = useCallback(() => {
@@ -560,9 +563,9 @@ export function LibraryPage({
     setBatchDeleteOpen(true);
   }, [batchDeleting, validSelectedIds.length, isNativeIOS, t]);
 
-  // iOS 原生液态玻璃顶栏：左侧原生文件夹 Menu + 右侧选择/取消/打印（传入 tabIndex: 1 供原生切 Tab 零延迟复用；后台预热时待 Dexie 首帧就绪再写入真实缓存）
+  // iOS 主 Tab 改用页内 Web 液态玻璃同帧悬浮顶栏（零跨桥 IPC）；仅 HarmonyOS 继续复用原生 TopBar
   const nativeLibraryTopBar = useMemo(() => {
-    if (!isNativeIOS || !isTabActive || isLoading) return null;
+    if (!useNativeLibraryTopBar || !isTabActive || isLoading) return null;
 
     const folderMenuOptions: NativeTopBarMenuOption[] = [
       {
@@ -641,7 +644,7 @@ export function LibraryPage({
       },
     };
   }, [
-    isNativeIOS,
+    useNativeLibraryTopBar,
     isTabActive,
     isLoading,
     t,
@@ -864,8 +867,80 @@ export function LibraryPage({
         </div>
       )}
 
-      {/* 来源文件夹下拉菜单：通过 Portal 挂载至 document.body，Web / Android 共用 */}
-      {!isNativeIOS &&
+      {/* iOS 页内液态玻璃悬浮顶栏：与错题本主体同帧合成，零原生 TopBar IPC 往返；多选态切换为「取消」并保留原生底部操作栏 */}
+      {isNativeIOSOnly && (
+        <header
+          className="no-print pointer-events-none fixed inset-x-0 top-0 z-[30] flex items-center justify-between gap-2 px-4 pb-2"
+          style={{ paddingTop: 'calc(var(--safe-top) + 8px)' }}
+        >
+          <button
+            ref={folderTriggerRef}
+            type="button"
+            aria-haspopup="menu"
+            aria-expanded={folderMenuOpen}
+            onClick={() => {
+              void haptics.selection();
+              if (folderMenuOpen) {
+                closeFolderMenu(false);
+              } else {
+                openFolderMenu();
+              }
+            }}
+            className="pointer-events-auto lg-capsule inline-flex min-h-[40px] max-w-[60%] items-center gap-1.5 px-3.5 text-[15px] font-semibold text-[var(--lg-text)] transition-transform active:scale-[0.97]"
+          >
+            {activeFolderDotColor ? (
+              <span
+                className="h-2.5 w-2.5 shrink-0 rounded-full"
+                style={{ backgroundColor: activeFolderDotColor }}
+              />
+            ) : (
+              <Folder className="h-4 w-4 shrink-0 text-[var(--lg-accent)]" />
+            )}
+            <span className="truncate">{activeFolderTitle}</span>
+            <ChevronDown
+              className={`h-3.5 w-3.5 shrink-0 text-[var(--lg-text-secondary)] transition-transform duration-200 ${
+                folderMenuOpen ? 'rotate-180' : ''
+              }`}
+            />
+          </button>
+
+          <div className="pointer-events-auto lg-capsule inline-flex min-h-[40px] shrink-0 items-center overflow-hidden p-0.5">
+            {hasFloatingBar ? (
+              <button
+                type="button"
+                onClick={handleClearSelection}
+                className="inline-flex min-h-[36px] items-center rounded-full px-3.5 text-[15px] font-medium text-[var(--lg-accent)] active:opacity-60"
+              >
+                {t('common.cancel')}
+              </button>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  disabled={filteredQuestions.length === 0}
+                  onClick={handleToggleSelectFiltered}
+                  className="inline-flex min-h-[36px] items-center rounded-full px-3 text-[14.5px] font-medium text-[var(--lg-text)] active:opacity-60 disabled:opacity-35"
+                >
+                  {t('common.select')}
+                </button>
+                <span aria-hidden="true" className="h-4 w-px bg-[var(--lg-separator)]" />
+                <button
+                  type="button"
+                  onClick={() => onGoPrint([], activePrintFolderId)}
+                  title={t('library.printLayout')}
+                  aria-label={t('library.printLayout')}
+                  className="inline-flex h-9 w-9 items-center justify-center rounded-full text-[var(--lg-text)] active:opacity-60"
+                >
+                  <Printer className="h-[17px] w-[17px]" />
+                </button>
+              </>
+            )}
+          </div>
+        </header>
+      )}
+
+      {/* 来源文件夹下拉菜单：通过 Portal 挂载至 document.body，iOS / Web / Android 共用 */}
+      {!useNativeLibraryTopBar &&
         isTabActive &&
         folderMenuOpen &&
         folderMenuPos &&

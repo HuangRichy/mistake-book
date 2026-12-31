@@ -152,29 +152,25 @@ class TabErrorBoundary extends Component<TabErrorBoundaryProps, TabErrorBoundary
 }
 
 function getTabLayerStyle(isActive: boolean): CSSProperties {
-  return isActive
-    ? {
-        position: 'absolute',
-        inset: 0,
-        zIndex: 2,
-        opacity: 1,
-        visibility: 'visible',
-        pointerEvents: 'auto',
-        transform: 'translate3d(0, 0, 0)',
-        backgroundColor: 'var(--lg-page-bg)',
-        overflow: 'hidden',
-      }
-    : {
-        position: 'absolute',
-        inset: 0,
-        zIndex: 0,
-        opacity: 0,
-        visibility: 'hidden',
-        pointerEvents: 'none',
-        transform: 'translate3d(-200vw, 0, 0)',
-        backgroundColor: 'var(--lg-page-bg)',
-        overflow: 'hidden',
-      };
+  return {
+    position: 'absolute',
+    inset: 0,
+    zIndex: isActive ? 2 : 0,
+    pointerEvents: isActive ? 'auto' : 'none',
+    transform: 'translate3d(0, 0, 0)',
+    backgroundColor: 'var(--lg-page-bg)',
+    overflow: 'hidden',
+  };
+}
+
+function syncInertAttr(el: HTMLDivElement | null, isInert: boolean): void {
+  if (!el) return;
+  (el as HTMLDivElement & { inert: boolean }).inert = isInert;
+  if (isInert) {
+    el.setAttribute('inert', '');
+  } else {
+    el.removeAttribute('inert');
+  }
 }
 
 /**
@@ -268,6 +264,7 @@ export function App() {
   const [printFolderId, setPrintFolderId] = useState<string | null>(null);
   const [isScrolled, setIsScrolled] = useState(false);
   const topScrollEdgeRef = useRef<HTMLDivElement | null>(null);
+  const libraryTopEdgeRef = useRef<HTMLDivElement | null>(null);
   const [exitToastVisible, setExitToastVisible] = useState(false);
   const hasCapturePages = useHasCapturePages();
   const autoUpdateState = useAutoUpdateState();
@@ -445,21 +442,33 @@ export function App() {
     settings: 0,
   });
 
-  const syncTopScrollVisual = useCallback((y: number, hideEdge = false) => {
-    const opacity = hideEdge ? 0 : Math.min(1, Math.max(0, y / 28));
-    if (topScrollEdgeRef.current) {
-      topScrollEdgeRef.current.style.opacity = String(opacity);
-    }
-    const nextScrolled = !hideEdge && y > 54;
-    setIsScrolled((prev) => (prev === nextScrolled ? prev : nextScrolled));
-  }, []);
+  const syncTopScrollVisual = useCallback(
+    (y: number, hideEdge = false, targetTab?: TabKey) => {
+      const resolvedTab = targetTab ?? activeTabRef.current;
+      const opacity = hideEdge ? 0 : Math.min(1, Math.max(0, y / 28));
+      const hideGlobalForIosLibrary = isNativeIOS && resolvedTab === 'library';
+      if (topScrollEdgeRef.current) {
+        topScrollEdgeRef.current.style.opacity = hideGlobalForIosLibrary ? '0' : String(opacity);
+      }
+      if (resolvedTab === 'library' && libraryTopEdgeRef.current) {
+        libraryTopEdgeRef.current.style.opacity = String(opacity);
+      }
+      const nextScrolled = !hideEdge && y > 54;
+      setIsScrolled((prev) => (prev === nextScrolled ? prev : nextScrolled));
+    },
+    [isNativeIOS],
+  );
 
   const handleTabScroll = useCallback(
     (tab: NavTabKey, e: UIEvent<HTMLDivElement>) => {
       const y = e.currentTarget.scrollTop;
       tabScrollTopsRef.current[tab] = y;
+      if (tab === 'library' && libraryTopEdgeRef.current) {
+        const libOpacity = Math.min(1, Math.max(0, y / 28));
+        libraryTopEdgeRef.current.style.opacity = String(libOpacity);
+      }
       if (activeTabRef.current === tab && !isPrintPreviewRef.current) {
-        syncTopScrollVisual(y, isTabBarHiddenRef.current || isSettingsSubpageOpenRef.current);
+        syncTopScrollVisual(y, isTabBarHiddenRef.current || isSettingsSubpageOpenRef.current, tab);
       }
     },
     [syncTopScrollVisual],
@@ -486,7 +495,7 @@ export function App() {
 
     const y = tabScrollRefs.current[activeTab]?.scrollTop ?? tabScrollTopsRef.current[activeTab] ?? 0;
     tabScrollTopsRef.current[activeTab] = y;
-    syncTopScrollVisual(y, isTabBarHidden || isSettingsSubpageOpen);
+    syncTopScrollVisual(y, isTabBarHidden || isSettingsSubpageOpen, activeTab);
   }, [isPrintPreview, activeTab, isTabBarHidden, isSettingsSubpageOpen, syncTopScrollVisual]);
 
   // 切换 Tab 时各容器天然保持自身滚动位置，同步更新顶栏状态；再次点击当前 Tab 平滑滚回顶部
@@ -518,9 +527,13 @@ export function App() {
         setVisitedTabs((prev) => (prev[nextTab] ? prev : { ...prev, [nextTab]: true }));
         const nextY =
           tabScrollRefs.current[nextTab]?.scrollTop ?? tabScrollTopsRef.current[nextTab] ?? 0;
-        syncTopScrollVisual(nextY, isTabBarHiddenRef.current || isSettingsSubpageOpenRef.current);
+        syncTopScrollVisual(
+          nextY,
+          isTabBarHiddenRef.current || isSettingsSubpageOpenRef.current,
+          nextTab,
+        );
       } else {
-        syncTopScrollVisual(0, true);
+        syncTopScrollVisual(0, true, nextTab);
       }
       const nextNavIdx = NAV_TAB_KEYS.indexOf(nextTab as NavTabKey);
       if (nextNavIdx >= 0) {
@@ -1023,10 +1036,17 @@ export function App() {
             <>
               <TopScrollEdge
                 ref={topScrollEdgeRef}
-                data-hidden={hideMainChromeEdges ? 'true' : undefined}
+                data-hidden={
+                  hideMainChromeEdges || (isNativeIOS && activeTab === 'library')
+                    ? 'true'
+                    : undefined
+                }
                 style={{
                   opacity: 0,
-                  visibility: hideMainChromeEdges ? 'hidden' : undefined,
+                  visibility:
+                    hideMainChromeEdges || (isNativeIOS && activeTab === 'library')
+                      ? 'hidden'
+                      : undefined,
                 }}
                 className={`${isNativeIOS ? 'ios-scroll-edge-top' : 'lg-fade-top'} no-print`}
               />
@@ -1127,6 +1147,7 @@ export function App() {
           {visitedTabs.capture && (
             <TabActiveProvider active={activeTab === 'capture'}>
               <div
+                ref={(el) => syncInertAttr(el, activeTab !== 'capture')}
                 style={getTabLayerStyle(activeTab === 'capture')}
                 aria-hidden={activeTab === 'capture' ? undefined : true}
               >
@@ -1135,7 +1156,7 @@ export function App() {
                     tabScrollRefs.current.capture = el;
                   }}
                   onScroll={(e) => handleTabScroll('capture', e)}
-                  className="h-full w-full overflow-y-auto overflow-x-hidden overscroll-y-contain"
+                  className="h-full w-full overflow-y-auto overflow-x-hidden overscroll-y-contain bg-[var(--lg-page-bg)]"
                 >
                   <div className={tabInnerPaddingClass}>
                     {!isAndroidM3 && !hasCapturePages && (
@@ -1172,15 +1193,25 @@ export function App() {
           {visitedTabs.library && (
             <TabActiveProvider active={activeTab === 'library'}>
               <div
+                ref={(el) => syncInertAttr(el, activeTab !== 'library')}
                 style={getTabLayerStyle(activeTab === 'library')}
                 aria-hidden={activeTab === 'library' ? undefined : true}
               >
+                {isNativeIOS && !isHarmonyDesign && (
+                  <TopScrollEdge
+                    ref={libraryTopEdgeRef}
+                    position="absolute"
+                    zIndexClass="z-[25]"
+                    style={{ opacity: 0 }}
+                    className="no-print"
+                  />
+                )}
                 <div
                   ref={(el) => {
                     tabScrollRefs.current.library = el;
                   }}
                   onScroll={(e) => handleTabScroll('library', e)}
-                  className="h-full w-full overflow-y-auto overflow-x-hidden overscroll-y-contain"
+                  className="h-full w-full overflow-y-auto overflow-x-hidden overscroll-y-contain bg-[var(--lg-page-bg)]"
                 >
                   <div className={tabInnerPaddingClass}>
                     <LibraryPage
@@ -1199,6 +1230,7 @@ export function App() {
           {visitedTabs.settings && (
             <TabActiveProvider active={activeTab === 'settings'}>
               <div
+                ref={(el) => syncInertAttr(el, activeTab !== 'settings')}
                 style={getTabLayerStyle(activeTab === 'settings')}
                 aria-hidden={activeTab === 'settings' ? undefined : true}
               >
