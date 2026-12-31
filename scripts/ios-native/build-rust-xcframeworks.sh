@@ -159,7 +159,7 @@ echo "==> Generating UniFFI Swift bindings"
 BINDINGS_DIR="$WORK_DIR/uniffi-swift"
 CORE_HEADERS_DIR="$WORK_DIR/headers-mistake-core"
 SIGNER_HEADERS_DIR="$WORK_DIR/headers-ios-signer"
-mkdir -p "$BINDINGS_DIR" "$CORE_HEADERS_DIR" "$SIGNER_HEADERS_DIR" "$OUT_SWIFT_DIR" "$OUT_FRAMEWORKS_DIR"
+mkdir -p "$BINDINGS_DIR" "$CORE_HEADERS_DIR/MistakeCoreFFI" "$SIGNER_HEADERS_DIR/MistakeBookSigner" "$OUT_SWIFT_DIR" "$OUT_FRAMEWORKS_DIR"
 
 (
   cd "$CORE_DIR"
@@ -181,11 +181,11 @@ for required in mistake_core.swift MistakeCoreFFI.h module.modulemap; do
 done
 
 cp "$BINDINGS_DIR/mistake_core.swift" "$OUT_SWIFT_DIR/mistake_core.swift"
-cp "$BINDINGS_DIR/MistakeCoreFFI.h" "$CORE_HEADERS_DIR/MistakeCoreFFI.h"
-cp "$BINDINGS_DIR/module.modulemap" "$CORE_HEADERS_DIR/module.modulemap"
+cp "$BINDINGS_DIR/MistakeCoreFFI.h" "$CORE_HEADERS_DIR/MistakeCoreFFI/MistakeCoreFFI.h"
+cp "$BINDINGS_DIR/module.modulemap" "$CORE_HEADERS_DIR/MistakeCoreFFI/module.modulemap"
 
-cp "$SIGNER_DIR/include/mistakebook_signer.h" "$SIGNER_HEADERS_DIR/mistakebook_signer.h"
-cp "$SIGNER_DIR/include/module.modulemap" "$SIGNER_HEADERS_DIR/module.modulemap"
+cp "$SIGNER_DIR/include/mistakebook_signer.h" "$SIGNER_HEADERS_DIR/MistakeBookSigner/mistakebook_signer.h"
+cp "$SIGNER_DIR/include/module.modulemap" "$SIGNER_HEADERS_DIR/MistakeBookSigner/module.modulemap"
 
 echo "==> Prelinking static archives to isolate internal symbols"
 CORE_EXPORT_REGEX='^_(ffi_mistake_core_|uniffi_mistake_core_)'

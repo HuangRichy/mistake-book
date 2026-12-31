@@ -23,6 +23,12 @@ settings:
       - "$(PROJECT_DIR)/Frameworks"
     HEADER_SEARCH_PATHS:
       - "$(inherited)"
+      - "$(BUILT_PRODUCTS_DIR)/include/MistakeCoreFFI"
+      - "$(BUILT_PRODUCTS_DIR)/include/MistakeBookSigner"
+    SWIFT_INCLUDE_PATHS:
+      - "$(inherited)"
+      - "$(BUILT_PRODUCTS_DIR)/include/MistakeCoreFFI"
+      - "$(BUILT_PRODUCTS_DIR)/include/MistakeBookSigner"
     SWIFT_STRICT_CONCURRENCY: minimal
     GENERATE_INFOPLIST_FILE: "NO"
 
