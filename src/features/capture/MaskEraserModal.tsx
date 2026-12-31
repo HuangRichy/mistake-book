@@ -14,6 +14,7 @@ import {
   ZoomOut,
 } from 'lucide-react';
 import { LiquidSegmented } from '../../components/LiquidSegmented';
+import { useDisableSwipeBack } from '../../components/SwipeBackContainer';
 import { useViewportMode } from '../../hooks/useViewportMode';
 import { t as translate, useI18n, type TranslationKey } from '../../i18n';
 import { useBackHandler } from '../../utils/androidBack';
@@ -152,6 +153,7 @@ export function MaskEraserModal({
   const isTabActive = useIsTabActive();
   const effectiveOpen = open && isTabActive;
   useHideNativeTabBar(effectiveOpen);
+  useDisableSwipeBack(effectiveOpen);
 
   const dialogRef = useRef<HTMLDialogElement | null>(null);
   const workspaceRef = useRef<HTMLDivElement | null>(null);
@@ -973,13 +975,13 @@ export function MaskEraserModal({
 
           <div className="flex shrink-0 items-center gap-1">
             {!loading && !loadError && (
-              <div className="flex items-center gap-0.5 rounded-full bg-[var(--lg-surface-secondary)] px-1 py-0.5">
+              <div className="flex items-center gap-2 rounded-full bg-[var(--lg-surface-secondary)] px-1.5 py-0.5">
                 <button
                   type="button"
                   disabled={zoom <= MIN_ZOOM + 0.01}
                   onClick={() => applyZoomStep(zoom - 0.5)}
                   aria-label={t('eraser.zoomOutAria')}
-                  className="flex h-7 w-7 items-center justify-center rounded-full text-[var(--lg-text-secondary)] active:bg-[var(--lg-surface-tertiary)] disabled:opacity-35"
+                  className="relative flex h-7 w-7 items-center justify-center rounded-full text-[var(--lg-text-secondary)] active:bg-[var(--lg-surface-tertiary)] disabled:opacity-35 after:absolute after:-inset-y-2 after:-left-2 after:-right-1 after:content-['']"
                 >
                   <ZoomOut className="h-3.5 w-3.5" />
                 </button>
@@ -989,7 +991,7 @@ export function MaskEraserModal({
                   onClick={resetView}
                   title={t('eraser.resetView')}
                   aria-label={t('eraser.resetView')}
-                  className="min-w-[40px] rounded-full px-1.5 py-1 text-[11px] font-semibold tabular-nums text-[var(--lg-text)] active:bg-[var(--lg-surface-tertiary)] disabled:opacity-75"
+                  className="relative min-w-[40px] rounded-full px-1.5 py-1 text-[11px] font-semibold tabular-nums text-[var(--lg-text)] active:bg-[var(--lg-surface-tertiary)] disabled:opacity-75 after:absolute after:-inset-y-2 after:inset-x-0 after:content-['']"
                 >
                   {zoom.toFixed(1)}×
                 </button>
@@ -998,7 +1000,7 @@ export function MaskEraserModal({
                   disabled={zoom >= MAX_ZOOM - 0.01}
                   onClick={() => applyZoomStep(zoom + 0.5)}
                   aria-label={t('eraser.zoomInAria')}
-                  className="flex h-7 w-7 items-center justify-center rounded-full text-[var(--lg-text-secondary)] active:bg-[var(--lg-surface-tertiary)] disabled:opacity-35"
+                  className="relative flex h-7 w-7 items-center justify-center rounded-full text-[var(--lg-text-secondary)] active:bg-[var(--lg-surface-tertiary)] disabled:opacity-35 after:absolute after:-inset-y-2 after:-left-1 after:-right-2 after:content-['']"
                 >
                   <ZoomIn className="h-3.5 w-3.5" />
                 </button>
@@ -1012,7 +1014,11 @@ export function MaskEraserModal({
                 void haptics.impactLight();
                 onClose();
               }}
-              className={isAndroidM3 ? 'm3-icon-btn' : 'lg-icon-btn'}
+              className={
+                isAndroidM3
+                  ? 'm3-icon-btn'
+                  : "lg-icon-btn relative after:absolute after:-inset-1.5 after:content-['']"
+              }
             >
               <X className="h-4 w-4" />
             </button>
@@ -1116,7 +1122,7 @@ export function MaskEraserModal({
                   type="button"
                   onClick={() => setSaveError(null)}
                   aria-label={t('capture.toolbar.closeSaveError')}
-                  className="shrink-0 rounded-full p-1 text-[var(--lg-text-secondary)] active:opacity-65"
+                  className="relative shrink-0 rounded-full p-1 text-[var(--lg-text-secondary)] active:opacity-65 after:absolute after:-inset-[11px] after:content-['']"
                 >
                   <X className="h-3.5 w-3.5" />
                 </button>
@@ -1245,7 +1251,7 @@ export function MaskEraserModal({
                     onClick={handleUndo}
                     title={t('eraser.undoTitle')}
                     aria-label={t('eraser.undoShort')}
-                    className="lg-pill-btn h-8 px-2.5 text-[12px] font-medium tabular-nums"
+                    className="lg-pill-btn relative h-8 px-2.5 text-[12px] font-medium tabular-nums after:absolute after:-inset-y-1.5 after:inset-x-0 after:content-['']"
                   >
                     <Undo2 className="h-3.5 w-3.5" />
                     <span>{undoDepth > 0 ? undoDepth : t('eraser.undoShort')}</span>
@@ -1257,7 +1263,7 @@ export function MaskEraserModal({
                     onClick={handleRedo}
                     title={t('eraser.redo')}
                     aria-label={t('eraser.redo')}
-                    className="lg-pill-btn h-8 px-2.5 text-[12px] font-medium"
+                    className="lg-pill-btn relative h-8 px-2.5 text-[12px] font-medium after:absolute after:-inset-y-1.5 after:inset-x-0 after:content-['']"
                   >
                     <Redo2 className="h-3.5 w-3.5" />
                     <span className="hidden sm:inline">{t('eraser.redo')}</span>
@@ -1269,7 +1275,7 @@ export function MaskEraserModal({
                     onClick={handleResetToBase}
                     title={t('eraser.resetTitle')}
                     aria-label={t('eraser.resetAria')}
-                    className="lg-pill-btn h-8 px-2.5 text-[12px] font-medium"
+                    className="lg-pill-btn relative h-8 px-2.5 text-[12px] font-medium after:absolute after:-inset-y-1.5 after:inset-x-0 after:content-['']"
                   >
                     <RotateCcw className="h-3.5 w-3.5" />
                     <span>{t('eraser.restoreOriginal')}</span>
@@ -1282,8 +1288,8 @@ export function MaskEraserModal({
                   onClick={() => void handleApply()}
                   className={
                     isAndroidM3
-                      ? 'm3-btn-filled min-h-[34px] px-4 text-[13px]'
-                      : 'lg-primary-pill h-8 px-4 text-[13px] font-semibold'
+                      ? "m3-btn-filled relative min-h-[34px] px-4 text-[13px] after:absolute after:-inset-y-[5px] after:inset-x-0 after:content-['']"
+                      : "lg-primary-pill relative h-8 px-4 text-[13px] font-semibold after:absolute after:-inset-y-1.5 after:inset-x-0 after:content-['']"
                   }
                 >
                   {applying ? (

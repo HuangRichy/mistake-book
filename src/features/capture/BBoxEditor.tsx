@@ -10,6 +10,7 @@ import {
   X,
   Zap,
 } from 'lucide-react';
+import { useDisableSwipeBack } from '../../components/SwipeBackContainer';
 import { useI18n, type TranslationKey } from '../../i18n';
 import type { OnnxLayoutBlock, OnnxLayoutCategory } from '../../services/layout';
 import type { BBox } from '../../types/schema';
@@ -261,6 +262,7 @@ export function BBoxEditor({
 }: BBoxEditorProps) {
   const { t } = useI18n();
   const caps = usePlatformCapabilities();
+  useDisableSwipeBack(!disabled);
   const overlayRef = useRef<HTMLDivElement | null>(null);
   const boxDomRefs = useRef<Map<string, HTMLDivElement>>(new Map());
   const drawPreviewRef = useRef<HTMLDivElement | null>(null);
@@ -1476,7 +1478,7 @@ export function BBoxEditor({
                       void haptics.impactLight();
                       onDeleteQuestion(q.tempId);
                     }}
-                    className={`bbox-no-callout absolute z-30 flex h-6 w-6 items-center justify-center rounded-full bg-[var(--lg-red-fill)] text-white shadow-md active:scale-90 ${
+                    className={`bbox-no-callout absolute z-30 flex h-6 w-6 items-center justify-center rounded-full bg-[var(--lg-red-fill)] text-white shadow-md active:scale-90 after:absolute after:-inset-2.5 after:content-[''] ${
                       nearTop ? 'top-1' : '-top-6'
                     } ${nearRight ? 'right-1' : '-right-2.5'}`}
                   >
@@ -1640,7 +1642,7 @@ export function BBoxEditor({
                           void haptics.impactLight();
                           onDeleteFigure(q.tempId, fig.id);
                         }}
-                        className="ml-0.5 inline-flex h-4 w-4 items-center justify-center rounded-full bg-black/25 hover:bg-black/40"
+                        className="relative ml-0.5 inline-flex h-4 w-4 items-center justify-center rounded-full bg-black/25 hover:bg-black/40 after:absolute after:-inset-3.5 after:content-['']"
                       >
                         <X className="h-2.5 w-2.5" />
                       </button>

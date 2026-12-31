@@ -9,24 +9,19 @@ import type {
 } from '../../types/schema';
 import { isValidBlobKey } from '../../utils/id';
 import { computeManifestHash, SyncConflictError } from './syncErrors';
-import type { ExtendedSyncProvider } from './webdavAdapter';
+import { isAllowedSyncUrl, type ExtendedSyncProvider } from './webdavAdapter';
 
 export type SupabaseSyncConfig = NonNullable<SyncConfig['supabase']>;
 
 const MANIFEST_OBJECT_PATH = 'manifest.json';
 const BLOBS_PREFIX = 'blobs';
+const MAX_LIST_REMOTE_BLOB_PAGES = 200;
 
 /**
- * 校验 Supabase / MemFire 项目 URL 是否为合法的 http/https 地址
+ * 校验 Supabase / MemFire 项目 URL 是否为安全的 https 或本地/局域网 http 地址
  */
 function isValidHttpUrl(rawUrl: string): boolean {
-  if (!rawUrl) return false;
-  try {
-    const parsed = new URL(rawUrl);
-    return parsed.protocol === 'http:' || parsed.protocol === 'https:';
-  } catch {
-    return false;
-  }
+  return isAllowedSyncUrl(rawUrl);
 }
 
 /**
@@ -244,14 +239,13 @@ export class SupabaseSyncProvider implements ExtendedSyncProvider {
         throw new SyncConflictError('Supabase 远端清单已被其他设备创建（并发冲突）');
       }
       if (latestRemote) {
-        if (
-          options.expectedRevision != null &&
-          latestRemote.revision != null &&
-          latestRemote.revision !== options.expectedRevision
-        ) {
-          throw new SyncConflictError(
-            `Supabase 清单修订号冲突（期望 ${options.expectedRevision}，远端 ${latestRemote.revision}）`,
-          );
+        if (options.expectedRevision != null) {
+          const remoteRev = latestRemote.revision ?? 0;
+          if (remoteRev !== options.expectedRevision) {
+            throw new SyncConflictError(
+              `Supabase 清单修订号冲突（期望 ${options.expectedRevision}，远端 ${remoteRev}）`,
+            );
+          }
         }
         if (
           options.expectedEtag &&
@@ -347,53 +341,55 @@ export class SupabaseSyncProvider implements ExtendedSyncProvider {
   }
 
   /**
-   * 分页列举 Bucket 下 blobs/ 目录内已存在的全部对象名称，支撑严格增量上传
+   * 分页列举 Bucket 下 blobs/ 目录内已存在的全部对象名称，支撑严格增量上传。
+   * 最多分页 200 页，遇到非 404 错误立即抛错避免静默全量重传或误判。
    */
   async listRemoteBlobs(): Promise<Set<string> | null> {
-    try {
-      const client = this.getClient();
-      const existing = new Set<string>();
-      const pageSize = 1000;
-      let offset = 0;
+    const client = this.getClient();
+    const existing = new Set<string>();
+    const pageSize = 1000;
+    let offset = 0;
 
-      while (true) {
-        const { data, error } = await client.storage
-          .from(this.bucket)
-          .list(BLOBS_PREFIX, {
-            limit: pageSize,
-            offset,
-          });
+    for (let page = 0; page < MAX_LIST_REMOTE_BLOB_PAGES; page += 1) {
+      const { data, error } = await client.storage
+        .from(this.bucket)
+        .list(BLOBS_PREFIX, {
+          limit: pageSize,
+          offset,
+        });
 
-        if (error) {
-          if (isNotFoundError(error)) {
-            return existing;
-          }
-          return null;
+      if (error) {
+        if (isNotFoundError(error)) {
+          return existing;
         }
-
-        if (!data || data.length === 0) {
-          break;
-        }
-
-        for (const item of data) {
-          if (
-            item.name &&
-            item.name !== '.emptyFolderPlaceholder' &&
-            isValidBlobKey(item.name)
-          ) {
-            existing.add(item.name);
-          }
-        }
-
-        if (data.length < pageSize) {
-          break;
-        }
-        offset += pageSize;
+        throw new Error(
+          t('syncAdapter.supabase.bucketAccessFailed', {
+            bucket: this.bucket,
+            detail: formatSupabaseError(error, t('syncAdapter.common.unknownError')),
+          }),
+        );
       }
 
-      return existing;
-    } catch {
-      return null;
+      if (!data || data.length === 0) {
+        break;
+      }
+
+      for (const item of data) {
+        if (
+          item.name &&
+          item.name !== '.emptyFolderPlaceholder' &&
+          isValidBlobKey(item.name)
+        ) {
+          existing.add(item.name);
+        }
+      }
+
+      if (data.length < pageSize) {
+        break;
+      }
+      offset += pageSize;
     }
+
+    return existing;
   }
 }

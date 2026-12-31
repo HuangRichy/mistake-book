@@ -51,7 +51,7 @@ const EMAIL_RE = /\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g;
 const HOME_DIR_POSIX_RE = /\/(Users|home)\/[^/\s"'`<>()]+/g;
 const HOME_DIR_WIN_RE = /([A-Za-z]:(?:\\{1,2}|\/)Users(?:\\{1,2}|\/))[^\\/\s"'`<>()]+/gi;
 const BUILD_PATH_RE =
-  /(?:[A-Za-z]:\\(?:Users\\runneradmin|a)\\[^\s"'`<>()]*|\/(?:home|Users)\/runner\/[^\s"'`<>()]*|(?:~\/)?\.cargo[\\/]registry[\\/][^\s"'`<>()]*)/gi;
+  /(?:[A-Za-z]:(?:\\{1,2}|\/)(?:Users(?:\\{1,2}|\/)runneradmin|a)(?:\\{1,2}|\/)[^\s"'`<>()]*|\/(?:home|Users)\/runner\/[^\s"'`<>()]*|(?:~\/)?\.cargo[\\/]registry[\\/][^\s"'`<>()]*)/gi;
 
 function foldBuildPath(match: string): string {
   const segments = match.split(/[\\/]/).filter((part) => part.length > 0);

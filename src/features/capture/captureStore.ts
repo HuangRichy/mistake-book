@@ -1,4 +1,4 @@
-import { useSyncExternalStore } from 'react';
+import { useRef, useSyncExternalStore } from 'react';
 import {
   db,
   DEFAULT_ADVANCED_CAPTURE_CONFIG,
@@ -462,6 +462,141 @@ function syncCaptureNativeSession(options?: {
   }
 }
 
+const CAPTURE_DRAFT_META_KEY = 'capture_draft_metadata_v1';
+const CAPTURE_DRAFT_PERSIST_DEBOUNCE_MS = 1200;
+
+export interface PersistedCaptureDraftPageMeta {
+  id: string;
+  fileName: string;
+  status: PageTask['status'];
+  errorMessage?: string | null;
+  questions: Array<
+    Pick<
+      DraftQuestion,
+      | 'tempId'
+      | 'questionBBox'
+      | 'renderMode'
+      | 'cropCleanMode'
+      | 'subject'
+      | 'tags'
+      | 'markdownContent'
+      | 'figures'
+      | 'answerSpaceMm'
+      | 'selected'
+      | 'isMarked'
+      | 'markReason'
+    >
+  >;
+}
+
+export interface PersistedCaptureDraftMetadata {
+  version: 1;
+  updatedAt: number;
+  activePageId: string | null;
+  targetFolderId?: string;
+  pages: PersistedCaptureDraftPageMeta[];
+}
+
+let draftPersistTimer: ReturnType<typeof setTimeout> | null = null;
+
+function buildCaptureDraftMetadataSnapshot(): PersistedCaptureDraftMetadata {
+  return {
+    version: 1,
+    updatedAt: Date.now(),
+    activePageId: state.activePageId,
+    targetFolderId: state.targetFolderId,
+    pages: state.pages.map((page) => ({
+      id: page.id,
+      fileName: page.fileName,
+      status: page.status,
+      ...(page.errorMessage ? { errorMessage: page.errorMessage } : {}),
+      questions: page.questions.map((q) => ({
+        tempId: q.tempId,
+        questionBBox: q.questionBBox,
+        renderMode: q.renderMode,
+        cropCleanMode: q.cropCleanMode,
+        subject: q.subject,
+        tags: q.tags,
+        markdownContent: q.markdownContent,
+        figures: q.figures,
+        answerSpaceMm: q.answerSpaceMm,
+        selected: q.selected,
+        isMarked: q.isMarked,
+        ...(q.markReason ? { markReason: q.markReason } : {}),
+      })),
+    })),
+  };
+}
+
+/**
+ * 立即将当前多页拍题草稿元数据持久化至 IndexedDB（供进程被回收后恢复元数据）
+ */
+export async function persistCaptureDraftMetadata(): Promise<void> {
+  if (typeof indexedDB === 'undefined') return;
+  try {
+    if (state.pages.length === 0) {
+      await db.meta.delete(CAPTURE_DRAFT_META_KEY);
+      return;
+    }
+    await db.meta.put({
+      key: CAPTURE_DRAFT_META_KEY,
+      value: buildCaptureDraftMetadataSnapshot(),
+      updatedAt: Date.now(),
+    });
+  } catch {
+    // 忽略存储受限或事务异常，绝不阻塞主流程
+  }
+}
+
+function scheduleCaptureDraftMetadataPersist(): void {
+  if (draftPersistTimer !== null) {
+    clearTimeout(draftPersistTimer);
+  }
+  draftPersistTimer = setTimeout(() => {
+    draftPersistTimer = null;
+    void persistCaptureDraftMetadata();
+  }, CAPTURE_DRAFT_PERSIST_DEBOUNCE_MS);
+}
+
+/**
+ * 读取进程被系统回收前持久化的多页拍题草稿元数据
+ */
+export async function loadCaptureDraftMetadata(): Promise<PersistedCaptureDraftMetadata | null> {
+  if (typeof indexedDB === 'undefined') return null;
+  try {
+    const record = await db.meta.get(CAPTURE_DRAFT_META_KEY);
+    const val = record?.value as Partial<PersistedCaptureDraftMetadata> | undefined;
+    if (!val || val.version !== 1 || !Array.isArray(val.pages)) {
+      return null;
+    }
+    return {
+      version: 1,
+      updatedAt: typeof val.updatedAt === 'number' ? val.updatedAt : 0,
+      activePageId: typeof val.activePageId === 'string' ? val.activePageId : null,
+      targetFolderId: typeof val.targetFolderId === 'string' ? val.targetFolderId : undefined,
+      pages: val.pages,
+    };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * 清除已持久化的多页拍题草稿元数据
+ */
+export async function clearCaptureDraftMetadata(): Promise<void> {
+  if (draftPersistTimer !== null) {
+    clearTimeout(draftPersistTimer);
+    draftPersistTimer = null;
+  }
+  if (typeof indexedDB === 'undefined') return;
+  try {
+    await db.meta.delete(CAPTURE_DRAFT_META_KEY);
+  } catch {
+    // ignore
+  }
+}
+
 function emitChange(): void {
   listeners.forEach((listener) => listener());
   if (nativeCaptureSession.active && hasAnyActiveCaptureWork()) {
@@ -471,12 +606,16 @@ function emitChange(): void {
 
 function setState(patch: Partial<CaptureStoreSnapshot>): void {
   state = { ...state, ...patch };
+  if ('pages' in patch || 'activePageId' in patch || 'targetFolderId' in patch) {
+    scheduleCaptureDraftMetadataPersist();
+  }
   emitChange();
 }
 
 function updatePages(updater: (prev: PageTask[]) => PageTask[]): PageTask[] {
   const next = updater(state.pages);
   state = { ...state, pages: next };
+  scheduleCaptureDraftMetadataPersist();
   emitChange();
   return next;
 }
@@ -519,6 +658,107 @@ export function useHasCapturePages(): boolean {
     subscribe,
     getHasCapturePagesSnapshot,
     getServerHasCapturePagesSnapshot,
+  );
+}
+
+/**
+ * 细粒度选择器：仅在 activePageId 变化时重渲染
+ */
+export function useCaptureActivePageId(): string | null {
+  return useSyncExternalStore(
+    subscribe,
+    () => state.activePageId,
+    () => null,
+  );
+}
+
+/**
+ * 细粒度选择器：仅在页面数量变化时重渲染
+ */
+export function useCapturePageCount(): number {
+  return useSyncExternalStore(
+    subscribe,
+    () => state.pages.length,
+    () => 0,
+  );
+}
+
+/**
+ * 细粒度选择器：仅在目标文件夹变化时重渲染
+ */
+export function useCaptureTargetFolderId(): string | undefined {
+  return useSyncExternalStore(
+    subscribe,
+    () => state.targetFolderId,
+    () => undefined,
+  );
+}
+
+/**
+ * 细粒度选择器：仅在指定 pageId 的页面对象引用变化时重渲染
+ */
+export function useCapturePageById(pageId: string | null): PageTask | null {
+  return useSyncExternalStore(
+    subscribe,
+    () => (pageId ? state.pages.find((p) => p.id === pageId) ?? null : null),
+    () => null,
+  );
+}
+
+/**
+ * 细粒度选择器：仅在 API Key 弹窗状态变化时重渲染
+ */
+export function useCaptureApiKeyDialog(): CaptureStoreSnapshot['apiKeyDialog'] {
+  return useSyncExternalStore(
+    subscribe,
+    () => state.apiKeyDialog,
+    () => state.apiKeyDialog,
+  );
+}
+
+/**
+ * 细粒度选择器：仅在保存进度/错误/提示变化时重渲染
+ */
+export function useCaptureSavingStatus(): {
+  saving: boolean;
+  saveProgress: string;
+  saveError: string | null;
+  saveNotice: string | null;
+} {
+  const lastRef = useRef({
+    saving: state.saving,
+    saveProgress: state.saveProgress,
+    saveError: state.saveError,
+    saveNotice: state.saveNotice,
+  });
+  const getSavingSnapshot = () => {
+    const prev = lastRef.current;
+    if (
+      prev.saving !== state.saving ||
+      prev.saveProgress !== state.saveProgress ||
+      prev.saveError !== state.saveError ||
+      prev.saveNotice !== state.saveNotice
+    ) {
+      lastRef.current = {
+        saving: state.saving,
+        saveProgress: state.saveProgress,
+        saveError: state.saveError,
+        saveNotice: state.saveNotice,
+      };
+    }
+    return lastRef.current;
+  };
+  return useSyncExternalStore(subscribe, getSavingSnapshot, getSavingSnapshot);
+}
+
+/**
+ * 细粒度选择器：仅在合并撤销快照变化时重渲染
+ */
+export function useCaptureMergeUndo(): CaptureMergeUndoSnapshot | null {
+  return useSyncExternalStore(
+    subscribe,
+    () => state.lastMergeUndo,
+    () => null,
   );
 }
 

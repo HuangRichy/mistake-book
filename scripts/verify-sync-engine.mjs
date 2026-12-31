@@ -625,8 +625,8 @@ try {
       questions: [backupQ, backupNew],
       folders: [backupF],
     }));
-    raceZip.file('blobs/race_bak.png', new Uint8Array([1, 2, 3, 4]));
-    raceZip.file('blobs/race_new.png', new Uint8Array([5, 6, 7, 8]));
+    raceZip.file('blobs/race_bak.png', new Uint8Array([...PNG_SIG, 1, 2, 3, 4]));
+    raceZip.file('blobs/race_new.png', new Uint8Array([...PNG_SIG, 5, 6, 7, 8]));
     const raceZipBytes = await raceZip.generateAsync({ type: 'uint8array' });
 
     const qMap = new Map([[oldQ.id, structuredClone(oldQ)]]);
@@ -1085,8 +1085,116 @@ try {
     }
   }
 
+  // 17. v0.4.2 回归：SVG/XML 拒绝、远端 SHA-256 严格校验、等时间戳墓碑不递增、指纹确定性、备份字段限长、LAN/HTTPS 校验、独立新建宽限期、Retry-After 解析、上传魔数拦截
+  {
+    const { isAllowedSyncUrl } = webdavMod;
+    const { resolveNewBlobGracePeriodMs } = dbMod;
+    const vlmMod = await loadTsModule('src/features/capture/vlmService.ts');
+    const { parseRetryAfterHeaderMs } = vlmMod;
+
+    // 17a. SVG 与 XML 必须被 validateImageBlobBytes 拒绝，常见位图放行
+    const svgBytes = new TextEncoder().encode('<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>');
+    const xmlSvgBytes = new TextEncoder().encode('<?xml version="1.0"?><svg></svg>');
+    assert.equal(validateImageBlobBytes(svgBytes).valid, false);
+    assert.equal(validateImageBlobBytes(svgBytes).reason, 'svg_not_allowed');
+    assert.equal(validateImageBlobBytes(xmlSvgBytes).valid, false);
+    assert.equal(validateImageBlobBytes(new Uint8Array([0xff, 0xd8, 0xff, 0xe0])).valid, true, 'JPEG 应放行');
+    assert.equal(validateImageBlobBytes(new Uint8Array([0x47, 0x49, 0x46, 0x38, 0x39, 0x61])).valid, true, 'GIF 应放行');
+
+    // 17b. 远端非法 blobSha256 格式应拒绝落盘
+    const badShaRemote = new MockRemoteProvider();
+    badShaRemote.blobs.set('badsha.png', fakeImg('good-png'));
+    badShaRemote.manifest = {
+      version: 1,
+      updatedAt: 5000,
+      revision: 1,
+      questions: [makeQuestion('q_bad_sha', 5000, { sourceBlobKey: 'badsha.png' })],
+      blobSha256: { 'badsha.png': 'not-a-valid-sha256' },
+    };
+    const badShaLocal = new MemoryLocalStore();
+    const badShaRes = await runIncrementalSyncWithStore(badShaRemote, badShaLocal, undefined, opts);
+    assert.equal(badShaRes.status, 'partial');
+    assert.deepEqual(badShaRes.failedDownloadBlobs, ['badsha.png']);
+    assert.equal(badShaLocal.blobs.has('badsha.png'), false);
+
+    // 17c. 上传前强制魔数校验（非位图拒绝上传）
+    const svgRemote = new MockRemoteProvider();
+    const svgLocal = new MemoryLocalStore(
+      [makeQuestion('q_bad_up', 6000, { sourceBlobKey: 'evil.png' })],
+      [],
+      { 'evil.png': new Blob([svgBytes], { type: 'image/png' }) },
+    );
+    const svgUpRes = await runIncrementalSyncWithStore(svgRemote, svgLocal, undefined, opts);
+    assert.equal(svgUpRes.status, 'partial');
+    assert.deepEqual(svgUpRes.failedUploadBlobs, ['evil.png']);
+    assert.equal(svgRemote.blobs.has('evil.png'), false);
+
+    // 17d. 等时间戳墓碑在事务写入时不得调用 nextUpdatedAt（避免 ping-pong）
+    const syncSource = fs.readFileSync(path.join(rootDir, 'src/services/sync/syncEngine.ts'), 'utf8');
+    const txFnMatch = syncSource.match(/async function applyLocalUpdatesInTransaction[\s\S]*?\n\}/);
+    assert.ok(txFnMatch, '应存在 applyLocalUpdatesInTransaction');
+    assert.equal(
+      /nextUpdatedAt\(/.test(txFnMatch[0]),
+      false,
+      'applyLocalUpdatesInTransaction 处理等时间戳墓碑时不得递增 updatedAt',
+    );
+
+    // 17e. canonicalQuestionFingerprint 键顺序与数组顺序无关
+    const qFpA = makeQuestion('q_fp', 1000, {
+      tags: ['b', 'a'],
+      figures: [
+        { id: 'FIG_2', bbox: [0, 0, 10, 10], cleanMode: 'original', blobKey: 'f2.png' },
+        { id: 'FIG_1', bbox: [0, 0, 10, 10], cleanMode: 'original', blobKey: 'f1.png' },
+      ],
+    });
+    const qFpB = makeQuestion('q_fp', 1000, {
+      tags: ['a', 'b', 'a'],
+      figures: [
+        { id: 'FIG_1', bbox: [0, 0, 10, 10], cleanMode: 'original', blobKey: 'f1.png' },
+        { id: 'FIG_2', bbox: [0, 0, 10, 10], cleanMode: 'original', blobKey: 'f2.png' },
+      ],
+    });
+    assert.equal(canonicalQuestionFingerprint(qFpA), canonicalQuestionFingerprint(qFpB));
+
+    // 17f. validateBackupQuestion 字段长度上限防御
+    const baseValid = makeQuestion('q_len', 1000);
+    assert.throws(() => validateBackupQuestion({ ...baseValid, id: 'x'.repeat(129) }, 0), /id/);
+    assert.throws(() => validateBackupQuestion({ ...baseValid, subject: 's'.repeat(65) }, 0), /subject/);
+    assert.throws(() => validateBackupQuestion({ ...baseValid, tags: Array.from({ length: 51 }, (_, i) => `t${i}`) }, 0), /tags/);
+    assert.throws(() => validateBackupQuestion({ ...baseValid, tags: ['t'.repeat(65)] }, 0), /标签/);
+    assert.throws(() => validateBackupQuestion({ ...baseValid, markdownContent: 'm'.repeat(200_001) }, 0), /markdownContent/);
+    assert.throws(() => validateBackupQuestion({ ...baseValid, userNote: 'n'.repeat(50_001) }, 0), /userNote/);
+    assert.throws(() => validateBackupQuestion({ ...baseValid, aiAnalysis: 'a'.repeat(100_001) }, 0), /aiAnalysis/);
+
+    // 17g. isAllowedSyncUrl：允许 HTTPS 与 localhost / LAN，拒绝公网 HTTP 与非 HTTP 协议
+    assert.equal(isAllowedSyncUrl('https://api.openai.com/v1'), true);
+    assert.equal(isAllowedSyncUrl('http://localhost:11434/v1'), true);
+    assert.equal(isAllowedSyncUrl('http://127.0.0.1:8080/dav'), true);
+    assert.equal(isAllowedSyncUrl('http://[::1]:8080/dav'), true);
+    assert.equal(isAllowedSyncUrl('http://192.168.1.25:5005/dav'), true);
+    assert.equal(isAllowedSyncUrl('http://10.0.0.8:8000/v1'), true);
+    assert.equal(isAllowedSyncUrl('http://172.16.4.2:8080'), true);
+    assert.equal(isAllowedSyncUrl('http://nas.local:5005/dav'), true);
+    assert.equal(isAllowedSyncUrl('http://public.example.com/dav'), false);
+    assert.equal(isAllowedSyncUrl('ftp://public.example.com/dav'), false);
+
+    // 17h. 独立 newBlobGracePeriodMs 不被 { gracePeriodMs: 0 } 禁用
+    assert.equal(resolveNewBlobGracePeriodMs({ gracePeriodMs: 0 }), DEFAULT_NEW_BLOB_GRACE_MS);
+    assert.equal(resolveNewBlobGracePeriodMs({ gracePeriodMs: 0, newBlobGracePeriodMs: 1234 }), 1234);
+    assert.equal(resolveNewBlobGracePeriodMs({ newBlobGracePeriodMs: 0 }), 0);
+
+    // 17i. Retry-After 解析（数字秒数 / HTTP-date / 上限钳制 / 非法值）
+    assert.equal(parseRetryAfterHeaderMs('2'), 2000);
+    assert.equal(parseRetryAfterHeaderMs('999'), 30_000);
+    const now = Date.parse('2026-12-27T10:00:00.000Z');
+    assert.equal(parseRetryAfterHeaderMs('Sun, 27 Dec 2026 10:00:05 GMT', now), 5000);
+    assert.equal(parseRetryAfterHeaderMs('Sun, 27 Dec 2026 09:59:00 GMT', now), 0);
+    assert.equal(parseRetryAfterHeaderMs('invalid-value', now), null);
+    assert.equal(parseRetryAfterHeaderMs(null, now), null);
+  }
+
   console.log(
-    '✅ Sync engine & ZIP backup integration tests passed (first sync/zero secrets, incremental sync & idempotency, soft-delete propagation, 412 conflict retry & exhaustion, round-1 failed upload retry & partial status, GC mutex guard & soft-delete protection, ZIP missing/zero-byte preflight, ZIP in-tx re-read protection, equal-timestamp deterministic convergence, Zip Bomb & whitelist, atomic tx rollback, Captive Portal & SHA-256 guard, GC 10-min grace period, WebDAV HTTPS guard, streaming Zip Bomb >256MB & spoofed header guard).',
+    '✅ Sync engine & ZIP backup integration tests passed (first sync/zero secrets, incremental sync & idempotency, soft-delete propagation, 412 conflict retry & exhaustion, round-1 failed upload retry & partial status, GC mutex guard & soft-delete protection, ZIP missing/zero-byte preflight, ZIP in-tx re-read protection, equal-timestamp deterministic convergence, Zip Bomb & whitelist, atomic tx rollback, Captive Portal & SHA-256 guard, GC 10-min grace period, WebDAV HTTPS guard, streaming Zip Bomb >256MB & spoofed header guard, v0.4.2 SVG/SHA-256/tombstone/fingerprint/limits/LAN/newBlobGrace/Retry-After).',
   );
 } finally {
   fs.rmSync(tmpDir, { recursive: true, force: true });

@@ -117,7 +117,7 @@ export const QuestionCard = memo(function QuestionCard({
       ? blobUrlMap[question.croppedQuestionBlobKey || question.sourceBlobKey]
       : undefined;
 
-  // 仅当图文内容真实超出 max-h-64 时显示底部渐隐遮罩，并隔离适配超宽 KaTeX 化学方程式
+  // 仅当图文内容真实超出 max-h-[180px] 时显示底部渐隐遮罩，并隔离适配超宽 KaTeX 化学方程式
   const isTabActive = useIsTabActive();
   const contentContainerRef = useRef<HTMLDivElement | null>(null);
   const readingRef = useRef<HTMLDivElement | null>(null);
@@ -177,15 +177,15 @@ export const QuestionCard = memo(function QuestionCard({
         }
       }}
       style={m3SelectedStyle}
-      data-selected-card={selected ? 'true' : 'false'}
+      data-selected={!isAndroidM3 && selected ? 'true' : undefined}
       className={`${
         isAndroidM3
-          ? `${selected ? 'm3-card-elevated' : 'lg-card'} m3-state-layer`
-          : 'lg-card active:scale-[0.992]'
-      } library-question-card review-card-shell group relative min-w-0 w-full cursor-pointer overflow-hidden px-4 py-3.5 transition-all duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--lg-accent)]`}
+          ? `${selected ? 'm3-card-elevated ring-2 ring-[var(--md-sys-color-primary)]' : 'lg-card'} m3-state-layer`
+          : 'lg-card active:scale-[0.985]'
+      } library-question-card group relative min-w-0 w-full cursor-pointer overflow-hidden p-4 transition-all duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--lg-accent)]`}
     >
       {/* 极简元数据单行：勾选圈 + 学科 · 日期 · 文件夹/标签 */}
-      <div className="mb-2 flex items-center gap-2.5">
+      <div className="mb-2.5 flex items-center gap-2.5">
         <button
           type="button"
           role="checkbox"
@@ -202,7 +202,7 @@ export const QuestionCard = memo(function QuestionCard({
         </button>
 
         <div className="flex min-w-0 flex-1 items-center gap-1.5 text-[12px] tabular-nums text-[var(--lg-text-secondary)]">
-          <span className="library-subject shrink-0 font-medium text-[var(--lg-text)]">
+          <span className="lg-tag">
             {getSubjectLabel(question.subject || '其他')}
           </span>
           <span aria-hidden="true" className="text-[var(--lg-text-quaternary)]">·</span>
@@ -356,9 +356,9 @@ export const QuestionCard = memo(function QuestionCard({
         </div>
       )}
 
-      {/* 左侧细竖线用户手记（Apple Notes 极简留白） */}
+      {/* 用户手记（iOS/Web 为灰底圆角笔记条，Android/鸿蒙保留左侧细竖线） */}
       {userNote && (
-        <div className="mt-3.5 border-t border-[var(--lg-separator)] pt-3">
+        <div className="mt-3">
           <p className="lg-note line-clamp-2">{userNote}</p>
         </div>
       )}

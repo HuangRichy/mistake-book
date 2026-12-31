@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { createPortal } from 'react-dom';
 import {
   Check,
   ChevronRight,
@@ -16,13 +15,16 @@ import {
 } from 'lucide-react';
 import type { NativeTopBarItem } from 'native-ios-kit';
 import { LiquidSegmented } from '../../../components/LiquidSegmented';
+import { ModalShell } from '../../../components/ModalShell';
 import { PlatformSwitch } from '../../../components/PlatformSwitch';
 import { useI18n, type TranslationKey } from '../../../i18n';
-import type {
-  ActiveModelBindings,
-  ModelProviderProfile,
-  SavedModelItem,
+import {
+  GEMMA4_MODEL_CATALOG,
+  type ActiveModelBindings,
+  type ModelProviderProfile,
+  type SavedModelItem,
 } from '../../../types/schema';
+import { hasNativeSecretVault } from '../../../services/security/secureSecretStore';
 import { useBackHandler } from '../../../utils/androidBack';
 import { haptics } from '../../../utils/haptics';
 import { generateLocalId } from '../../../utils/id';
@@ -78,7 +80,7 @@ const PROVIDER_PRESETS: ProviderPresetTemplate[] = [
     protocol: 'gemini',
     baseUrl: DEFAULT_GEMINI_BASE_URL,
     models: [
-      { modelId: 'gemini-2.5-flash', supportsVision: true },
+      { modelId: 'gemini-helium', supportsVision: true },
       { modelId: 'gemini-2.5-pro', supportsVision: true },
     ],
   },
@@ -112,7 +114,7 @@ const PROVIDER_PRESETS: ProviderPresetTemplate[] = [
     subtitleKey: 'aiModels.preset.openrouterSub',
     protocol: 'openai',
     baseUrl: 'https://openrouter.ai/api/v1',
-    models: [{ modelId: 'google/gemini-2.5-flash', supportsVision: true }],
+    models: [{ modelId: 'google/gemini-helium', supportsVision: true }],
   },
   {
     id: 'custom_openai',
@@ -1007,7 +1009,35 @@ export function AiModelsSubpage({
             </div>
           )}
 
-          <p className="lg-group-footer">{t('aiModels.privacyNote')}</p>
+          <p className="lg-group-footer">
+            {hasNativeSecretVault() ? `${t('security.vaultStoredNote')} ` : ''}
+            {t('aiModels.privacyNote')}
+          </p>
+        </section>
+
+        {/* 端侧 Gemma 4 多模态模型规格参考 */}
+        <section>
+          <h3 className="lg-group-header">{t('aiModels.gemma4CatalogTitle')}</h3>
+          <div className="lg-inset-group">
+            {GEMMA4_MODEL_CATALOG.map((spec) => (
+              <div key={spec.id} className="lg-list-row justify-between gap-3 py-2.5">
+                <div className="min-w-0">
+                  <div className="text-[14px] font-medium text-[var(--lg-text)]">
+                    {spec.name}
+                  </div>
+                  <div className="text-[12px] text-[var(--lg-text-secondary)]">
+                    {spec.activeParameterLabel
+                      ? `${spec.parameterLabel} (${spec.activeParameterLabel})`
+                      : spec.parameterLabel}
+                  </div>
+                </div>
+                <span className="shrink-0 rounded-full bg-[var(--lg-surface-secondary)] px-2.5 py-0.5 font-mono text-[12px] tabular-nums text-[var(--lg-text-secondary)]">
+                  {spec.contextLabel}
+                </span>
+              </div>
+            ))}
+          </div>
+          <p className="lg-group-footer">{t('aiModels.gemma4CatalogDesc')}</p>
         </section>
       </SubpageShell>
 
@@ -1031,7 +1061,7 @@ export function AiModelsSubpage({
               type="button"
               disabled={saving}
               onClick={handleSaveDraftProvider}
-              className="inline-flex min-h-[44px] items-center rounded-full px-2 text-[16px] font-semibold text-[var(--lg-accent)] active:opacity-60 disabled:opacity-40"
+              className="lg-glass-btn text-[var(--lg-accent)]"
             >
               {t('common.save')}
             </button>
@@ -1512,100 +1542,95 @@ export function AiModelsSubpage({
       )}
 
       {/* 三级编辑器未保存更改退出确认弹窗 */}
-      {isTabActive &&
-        editingDraft &&
-        confirmDiscardOpen &&
-        createPortal(
-          <div
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="provider-discard-dialog-title"
-            className={`lg-animate-backdrop fixed inset-0 z-[95] flex items-center justify-center px-6 ${
-              isAndroidM3 ? 'bg-[var(--md-sys-color-scrim)]' : 'bg-black/45 backdrop-blur-[3px]'
-            }`}
-            onClick={() => setConfirmDiscardOpen(false)}
-          >
-            {isAndroidM3 ? (
-              <div
-                className="lg-popover w-full max-w-[328px] overflow-hidden p-6"
-                onClick={(e) => e.stopPropagation()}
+      <ModalShell
+        open={Boolean(isTabActive && editingDraft && confirmDiscardOpen)}
+        onClose={() => setConfirmDiscardOpen(false)}
+        role="dialog"
+        ariaLabelledBy="provider-discard-dialog-title"
+        usePortal
+        backdropClassName={`lg-animate-backdrop fixed inset-0 z-[95] flex items-center justify-center px-6 ${
+          isAndroidM3 ? 'bg-[var(--md-sys-color-scrim)]' : 'bg-black/45 backdrop-blur-[3px]'
+        }`}
+        className={
+          isAndroidM3
+            ? 'lg-popover w-full max-w-[328px] overflow-hidden p-6'
+            : 'lg-popover lg-alert w-full max-w-[300px] overflow-hidden'
+        }
+      >
+        {isAndroidM3 ? (
+          <>
+            <h3
+              id="provider-discard-dialog-title"
+              className="text-[22px] font-medium leading-7 text-[var(--md-sys-color-on-surface)]"
+            >
+              {t('aiModels.discardTitle')}
+            </h3>
+            <p className="mt-3 text-[14px] leading-5 text-[var(--md-sys-color-on-surface-variant)]">
+              {t('aiModels.discardDesc')}
+            </p>
+            <div className="mt-6 flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  void haptics.impactLight();
+                  setConfirmDiscardOpen(false);
+                }}
+                className="m3-btn-text"
               >
-                <h3
-                  id="provider-discard-dialog-title"
-                  className="text-[22px] font-medium leading-7 text-[var(--md-sys-color-on-surface)]"
-                >
-                  {t('aiModels.discardTitle')}
-                </h3>
-                <p className="mt-3 text-[14px] leading-5 text-[var(--md-sys-color-on-surface-variant)]">
-                  {t('aiModels.discardDesc')}
-                </p>
-                <div className="mt-6 flex items-center justify-end gap-2">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      void haptics.impactLight();
-                      setConfirmDiscardOpen(false);
-                    }}
-                    className="m3-btn-text"
-                  >
-                    {t('common.continueEdit')}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      void haptics.notifyWarning();
-                      forceCloseEditor();
-                    }}
-                    data-tone="error"
-                    className="m3-btn-text font-semibold"
-                  >
-                    {t('common.discard')}
-                  </button>
-                </div>
-              </div>
-            ) : (
-              <div
-                className="lg-popover w-full max-w-[300px] overflow-hidden"
-                onClick={(e) => e.stopPropagation()}
+                {t('common.continueEdit')}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  void haptics.notifyWarning();
+                  forceCloseEditor();
+                }}
+                data-tone="error"
+                className="m3-btn-text font-semibold"
               >
-                <div className="space-y-2 px-5 pb-4 pt-5 text-center">
-                  <h3
-                    id="provider-discard-dialog-title"
-                    className="text-[17px] font-semibold text-[var(--lg-text)]"
-                  >
-                    {t('aiModels.discardTitle')}
-                  </h3>
-                  <p className="text-[13px] leading-relaxed text-[var(--lg-text-secondary)]">
-                    {t('aiModels.discardDesc')}
-                  </p>
-                </div>
-                <div className="grid grid-cols-2 border-t border-[var(--lg-separator)]">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      void haptics.impactLight();
-                      setConfirmDiscardOpen(false);
-                    }}
-                    className="min-h-[48px] border-r border-[var(--lg-separator)] text-[16px] font-medium text-[var(--lg-accent)] active:bg-[var(--lg-surface-secondary)]"
-                  >
-                    {t('common.continueEdit')}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      void haptics.notifyWarning();
-                      forceCloseEditor();
-                    }}
-                    className="min-h-[48px] text-[16px] font-semibold text-[var(--lg-red)] active:bg-[var(--lg-red-soft)]"
-                  >
-                    {t('common.discard')}
-                  </button>
-                </div>
-              </div>
-            )}
-          </div>,
-          document.body,
+                {t('common.discard')}
+              </button>
+            </div>
+          </>
+        ) : (
+          <>
+            <div className="space-y-2 px-5 pb-4 pt-6 text-center">
+              <h3
+                id="provider-discard-dialog-title"
+                className="text-[17px] font-semibold text-[var(--lg-text)]"
+              >
+                {t('aiModels.discardTitle')}
+              </h3>
+              <p className="text-[13px] leading-relaxed text-[var(--lg-text-secondary)]">
+                {t('aiModels.discardDesc')}
+              </p>
+            </div>
+            <div className="lg-alert-actions">
+              <button
+                type="button"
+                onClick={() => {
+                  void haptics.impactLight();
+                  setConfirmDiscardOpen(false);
+                }}
+                className="lg-alert-btn"
+              >
+                {t('common.continueEdit')}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  void haptics.notifyWarning();
+                  forceCloseEditor();
+                }}
+                data-tone="destructive"
+                className="lg-alert-btn"
+              >
+                {t('common.discard')}
+              </button>
+            </div>
+          </>
         )}
+      </ModalShell>
     </>
   );
 }

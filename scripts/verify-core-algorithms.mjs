@@ -1432,6 +1432,61 @@ try {
     assert.equal(thermalUnsliced.length, 1, '热敏连续卷纸不得被横向/纵向分页切片');
   }
 
+  // 21b. 打印孤立页脚回归：尾距精确扣除不误触发 isOversized，超长多块单题拆分为真实 2 页（均非 oversized）
+  {
+    const layoutMod = await loadTsModule('src/features/print/printLayout.ts');
+    const { buildExplicitPrintSheets, serializePrintSheets } = layoutMod;
+
+    // 临界单题：题身 890px <= firstCap(1029 - 85 - 32 - 10 = 902px)，但加上尾距 18px 会超出 -> 末题不计尾距，必须稳稳落入 1 页且非 oversized
+    const borderlineSheets = buildExplicitPrintSheets({
+      questionHeightsPx: [890],
+      questionGapsPx: [18],
+      answerHeightsPx: [],
+      columnCount: 1,
+      contentHeightPx: 1029,
+      docHeaderHeightPx: 85,
+      answersHeaderHeightPx: 0,
+      footerHeightPx: 32,
+      safetyMarginPx: 10,
+    });
+    assert.equal(borderlineSheets.length, 1, `临界单题不应误拆为多页，实际 ${borderlineSheets.length} 页`);
+    assert.equal(Boolean(borderlineSheets[0].isOversized), false, '临界单题不应被误标为 isOversized');
+
+    // 超长多块单题：总高 960px > firstCap(902px)，带 6 个子块 spec -> 应拆分为真实 2 页固定高度纸张，且第 1 页含题头、第 2 页不含题头但含剩余子块
+    const splitSheets = buildExplicitPrintSheets({
+      questionHeightsPx: [960],
+      questionGapsPx: [17],
+      questionSplitSpecs: {
+        0: {
+          headHeightPx: 28,
+          cardChromeHeightPx: 12,
+          blockHeightsPx: [160, 160, 160, 160, 160, 120],
+          answerSpaceHeightPx: 0,
+          inlineAnalysisHeightPx: 0,
+        },
+      },
+      answerHeightsPx: [],
+      columnCount: 1,
+      contentHeightPx: 1029,
+      docHeaderHeightPx: 85,
+      answersHeaderHeightPx: 0,
+      footerHeightPx: 32,
+      safetyMarginPx: 10,
+    });
+    assert.equal(splitSheets.length, 2, `超长多块单题应拆分为真实 2 页，实际 ${splitSheets.length} 页`);
+    assert.equal(Boolean(splitSheets[0].isOversized), false, '拆分后第 1 页不应为 isOversized');
+    assert.equal(Boolean(splitSheets[1].isOversized), false, '拆分后第 2 页不应为 isOversized');
+    const slice0 = splitSheets[0].columnSlices?.[0]?.[0];
+    const slice1 = splitSheets[1].columnSlices?.[0]?.[0];
+    assert.ok(slice0 && slice1, '拆分后两页均须携带 columnSlices 元数据');
+    assert.equal(slice0.includeHead, true, '第 1 页切片须保留题头');
+    assert.equal(slice1.includeHead, false, '第 2 页续页切片不应重复题头');
+    assert.equal(slice0.blockStart, 0);
+    assert.equal(slice0.blockEnd, slice1.blockStart, '两页子块区间必须无缝衔接无漏块无重复');
+    assert.equal(slice1.blockEnd, 6, '第 2 页必须完整收尾到最后一块');
+    assert.ok(serializePrintSheets(splitSheets).includes('@p1['), '序列化签名须包含切片信息');
+  }
+
   // 22. 行内紧凑环氧乙烷防二跳蔓延与反应箭头硬停回归测试（`H` 左侧 6px 细长箭头 `→` + 箭头正上方 3px `Ca(OH)₂`）
   {
     const rxW = 300;
@@ -2899,8 +2954,186 @@ try {
     }
   }
 
+  // 47. v0.4.2 回归：Gemma 4 模型规格目录、verticalBarEdge/foldCreaseRect 避让、secureSecretStore Verify-Before-Wipe 无损迁移
+  {
+    const { GEMMA4_MODEL_CATALOG } = await loadTsModule('src/types/schema.ts');
+    assert.equal(GEMMA4_MODEL_CATALOG.length, 5);
+    const byId = Object.fromEntries(GEMMA4_MODEL_CATALOG.map((m) => [m.id, m]));
+    assert.equal(byId['gemma-4-e2b'].contextLabel, '128K');
+    assert.equal(byId['gemma-4-e4b'].contextLabel, '128K');
+    assert.equal(byId['gemma-4-12b'].contextLabel, '256K');
+    assert.equal(byId['gemma-4-26b-a4b'].activeParameterLabel, '4B active');
+    assert.equal(byId['gemma-4-26b-a4b'].contextLabel, '256K');
+    assert.equal(byId['gemma-4-31b'].contextLabel, '256K');
+
+    const { computeViewportState } = await loadTsModule('src/hooks/useViewportMode.ts');
+    const duoDock = computeViewportState(390, 844, {
+      verticalBarEdge: 'right',
+      verticalBarInsetPt: 56,
+    });
+    assert.equal(duoDock.verticalBarEdge, 'right');
+    assert.equal(duoDock.verticalBarInsetPt, 56);
+    assert.equal(duoDock.navLayout, 'side-rail');
+
+    const folded = computeViewportState(880, 860, {
+      foldCreaseRect: { x: 422, y: 0, width: 36, height: 860 },
+    });
+    assert.equal(folded.isFoldSquareExpanded, true);
+    assert.equal(folded.creaseGapPx, 36);
+    assert.deepEqual(folded.foldCreaseRect, { x: 422, y: 0, width: 36, height: 860 });
+
+    const {
+      migrateSecretVerifyBeforeWipe,
+      __setVaultAdapterForTesting,
+      isValidSecretKey,
+    } = await loadTsModule('src/services/security/secureSecretStore.ts');
+
+    assert.equal(isValidSecretKey('ai:provider:openai-1'), true);
+    assert.equal(isValidSecretKey('bad key with spaces'), false);
+
+    // 1) 无原生保险箱 -> migrated=false，不得清空明文
+    __setVaultAdapterForTesting(null);
+    const noVault = await migrateSecretVerifyBeforeWipe('sync:webdav:password', 'secret-1');
+    assert.equal(noVault.migrated, false);
+    assert.equal(noVault.reason, 'native_vault_unavailable');
+
+    // 2) 回读不一致 -> migrated=false，不得清空明文
+    const store = new Map();
+    __setVaultAdapterForTesting({
+      backend: 'ios-keychain',
+      async setSecureSecret({ key, value }) {
+        store.set(key, `${value}-corrupted`);
+        return { supported: true, ok: true };
+      },
+      async getSecureSecret({ key }) {
+        return { supported: true, ok: true, value: store.get(key) };
+      },
+      async deleteSecureSecret({ key }) {
+        store.delete(key);
+        return { supported: true, ok: true };
+      },
+    });
+    const mismatch = await migrateSecretVerifyBeforeWipe('sync:webdav:password', 'sk-test-123');
+    assert.equal(mismatch.migrated, false);
+    assert.equal(mismatch.reason, 'readback_mismatch');
+
+    // 3) 写入 + 回读 100% 相等 -> migrated=true，允许清空 IndexedDB 明文
+    __setVaultAdapterForTesting({
+      backend: 'ios-keychain',
+      async setSecureSecret({ key, value }) {
+        store.set(key, value);
+        return { supported: true, ok: true };
+      },
+      async getSecureSecret({ key }) {
+        return { supported: true, ok: true, value: store.get(key) };
+      },
+      async deleteSecureSecret({ key }) {
+        store.delete(key);
+        return { supported: true, ok: true };
+      },
+    });
+    const verified = await migrateSecretVerifyBeforeWipe('sync:webdav:password', 'sk-test-123');
+    assert.equal(verified.migrated, true);
+    assert.equal(verified.storedInVault, true);
+    assert.equal(verified.reason, 'verified');
+    __setVaultAdapterForTesting(undefined);
+  }
+
+  // 48. v0.4.2 回归：Capacitor Android APK 资产筛选（排除 *-android-native-*.apk）与应用内更新 SHA-256 Fail-Closed 门禁
+  {
+    const {
+      isCapacitorAndroidApkAssetName,
+      selectPlatformAssetFromList,
+    } = await loadTsModule('src/services/update/selfSigningService.ts');
+    const {
+      getAndroidUpdateState,
+      hasValidOfficialSha256,
+      isReleaseReadyForAndroidInAppUpdate,
+      resetAndroidUpdateState,
+      startAndroidInAppUpdate,
+    } = await loadTsModule('src/services/update/androidAutoUpdater.ts');
+
+    assert.equal(isCapacitorAndroidApkAssetName('MistakeBook-v0.4.2-android.apk'), true);
+    assert.equal(isCapacitorAndroidApkAssetName('MistakeBook-v0.4.2-android-native-arm64.apk'), false);
+    assert.equal(isCapacitorAndroidApkAssetName('MistakeBook-v0.4.2-native-arm64.apk'), false);
+    assert.equal(isCapacitorAndroidApkAssetName('MistakeBook-v0.4.2-android-native.apk'), false);
+    assert.equal(isCapacitorAndroidApkAssetName('MistakeBook-v0.4.2-android.ipa'), false);
+
+    // 原生 APK 排在前面时仍必须优先选择 Capacitor Android 包
+    const selected = selectPlatformAssetFromList(
+      [
+        { name: 'MistakeBook-v0.4.2-android-native-arm64.apk' },
+        { name: 'MistakeBook-v0.4.2-native-arm64.apk' },
+        { name: 'MistakeBook-v0.4.2-android-debug.apk' },
+        { name: 'MistakeBook-v0.4.2-android.apk' },
+        { name: 'MistakeBook-unsigned.ipa' },
+      ],
+      'android',
+    );
+    assert.equal(selected?.name, 'MistakeBook-v0.4.2-android.apk');
+
+    // 仅存在原生 Android 包时必须返回 null，绝不误装错架构/原生包
+    const onlyNative = selectPlatformAssetFromList(
+      [
+        { name: 'MistakeBook-v0.4.2-android-native-arm64.apk' },
+        { name: 'MistakeBook-v0.4.2-native-arm64.apk' },
+        { name: 'MistakeBook-unsigned.ipa' },
+      ],
+      'android',
+    );
+    assert.equal(onlyNative, null);
+
+    // Fail-Closed SHA-256 校验
+    const validSha = 'a'.repeat(64);
+    const baseRelease = {
+      tag: 'v0.4.2',
+      version: '0.4.2',
+      name: 'MistakeBook v0.4.2',
+      assetName: 'MistakeBook-v0.4.2-android.apk',
+      downloadUrl: 'https://github.com/HuangRichy/mistake-book/releases/download/v0.4.2/MistakeBook-v0.4.2-android.apk',
+      releaseUrl: 'https://github.com/HuangRichy/mistake-book/releases/tag/v0.4.2',
+      size: 25 * 1024 * 1024,
+      publishedAt: '2026-12-27T00:00:00Z',
+      sha256: validSha,
+      sha256Official: true,
+      sha256SumsUrl: 'https://github.com/HuangRichy/mistake-book/releases/download/v0.4.2/SHA256SUMS.txt',
+      checkedAt: Date.now(),
+      isPrerelease: false,
+      channel: 'stable',
+    };
+    assert.equal(hasValidOfficialSha256(baseRelease), true);
+    assert.equal(hasValidOfficialSha256({ sha256: null, sha256Official: true }), false);
+    assert.equal(hasValidOfficialSha256({ sha256: validSha, sha256Official: false }), false);
+    assert.equal(hasValidOfficialSha256({ sha256: 'abc123', sha256Official: true }), false);
+    assert.equal(hasValidOfficialSha256({ sha256: 'z'.repeat(64), sha256Official: true }), false);
+    assert.equal(isReleaseReadyForAndroidInAppUpdate(baseRelease), true);
+    assert.equal(
+      isReleaseReadyForAndroidInAppUpdate({
+        ...baseRelease,
+        assetName: 'MistakeBook-v0.4.2-android-native-arm64.apk',
+      }),
+      false,
+    );
+    assert.equal(
+      isReleaseReadyForAndroidInAppUpdate({
+        ...baseRelease,
+        downloadUrl: 'https://evil.example.com/MistakeBook-v0.4.2-android.apk',
+      }),
+      false,
+    );
+
+    // 缺乏官方 SHA-256 时 startAndroidInAppUpdate 必须 Fail-Closed 直接进入 error 状态
+    resetAndroidUpdateState();
+    await startAndroidInAppUpdate({ ...baseRelease, sha256: null, sha256Official: false });
+    const rejectedState = getAndroidUpdateState();
+    assert.equal(rejectedState.phase, 'error');
+    assert.ok(rejectedState.errorMessage && rejectedState.errorMessage.includes('SHA-256'));
+    resetAndroidUpdateState();
+    assert.equal(getAndroidUpdateState().phase, 'idle');
+  }
+
   console.log(
-    '✅ Core algorithm verification passed (filename template/UTF-8/Windows, Markdown prototype guard, Seeded CC Grouping ROI-whitened crop/Otsu/bridge/ruled-line/white-gap wall/inward option trim/heteroatom & reaction-arrow hard-stop/2-hop cap, local background division white-paper cleaner & bw_enhance color diagram guard, print layout anti-collapse & oversized page vertical slicing, Stage-1/2 non-overlapping figures merge protection, choice anti-split, i18n ICU plural, question bbox ink snap & dangling digit 1 rescue, XY-Cut sort & edge-stub filter, dual-page seam split & merge, SemVer 2.0 prerelease & channel selection, ONNX PP-DocLayout decode/NMS/fusion, hard exclusion zone & anti-self-whitening guardrail, stream reconcile ONNX preserve, SHA-256 Fail-Closed & redirect guard, official GitHub URL/port guard, staged prerelease versionCode slots, same-col overlap capstone fusion, guarded dropFigureIds, cross-page question merge & undo, continuation heuristic, wide synthesis-route diagram protection, Vision coord convert, native OCR snap/CJK edge trim, pure diagram+subquestion fusion, Stage-2 thin edge-stub fake FIG rejection, removeFigureFromQuestion renumber/undo, smiles-drawer SVG validation, wide diagram anti-truncation & (1) bottom hard-stop, Stage-2 ID collision sentinel rename, 4-tier ONNX plus-L/L-INT8 decode & hardware recommend, tri-state viewport & fold crease protection, nativePhotoPicker routing/ordering/cancel/fallback, SSE finalizeStreamReader ordering, Cookie/Windows path redaction & Keychain locked rule, KaTeX batched read/write phases).',
+    '✅ Core algorithm verification passed (filename template/UTF-8/Windows, Markdown prototype guard, Seeded CC Grouping ROI-whitened crop/Otsu/bridge/ruled-line/white-gap wall/inward option trim/heteroatom & reaction-arrow hard-stop/2-hop cap, local background division white-paper cleaner & bw_enhance color diagram guard, print layout anti-collapse & oversized page vertical slicing, Stage-1/2 non-overlapping figures merge protection, choice anti-split, i18n ICU plural, question bbox ink snap & dangling digit 1 rescue, XY-Cut sort & edge-stub filter, dual-page seam split & merge, SemVer 2.0 prerelease & channel selection, ONNX PP-DocLayout decode/NMS/fusion, hard exclusion zone & anti-self-whitening guardrail, stream reconcile ONNX preserve, SHA-256 Fail-Closed & redirect guard, official GitHub URL/port guard, staged prerelease versionCode slots, same-col overlap capstone fusion, guarded dropFigureIds, cross-page question merge & undo, continuation heuristic, wide synthesis-route diagram protection, Vision coord convert, native OCR snap/CJK edge trim, pure diagram+subquestion fusion, Stage-2 thin edge-stub fake FIG rejection, removeFigureFromQuestion renumber/undo, smiles-drawer SVG validation, wide diagram anti-truncation & (1) bottom hard-stop, Stage-2 ID collision sentinel rename, 4-tier ONNX plus-L/L-INT8 decode & hardware recommend, tri-state viewport & fold crease protection, nativePhotoPicker routing/ordering/cancel/fallback, SSE finalizeStreamReader ordering, Cookie/Windows path redaction & Keychain locked rule, KaTeX batched read/write phases, v0.4.2 Gemma 4 catalog/verticalBarEdge/foldCreaseRect/Verify-Before-Wipe vault, Capacitor Android APK selection & Fail-Closed SHA-256 updater).',
   );
 } finally {
   fs.rmSync(tmpDir, { recursive: true, force: true });

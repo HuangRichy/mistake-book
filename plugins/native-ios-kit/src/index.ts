@@ -4,6 +4,8 @@ import type {
   AppleSignInOptions,
   BackgroundKeepAliveOptions,
   BackgroundKeepAliveResult,
+  CheckPendingRestoreResult,
+  ConsumePendingRestoreResult,
   DeleteCachedThirdPartyIpaOptions,
   DiscardStagedIpaOptions,
   EndCaptureLiveActivityOptions,
@@ -29,13 +31,20 @@ import type {
   PresentAlertOptions,
   PresentAlertResult,
   PrintPdfResult,
+  ReadAutoBackupMetaResult,
+  ReadPendingRestoreResult,
   RecognizeTextLayoutOptions,
   RecognizeTextLayoutResult,
   RenewCachedThirdPartyAppOptions,
+  ResetAllOverlaysOptions,
   ScheduleExpiryReminderOptions,
   ScheduleExpiryReminderResult,
+  SecureSecretKeyOptions,
+  SecureSecretResult,
   SetActiveTabOptions,
   SetGlassStyleOptions,
+  SetSecureSecretOptions,
+  SetSwipeBackProgressOptions,
   SetTopBarOptions,
   ShowFloatingActionBarOptions,
   ShowTabBarOptions,
@@ -46,6 +55,9 @@ import type {
   SystemGlassPreferences,
   ThirdPartyInstalledOutcome,
   UpdateCaptureLiveActivityOptions,
+  VerticalBarEdgeEvent,
+  WriteAutoBackupOptions,
+  WriteAutoBackupResult,
 } from './definitions';
 
 export * from './definitions';
@@ -60,6 +72,14 @@ class NativeIOSKitWeb extends WebPlugin implements NativeIOSKitPlugin {
   }
 
   async setActiveTab(_options: SetActiveTabOptions): Promise<void> {
+    // Web / 非 iOS 平台静默降级
+  }
+
+  async setSwipeBackProgress(_options: SetSwipeBackProgressOptions): Promise<void> {
+    // Web / 非 iOS 平台静默降级
+  }
+
+  async commitSwipeBackPop(): Promise<void> {
     // Web / 非 iOS 平台静默降级
   }
 
@@ -78,6 +98,46 @@ class NativeIOSKitWeb extends WebPlugin implements NativeIOSKitPlugin {
         ? window.matchMedia('(prefers-contrast: more)').matches
         : false,
     };
+  }
+
+  async resetAllOverlays(_options?: ResetAllOverlaysOptions): Promise<void> {
+    // Web / 非 iOS 平台静默降级
+  }
+
+  async getVerticalBarEdge(): Promise<VerticalBarEdgeEvent> {
+    return { verticalBarEdge: 'none', insetPt: 0 };
+  }
+
+  async setSecureSecret(_options: SetSecureSecretOptions): Promise<SecureSecretResult> {
+    return { supported: false, ok: false, osStatus: -4, error: 'keychain_unavailable_on_web' };
+  }
+
+  async getSecureSecret(_options: SecureSecretKeyOptions): Promise<SecureSecretResult> {
+    return { supported: false, ok: false, osStatus: -4, error: 'keychain_unavailable_on_web' };
+  }
+
+  async deleteSecureSecret(_options: SecureSecretKeyOptions): Promise<SecureSecretResult> {
+    return { supported: false, ok: false, osStatus: -4, error: 'keychain_unavailable_on_web' };
+  }
+
+  async writeAutoBackup(_options: WriteAutoBackupOptions): Promise<WriteAutoBackupResult> {
+    return { ok: false, error: 'auto_backup_unavailable_on_web' };
+  }
+
+  async readAutoBackupMeta(): Promise<ReadAutoBackupMetaResult> {
+    return { exists: false, meta: null };
+  }
+
+  async checkPendingRestore(): Promise<CheckPendingRestoreResult> {
+    return { exists: false };
+  }
+
+  async readPendingRestore(): Promise<ReadPendingRestoreResult> {
+    return { ok: false, exists: false, error: 'auto_backup_unavailable_on_web' };
+  }
+
+  async consumePendingRestore(): Promise<ConsumePendingRestoreResult> {
+    return { ok: false, removed: false, error: 'auto_backup_unavailable_on_web' };
   }
 
   async exportPdf(_options: ExportPdfOptions): Promise<ExportPdfResult> {

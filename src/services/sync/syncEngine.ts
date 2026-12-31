@@ -1,10 +1,9 @@
 import {
   db,
   getBlob,
-  getSyncConfig,
   nextUpdatedAt,
   saveBlob,
-  saveSyncConfig,
+  updateSyncLastSyncAt,
   withBlobGcSuspended,
 } from '../../db';
 import type {
@@ -36,7 +35,7 @@ export function validateImageBlobBytes(bytes: Uint8Array): { valid: boolean; rea
     return { valid: false, reason: 'empty' };
   }
 
-  // Reject HTML / Captive Portal responses disguised as 200 OK blobs
+  // Reject HTML / XML / SVG responses disguised as 200 OK blobs
   const headText = ASCII_DECODER.decode(bytes.subarray(0, Math.min(256, bytes.byteLength)))
     .trimStart()
     .toLowerCase();
@@ -48,6 +47,9 @@ export function validateImageBlobBytes(bytes: Uint8Array): { valid: boolean; rea
     headText.startsWith('<body')
   ) {
     return { valid: false, reason: 'html_response' };
+  }
+  if (headText.startsWith('<svg') || headText.startsWith('<?xml')) {
+    return { valid: false, reason: 'svg_not_allowed' };
   }
 
   // PNG: 89 50 4E 47 0D 0A 1A 0A
@@ -108,13 +110,6 @@ export function validateImageBlobBytes(bytes: Uint8Array): { valid: boolean; rea
     if (/^(heic|heix|hevc|hevx|heim|heis|hevm|hevs|mif1|msf1|avif|avis)/.test(brand)) {
       return { valid: true };
     }
-  }
-  // SVG
-  if (
-    headText.startsWith('<svg') ||
-    (headText.startsWith('<?xml') && headText.includes('<svg'))
-  ) {
-    return { valid: true };
   }
 
   return { valid: false, reason: 'invalid_image_magic' };
@@ -615,7 +610,7 @@ async function applyLocalUpdatesInTransaction(
         appliedFolders += 1;
       } else if (incomingTs === currentTs) {
         if (!current.deleted && incoming.deleted) {
-          await db.folders.put({ ...incoming, updatedAt: nextUpdatedAt(currentTs) });
+          await db.folders.put({ ...incoming, updatedAt: incomingTs });
           appliedFolders += 1;
         } else if (
           !current.deleted &&
@@ -644,7 +639,7 @@ async function applyLocalUpdatesInTransaction(
         appliedQuestions += 1;
       } else if (incomingTs === currentTs) {
         if (!current.deleted && incoming.deleted) {
-          await db.questions.put({ ...incoming, updatedAt: nextUpdatedAt(currentTs) });
+          await db.questions.put({ ...incoming, updatedAt: incomingTs });
           appliedQuestions += 1;
         } else if (
           !current.deleted &&
@@ -833,6 +828,7 @@ export async function runIncrementalSyncWithStore(
         ? remoteManifest.blobSha256
         : {};
 
+    const REMOTE_SHA256_REGEX = /^[0-9a-f]{64}$/;
     const validateAndVerifyDownloadedBlob = async (
       key: string,
       blob: Blob,
@@ -847,11 +843,32 @@ export async function runIncrementalSyncWithStore(
         return { ok: false, reason: magicCheck.reason ?? 'invalid_image_magic' };
       }
       const sha256 = await computeSha256Hex(bytes);
-      const expected = expectedShaMap[key]?.trim().toLowerCase();
-      if (expected && /^[0-9a-f]{64}$/.test(expected) && sha256 !== expected) {
-        return { ok: false, reason: 'sha256_mismatch' };
+      const rawExpected = expectedShaMap[key];
+      if (rawExpected !== undefined) {
+        if (typeof rawExpected !== 'string') {
+          return { ok: false, reason: 'invalid_remote_sha256' };
+        }
+        const expected = rawExpected.trim().toLowerCase();
+        if (expected.length > 0 && !REMOTE_SHA256_REGEX.test(expected)) {
+          return { ok: false, reason: 'invalid_remote_sha256' };
+        }
+        if (expected && sha256 !== expected) {
+          return { ok: false, reason: 'sha256_mismatch' };
+        }
       }
       return { ok: true, sha256 };
+    };
+
+    const canonicalListFingerprint = (questions: MistakeQuestion[]): string => {
+      const entries = questions
+        .map((q) => ({
+          id: q.id,
+          updatedAt: Number(q.updatedAt) || 0,
+          deleted: Boolean(q.deleted),
+          fp: canonicalQuestionFingerprint(q),
+        }))
+        .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+      return computeManifestHash(JSON.stringify(entries));
     };
 
     if (missingLocalKeys.length > 0) {
@@ -969,6 +986,12 @@ export async function runIncrementalSyncWithStore(
         emit('info', `正在上传图片 (${i + 1}/${keysToUpload.length})：${key}`);
         try {
           const bytes = new Uint8Array(await blob.arrayBuffer());
+          const magicCheck = validateImageBlobBytes(bytes);
+          if (!magicCheck.valid) {
+            failedUploadKeys.add(key);
+            emit('warn', `本地图片 ${key} 格式校验失败（${magicCheck.reason ?? 'invalid_image_magic'}），已拒绝上传。`);
+            continue;
+          }
           const sha256 = await computeSha256Hex(bytes);
           await retryAsync(
             () => provider.uploadBlob(key, blob),
@@ -1115,6 +1138,12 @@ export async function runIncrementalSyncWithStore(
           emit('info', `正在补传图片 (${i + 1}/${extraKeysToUpload.length})：${key}`);
           try {
             const bytes = new Uint8Array(await blob.arrayBuffer());
+            const magicCheck = validateImageBlobBytes(bytes);
+            if (!magicCheck.valid) {
+              failedUploadKeys.add(key);
+              emit('warn', `本地待补传图片 ${key} 格式校验失败（${magicCheck.reason ?? 'invalid_image_magic'}），已拒绝上传。`);
+              continue;
+            }
             const sha256 = await computeSha256Hex(bytes);
             await retryAsync(
               () => provider.uploadBlob(key, blob),
@@ -1172,8 +1201,8 @@ export async function runIncrementalSyncWithStore(
         }
         safeQuestionsToPush = sanitized;
         if (latestRemoteManifest) {
-          const prevQHash = computeManifestHash(JSON.stringify(latestRemoteQuestions));
-          const nextQHash = computeManifestHash(JSON.stringify(safeQuestionsToPush));
+          const prevQHash = canonicalListFingerprint(latestRemoteQuestions);
+          const nextQHash = canonicalListFingerprint(safeQuestionsToPush);
           const folderChanged =
             finalFolderMerge.pushedToRemote > 0 ||
             (finalFolderMerge.merged.length > 0 && !Array.isArray(latestRemoteManifest.folders));
@@ -1191,14 +1220,14 @@ export async function runIncrementalSyncWithStore(
         }
       }
 
-      // 组装 blobSha256 映射（排除失败上传键，保留远端已有哈希与本次已核验哈希）
+      // 组装 blobSha256 映射（排除失败上传键，保留远端已有合法哈希与本次已核验哈希）
       const safeReferencedKeys = collectReferencedBlobKeys(safeQuestionsToPush);
       const nextBlobSha256: Record<string, string> = {};
       for (const key of safeReferencedKeys) {
         if (failedUploadKeys.has(key)) continue;
         const known = computedShaMap.get(key) ?? latestRemoteShaMap[key];
-        if (known && /^[0-9a-f]{64}$/i.test(known)) {
-          nextBlobSha256[key] = known.toLowerCase();
+        if (typeof known === 'string' && REMOTE_SHA256_REGEX.test(known.trim().toLowerCase())) {
+          nextBlobSha256[key] = known.trim().toLowerCase();
           continue;
         }
         if (localBlobKeySet.has(key)) {
@@ -1334,11 +1363,7 @@ export async function runSyncWithConfig(
   try {
     const result = await runIncrementalSync(provider, onProgress);
     if (result.status === 'success') {
-      const latestConfig = await getSyncConfig();
-      await saveSyncConfig({
-        ...latestConfig,
-        lastSyncAt: result.syncedAt,
-      });
+      await updateSyncLastSyncAt(result.syncedAt);
     }
     const durationMs = Math.round(performance.now() - startedAt);
     appLogger.info(

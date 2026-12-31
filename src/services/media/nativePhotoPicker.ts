@@ -4,6 +4,11 @@ import {
   type PickPhotosOptions,
   type PickPhotosResult,
 } from 'native-ios-kit';
+import {
+  harmonyConvertCacheFileSrc,
+  harmonyPickPhotos,
+  isNativeHarmonyPlatform,
+} from '../../utils/harmonyBridge';
 
 interface NativeAndroidPhotoPickerPlugin {
   pickPhotos(options?: PickPhotosOptions): Promise<PickPhotosResult>;
@@ -30,6 +35,7 @@ export interface NativePhotoPickerAdapters {
   getPlatform(): string;
   pickIOS(options: Required<NativePhotoPickerOptions>): Promise<PickPhotosResult>;
   pickAndroid(options: Required<NativePhotoPickerOptions>): Promise<PickPhotosResult>;
+  pickHarmony?(options: Required<NativePhotoPickerOptions>): Promise<PickPhotosResult>;
   convertFileSrc(filePath: string): string;
   fetchBlob(url: string): Promise<Blob>;
 }
@@ -89,7 +95,10 @@ export async function pickPhotosWithAdapters(
   }
 
   const platform = adapters.getPlatform();
-  if (platform !== 'ios' && platform !== 'android') {
+  if (platform !== 'ios' && platform !== 'android' && platform !== 'harmonyos') {
+    return { supported: false, cancelled: false, files: [] };
+  }
+  if (platform === 'harmonyos' && typeof adapters.pickHarmony !== 'function') {
     return { supported: false, cancelled: false, files: [] };
   }
 
@@ -106,7 +115,9 @@ export async function pickPhotosWithAdapters(
     rawResult =
       platform === 'ios'
         ? await adapters.pickIOS(normalizedOptions)
-        : await adapters.pickAndroid(normalizedOptions);
+        : platform === 'android'
+          ? await adapters.pickAndroid(normalizedOptions)
+          : await adapters.pickHarmony!(normalizedOptions);
   } catch (err) {
     if (isUnavailableBridgeError(err)) {
       return { supported: false, cancelled: false, files: [] };
@@ -157,6 +168,9 @@ export async function pickPhotosWithAdapters(
 
 const defaultAdapters: NativePhotoPickerAdapters = {
   isNativePlatform: () => {
+    if (isNativeHarmonyPlatform()) {
+      return true;
+    }
     try {
       return Capacitor.isNativePlatform();
     } catch {
@@ -164,6 +178,9 @@ const defaultAdapters: NativePhotoPickerAdapters = {
     }
   },
   getPlatform: () => {
+    if (isNativeHarmonyPlatform()) {
+      return 'harmonyos';
+    }
     try {
       return Capacitor.getPlatform();
     } catch {
@@ -172,7 +189,24 @@ const defaultAdapters: NativePhotoPickerAdapters = {
   },
   pickIOS: (opts) => NativeIOSKit.pickPhotos(opts),
   pickAndroid: (opts) => NativeAndroidPhotoPicker.pickPhotos(opts),
-  convertFileSrc: (filePath) => Capacitor.convertFileSrc(filePath),
+  pickHarmony: async (opts) => {
+    const res = await harmonyPickPhotos(opts);
+    if (res.supported === false) {
+      const err = new Error('HarmonyOS PhotoViewPicker unavailable') as Error & { code?: string };
+      err.code = 'UNAVAILABLE';
+      throw err;
+    }
+    if (res.error && !res.cancelled && res.images.length === 0) {
+      throw new Error(res.error);
+    }
+    return { cancelled: res.cancelled, images: res.images };
+  },
+  convertFileSrc: (filePath) => {
+    if (isNativeHarmonyPlatform()) {
+      return harmonyConvertCacheFileSrc(filePath);
+    }
+    return Capacitor.convertFileSrc(filePath);
+  },
   fetchBlob: async (url) => {
     const res = await fetch(url);
     if (!res.ok) {
@@ -183,8 +217,8 @@ const defaultAdapters: NativePhotoPickerAdapters = {
 };
 
 /**
- * 调用 iOS 半屏 PHPickerViewController 或 Android 原生 Photo Picker 选图；
- * Web / 桌面端 / HarmonyOS 或不支持原生桥时返回 supported: false 以自动回退 <input type="file">
+ * 调用 iOS 半屏 PHPickerViewController、Android 原生 Photo Picker 或 HarmonyOS PhotoViewPicker 选图；
+ * Web / 桌面端或不支持原生桥时返回 supported: false 以自动回退 <input type="file">
  */
 export async function pickPhotosFromNativeGallery(
   options?: NativePhotoPickerOptions,

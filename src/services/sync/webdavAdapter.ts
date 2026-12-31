@@ -184,7 +184,31 @@ function isAndroidUnsupportedMethodError(err: unknown): boolean {
  * - 原生环境（iOS / Android）显式走 CapacitorHttp.request 绕过 WebView CORS
  * - 浏览器环境降级使用原生 fetch
  */
-export function isAllowedWebDavUrl(rawUrl: string): boolean {
+function isPrivateLanOrLoopbackHost(rawHost: string): boolean {
+  const host = rawHost.toLowerCase().replace(/^\[|\]$/g, '');
+  if (
+    host === 'localhost' ||
+    host === '127.0.0.1' ||
+    host === '::1' ||
+    host.endsWith('.local')
+  ) {
+    return true;
+  }
+  const ipv4Match = host.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+  if (!ipv4Match) return false;
+  const a = Number(ipv4Match[1]);
+  const b = Number(ipv4Match[2]);
+  const c = Number(ipv4Match[3]);
+  const d = Number(ipv4Match[4]);
+  if ([a, b, c, d].some((n) => n < 0 || n > 255)) return false;
+  if (a === 10) return true;
+  if (a === 192 && b === 168) return true;
+  if (a === 172 && b >= 16 && b <= 31) return true;
+  if (a === 127) return true;
+  return false;
+}
+
+export function isAllowedSyncUrl(rawUrl: string): boolean {
   const trimmed = rawUrl.trim();
   if (!trimmed) return false;
   let parsed: URL;
@@ -197,11 +221,12 @@ export function isAllowedWebDavUrl(rawUrl: string): boolean {
     return true;
   }
   if (parsed.protocol === 'http:') {
-    const host = parsed.hostname.toLowerCase();
-    return host === 'localhost' || host === '127.0.0.1' || host === '[::1]' || host === '::1';
+    return isPrivateLanOrLoopbackHost(parsed.hostname);
   }
   return false;
 }
+
+export const isAllowedWebDavUrl = isAllowedSyncUrl;
 
 export class WebDavSyncProvider implements ExtendedSyncProvider {
   readonly id = 'webdav';
@@ -370,11 +395,22 @@ export class WebDavSyncProvider implements ExtendedSyncProvider {
       };
     }
 
-    // Web 端降级为标准 fetch
+    // Web 端降级为标准 fetch（附带 AbortController 超时保护）
+    const isBinaryTransfer = Boolean(req.bodyBlob) || req.responseType === 'blob';
+    const timeoutMs = isBinaryTransfer ? 60_000 : 20_000;
+    const controller =
+      typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timeoutTimer = controller
+      ? setTimeout(() => {
+          controller.abort();
+        }, timeoutMs)
+      : null;
+
     const init: RequestInit = {
       method: req.method,
       headers,
       mode: 'cors',
+      ...(controller ? { signal: controller.signal } : {}),
     };
 
     if (req.bodyBlob) {
@@ -390,8 +426,19 @@ export class WebDavSyncProvider implements ExtendedSyncProvider {
     try {
       response = await fetch(req.url, init);
     } catch (err) {
+      if (err instanceof Error && err.name === 'AbortError') {
+        throw new Error(
+          t('syncAdapter.webdav.networkCorsFailed', {
+            error: `request timeout (${timeoutMs}ms)`,
+          }),
+        );
+      }
       const msg = err instanceof Error ? err.message : String(err);
       throw new Error(t('syncAdapter.webdav.networkCorsFailed', { error: msg }));
+    } finally {
+      if (timeoutTimer !== null) {
+        clearTimeout(timeoutTimer);
+      }
     }
 
     const resHeaders: Record<string, string> = {};
@@ -768,9 +815,10 @@ export class WebDavSyncProvider implements ExtendedSyncProvider {
    * 通过标准 WebDAV PROPFIND (Depth: 1) + DOMParser 列举远端 blobs/ 目录已有文件名，支持严格增量上传
    */
   async listRemoteBlobs(): Promise<Set<string> | null> {
+    const blobsDirUrl = this.buildUrl(['blobs'], true);
+    let res: UnifiedHttpResponse;
     try {
-      const blobsDirUrl = this.buildUrl(['blobs'], true);
-      const res = await this.sendRequest({
+      res = await this.sendRequest({
         url: blobsDirUrl,
         method: 'PROPFIND',
         headers: {
@@ -780,55 +828,63 @@ export class WebDavSyncProvider implements ExtendedSyncProvider {
         bodyText: PROPFIND_XML_BODY,
         responseType: 'text',
       });
-
-      if (res.status === 404) {
-        return new Set<string>();
-      }
-      if (res.status < 200 || res.status >= 300) {
+    } catch (err) {
+      if (isAndroidUnsupportedMethodError(err)) {
         return null;
       }
+      throw err;
+    }
 
-      const xmlText = res.text ?? '';
-      if (!xmlText.trim()) {
-        return new Set<string>();
-      }
-
-      const parser = new DOMParser();
-      const doc = parser.parseFromString(xmlText, 'application/xml');
-      if (doc.getElementsByTagName('parsererror').length > 0) {
-        return null;
-      }
-
-      const keys = new Set<string>();
-      const hrefElements = doc.getElementsByTagNameNS('*', 'href');
-
-      for (let i = 0; i < hrefElements.length; i += 1) {
-        const rawHref = (hrefElements[i].textContent ?? '').trim();
-        // 忽略以斜杠结尾的目录本身
-        if (!rawHref || rawHref.endsWith('/')) {
-          continue;
-        }
-        const cleanPath = rawHref.split('?')[0];
-        const lastSlash = cleanPath.lastIndexOf('/');
-        const encodedName = lastSlash >= 0 ? cleanPath.slice(lastSlash + 1) : cleanPath;
-        if (!encodedName || encodedName === 'blobs') {
-          continue;
-        }
-        let decodedName = encodedName;
-        try {
-          decodedName = decodeURIComponent(encodedName);
-        } catch {
-          // 保留原始名称
-        }
-        if (isValidBlobKey(decodedName)) {
-          keys.add(decodedName);
-        }
-      }
-
-      return keys;
-    } catch {
+    if (res.status === 404) {
+      return new Set<string>();
+    }
+    if (res.status === 405 || res.status === 501) {
       return null;
     }
+    if (res.status < 200 || res.status >= 300) {
+      throw new Error(
+        t('syncAdapter.webdav.testStatusError', { status: res.status }),
+      );
+    }
+
+    const xmlText = res.text ?? '';
+    if (!xmlText.trim()) {
+      return new Set<string>();
+    }
+
+    const parser = new DOMParser();
+    const doc = parser.parseFromString(xmlText, 'application/xml');
+    if (doc.getElementsByTagName('parsererror').length > 0) {
+      throw new Error(t('syncAdapter.common.invalidManifestFormat'));
+    }
+
+    const keys = new Set<string>();
+    const hrefElements = doc.getElementsByTagNameNS('*', 'href');
+
+    for (let i = 0; i < hrefElements.length; i += 1) {
+      const rawHref = (hrefElements[i].textContent ?? '').trim();
+      // 忽略以斜杠结尾的目录本身
+      if (!rawHref || rawHref.endsWith('/')) {
+        continue;
+      }
+      const cleanPath = rawHref.split('?')[0];
+      const lastSlash = cleanPath.lastIndexOf('/');
+      const encodedName = lastSlash >= 0 ? cleanPath.slice(lastSlash + 1) : cleanPath;
+      if (!encodedName || encodedName === 'blobs') {
+        continue;
+      }
+      let decodedName = encodedName;
+      try {
+        decodedName = decodeURIComponent(encodedName);
+      } catch {
+        // 保留原始名称
+      }
+      if (isValidBlobKey(decodedName)) {
+        keys.add(decodedName);
+      }
+    }
+
+    return keys;
   }
 
   /**

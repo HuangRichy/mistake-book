@@ -22,6 +22,7 @@ import {
   collectReferencedBlobKeys,
   mergeFolderLists,
   mergeQuestionLists,
+  validateImageBlobBytes,
 } from './syncEngine';
 import { withSyncOperationLock } from './syncMutex';
 
@@ -51,6 +52,32 @@ function getZipInputByteLength(zipInput: File | Blob | ArrayBuffer | Uint8Array)
     return zipInput.byteLength;
   }
   return 0;
+}
+
+async function hasValidZipMagicHeader(
+  zipInput: File | Blob | ArrayBuffer | Uint8Array,
+): Promise<boolean> {
+  let header: Uint8Array;
+  if (typeof Blob !== 'undefined' && zipInput instanceof Blob) {
+    if (zipInput.size < 4) return false;
+    const buf = await zipInput.slice(0, 4).arrayBuffer();
+    header = new Uint8Array(buf);
+  } else if (ArrayBuffer.isView(zipInput)) {
+    if (zipInput.byteLength < 4) return false;
+    header = new Uint8Array(zipInput.buffer, zipInput.byteOffset, 4);
+  } else if (zipInput instanceof ArrayBuffer) {
+    if (zipInput.byteLength < 4) return false;
+    header = new Uint8Array(zipInput, 0, 4);
+  } else {
+    return false;
+  }
+
+  if (header.byteLength < 4) return false;
+  if (header[0] !== 0x50 || header[1] !== 0x4b) return false;
+  return (
+    (header[2] === 0x03 && header[3] === 0x04) ||
+    (header[2] === 0x05 && header[3] === 0x06)
+  );
 }
 
 function formatZipLimitLabel(bytes: number): string {
@@ -302,6 +329,14 @@ function validateBackupFolder(raw: unknown, index: number): FolderItem {
   };
 }
 
+const MAX_QUESTION_ID_LENGTH = 128;
+const MAX_SUBJECT_LENGTH = 64;
+const MAX_TAGS_COUNT = 50;
+const MAX_TAG_LENGTH = 64;
+const MAX_MARKDOWN_CONTENT_LENGTH = 200_000;
+const MAX_USER_NOTE_LENGTH = 50_000;
+const MAX_AI_ANALYSIS_LENGTH = 100_000;
+
 /**
  * 导入前严格校验题目必填字段与所有引用的 blobKey，防止畸形数据写库或残留孤儿图片
  */
@@ -313,6 +348,9 @@ export function validateBackupQuestion(raw: unknown, index: number): MistakeQues
 
   if (typeof q.id !== 'string' || !q.id.trim()) {
     throw new Error(`备份包第 ${index + 1} 条题目缺少合法的 id`);
+  }
+  if (q.id.trim().length > MAX_QUESTION_ID_LENGTH) {
+    throw new Error(`备份包第 ${index + 1} 条题目 id 超过长度上限（${MAX_QUESTION_ID_LENGTH}）`);
   }
   if (typeof q.sourceBlobKey !== 'string') {
     throw new Error(`备份包题目 ${q.id} 缺少 sourceBlobKey 字段`);
@@ -345,11 +383,17 @@ export function validateBackupQuestion(raw: unknown, index: number): MistakeQues
   if (typeof q.markdownContent !== 'string') {
     throw new Error(`备份包题目 ${q.id} 缺少 markdownContent 文本字段`);
   }
+  if (q.markdownContent.length > MAX_MARKDOWN_CONTENT_LENGTH) {
+    throw new Error(`备份包题目 ${q.id} 的 markdownContent 超过长度上限（${MAX_MARKDOWN_CONTENT_LENGTH}）`);
+  }
   if (!Array.isArray(q.figures) || !q.figures.every(isValidFigureItem)) {
     throw new Error(`备份包题目 ${q.id} 的 figures 列表存在无效字段或非法图片键名`);
   }
   if (typeof q.subject !== 'string') {
     throw new Error(`备份包题目 ${q.id} 缺少 subject 字段`);
+  }
+  if (q.subject.length > MAX_SUBJECT_LENGTH) {
+    throw new Error(`备份包题目 ${q.id} 的 subject 超过长度上限（${MAX_SUBJECT_LENGTH}）`);
   }
   if (q.folderId !== undefined && q.folderId !== null && typeof q.folderId !== 'string') {
     throw new Error(`备份包题目 ${q.id} 的 folderId 字段无效`);
@@ -360,11 +404,23 @@ export function validateBackupQuestion(raw: unknown, index: number): MistakeQues
   if (q.userNote !== undefined && q.userNote !== null && typeof q.userNote !== 'string') {
     throw new Error(`备份包题目 ${q.id} 的 userNote 字段无效`);
   }
+  if (typeof q.userNote === 'string' && q.userNote.length > MAX_USER_NOTE_LENGTH) {
+    throw new Error(`备份包题目 ${q.id} 的 userNote 超过长度上限（${MAX_USER_NOTE_LENGTH}）`);
+  }
   if (q.aiAnalysis !== undefined && q.aiAnalysis !== null && typeof q.aiAnalysis !== 'string') {
     throw new Error(`备份包题目 ${q.id} 的 aiAnalysis 字段无效`);
   }
+  if (typeof q.aiAnalysis === 'string' && q.aiAnalysis.length > MAX_AI_ANALYSIS_LENGTH) {
+    throw new Error(`备份包题目 ${q.id} 的 aiAnalysis 超过长度上限（${MAX_AI_ANALYSIS_LENGTH}）`);
+  }
   if (!Array.isArray(q.tags) || !q.tags.every((t) => typeof t === 'string')) {
     throw new Error(`备份包题目 ${q.id} 的 tags 字段格式无效`);
+  }
+  if (q.tags.length > MAX_TAGS_COUNT) {
+    throw new Error(`备份包题目 ${q.id} 的 tags 数量超过上限（${MAX_TAGS_COUNT}）`);
+  }
+  if (q.tags.some((tag) => tag.length > MAX_TAG_LENGTH)) {
+    throw new Error(`备份包题目 ${q.id} 存在超过长度上限（${MAX_TAG_LENGTH}）的标签`);
   }
   if (typeof q.answerSpaceMm !== 'number' || !Number.isFinite(q.answerSpaceMm)) {
     throw new Error(`备份包题目 ${q.id} 的 answerSpaceMm 无效`);
@@ -539,6 +595,78 @@ function triggerWebBlobDownload(blob: Blob, fileName: string): void {
   }, 60_000);
 }
 
+export interface BuiltBackupZipArchive {
+  zipBytes: Uint8Array;
+  sizeBytes: number;
+  fileName: string;
+  totalQuestions: number;
+  activeQuestions: number;
+  blobCount: number;
+  missingLocalBlobs: string[];
+}
+
+/**
+ * 构建不含任何密钥/凭据的错题备份 ZIP 字节包（受互斥锁与 GC 挂起保护，供手动导出与 iOS 自动备份复用）
+ */
+export async function buildBackupZipArchive(
+  onProgress?: (message: string) => void,
+): Promise<BuiltBackupZipArchive> {
+  return withSyncOperationLock(() =>
+    withBlobGcSuspended(async () => {
+      onProgress?.('正在读取本地错题与文件夹数据...');
+      const [questions, folders] = await Promise.all([
+        db.questions.toArray(),
+        db.folders.toArray(),
+      ]);
+      // 明确仅导出题目、文件夹与对应图片，绝不导出 API Key / WebDAV 密码 / Supabase 密钥
+      const manifest: SyncManifest = {
+        version: 1,
+        updatedAt: Date.now(),
+        questions,
+        folders,
+      };
+
+      const zip = new JSZip();
+      zip.file('manifest.json', JSON.stringify(manifest, null, 2), {
+        compression: 'DEFLATE',
+      });
+
+      const referencedKeys = Array.from(collectReferencedBlobKeys(questions));
+      const blobsFolder = zip.folder('blobs');
+      const missingLocalBlobs: string[] = [];
+      let blobCount = 0;
+
+      onProgress?.(`正在打包 ${referencedKeys.length} 份图片资源...`);
+      for (let i = 0; i < referencedKeys.length; i += 1) {
+        const key = referencedKeys[i];
+        if (!isValidBlobKey(key)) {
+          continue;
+        }
+        const blob = await getBlob(key);
+        if (!blob) {
+          missingLocalBlobs.push(key);
+          continue;
+        }
+        // 图片本身已压缩，STORE 模式可大幅加速打包并降低移动端内存峰值
+        blobsFolder?.file(key, blob, { compression: 'STORE' });
+        blobCount += 1;
+      }
+
+      const zipBytes = await zip.generateAsync({ type: 'uint8array' });
+      const activeQuestions = questions.filter((q) => !q.deleted).length;
+      return {
+        zipBytes,
+        sizeBytes: zipBytes.byteLength,
+        fileName: buildBackupFileName(),
+        totalQuestions: questions.length,
+        activeQuestions,
+        blobCount,
+        missingLocalBlobs,
+      };
+    }),
+  );
+}
+
 /**
  * 导出离线/iCloud 兜底备份包（.zip）
  * - 原生端（iOS / Android）：写入 Directory.Cache 后调起原生 Share 面板「存储到“文件”」
@@ -547,164 +675,163 @@ function triggerWebBlobDownload(blob: Blob, fileName: string): void {
 export async function exportBackupZip(
   onProgress?: (message: string) => void,
 ): Promise<ExportBackupResult> {
-  return withBlobGcSuspended(async () => {
-    onProgress?.('正在读取本地错题与文件夹数据...');
-    const [questions, folders] = await Promise.all([
-      db.questions.toArray(),
-      db.folders.toArray(),
-    ]);
-    // 明确仅导出题目、文件夹与对应图片，绝不导出 API Key / WebDAV 密码 / Supabase 密钥
-    const manifest: SyncManifest = {
-      version: 1,
-      updatedAt: Date.now(),
-      questions,
-      folders,
-    };
+  return withSyncOperationLock(() =>
+    withBlobGcSuspended(async () => {
+      onProgress?.('正在读取本地错题与文件夹数据...');
+      const [questions, folders] = await Promise.all([
+        db.questions.toArray(),
+        db.folders.toArray(),
+      ]);
+      // 明确仅导出题目、文件夹与对应图片，绝不导出 API Key / WebDAV 密码 / Supabase 密钥
+      const manifest: SyncManifest = {
+        version: 1,
+        updatedAt: Date.now(),
+        questions,
+        folders,
+      };
 
-  const zip = new JSZip();
-  zip.file('manifest.json', JSON.stringify(manifest, null, 2), {
-    compression: 'DEFLATE',
-  });
+      const zip = new JSZip();
+      zip.file('manifest.json', JSON.stringify(manifest, null, 2), {
+        compression: 'DEFLATE',
+      });
 
-  const referencedKeys = Array.from(collectReferencedBlobKeys(questions));
-  const blobsFolder = zip.folder('blobs');
-  const missingLocalBlobs: string[] = [];
-  let blobCount = 0;
+      const referencedKeys = Array.from(collectReferencedBlobKeys(questions));
+      const blobsFolder = zip.folder('blobs');
+      const missingLocalBlobs: string[] = [];
+      let blobCount = 0;
 
-  onProgress?.(`正在打包 ${referencedKeys.length} 份图片资源...`);
-  for (let i = 0; i < referencedKeys.length; i += 1) {
-    const key = referencedKeys[i];
-    if (!isValidBlobKey(key)) {
-      continue;
-    }
-    const blob = await getBlob(key);
-    if (!blob) {
-      missingLocalBlobs.push(key);
-      continue;
-    }
-    // 图片本身已压缩，STORE 模式可大幅加速打包并降低移动端内存峰值
-    blobsFolder?.file(key, blob, { compression: 'STORE' });
-    blobCount += 1;
-  }
-
-  const fileName = buildBackupFileName();
-  let sizeBytes = 0;
-
-  if (isNativeHarmonyPlatform()) {
-    await cleanupExpiredBackupCacheFiles();
-    onProgress?.('正在生成 ZIP 并写入鸿蒙临时缓存...');
-    const zipBytes = await zip.generateAsync({ type: 'uint8array' });
-    sizeBytes = zipBytes.byteLength;
-
-    if (zipBytes.byteLength === 0) {
-      await harmonyWriteCacheFileChunk(fileName, '', false);
-    } else {
-      const harmonyChunkBytes = isNativeHarmonyPlatform()
-        ? HARMONY_ZIP_CHUNK_BYTES
-        : NATIVE_ZIP_CHUNK_BYTES;
-      for (let offset = 0; offset < zipBytes.byteLength; offset += harmonyChunkBytes) {
-        const chunk = zipBytes.subarray(
-          offset,
-          Math.min(offset + harmonyChunkBytes, zipBytes.byteLength),
-        );
-        const base64Chunk = uint8ArrayToBase64(chunk);
-        await harmonyWriteCacheFileChunk(fileName, base64Chunk, offset > 0);
+      onProgress?.(`正在打包 ${referencedKeys.length} 份图片资源...`);
+      for (let i = 0; i < referencedKeys.length; i += 1) {
+        const key = referencedKeys[i];
+        if (!isValidBlobKey(key)) {
+          continue;
+        }
+        const blob = await getBlob(key);
+        if (!blob) {
+          missingLocalBlobs.push(key);
+          continue;
+        }
+        // 图片本身已压缩，STORE 模式可大幅加速打包并降低移动端内存峰值
+        blobsFolder?.file(key, blob, { compression: 'STORE' });
+        blobCount += 1;
       }
-    }
 
-    onProgress?.('正在调起鸿蒙系统分享面板...');
-    await harmonyShareCacheFile(fileName, 'application/zip', fileName);
-  } else if (Capacitor.isNativePlatform()) {
-    await cleanupExpiredBackupCacheFiles();
-    onProgress?.('正在生成 ZIP 并写入临时缓存...');
-    const zipBytes = await zip.generateAsync({ type: 'uint8array' });
-    sizeBytes = zipBytes.byteLength;
+      const fileName = buildBackupFileName();
+      let sizeBytes = 0;
 
-    try {
-      let fileUri = '';
-      if (zipBytes.byteLength === 0) {
-        const written = await Filesystem.writeFile({
-          path: fileName,
-          data: '',
-          directory: Directory.Cache,
-        });
-        fileUri = written.uri;
-      } else {
-        for (let offset = 0; offset < zipBytes.byteLength; offset += NATIVE_ZIP_CHUNK_BYTES) {
-          const chunk = zipBytes.subarray(
-            offset,
-            Math.min(offset + NATIVE_ZIP_CHUNK_BYTES, zipBytes.byteLength),
-          );
-          const base64Chunk = uint8ArrayToBase64(chunk);
-          if (offset === 0) {
+      if (isNativeHarmonyPlatform()) {
+        await cleanupExpiredBackupCacheFiles();
+        onProgress?.('正在生成 ZIP 并写入鸿蒙临时缓存...');
+        const zipBytes = await zip.generateAsync({ type: 'uint8array' });
+        sizeBytes = zipBytes.byteLength;
+
+        if (zipBytes.byteLength === 0) {
+          await harmonyWriteCacheFileChunk(fileName, '', false);
+        } else {
+          for (let offset = 0; offset < zipBytes.byteLength; offset += HARMONY_ZIP_CHUNK_BYTES) {
+            const chunk = zipBytes.subarray(
+              offset,
+              Math.min(offset + HARMONY_ZIP_CHUNK_BYTES, zipBytes.byteLength),
+            );
+            const base64Chunk = uint8ArrayToBase64(chunk);
+            await harmonyWriteCacheFileChunk(fileName, base64Chunk, offset > 0);
+          }
+        }
+
+        onProgress?.('正在调起鸿蒙系统分享面板...');
+        await harmonyShareCacheFile(fileName, 'application/zip', fileName);
+      } else if (Capacitor.isNativePlatform()) {
+        await cleanupExpiredBackupCacheFiles();
+        onProgress?.('正在生成 ZIP 并写入临时缓存...');
+        const zipBytes = await zip.generateAsync({ type: 'uint8array' });
+        sizeBytes = zipBytes.byteLength;
+
+        try {
+          let fileUri = '';
+          if (zipBytes.byteLength === 0) {
             const written = await Filesystem.writeFile({
               path: fileName,
-              data: base64Chunk,
+              data: '',
               directory: Directory.Cache,
             });
             fileUri = written.uri;
           } else {
-            await Filesystem.appendFile({
+            for (let offset = 0; offset < zipBytes.byteLength; offset += NATIVE_ZIP_CHUNK_BYTES) {
+              const chunk = zipBytes.subarray(
+                offset,
+                Math.min(offset + NATIVE_ZIP_CHUNK_BYTES, zipBytes.byteLength),
+              );
+              const base64Chunk = uint8ArrayToBase64(chunk);
+              if (offset === 0) {
+                const written = await Filesystem.writeFile({
+                  path: fileName,
+                  data: base64Chunk,
+                  directory: Directory.Cache,
+                });
+                fileUri = written.uri;
+              } else {
+                await Filesystem.appendFile({
+                  path: fileName,
+                  data: base64Chunk,
+                  directory: Directory.Cache,
+                });
+              }
+            }
+          }
+
+          onProgress?.('正在调起系统分享面板...');
+          await Share.share({
+            title: fileName,
+            files: [fileUri],
+            dialogTitle: '存储错题本备份包',
+          });
+        } finally {
+          // iOS 分享结束后立即删除缓存；Android 由下次导出/应用启动清理超 24 小时旧缓存，避免目标 App 慢读时读空
+          if (Capacitor.getPlatform() !== 'android') {
+            await Filesystem.deleteFile({
               path: fileName,
-              data: base64Chunk,
               directory: Directory.Cache,
-            });
+            }).catch(() => undefined);
           }
         }
+      } else {
+        onProgress?.('正在生成 ZIP 压缩包...');
+        const zipBlob = await zip.generateAsync({
+          type: 'blob',
+          mimeType: 'application/zip',
+        });
+        sizeBytes = zipBlob.size;
+        triggerWebBlobDownload(zipBlob, fileName);
       }
 
-      onProgress?.('正在调起系统分享面板...');
-      await Share.share({
-        title: fileName,
-        files: [fileUri],
-        dialogTitle: '存储错题本备份包',
-      });
-    } finally {
-      // iOS 分享结束后立即删除缓存；Android 由下次导出/应用启动清理超 24 小时旧缓存，避免目标 App 慢读时读空
-      if (Capacitor.getPlatform() !== 'android') {
-        await Filesystem.deleteFile({
-          path: fileName,
-          directory: Directory.Cache,
-        }).catch(() => undefined);
-      }
-    }
-  } else {
-    onProgress?.('正在生成 ZIP 压缩包...');
-    const zipBlob = await zip.generateAsync({
-      type: 'blob',
-      mimeType: 'application/zip',
-    });
-    sizeBytes = zipBlob.size;
-    triggerWebBlobDownload(zipBlob, fileName);
-  }
+      const activeQuestions = questions.filter((q) => !q.deleted).length;
+      onProgress?.(`导出完成：${fileName}`);
+      appLogger.info(
+        'sync',
+        `ZIP 备份导出完成 (${fileName})`,
+        {
+          activeQuestions,
+          totalQuestions: questions.length,
+          blobCount,
+          sizeKb: Math.round(sizeBytes / 1024),
+          missingLocalBlobs: missingLocalBlobs.length,
+        },
+        { alwaysRecord: true },
+      );
 
-  const activeQuestions = questions.filter((q) => !q.deleted).length;
-  onProgress?.(`导出完成：${fileName}`);
-  appLogger.info(
-    'sync',
-    `ZIP 备份导出完成 (${fileName})`,
-    {
-      activeQuestions,
-      totalQuestions: questions.length,
-      blobCount,
-      sizeKb: Math.round(sizeBytes / 1024),
-      missingLocalBlobs: missingLocalBlobs.length,
-    },
-    { alwaysRecord: true },
+      return {
+        fileName,
+        sizeBytes,
+        totalQuestions: questions.length,
+        activeQuestions,
+        blobCount,
+        missingLocalBlobs,
+      };
+    }),
   );
-
-  return {
-    fileName,
-    sizeBytes,
-    totalQuestions: questions.length,
-    activeQuestions,
-    blobCount,
-    missingLocalBlobs,
-  };
-  });
 }
 
-function createDexieZipBackupStore(): ZipBackupLocalStore {
+export function createDexieZipBackupStore(): ZipBackupLocalStore {
   return {
     getQuestions: () => db.questions.toArray(),
     getFolders: () => db.folders.toArray(),
@@ -780,6 +907,11 @@ export async function importBackupZipWithStore(
     }
 
     onProgress?.(`正在解压备份包 ${inputName}...`);
+    const isZipMagicValid = await hasValidZipMagicHeader(zipInput);
+    if (!isZipMagicValid) {
+      throw new Error('文件头不是有效的 ZIP 压缩包格式，请确认选择的是正确的 .zip 错题备份包');
+    }
+
     let zip: JSZip;
     try {
       zip = await JSZip.loadAsync(zipInput);
@@ -897,6 +1029,11 @@ export async function importBackupZipWithStore(
         key,
       );
       if (bytes.byteLength === 0) {
+        zeroByteBlobKeySet.add(key);
+        continue;
+      }
+      const magicCheck = validateImageBlobBytes(bytes);
+      if (!magicCheck.valid) {
         zeroByteBlobKeySet.add(key);
         continue;
       }
