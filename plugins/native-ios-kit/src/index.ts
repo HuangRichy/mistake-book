@@ -79,6 +79,10 @@ class NativeIOSKitWeb extends WebPlugin implements NativeIOSKitPlugin {
     // Web / 非 iOS 平台静默降级
   }
 
+  async commitSwipeBackPop(): Promise<void> {
+    // Web / 非 iOS 平台静默降级
+  }
+
   async setGlassStyle(_options: SetGlassStyleOptions): Promise<void> {
     // Web / 非 iOS 平台由 CSS data-glass-style 接管
   }

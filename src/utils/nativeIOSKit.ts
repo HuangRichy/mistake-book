@@ -277,18 +277,28 @@ export function notifyNativeTabSwitched(_nextTabIndex?: number): void {
 /**
  * 将网页侧滑返回手势进度（0..1）实时同步至原生 TopBar / TabBar / VerticalDock（零抛错、带节流去重）。
  */
-export function setNativeSwipeBackProgress(progress: number, active: boolean): void {
+export function setNativeSwipeBackProgress(
+  progress: number,
+  active: boolean,
+  committed = false,
+): void {
   if (!isNativeIOSPlatform()) return;
   const clamped = Number.isFinite(progress) ? Math.min(1, Math.max(0, progress)) : 0;
 
   if (!active) {
+    if (committed) {
+      commitNativeSwipeBackPop();
+      return;
+    }
     if (!lastSwipeBackActive) return;
     lastSwipeBackActive = false;
     lastSwipeBackProgress = -1;
     try {
-      void NativeIOSKit.setSwipeBackProgress({ progress: 0, active: false }).catch(
-        () => undefined,
-      );
+      void NativeIOSKit.setSwipeBackProgress({
+        progress: 0,
+        active: false,
+        committed: false,
+      }).catch(() => undefined);
     } catch {
       // zero-throw guard
     }
@@ -314,6 +324,21 @@ export function setNativeSwipeBackProgress(progress: number, active: boolean): v
     void NativeIOSKit.setSwipeBackProgress({ progress: clamped, active: true }).catch(
       () => undefined,
     );
+  } catch {
+    // zero-throw guard
+  }
+}
+
+/**
+ * 侧滑返回提交后原子化收起旧子页原生 TopBar 并锁定恢复 TabBar / VerticalDock（零抛错、非阻塞）。
+ */
+export function commitNativeSwipeBackPop(): void {
+  if (!isNativeIOSPlatform()) return;
+  lastSwipeBackActive = false;
+  lastSwipeBackProgress = -1;
+  lastPushedTopBarSig = null;
+  try {
+    void NativeIOSKit.commitSwipeBackPop().catch(() => undefined);
   } catch {
     // zero-throw guard
   }
