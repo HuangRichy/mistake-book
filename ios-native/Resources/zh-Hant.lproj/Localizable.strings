@@ -1,0 +1,124 @@
+/* App & Tabs */
+"app.name" = "錯題本";
+"tab.capture" = "拍題";
+"tab.library" = "題庫";
+"tab.settings" = "設定";
+
+/* Common */
+"common.cancel" = "取消";
+"common.confirm" = "確認";
+"common.done" = "完成";
+"common.save" = "儲存";
+"common.delete" = "刪除";
+"common.edit" = "編輯";
+"common.close" = "關閉";
+"common.retry" = "重試";
+"common.loading" = "載入中…";
+"common.all" = "全部";
+"common.selected_count" = "已選 %d 題";
+
+/* Capture */
+"capture.title" = "拍題";
+"capture.missing_key_banner" = "尚未設定模型 API Key · 前往設定 >";
+"capture.hero_title" = "拍下整頁試卷";
+"capture.hero_subtitle" = "自動分題、去除手寫筆跡，離線排版產生可列印錯題本";
+"capture.take_photo" = "拍照";
+"capture.pick_photos" = "從相簿選取";
+"capture.resume_draft" = "繼續上次未完成的 %d 頁草稿 >";
+"capture.recognizing" = "正在辨識題目…";
+"capture.recognition_done" = "辨識已完成";
+"capture.bbox_editor" = "框選裁剪";
+"capture.mask_eraser" = "筆跡擦除";
+"capture.merge_questions" = "合併題目";
+"capture.save_to_library" = "儲存至題庫";
+
+/* Library */
+"library.title" = "題庫";
+"library.search_placeholder" = "搜尋題目、學科或標籤";
+"library.empty_title" = "還沒有錯題";
+"library.empty_subtitle" = "在「拍題」中拍攝整頁試卷，辨識後的錯題將自動收錄於此。";
+"library.go_capture" = "去拍題";
+"library.batch_print" = "列印";
+"library.batch_move" = "移動";
+"library.batch_delete" = "刪除";
+"library.select" = "選取";
+"library.select_all" = "全選";
+"library.deselect_all" = "取消全選";
+"library.delete_confirm_title" = "刪除錯題";
+"library.delete_confirm_message" = "確定要刪除選取的 %d 道錯題嗎？此操作可在雲端同步前復原。";
+"library.move_to_folder" = "移動至資料夾";
+"library.unfiled" = "未分組";
+"library.detail_title" = "錯題詳情";
+"library.original_image" = "原圖";
+"library.rendered_content" = "辨識排版";
+"library.user_note" = "備註";
+"library.ai_analysis" = "AI 解析";
+"library.no_note" = "尚無備註";
+"library.add_note_placeholder" = "輸入解題要點或易錯提醒…";
+"library.subject" = "學科";
+"library.tags" = "標籤";
+"library.tags_placeholder" = "以逗號分隔多個標籤";
+"library.answer_space" = "留白高度";
+"library.print_this" = "列印此題";
+"library.new_folder" = "新增資料夾";
+"library.folder_name" = "資料夾名稱";
+
+/* Print */
+"print.title" = "列印預覽";
+"print.page_count" = "%d 頁";
+"print.settings" = "排版設定";
+"print.paper_a4" = "A4 (210×297mm)";
+"print.paper_16k" = "16K (185×260mm)";
+"print.columns_single" = "單欄";
+"print.columns_double" = "雙欄";
+"print.export_pdf" = "匯出 PDF";
+"print.airprint" = "列印";
+"print.reorder" = "調整順序";
+
+/* Settings */
+"settings.title" = "設定";
+"settings.section_general" = "外觀與排版";
+"settings.section_ai_sync" = "AI 與雲端同步";
+"settings.section_data" = "資料與備份";
+"settings.section_signing" = "簽署與更新";
+"settings.section_diagnostics" = "診斷與模型";
+"settings.appearance" = "外觀與語言";
+"settings.ai_models" = "AI 模型設定";
+"settings.cloud_sync" = "雲端同步";
+"settings.backup" = "備份與還原";
+"settings.signing" = "自簽與更新";
+"settings.diagnostics" = "診斷與本機模型";
+"settings.keychain_protected" = "金鑰已由系統鑰匙圈加密保存";
+"settings.sync_now" = "立即同步";
+"settings.test_connection" = "測試連線";
+"settings.export_backup" = "匯出 ZIP 備份";
+"settings.import_backup" = "匯入 ZIP 備份";
+"settings.gc_blobs" = "清理孤立圖片";
+"settings.filename_summary_default" = "資料夾-標題-日期";
+
+/* Legacy Restore */
+"restore.title" = "發現待還原備份";
+"restore.message" = "偵測到備份檔案「%@」，是否立即匯入原生題庫？匯入過程採用原子驗證，失敗不會破壞現有資料。";
+"restore.import_now" = "立即匯入";
+"restore.import_partial" = "允許缺失圖片匯入";
+"restore.skip" = "暫不匯入";
+"restore.success" = "已匯入 %d 道新題，更新 %d 道題目。";
+
+/* Signing */
+"signing.apple_id" = "Apple ID 登入";
+"signing.sign_out" = "登出";
+"signing.two_factor_title" = "雙重驗證";
+"signing.two_factor_submit" = "驗證並繼續";
+"signing.pairing" = "配對檔案與迴環檢測";
+"signing.cert_expiry" = "憑證有效期剩餘 %d 天";
+"signing.auto_renew" = "剩餘不足 3 天自動提醒續簽";
+"signing.check_update" = "檢查更新";
+
+/* Errors */
+"error.generic" = "操作失敗：%@";
+"error.store_unavailable" = "本機資料庫尚未就緒，請稍後重試。";
+"error.missing_api_key" = "請先於設定中配置 API Key。";
+"error.backup_invalid" = "備份檔案無效或已損毀：%@";
+"error.sync_failed" = "同步失敗：%@";
+"error.network" = "網路請求失敗，請檢查網路連線。";
+"error.security" = "安全驗證未通過：%@";

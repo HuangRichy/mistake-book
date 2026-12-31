@@ -1,0 +1,124 @@
+/* App & Tabs */
+"app.name" = "错题本";
+"tab.capture" = "拍题";
+"tab.library" = "题库";
+"tab.settings" = "设置";
+
+/* Common */
+"common.cancel" = "取消";
+"common.confirm" = "确认";
+"common.done" = "完成";
+"common.save" = "保存";
+"common.delete" = "删除";
+"common.edit" = "编辑";
+"common.close" = "关闭";
+"common.retry" = "重试";
+"common.loading" = "加载中…";
+"common.all" = "全部";
+"common.selected_count" = "已选 %d 题";
+
+/* Capture */
+"capture.title" = "拍题";
+"capture.missing_key_banner" = "尚未配置模型 API Key · 去设置 >";
+"capture.hero_title" = "拍下整页试卷";
+"capture.hero_subtitle" = "自动分题、去除手写笔迹，离线排版生成可打印错题本";
+"capture.take_photo" = "拍照";
+"capture.pick_photos" = "从相册选取";
+"capture.resume_draft" = "继续上次未完成的 %d 页草稿 >";
+"capture.recognizing" = "正在识别题目…";
+"capture.recognition_done" = "识题已完成";
+"capture.bbox_editor" = "框选裁剪";
+"capture.mask_eraser" = "笔迹擦除";
+"capture.merge_questions" = "合并题目";
+"capture.save_to_library" = "保存到题库";
+
+/* Library */
+"library.title" = "题库";
+"library.search_placeholder" = "搜索题目、学科或标签";
+"library.empty_title" = "还没有错题";
+"library.empty_subtitle" = "在「拍题」中拍摄整页试卷，识别后的错题将自动收录于此。";
+"library.go_capture" = "去拍题";
+"library.batch_print" = "打印";
+"library.batch_move" = "移动";
+"library.batch_delete" = "删除";
+"library.select" = "选择";
+"library.select_all" = "全选";
+"library.deselect_all" = "取消全选";
+"library.delete_confirm_title" = "删除错题";
+"library.delete_confirm_message" = "确定要删除选中的 %d 道错题吗？此操作可在云同步前恢复。";
+"library.move_to_folder" = "移动到文件夹";
+"library.unfiled" = "未分组";
+"library.detail_title" = "错题详情";
+"library.original_image" = "原图";
+"library.rendered_content" = "识别排版";
+"library.user_note" = "备注";
+"library.ai_analysis" = "AI 解析";
+"library.no_note" = "暂无备注";
+"library.add_note_placeholder" = "输入解题要点或易错提醒…";
+"library.subject" = "学科";
+"library.tags" = "标签";
+"library.tags_placeholder" = "用逗号分隔多个标签";
+"library.answer_space" = "留白高度";
+"library.print_this" = "打印此题";
+"library.new_folder" = "新建文件夹";
+"library.folder_name" = "文件夹名称";
+
+/* Print */
+"print.title" = "打印预览";
+"print.page_count" = "%d 页";
+"print.settings" = "排版设置";
+"print.paper_a4" = "A4 (210×297mm)";
+"print.paper_16k" = "16K (185×260mm)";
+"print.columns_single" = "单栏";
+"print.columns_double" = "双栏";
+"print.export_pdf" = "导出 PDF";
+"print.airprint" = "打印";
+"print.reorder" = "调整顺序";
+
+/* Settings */
+"settings.title" = "设置";
+"settings.section_general" = "外观与排版";
+"settings.section_ai_sync" = "AI 与云同步";
+"settings.section_data" = "数据与备份";
+"settings.section_signing" = "签名与更新";
+"settings.section_diagnostics" = "诊断与模型";
+"settings.appearance" = "外观与语言";
+"settings.ai_models" = "AI 模型配置";
+"settings.cloud_sync" = "云同步";
+"settings.backup" = "备份与恢复";
+"settings.signing" = "自签与更新";
+"settings.diagnostics" = "诊断与本地模型";
+"settings.keychain_protected" = "密钥已由系统钥匙串加密保存";
+"settings.sync_now" = "立即同步";
+"settings.test_connection" = "测试连接";
+"settings.export_backup" = "导出 ZIP 备份";
+"settings.import_backup" = "导入 ZIP 备份";
+"settings.gc_blobs" = "清理孤立图片";
+"settings.filename_summary_default" = "文件夹-标题-日期";
+
+/* Legacy Restore */
+"restore.title" = "发现待恢复备份";
+"restore.message" = "检测到备份文件「%@」，是否立即导入到原生题库？导入过程采用原子校验，失败不会破坏现有数据。";
+"restore.import_now" = "立即导入";
+"restore.import_partial" = "允许缺失图片导入";
+"restore.skip" = "暂不导入";
+"restore.success" = "已导入 %d 道新题，更新 %d 道题目。";
+
+/* Signing */
+"signing.apple_id" = "Apple ID 登录";
+"signing.sign_out" = "退出登录";
+"signing.two_factor_title" = "双重认证";
+"signing.two_factor_submit" = "验证并继续";
+"signing.pairing" = "配对文件与回环检测";
+"signing.cert_expiry" = "证书有效期剩余 %d 天";
+"signing.auto_renew" = "剩余不足 3 天自动提醒续签";
+"signing.check_update" = "检查更新";
+
+/* Errors */
+"error.generic" = "操作失败：%@";
+"error.store_unavailable" = "本地数据库尚未就绪，请稍后重试。";
+"error.missing_api_key" = "请先在设置中配置 API Key。";
+"error.backup_invalid" = "备份文件无效或已损坏：%@";
+"error.sync_failed" = "同步失败：%@";
+"error.network" = "网络请求失败，请检查网络连接。";
+"error.security" = "安全校验未通过：%@";

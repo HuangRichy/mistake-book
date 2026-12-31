@@ -1,0 +1,124 @@
+/* App & Tabs */
+"app.name" = "MistakeBook";
+"tab.capture" = "Capture";
+"tab.library" = "Library";
+"tab.settings" = "Settings";
+
+/* Common */
+"common.cancel" = "Cancel";
+"common.confirm" = "Confirm";
+"common.done" = "Done";
+"common.save" = "Save";
+"common.delete" = "Delete";
+"common.edit" = "Edit";
+"common.close" = "Close";
+"common.retry" = "Retry";
+"common.loading" = "Loading…";
+"common.all" = "All";
+"common.selected_count" = "%d selected";
+
+/* Capture */
+"capture.title" = "Capture";
+"capture.missing_key_banner" = "Model API Key not configured · Settings >";
+"capture.hero_title" = "Scan a full exam page";
+"capture.hero_subtitle" = "Auto-split questions, clean handwriting, and typeset offline for print.";
+"capture.take_photo" = "Take Photo";
+"capture.pick_photos" = "Choose from Library";
+"capture.resume_draft" = "Resume %d-page unfinished draft >";
+"capture.recognizing" = "Recognizing questions…";
+"capture.recognition_done" = "Recognition complete";
+"capture.bbox_editor" = "Crop Editor";
+"capture.mask_eraser" = "Handwriting Eraser";
+"capture.merge_questions" = "Merge Questions";
+"capture.save_to_library" = "Save to Library";
+
+/* Library */
+"library.title" = "Library";
+"library.search_placeholder" = "Search questions, subjects, or tags";
+"library.empty_title" = "No mistakes yet";
+"library.empty_subtitle" = "Scan an exam page in Capture and recognized questions will appear here.";
+"library.go_capture" = "Go to Capture";
+"library.batch_print" = "Print";
+"library.batch_move" = "Move";
+"library.batch_delete" = "Delete";
+"library.select" = "Select";
+"library.select_all" = "Select All";
+"library.deselect_all" = "Deselect All";
+"library.delete_confirm_title" = "Delete Questions";
+"library.delete_confirm_message" = "Delete %d selected questions? They can still be recovered prior to cloud sync.";
+"library.move_to_folder" = "Move to Folder";
+"library.unfiled" = "Unfiled";
+"library.detail_title" = "Question Details";
+"library.original_image" = "Original";
+"library.rendered_content" = "Typeset";
+"library.user_note" = "Note";
+"library.ai_analysis" = "AI Analysis";
+"library.no_note" = "No note";
+"library.add_note_placeholder" = "Add key takeaways or common pitfalls…";
+"library.subject" = "Subject";
+"library.tags" = "Tags";
+"library.tags_placeholder" = "Comma-separated tags";
+"library.answer_space" = "Answer Space";
+"library.print_this" = "Print Question";
+"library.new_folder" = "New Folder";
+"library.folder_name" = "Folder Name";
+
+/* Print */
+"print.title" = "Print Preview";
+"print.page_count" = "%d pages";
+"print.settings" = "Layout";
+"print.paper_a4" = "A4 (210×297mm)";
+"print.paper_16k" = "16K (185×260mm)";
+"print.columns_single" = "1 Column";
+"print.columns_double" = "2 Columns";
+"print.export_pdf" = "Export PDF";
+"print.airprint" = "Print";
+"print.reorder" = "Reorder";
+
+/* Settings */
+"settings.title" = "Settings";
+"settings.section_general" = "Appearance & Layout";
+"settings.section_ai_sync" = "AI & Cloud Sync";
+"settings.section_data" = "Data & Backup";
+"settings.section_signing" = "Signing & Updates";
+"settings.section_diagnostics" = "Diagnostics & Models";
+"settings.appearance" = "Appearance & Language";
+"settings.ai_models" = "AI Models";
+"settings.cloud_sync" = "Cloud Sync";
+"settings.backup" = "Backup & Restore";
+"settings.signing" = "Self-Signing & Updates";
+"settings.diagnostics" = "Diagnostics & Local Models";
+"settings.keychain_protected" = "Secrets encrypted by iOS Keychain";
+"settings.sync_now" = "Sync Now";
+"settings.test_connection" = "Test Connection";
+"settings.export_backup" = "Export ZIP Backup";
+"settings.import_backup" = "Import ZIP Backup";
+"settings.gc_blobs" = "Clean Orphan Images";
+"settings.filename_summary_default" = "Folder-Title-Date";
+
+/* Legacy Restore */
+"restore.title" = "Pending Backup Found";
+"restore.message" = "Detected backup archive \"%@\". Import it into the native library now? Validation is atomic and will not corrupt existing data on failure.";
+"restore.import_now" = "Import Now";
+"restore.import_partial" = "Allow Missing Images";
+"restore.skip" = "Not Now";
+"restore.success" = "Imported %d new questions and updated %d.";
+
+/* Signing */
+"signing.apple_id" = "Apple ID Sign In";
+"signing.sign_out" = "Sign Out";
+"signing.two_factor_title" = "Two-Factor Authentication";
+"signing.two_factor_submit" = "Verify & Continue";
+"signing.pairing" = "Pairing File & Loopback";
+"signing.cert_expiry" = "Certificate expires in %d days";
+"signing.auto_renew" = "Remind to renew below 3 days";
+"signing.check_update" = "Check for Updates";
+
+/* Errors */
+"error.generic" = "Operation failed: %@";
+"error.store_unavailable" = "Local database is not ready. Please try again.";
+"error.missing_api_key" = "Configure an API Key in Settings first.";
+"error.backup_invalid" = "Invalid or corrupted backup: %@";
+"error.sync_failed" = "Sync failed: %@";
+"error.network" = "Network request failed. Check your connection.";
+"error.security" = "Security check failed: %@";
