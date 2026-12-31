@@ -1033,6 +1033,10 @@ try {
       });
       await assert.rejects(
         () => importBackupZipWithStore(new Uint8Array([0x50, 0x4b, 0x05, 0x06]), dummyStore),
+        /ZIP/,
+      );
+      await assert.rejects(
+        () => importBackupZipWithStore(new Uint8Array([0x50, 0x4b, 0x03, 0x04]), dummyStore),
         /manifest\.json.*20 MB/,
       );
       assert.equal(spoofedManifest.paused, true);
@@ -1076,7 +1080,7 @@ try {
         },
       });
       await assert.rejects(
-        () => importBackupZipWithStore(new Uint8Array([0x50, 0x4b, 0x05, 0x06]), dummyStore),
+        () => importBackupZipWithStore(new Uint8Array([0x50, 0x4b, 0x03, 0x04]), dummyStore),
         /spoof\.png.*25 MB/,
       );
       assert.equal(spoofedBlobEntry.paused, true);
@@ -1166,16 +1170,21 @@ try {
     assert.throws(() => validateBackupQuestion({ ...baseValid, userNote: 'n'.repeat(50_001) }, 0), /userNote/);
     assert.throws(() => validateBackupQuestion({ ...baseValid, aiAnalysis: 'a'.repeat(100_001) }, 0), /aiAnalysis/);
 
-    // 17g. isAllowedSyncUrl：允许 HTTPS 与 localhost / LAN，拒绝公网 HTTP 与非 HTTP 协议
+    // 17g. isAllowedSyncUrl（P2-11）：默认仅允许 HTTPS 与 loopback HTTP；LAN / *.local 需显式 allowLanHttp: true；拒绝公网 HTTP 与非 HTTP 协议
     assert.equal(isAllowedSyncUrl('https://api.openai.com/v1'), true);
     assert.equal(isAllowedSyncUrl('http://localhost:11434/v1'), true);
     assert.equal(isAllowedSyncUrl('http://127.0.0.1:8080/dav'), true);
     assert.equal(isAllowedSyncUrl('http://[::1]:8080/dav'), true);
-    assert.equal(isAllowedSyncUrl('http://192.168.1.25:5005/dav'), true);
-    assert.equal(isAllowedSyncUrl('http://10.0.0.8:8000/v1'), true);
-    assert.equal(isAllowedSyncUrl('http://172.16.4.2:8080'), true);
-    assert.equal(isAllowedSyncUrl('http://nas.local:5005/dav'), true);
+    assert.equal(isAllowedSyncUrl('http://192.168.1.25:5005/dav'), false);
+    assert.equal(isAllowedSyncUrl('http://10.0.0.8:8000/v1'), false);
+    assert.equal(isAllowedSyncUrl('http://172.16.4.2:8080'), false);
+    assert.equal(isAllowedSyncUrl('http://nas.local:5005/dav'), false);
+    assert.equal(isAllowedSyncUrl('http://192.168.1.25:5005/dav', { allowLanHttp: true }), true);
+    assert.equal(isAllowedSyncUrl('http://10.0.0.8:8000/v1', { allowLanHttp: true }), true);
+    assert.equal(isAllowedSyncUrl('http://172.16.4.2:8080', { allowLanHttp: true }), true);
+    assert.equal(isAllowedSyncUrl('http://nas.local:5005/dav', { allowLanHttp: true }), true);
     assert.equal(isAllowedSyncUrl('http://public.example.com/dav'), false);
+    assert.equal(isAllowedSyncUrl('http://public.example.com/dav', { allowLanHttp: true }), false);
     assert.equal(isAllowedSyncUrl('ftp://public.example.com/dav'), false);
 
     // 17h. 独立 newBlobGracePeriodMs 不被 { gracePeriodMs: 0 } 禁用
