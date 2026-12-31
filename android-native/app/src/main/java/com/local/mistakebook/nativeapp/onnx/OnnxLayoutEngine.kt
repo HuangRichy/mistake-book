@@ -175,7 +175,7 @@ class OnnxLayoutEngine(context: Context) : Closeable {
                     instanceFollowRedirects = false
                     connectTimeout = 20_000
                     readTimeout = 60_000
-                    setRequestProperty("User-Agent", "MistakeBook-Android-Native/0.4.2-beta.1")
+                    setRequestProperty("User-Agent", "MistakeBook-Android-Native/0.4.2-beta.2")
                 }
                 val code = conn.responseCode
                 if (code in listOf(301, 302, 303, 307, 308)) {

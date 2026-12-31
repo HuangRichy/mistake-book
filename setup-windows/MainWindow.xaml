@@ -25,7 +25,7 @@
                     VerticalAlignment="Center" />
                 <TextBlock
                     x:Name="VersionBadgeText"
-                    Text="v0.4.2-beta.1"
+                    Text="v0.4.2-beta.2"
                     Style="{ThemeResource CaptionTextBlockStyle}"
                     Foreground="{ThemeResource TextFillColorSecondaryBrush}"
                     VerticalAlignment="Center" />

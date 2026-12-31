@@ -15,8 +15,8 @@ android {
         applicationId = "com.local.mistakebook.nativeapp"
         minSdk = 23
         targetSdk = 36
-        versionCode = 40160
-        versionName = "0.4.2-beta.1"
+        versionCode = 40161
+        versionName = "0.4.2-beta.2"
 
         ndk {
             abiFilters += listOf("arm64-v8a")

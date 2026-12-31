@@ -5,7 +5,7 @@ import CSetupCore
 final class SetupCoreService: ObservableObject {
     static let shared = SetupCoreService()
 
-    @Published var appVersion: String = "0.4.2-beta.1"
+    @Published var appVersion: String = "0.4.2-beta.2"
     @Published var phones: [PhoneDTO] = []
     @Published var records: [DeviceRecordDTO] = []
     @Published var reminders: [ExpiryReminderDTO] = []

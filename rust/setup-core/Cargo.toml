@@ -1,6 +1,6 @@
 [package]
 name = "setup-core"
-version = "0.4.2-beta.1"
+version = "0.4.2-beta.2"
 description = "Shared Rust core library for MistakeBook Setup native Windows (WinUI 3) and macOS (SwiftUI) apps."
 authors = ["HuangRichy"]
 license = "MIT"

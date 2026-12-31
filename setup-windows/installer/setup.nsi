@@ -2,7 +2,7 @@
 ; Produces: MistakeBook-Setup-v<VERSION>-Windows-x64-setup.exe
 
 !ifndef VERSION
-  !define VERSION "0.4.2-beta.1"
+  !define VERSION "0.4.2-beta.2"
 !endif
 
 !ifndef PUBLISH_DIR

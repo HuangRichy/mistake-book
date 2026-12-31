@@ -484,7 +484,7 @@ mod tests {
 
         let info = take_c_string(setup_core_app_info());
         assert_eq!(info["ok"], true);
-        assert_eq!(info["data"]["version"], "0.4.2-beta.1");
+        assert_eq!(info["data"]["version"], env!("CARGO_PKG_VERSION"));
         assert_eq!(info["data"]["bundle_id"], "com.local.mistakebook");
 
         let health = take_c_string(setup_core_check_driver_health());

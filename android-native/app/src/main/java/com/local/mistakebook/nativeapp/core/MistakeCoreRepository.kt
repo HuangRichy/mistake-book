@@ -54,7 +54,7 @@ class MistakeCoreRepository(context: Context) {
         }
     }
 
-    fun getCoreVersion(): String = runCatching { coreVersion() }.getOrDefault("0.4.2-beta.1")
+    fun getCoreVersion(): String = runCatching { coreVersion() }.getOrDefault("0.4.2-beta.2")
 
     fun getDefaultGeminiModel(): String = runCatching { defaultGeminiModel() }.getOrDefault("gemini-helium")
 

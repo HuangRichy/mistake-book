@@ -26,7 +26,7 @@ public sealed class CoreError
 public sealed class AppInfoDto
 {
     [JsonPropertyName("version")]
-    public string Version { get; set; } = "0.4.2-beta.1";
+    public string Version { get; set; } = "0.4.2-beta.2";
 
     [JsonPropertyName("os")]
     public string Os { get; set; } = "windows";
