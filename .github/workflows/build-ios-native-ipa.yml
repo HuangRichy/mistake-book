@@ -106,12 +106,18 @@ jobs:
         working-directory: ios-native
         run: xcodegen generate
 
+      - name: Prepare official ONNX Runtime 1.30.0 local pods (NuGet + GitHub v1.30.0)
+        run: |
+          set -euo pipefail
+          chmod +x scripts/ios-native/prepare-onnxruntime-pods.sh
+          ./scripts/ios-native/prepare-onnxruntime-pods.sh
+
       - name: Install CocoaPods dependencies
         working-directory: ios-native
         run: |
           set -euo pipefail
           command -v pod || gem install cocoapods --no-document
-          pod install --repo-update
+          pod install
           test -d MistakeBookNative.xcworkspace
 
       - name: Build unsigned Release app bundle

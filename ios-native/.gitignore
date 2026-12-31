@@ -5,4 +5,5 @@ Frameworks/
 Sources/Generated/
 build/
 DerivedData/
+VendorPods/
 .DS_Store

@@ -3,7 +3,14 @@ platform :ios, '17.0'
 use_frameworks! :linkage => :static
 
 target 'MistakeBookNative' do
-  pod 'onnxruntime-objc'
+  vendor_c = File.expand_path('VendorPods/onnxruntime-c/onnxruntime-c.podspec', __dir__)
+  vendor_objc = File.expand_path('VendorPods/onnxruntime-objc/onnxruntime-objc.podspec', __dir__)
+  if File.exist?(vendor_c) && File.exist?(vendor_objc)
+    pod 'onnxruntime-c', :path => 'VendorPods/onnxruntime-c'
+    pod 'onnxruntime-objc', :path => 'VendorPods/onnxruntime-objc'
+  else
+    pod 'onnxruntime-objc', '1.30.0'
+  end
 end
 
 post_install do |installer|
