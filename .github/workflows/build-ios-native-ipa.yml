@@ -1,0 +1,184 @@
+name: Build iOS Native Unsigned IPA (SwiftUI + Rust)
+
+on:
+  push:
+    branches:
+      - main
+      - 'feat/**'
+    paths:
+      - 'ios-native/**'
+      - 'rust/mistake-core/**'
+      - 'rust/ios-signer/**'
+      - 'scripts/ios-native/**'
+      - '.github/workflows/build-ios-native-ipa.yml'
+  pull_request:
+    paths:
+      - 'ios-native/**'
+      - 'rust/mistake-core/**'
+      - 'rust/ios-signer/**'
+      - 'scripts/ios-native/**'
+      - '.github/workflows/build-ios-native-ipa.yml'
+  workflow_dispatch:
+    inputs:
+      skip_sim:
+        description: 'Skip building aarch64-apple-ios-sim slice (device-only)'
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  contents: read
+
+jobs:
+  build-ios-native:
+    name: Build iOS Native Unsigned IPA (arm64)
+    runs-on: macos-latest
+    timeout-minutes: 60
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Setup Node 24
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+
+      - name: Select latest stable Xcode
+        uses: maxim-lobanov/setup-xcode@ed7a3b1fda3918c0306d1b724322adc0b8cc0a90 # v1.7.0
+        with:
+          xcode-version: latest-stable
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          targets: ${{ (github.event_name == 'workflow_dispatch' && inputs.skip_sim == false) && 'aarch64-apple-ios, aarch64-apple-ios-sim' || 'aarch64-apple-ios' }}
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: |
+            rust/mistake-core -> target
+            rust/ios-signer -> target
+          shared-key: ios-native-rust
+
+      - name: Build dual Rust XCFrameworks and UniFFI Swift bindings
+        env:
+          INPUT_SKIP_SIM: ${{ inputs.skip_sim }}
+        run: |
+          set -euo pipefail
+          chmod +x scripts/ios-native/build-rust-xcframeworks.sh
+          if [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ] && [ "${INPUT_SKIP_SIM}" = "false" ]; then
+            ./scripts/ios-native/build-rust-xcframeworks.sh
+          else
+            ./scripts/ios-native/build-rust-xcframeworks.sh --device-only
+          fi
+
+      - name: Verify XCFrameworks and generated Swift bindings
+        run: |
+          set -euo pipefail
+          test -f ios-native/Frameworks/MistakeCore.xcframework/Info.plist
+          test -f ios-native/Frameworks/IosSigner.xcframework/Info.plist
+          test -s ios-native/Sources/Generated/mistake_core.swift
+          ls -la ios-native/Frameworks/MistakeCore.xcframework
+          ls -la ios-native/Frameworks/IosSigner.xcframework
+          ls -lh ios-native/Sources/Generated/mistake_core.swift
+
+      - name: Ensure xcodegen is installed
+        run: |
+          set -euo pipefail
+          command -v xcodegen || brew install xcodegen
+          xcodegen --version
+
+      - name: Sync iOS version from package.json
+        run: |
+          set -euo pipefail
+          VERSION_PAIR="$(node scripts/version-code.mjs --format=ios)"
+          read -r MARKETING_VERSION CURRENT_PROJECT_VERSION <<< "${VERSION_PAIR}"
+          if [ -z "${MARKETING_VERSION:-}" ] || [ -z "${CURRENT_PROJECT_VERSION:-}" ]; then
+            echo "::error::Failed to parse MARKETING_VERSION and CURRENT_PROJECT_VERSION from: ${VERSION_PAIR}"
+            exit 1
+          fi
+          echo "MARKETING_VERSION=${MARKETING_VERSION}" >> "${GITHUB_ENV}"
+          echo "CURRENT_PROJECT_VERSION=${CURRENT_PROJECT_VERSION}" >> "${GITHUB_ENV}"
+          echo "Synced iOS version: MARKETING_VERSION=${MARKETING_VERSION}, CURRENT_PROJECT_VERSION=${CURRENT_PROJECT_VERSION}"
+
+      - name: Generate Xcode project via xcodegen
+        working-directory: ios-native
+        run: xcodegen generate
+
+      - name: Install CocoaPods dependencies
+        working-directory: ios-native
+        run: |
+          set -euo pipefail
+          command -v pod || gem install cocoapods --no-document
+          pod install --repo-update
+          test -d MistakeBookNative.xcworkspace
+
+      - name: Build unsigned Release app bundle
+        working-directory: ios-native
+        run: |
+          set -euo pipefail
+          xcodebuild \
+            -workspace MistakeBookNative.xcworkspace \
+            -scheme MistakeBookNative \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build/DerivedData \
+            MARKETING_VERSION="${MARKETING_VERSION}" \
+            CURRENT_PROJECT_VERSION="${CURRENT_PROJECT_VERSION}" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            build
+
+      - name: Verify app bundle and Live Activity extension
+        run: |
+          set -euo pipefail
+          APP_PATH="ios-native/build/DerivedData/Build/Products/Release-iphoneos/MistakeBookNative.app"
+          APP_BIN="${APP_PATH}/MistakeBookNative"
+          EXT_PATH="${APP_PATH}/PlugIns/CaptureLiveActivityExtension.appex"
+
+          test -d "${APP_PATH}" || { echo "::error::Missing app bundle: ${APP_PATH}"; exit 1; }
+          test -f "${APP_BIN}" || { echo "::error::Missing app binary: ${APP_BIN}"; exit 1; }
+          test -d "${EXT_PATH}" || { echo "::error::Missing Live Activity extension: ${EXT_PATH}"; exit 1; }
+
+          echo "=== MistakeBookNative binary ==="
+          ls -lh "${APP_BIN}"
+          lipo -info "${APP_BIN}"
+
+          echo "=== PlugIns ==="
+          ls -la "${APP_PATH}/PlugIns"
+          EXT_BIN="${EXT_PATH}/CaptureLiveActivityExtension"
+          if [ -f "${EXT_BIN}" ]; then
+            ls -lh "${EXT_BIN}"
+            lipo -info "${EXT_BIN}"
+          fi
+
+      - name: Package unsigned IPA and generate SHA256SUMS.txt
+        run: |
+          set -euo pipefail
+          APP_PATH="ios-native/build/DerivedData/Build/Products/Release-iphoneos/MistakeBookNative.app"
+          STAGE_DIR="ios-native/build/ipa"
+          IPA_NAME="MistakeBook-ios-native-unsigned.ipa"
+
+          rm -rf "${STAGE_DIR}" "${IPA_NAME}" SHA256SUMS.txt
+          mkdir -p "${STAGE_DIR}/Payload"
+          cp -R "${APP_PATH}" "${STAGE_DIR}/Payload/"
+          (
+            cd "${STAGE_DIR}"
+            zip -qry "${GITHUB_WORKSPACE}/${IPA_NAME}" Payload
+          )
+          test -s "${IPA_NAME}"
+          shasum -a 256 "${IPA_NAME}" > SHA256SUMS.txt
+          ls -lh "${IPA_NAME}"
+          cat SHA256SUMS.txt
+
+      - name: Upload unsigned native iOS IPA artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: MistakeBook-ios-native-unsigned.ipa
+          path: |
+            MistakeBook-ios-native-unsigned.ipa
+            SHA256SUMS.txt
+          if-no-files-found: error
