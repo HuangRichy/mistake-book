@@ -97,7 +97,15 @@ prelink_staticlib() {
   export_count="$(wc -l < "$exports_txt" | tr -d ' ')"
   echo "[prelink] $label ($sdk): exporting $export_count symbols -> $output_a"
 
+  local ld_platform="ios"
+  if [[ "$sdk" == "iphonesimulator" ]]; then
+    ld_platform="ios-simulator"
+  fi
+  local sdk_version
+  sdk_version="$(xcrun -sdk "$sdk" --show-sdk-version)"
+
   xcrun -sdk "$sdk" ld -r -arch arm64 \
+    -platform_version "$ld_platform" "$IPHONEOS_DEPLOYMENT_TARGET" "$sdk_version" \
     -all_load "$input_a" \
     -exported_symbols_list "$exports_txt" \
     -o "$prelinked_o"
