@@ -1,11 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
-import { createPortal } from 'react-dom';
 import { CheckCircle2, Loader2 } from 'lucide-react';
 import { isNativeIOSPlatform } from 'native-ios-kit';
 import { t as translateCurrent, useI18n } from '../i18n';
 import { selfSigningService } from '../services/update/selfSigningService';
 import { FriendlyErrorBanner } from './FriendlyErrorBanner';
-import { useBodyScrollLock } from '../utils/bodyScrollLock';
+import { ModalShell } from './ModalShell';
 import { haptics } from '../utils/haptics';
 import {
   presentNativeAlert,
@@ -51,7 +50,6 @@ export function SelfSigningGlobalOverlays() {
 
   const isTwofaOpen = twofaEvent !== null;
   useHideNativeTabBar(isTwofaOpen);
-  useBodyScrollLock(isTwofaOpen);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -207,120 +205,125 @@ export function SelfSigningGlobalOverlays() {
 
   const anyTwofaBusy = twofaSubmitting || twofaResending;
 
-  return createPortal(
-    <div
+  return (
+    <ModalShell
+      open={Boolean(twofaEvent)}
+      onClose={() => {
+        if (!anyTwofaBusy) {
+          void handleSubmit2FA('cancel');
+        }
+      }}
       role="dialog"
-      aria-modal="true"
-      aria-label={t('signingOverlay.twofaTitle')}
-      className="fixed inset-0 z-[95] flex items-center justify-center bg-black/50 px-5 backdrop-blur-sm"
+      ariaLabel={t('signingOverlay.twofaTitle')}
+      usePortal
+      closeOnBackdropClick={false}
+      backdropClassName="fixed inset-0 z-[95] flex items-center justify-center bg-black/50 px-5 backdrop-blur-sm"
+      className="lg-popover w-full max-w-sm space-y-3.5 p-5"
     >
-      <div className="lg-popover w-full max-w-sm space-y-3.5 p-5">
-        <div className="space-y-1">
-          <div className="text-[16px] font-semibold text-[var(--lg-text)]">
-            {t('signingOverlay.twofaTitle')}
-          </div>
-          <p className="text-[13px] leading-relaxed text-[var(--lg-text-secondary)]">
-            {twofaEvent.hint || t('signingOverlay.twofaHintDefault')}
-          </p>
-          {twofaEvent.lastError && (
-            <p className="text-[13px] font-medium text-[var(--lg-red)]">
-              {twofaEvent.lastError}
-            </p>
-          )}
+      <div className="space-y-1">
+        <div className="text-[16px] font-semibold text-[var(--lg-text)]">
+          {t('signingOverlay.twofaTitle')}
         </div>
-
-        {twofaError && (
-          <FriendlyErrorBanner error={twofaError} context="signing" compact />
+        <p className="text-[13px] leading-relaxed text-[var(--lg-text-secondary)]">
+          {twofaEvent.hint || t('signingOverlay.twofaHintDefault')}
+        </p>
+        {twofaEvent.lastError && (
+          <p className="text-[13px] font-medium text-[var(--lg-red)]">
+            {twofaEvent.lastError}
+          </p>
         )}
+      </div>
 
-        <input
-          type="text"
-          inputMode="numeric"
-          autoFocus
-          maxLength={6}
-          disabled={anyTwofaBusy}
-          value={twofaCode}
-          onChange={(e) => {
-            setTwofaCode(e.target.value.replace(/\D/g, '').slice(0, 6));
-            if (twofaError) setTwofaError(null);
-          }}
-          placeholder={t('signingOverlay.twofaPlaceholder')}
-          className="lg-input h-12 px-3 text-center font-mono text-[20px] tracking-[0.28em]"
-        />
+      {twofaError && (
+        <FriendlyErrorBanner error={twofaError} context="signing" compact />
+      )}
 
-        {twofaEvent.numbers && twofaEvent.numbers.length > 0 && (
+      <input
+        type="text"
+        inputMode="numeric"
+        autoFocus
+        maxLength={6}
+        disabled={anyTwofaBusy}
+        value={twofaCode}
+        onChange={(e) => {
+          setTwofaCode(e.target.value.replace(/\D/g, '').slice(0, 6));
+          if (twofaError) setTwofaError(null);
+        }}
+        placeholder={t('signingOverlay.twofaPlaceholder')}
+        className="lg-input h-12 px-3 text-center font-mono text-[20px] tracking-[0.28em]"
+      />
+
+      {twofaEvent.numbers && twofaEvent.numbers.length > 0 && (
+        <div className="space-y-1.5">
           <div className="space-y-1.5">
-            <div className="space-y-1.5">
-              {twofaEvent.numbers.map((num) => {
-                const selected = selectedSmsNumberId === num.id;
-                return (
-                  <button
-                    key={num.id}
-                    type="button"
-                    disabled={anyTwofaBusy}
-                    onClick={() => {
-                      void haptics.selection();
-                      setSelectedSmsNumberId(num.id);
-                    }}
-                    className={`flex w-full items-center justify-between rounded-[var(--lg-radius-control)] px-3 py-2 text-[13px] transition-colors ${
-                      selected
-                        ? 'bg-[var(--lg-accent-soft)] font-semibold text-[var(--lg-accent)]'
-                        : 'bg-[var(--lg-surface-secondary)] text-[var(--lg-text)]'
-                    }`}
-                  >
-                    <span className="font-mono">{num.numberWithDialCode}</span>
-                    {selected && <CheckCircle2 className="h-4 w-4 shrink-0" />}
-                  </button>
-                );
-              })}
-            </div>
+            {twofaEvent.numbers.map((num) => {
+              const selected = selectedSmsNumberId === num.id;
+              return (
+                <button
+                  key={num.id}
+                  type="button"
+                  disabled={anyTwofaBusy}
+                  onClick={() => {
+                    void haptics.selection();
+                    setSelectedSmsNumberId(num.id);
+                  }}
+                  className={`flex w-full items-center justify-between rounded-[var(--lg-radius-control)] px-3 py-2 text-[13px] transition-colors ${
+                    selected
+                      ? 'bg-[var(--lg-accent-soft)] font-semibold text-[var(--lg-accent)]'
+                      : 'bg-[var(--lg-surface-secondary)] text-[var(--lg-text)]'
+                  }`}
+                >
+                  <span className="font-mono">{num.numberWithDialCode}</span>
+                  {selected && <CheckCircle2 className="h-4 w-4 shrink-0" />}
+                </button>
+              );
+            })}
           </div>
-        )}
+        </div>
+      )}
 
-        <div className="space-y-2 pt-1">
+      <div className="space-y-2 pt-1">
+        <button
+          type="button"
+          disabled={anyTwofaBusy || twofaCode.trim().length < 6}
+          onClick={() => void handleSubmit2FA('submit')}
+          className="lg-primary-pill min-h-[44px] w-full px-4 text-[15px] font-semibold"
+        >
+          {twofaSubmitting && <Loader2 className="h-4 w-4 animate-spin" />}
+          <span>{twofaSubmitting ? t('signingOverlay.twofaSubmitting') : t('signingOverlay.twofaSubmit')}</span>
+        </button>
+        <div className="grid grid-cols-3 gap-2">
           <button
             type="button"
-            disabled={anyTwofaBusy || twofaCode.trim().length < 6}
-            onClick={() => void handleSubmit2FA('submit')}
-            className="lg-primary-pill min-h-[44px] w-full px-4 text-[15px] font-semibold"
+            disabled={anyTwofaBusy}
+            onClick={() => void handleSubmit2FA('resend')}
+            className="lg-pill-btn min-h-[38px] px-2 text-[13px] font-medium"
           >
-            {twofaSubmitting && <Loader2 className="h-4 w-4 animate-spin" />}
-            <span>{twofaSubmitting ? t('signingOverlay.twofaSubmitting') : t('signingOverlay.twofaSubmit')}</span>
+            {twofaResending ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : t('signingOverlay.twofaResend')}
           </button>
-          <div className="grid grid-cols-3 gap-2">
-            <button
-              type="button"
-              disabled={anyTwofaBusy}
-              onClick={() => void handleSubmit2FA('resend')}
-              className="lg-pill-btn min-h-[38px] px-2 text-[13px] font-medium"
-            >
-              {twofaResending ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : t('signingOverlay.twofaResend')}
-            </button>
-            <button
-              type="button"
-              disabled={anyTwofaBusy}
-              onClick={() =>
-                void handleSubmit2FA(
-                  'sms',
-                  selectedSmsNumberId || twofaEvent.numbers?.[0]?.id || 1,
-                )
-              }
-              className="lg-pill-btn min-h-[38px] px-2 text-[13px] font-medium"
-            >
-              {t('signingOverlay.twofaSmsBtn')}
-            </button>
-            <button
-              type="button"
-              disabled={anyTwofaBusy}
-              onClick={() => void handleSubmit2FA('cancel')}
-              className="lg-pill-btn min-h-[38px] px-2 text-[13px] font-medium text-[var(--lg-red)]"
-            >
-              {t('common.cancel')}
-            </button>
-          </div>
+          <button
+            type="button"
+            disabled={anyTwofaBusy}
+            onClick={() =>
+              void handleSubmit2FA(
+                'sms',
+                selectedSmsNumberId || twofaEvent.numbers?.[0]?.id || 1,
+              )
+            }
+            className="lg-pill-btn min-h-[38px] px-2 text-[13px] font-medium"
+          >
+            {t('signingOverlay.twofaSmsBtn')}
+          </button>
+          <button
+            type="button"
+            disabled={anyTwofaBusy}
+            onClick={() => void handleSubmit2FA('cancel')}
+            className="lg-pill-btn min-h-[38px] px-2 text-[13px] font-medium text-[var(--lg-red)]"
+          >
+            {t('common.cancel')}
+          </button>
         </div>
       </div>
-    </div>,
-    document.body,
+    </ModalShell>
   );
 }

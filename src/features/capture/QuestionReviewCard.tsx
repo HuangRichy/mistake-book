@@ -17,6 +17,7 @@ import {
 } from 'lucide-react';
 import { FriendlyErrorBanner } from '../../components/FriendlyErrorBanner';
 import { LiquidSegmented } from '../../components/LiquidSegmented';
+import { ModalShell } from '../../components/ModalShell';
 import { getSubjectLabel, useI18n, type TranslationKey } from '../../i18n';
 import type { CleanMode } from '../../types/schema';
 import { useBackHandler } from '../../utils/androidBack';
@@ -1279,30 +1280,32 @@ export function QuestionReviewCard({
       </article>
 
       {/* 插图操作 Sheet（点击缩略图弹出：净化模式 / 擦笔迹 / 插入题干 / 移除） */}
-      {activeFigure && (
-        <div
-          className={`no-print lg-animate-backdrop fixed inset-0 z-50 flex items-end justify-center ${
-            isAndroidM3
-              ? 'm3-sheet-backdrop'
-              : 'bg-black/45 p-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] backdrop-blur-[3px]'
-          }`}
-          role="dialog"
-          aria-modal="true"
-          aria-label={t('reviewCard.editFigureAria', {
-            figId: figureLabelMap[activeFigure.id] ?? t('figure.labelSingle'),
-          })}
-          onClick={(e) => {
-            if (e.target === e.currentTarget) {
-              void haptics.impactLight();
-              setActiveFigureId(null);
-            }
-          }}
-        >
-          <div
-            className={`lg-sheet lg-animate-sheet w-full overflow-hidden ${
-              isAndroidM3 ? 'm3-sheet-container' : 'max-w-md'
-            }`}
-          >
+      <ModalShell
+        open={Boolean(activeFigure)}
+        onClose={() => {
+          void haptics.impactLight();
+          setActiveFigureId(null);
+        }}
+        role="dialog"
+        ariaLabel={
+          activeFigure
+            ? t('reviewCard.editFigureAria', {
+                figId: figureLabelMap[activeFigure.id] ?? t('figure.labelSingle'),
+              })
+            : undefined
+        }
+        usePortal
+        backdropClassName={`no-print lg-animate-backdrop fixed inset-0 z-50 flex items-end justify-center ${
+          isAndroidM3
+            ? 'm3-sheet-backdrop'
+            : 'bg-black/45 p-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] backdrop-blur-[3px]'
+        }`}
+        className={`lg-sheet lg-animate-sheet w-full overflow-hidden ${
+          isAndroidM3 ? 'm3-sheet-container' : 'max-w-md'
+        }`}
+      >
+        {activeFigure && (
+          <>
             <div className="border-b border-[var(--lg-separator)] px-4 pb-3 pt-2.5">
               <span className="lg-sheet-grabber mb-2.5" aria-hidden="true" />
               <div className="flex items-center justify-between gap-2">
@@ -1445,9 +1448,9 @@ export function QuestionReviewCard({
                 </button>
               </div>
             </div>
-          </div>
-        </div>
-      )}
+          </>
+        )}
+      </ModalShell>
 
       <MaskEraserModal
         open={Boolean(eraserTarget)}

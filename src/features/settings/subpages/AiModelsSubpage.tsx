@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { createPortal } from 'react-dom';
 import {
   Check,
   ChevronRight,
@@ -16,6 +15,7 @@ import {
 } from 'lucide-react';
 import type { NativeTopBarItem } from 'native-ios-kit';
 import { LiquidSegmented } from '../../../components/LiquidSegmented';
+import { ModalShell } from '../../../components/ModalShell';
 import { PlatformSwitch } from '../../../components/PlatformSwitch';
 import { useI18n, type TranslationKey } from '../../../i18n';
 import {
@@ -1542,100 +1542,94 @@ export function AiModelsSubpage({
       )}
 
       {/* 三级编辑器未保存更改退出确认弹窗 */}
-      {isTabActive &&
-        editingDraft &&
-        confirmDiscardOpen &&
-        createPortal(
-          <div
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="provider-discard-dialog-title"
-            className={`lg-animate-backdrop fixed inset-0 z-[95] flex items-center justify-center px-6 ${
-              isAndroidM3 ? 'bg-[var(--md-sys-color-scrim)]' : 'bg-black/45 backdrop-blur-[3px]'
-            }`}
-            onClick={() => setConfirmDiscardOpen(false)}
-          >
-            {isAndroidM3 ? (
-              <div
-                className="lg-popover w-full max-w-[328px] overflow-hidden p-6"
-                onClick={(e) => e.stopPropagation()}
+      <ModalShell
+        open={Boolean(isTabActive && editingDraft && confirmDiscardOpen)}
+        onClose={() => setConfirmDiscardOpen(false)}
+        role="dialog"
+        ariaLabelledBy="provider-discard-dialog-title"
+        usePortal
+        backdropClassName={`lg-animate-backdrop fixed inset-0 z-[95] flex items-center justify-center px-6 ${
+          isAndroidM3 ? 'bg-[var(--md-sys-color-scrim)]' : 'bg-black/45 backdrop-blur-[3px]'
+        }`}
+        className={
+          isAndroidM3
+            ? 'lg-popover w-full max-w-[328px] overflow-hidden p-6'
+            : 'lg-popover w-full max-w-[300px] overflow-hidden'
+        }
+      >
+        {isAndroidM3 ? (
+          <>
+            <h3
+              id="provider-discard-dialog-title"
+              className="text-[22px] font-medium leading-7 text-[var(--md-sys-color-on-surface)]"
+            >
+              {t('aiModels.discardTitle')}
+            </h3>
+            <p className="mt-3 text-[14px] leading-5 text-[var(--md-sys-color-on-surface-variant)]">
+              {t('aiModels.discardDesc')}
+            </p>
+            <div className="mt-6 flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  void haptics.impactLight();
+                  setConfirmDiscardOpen(false);
+                }}
+                className="m3-btn-text"
               >
-                <h3
-                  id="provider-discard-dialog-title"
-                  className="text-[22px] font-medium leading-7 text-[var(--md-sys-color-on-surface)]"
-                >
-                  {t('aiModels.discardTitle')}
-                </h3>
-                <p className="mt-3 text-[14px] leading-5 text-[var(--md-sys-color-on-surface-variant)]">
-                  {t('aiModels.discardDesc')}
-                </p>
-                <div className="mt-6 flex items-center justify-end gap-2">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      void haptics.impactLight();
-                      setConfirmDiscardOpen(false);
-                    }}
-                    className="m3-btn-text"
-                  >
-                    {t('common.continueEdit')}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      void haptics.notifyWarning();
-                      forceCloseEditor();
-                    }}
-                    data-tone="error"
-                    className="m3-btn-text font-semibold"
-                  >
-                    {t('common.discard')}
-                  </button>
-                </div>
-              </div>
-            ) : (
-              <div
-                className="lg-popover w-full max-w-[300px] overflow-hidden"
-                onClick={(e) => e.stopPropagation()}
+                {t('common.continueEdit')}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  void haptics.notifyWarning();
+                  forceCloseEditor();
+                }}
+                data-tone="error"
+                className="m3-btn-text font-semibold"
               >
-                <div className="space-y-2 px-5 pb-4 pt-5 text-center">
-                  <h3
-                    id="provider-discard-dialog-title"
-                    className="text-[17px] font-semibold text-[var(--lg-text)]"
-                  >
-                    {t('aiModels.discardTitle')}
-                  </h3>
-                  <p className="text-[13px] leading-relaxed text-[var(--lg-text-secondary)]">
-                    {t('aiModels.discardDesc')}
-                  </p>
-                </div>
-                <div className="grid grid-cols-2 border-t border-[var(--lg-separator)]">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      void haptics.impactLight();
-                      setConfirmDiscardOpen(false);
-                    }}
-                    className="min-h-[48px] border-r border-[var(--lg-separator)] text-[16px] font-medium text-[var(--lg-accent)] active:bg-[var(--lg-surface-secondary)]"
-                  >
-                    {t('common.continueEdit')}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      void haptics.notifyWarning();
-                      forceCloseEditor();
-                    }}
-                    className="min-h-[48px] text-[16px] font-semibold text-[var(--lg-red)] active:bg-[var(--lg-red-soft)]"
-                  >
-                    {t('common.discard')}
-                  </button>
-                </div>
-              </div>
-            )}
-          </div>,
-          document.body,
+                {t('common.discard')}
+              </button>
+            </div>
+          </>
+        ) : (
+          <>
+            <div className="space-y-2 px-5 pb-4 pt-5 text-center">
+              <h3
+                id="provider-discard-dialog-title"
+                className="text-[17px] font-semibold text-[var(--lg-text)]"
+              >
+                {t('aiModels.discardTitle')}
+              </h3>
+              <p className="text-[13px] leading-relaxed text-[var(--lg-text-secondary)]">
+                {t('aiModels.discardDesc')}
+              </p>
+            </div>
+            <div className="grid grid-cols-2 border-t border-[var(--lg-separator)]">
+              <button
+                type="button"
+                onClick={() => {
+                  void haptics.impactLight();
+                  setConfirmDiscardOpen(false);
+                }}
+                className="min-h-[48px] border-r border-[var(--lg-separator)] text-[16px] font-medium text-[var(--lg-accent)] active:bg-[var(--lg-surface-secondary)]"
+              >
+                {t('common.continueEdit')}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  void haptics.notifyWarning();
+                  forceCloseEditor();
+                }}
+                className="min-h-[48px] text-[16px] font-semibold text-[var(--lg-red)] active:bg-[var(--lg-red-soft)]"
+              >
+                {t('common.discard')}
+              </button>
+            </div>
+          </>
         )}
+      </ModalShell>
     </>
   );
 }

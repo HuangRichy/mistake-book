@@ -729,7 +729,7 @@ export function CapturePage({
               type="button"
               onClick={clearCaptureSaveError}
               aria-label={t('capture.toolbar.closeSaveError')}
-              className="shrink-0 rounded-full p-1 text-[var(--lg-text-secondary)] active:opacity-65"
+              className="relative shrink-0 rounded-full p-1 text-[var(--lg-text-secondary)] active:opacity-65 after:absolute after:-inset-[11px] after:content-['']"
             >
               <X className="h-3.5 w-3.5" />
             </button>
@@ -1124,7 +1124,7 @@ export function CapturePage({
                               e.stopPropagation();
                               removeCapturePage(page.id);
                             }}
-                            className="absolute -right-1 -top-1 z-10 flex h-5 w-5 items-center justify-center rounded-full bg-black/80 text-white shadow active:bg-[var(--lg-red-fill)]"
+                            className="absolute -right-1 -top-1 z-10 flex h-5 w-5 items-center justify-center rounded-full bg-black/80 text-white shadow active:bg-[var(--lg-red-fill)] after:absolute after:-inset-3 after:content-['']"
                           >
                             <X className="h-3 w-3" />
                           </button>
@@ -1179,7 +1179,7 @@ export function CapturePage({
                   type="button"
                   onClick={clearCaptureSaveNotice}
                   aria-label={t('common.closeNotice')}
-                  className="shrink-0 rounded-full p-1 text-[var(--lg-text-secondary)] active:opacity-65"
+                  className="relative shrink-0 rounded-full p-1 text-[var(--lg-text-secondary)] active:opacity-65 after:absolute after:-inset-[11px] after:content-['']"
                 >
                   <X className="h-3.5 w-3.5" />
                 </button>
@@ -1207,7 +1207,7 @@ export function CapturePage({
                   type="button"
                   disabled={saving}
                   onClick={() => undoLastQuestionMerge()}
-                  className="inline-flex h-7 shrink-0 items-center gap-1 rounded-full bg-[var(--lg-accent-soft)] px-2.5 text-[12px] font-semibold text-[var(--lg-accent)] active:scale-95 disabled:opacity-45"
+                  className="relative inline-flex h-7 shrink-0 items-center gap-1 rounded-full bg-[var(--lg-accent-soft)] px-2.5 text-[12px] font-semibold text-[var(--lg-accent)] active:scale-95 disabled:opacity-45 after:absolute after:-inset-y-2 after:-left-1 after:right-0 after:content-['']"
                 >
                   <Undo2 className="h-3 w-3" />
                   <span>{t('capture.merge.undoBtn')}</span>
@@ -1216,7 +1216,7 @@ export function CapturePage({
                   type="button"
                   onClick={dismissLastMergeUndo}
                   aria-label={t('capture.merge.dismissAria')}
-                  className="shrink-0 rounded-full p-1 text-[var(--lg-text-secondary)] active:opacity-65"
+                  className="relative shrink-0 rounded-full p-1 text-[var(--lg-text-secondary)] active:opacity-65 after:absolute after:-inset-y-[11px] after:-left-0.5 after:-right-[11px] after:content-['']"
                 >
                   <X className="h-3.5 w-3.5" />
                 </button>
@@ -1788,7 +1788,11 @@ export function CapturePage({
                     setCreatingFolder(false);
                   }}
                   aria-label={t('common.close')}
-                  className={isAndroidM3 ? 'm3-icon-btn' : 'lg-icon-btn'}
+                  className={
+                    isAndroidM3
+                      ? 'm3-icon-btn'
+                      : "lg-icon-btn relative after:absolute after:-inset-1.5 after:content-['']"
+                  }
                 >
                   <X className={isAndroidM3 ? 'h-5 w-5' : 'h-4 w-4'} />
                 </button>
@@ -1894,7 +1898,7 @@ export function CapturePage({
                         {t('common.create')}
                       </button>
                     </div>
-                    <div className="flex items-center gap-2.5 pt-0.5">
+                    <div className="flex flex-wrap items-center gap-5 pt-0.5">
                       {FOLDER_COLOR_PRESETS.map((color) => (
                         <button
                           key={color}
@@ -1905,7 +1909,7 @@ export function CapturePage({
                             void haptics.selection();
                             setNewFolderColor(color);
                           }}
-                          className={`h-6 w-6 rounded-full transition-transform ${
+                          className={`relative h-6 w-6 rounded-full transition-transform after:absolute after:-inset-2.5 after:content-[''] ${
                             newFolderColor === color
                               ? 'scale-110 ring-2 ring-[var(--lg-text)]/45 ring-offset-2 ring-offset-[var(--lg-surface)]'
                               : 'opacity-80'

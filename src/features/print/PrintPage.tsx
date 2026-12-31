@@ -24,6 +24,7 @@ import {
 import { isNativeIOSPlatform } from 'native-ios-kit';
 import { FriendlyErrorBanner } from '../../components/FriendlyErrorBanner';
 import { LiquidSegmented } from '../../components/LiquidSegmented';
+import { ModalShell } from '../../components/ModalShell';
 import { PlatformSwitch } from '../../components/PlatformSwitch';
 import { TopScrollEdge } from '../../components/TopScrollEdge';
 import { db, resolveEffectiveAnalysisConfig } from '../../db';
@@ -1808,37 +1809,10 @@ export function PrintPage({
         }
       >
       {/* 双 Tab 排版参数：expanded-dual 下常驻左栏，窄屏下为底部抽屉 */}
-      {(isDualPrint || controlsOpen) && (
-        <div
-          className={
-            isDualPrint
-              ? 'no-print workbench-dual-pane workbench-dual-pane-sticky pb-6'
-              : `no-print print-params-backdrop lg-animate-backdrop fixed inset-0 z-40 ${
-                  isAndroidM3
-                    ? 'm3-sheet-backdrop flex items-end justify-center'
-                    : 'bg-black/35 backdrop-blur-[2px]'
-                }`
-          }
-          role={isDualPrint ? 'region' : 'dialog'}
-          aria-modal={isDualPrint ? undefined : 'true'}
-          aria-label={t('print.settingsBtn')}
-          onClick={(e) => {
-            if (!isDualPrint && e.target === e.currentTarget) {
-              void haptics.impactLight();
-              setControlsOpen(false);
-            }
-          }}
-        >
-          <div
-            className={
-              isDualPrint
-                ? 'lg-card flex max-h-[calc(100dvh-100px)] w-full flex-col overflow-hidden'
-                : isAndroidM3
-                  ? 'lg-sheet print-params-sheet m3-sheet-container lg-animate-sheet flex max-h-[85dvh] w-full flex-col overflow-hidden'
-                  : 'lg-sheet print-params-sheet lg-animate-sheet fixed inset-x-3 bottom-[max(0.75rem,var(--safe-bottom))] mx-auto flex max-h-[82dvh] w-auto max-w-md flex-col overflow-hidden sm:bottom-auto sm:top-[calc(var(--safe-top)+66px)]'
-            }
-            onClick={(e) => e.stopPropagation()}
-          >
+      {(() => {
+        if (!isDualPrint && !controlsOpen) return null;
+        const panelContent = (
+          <>
             <div className="shrink-0 space-y-3 border-b border-[var(--lg-separator)] px-4 pb-3 pt-2.5">
               {!isDualPrint && <span className="lg-sheet-grabber" aria-hidden="true" />}
               <div className="flex min-w-0 items-center justify-between gap-2">
@@ -2389,9 +2363,45 @@ export function PrintPage({
                 </>
               )}
             </div>
-          </div>
-        </div>
-      )}
+          </>
+        );
+        if (isDualPrint) {
+          return (
+            <div
+              className="no-print workbench-dual-pane workbench-dual-pane-sticky pb-6"
+              role="region"
+              aria-label={t('print.settingsBtn')}
+            >
+              <div className="lg-card flex max-h-[calc(100dvh-100px)] w-full flex-col overflow-hidden">
+                {panelContent}
+              </div>
+            </div>
+          );
+        }
+        return (
+          <ModalShell
+            open={controlsOpen}
+            onClose={() => {
+              void haptics.impactLight();
+              setControlsOpen(false);
+            }}
+            role="dialog"
+            ariaLabel={t('print.settingsBtn')}
+            backdropClassName={`no-print print-params-backdrop lg-animate-backdrop fixed inset-0 z-40 ${
+              isAndroidM3
+                ? 'm3-sheet-backdrop flex items-end justify-center'
+                : 'bg-black/35 backdrop-blur-[2px]'
+            }`}
+            className={
+              isAndroidM3
+                ? 'lg-sheet print-params-sheet m3-sheet-container lg-animate-sheet flex max-h-[85dvh] w-full flex-col overflow-hidden'
+                : 'lg-sheet print-params-sheet lg-animate-sheet fixed inset-x-3 bottom-[max(0.75rem,var(--safe-bottom))] mx-auto flex max-h-[82dvh] w-auto max-w-md flex-col overflow-hidden sm:bottom-auto sm:top-[calc(var(--safe-top)+66px)]'
+            }
+          >
+            {panelContent}
+          </ModalShell>
+        );
+      })()}
 
       {/* 全屏纸张预览工作台（将最大视野还给纸张，提示条全部克制收束） */}
       <div

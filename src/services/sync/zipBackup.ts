@@ -54,6 +54,32 @@ function getZipInputByteLength(zipInput: File | Blob | ArrayBuffer | Uint8Array)
   return 0;
 }
 
+async function hasValidZipMagicHeader(
+  zipInput: File | Blob | ArrayBuffer | Uint8Array,
+): Promise<boolean> {
+  let header: Uint8Array;
+  if (typeof Blob !== 'undefined' && zipInput instanceof Blob) {
+    if (zipInput.size < 4) return false;
+    const buf = await zipInput.slice(0, 4).arrayBuffer();
+    header = new Uint8Array(buf);
+  } else if (ArrayBuffer.isView(zipInput)) {
+    if (zipInput.byteLength < 4) return false;
+    header = new Uint8Array(zipInput.buffer, zipInput.byteOffset, 4);
+  } else if (zipInput instanceof ArrayBuffer) {
+    if (zipInput.byteLength < 4) return false;
+    header = new Uint8Array(zipInput, 0, 4);
+  } else {
+    return false;
+  }
+
+  if (header.byteLength < 4) return false;
+  if (header[0] !== 0x50 || header[1] !== 0x4b) return false;
+  return (
+    (header[2] === 0x03 && header[3] === 0x04) ||
+    (header[2] === 0x05 && header[3] === 0x06)
+  );
+}
+
 function formatZipLimitLabel(bytes: number): string {
   if (bytes >= 1024 * 1024 && bytes % (1024 * 1024) === 0) {
     return `${bytes / (1024 * 1024)} MB`;
@@ -699,13 +725,10 @@ export async function exportBackupZip(
         if (zipBytes.byteLength === 0) {
           await harmonyWriteCacheFileChunk(fileName, '', false);
         } else {
-          const harmonyChunkBytes = isNativeHarmonyPlatform()
-            ? HARMONY_ZIP_CHUNK_BYTES
-            : NATIVE_ZIP_CHUNK_BYTES;
-          for (let offset = 0; offset < zipBytes.byteLength; offset += harmonyChunkBytes) {
+          for (let offset = 0; offset < zipBytes.byteLength; offset += HARMONY_ZIP_CHUNK_BYTES) {
             const chunk = zipBytes.subarray(
               offset,
-              Math.min(offset + harmonyChunkBytes, zipBytes.byteLength),
+              Math.min(offset + HARMONY_ZIP_CHUNK_BYTES, zipBytes.byteLength),
             );
             const base64Chunk = uint8ArrayToBase64(chunk);
             await harmonyWriteCacheFileChunk(fileName, base64Chunk, offset > 0);
@@ -881,6 +904,11 @@ export async function importBackupZipWithStore(
     }
 
     onProgress?.(`正在解压备份包 ${inputName}...`);
+    const isZipMagicValid = await hasValidZipMagicHeader(zipInput);
+    if (!isZipMagicValid) {
+      throw new Error('文件头不是有效的 ZIP 压缩包格式，请确认选择的是正确的 .zip 错题备份包');
+    }
+
     let zip: JSZip;
     try {
       zip = await JSZip.loadAsync(zipInput);
