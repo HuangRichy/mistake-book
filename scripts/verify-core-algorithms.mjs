@@ -1432,6 +1432,61 @@ try {
     assert.equal(thermalUnsliced.length, 1, '热敏连续卷纸不得被横向/纵向分页切片');
   }
 
+  // 21b. 打印孤立页脚回归：尾距精确扣除不误触发 isOversized，超长多块单题拆分为真实 2 页（均非 oversized）
+  {
+    const layoutMod = await loadTsModule('src/features/print/printLayout.ts');
+    const { buildExplicitPrintSheets, serializePrintSheets } = layoutMod;
+
+    // 临界单题：题身 890px <= firstCap(1029 - 85 - 32 - 10 = 902px)，但加上尾距 18px 会超出 -> 末题不计尾距，必须稳稳落入 1 页且非 oversized
+    const borderlineSheets = buildExplicitPrintSheets({
+      questionHeightsPx: [890],
+      questionGapsPx: [18],
+      answerHeightsPx: [],
+      columnCount: 1,
+      contentHeightPx: 1029,
+      docHeaderHeightPx: 85,
+      answersHeaderHeightPx: 0,
+      footerHeightPx: 32,
+      safetyMarginPx: 10,
+    });
+    assert.equal(borderlineSheets.length, 1, `临界单题不应误拆为多页，实际 ${borderlineSheets.length} 页`);
+    assert.equal(Boolean(borderlineSheets[0].isOversized), false, '临界单题不应被误标为 isOversized');
+
+    // 超长多块单题：总高 960px > firstCap(902px)，带 6 个子块 spec -> 应拆分为真实 2 页固定高度纸张，且第 1 页含题头、第 2 页不含题头但含剩余子块
+    const splitSheets = buildExplicitPrintSheets({
+      questionHeightsPx: [960],
+      questionGapsPx: [17],
+      questionSplitSpecs: {
+        0: {
+          headHeightPx: 28,
+          cardChromeHeightPx: 12,
+          blockHeightsPx: [160, 160, 160, 160, 160, 120],
+          answerSpaceHeightPx: 0,
+          inlineAnalysisHeightPx: 0,
+        },
+      },
+      answerHeightsPx: [],
+      columnCount: 1,
+      contentHeightPx: 1029,
+      docHeaderHeightPx: 85,
+      answersHeaderHeightPx: 0,
+      footerHeightPx: 32,
+      safetyMarginPx: 10,
+    });
+    assert.equal(splitSheets.length, 2, `超长多块单题应拆分为真实 2 页，实际 ${splitSheets.length} 页`);
+    assert.equal(Boolean(splitSheets[0].isOversized), false, '拆分后第 1 页不应为 isOversized');
+    assert.equal(Boolean(splitSheets[1].isOversized), false, '拆分后第 2 页不应为 isOversized');
+    const slice0 = splitSheets[0].columnSlices?.[0]?.[0];
+    const slice1 = splitSheets[1].columnSlices?.[0]?.[0];
+    assert.ok(slice0 && slice1, '拆分后两页均须携带 columnSlices 元数据');
+    assert.equal(slice0.includeHead, true, '第 1 页切片须保留题头');
+    assert.equal(slice1.includeHead, false, '第 2 页续页切片不应重复题头');
+    assert.equal(slice0.blockStart, 0);
+    assert.equal(slice0.blockEnd, slice1.blockStart, '两页子块区间必须无缝衔接无漏块无重复');
+    assert.equal(slice1.blockEnd, 6, '第 2 页必须完整收尾到最后一块');
+    assert.ok(serializePrintSheets(splitSheets).includes('@p1['), '序列化签名须包含切片信息');
+  }
+
   // 22. 行内紧凑环氧乙烷防二跳蔓延与反应箭头硬停回归测试（`H` 左侧 6px 细长箭头 `→` + 箭头正上方 3px `Ca(OH)₂`）
   {
     const rxW = 300;
