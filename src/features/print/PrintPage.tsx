@@ -1695,22 +1695,22 @@ export function PrintPage({
         </header>
       ) : (
         <header
-          className="no-print pointer-events-none fixed inset-x-0 top-0 z-30 flex justify-center px-3"
+          className="no-print pointer-events-none fixed inset-x-0 top-0 z-30 flex justify-center px-2.5 sm:px-3"
           style={{ paddingTop: 'calc(var(--safe-top) + 10px)' }}
         >
-          <div className="lg-bar pointer-events-auto flex w-full max-w-2xl items-center justify-between gap-2 rounded-full px-2 py-1.5">
+          <div className="lg-bar pointer-events-auto flex w-full max-w-2xl items-center justify-between gap-1.5 rounded-full px-1.5 py-1.5 sm:gap-2 sm:px-2">
             <button
               type="button"
               onClick={onBack}
               aria-label={t('common.back')}
-              className="lg-pill-btn h-9 shrink-0 px-3 text-[13px] font-medium"
+              className="lg-pill-btn h-9 shrink-0 px-2.5 text-[13px] font-medium sm:px-3"
             >
               <ArrowLeft className="h-4 w-4" />
               <span className="inline">{t('common.back')}</span>
             </button>
 
             <div className="flex min-w-0 items-center gap-1.5 px-1 text-[13px] text-[var(--lg-text)]">
-              <span className="truncate font-semibold">{localizedPaperLabel}</span>
+              <span className="shrink-0 font-semibold">{localizedPaperLabel}</span>
               <span className="text-[var(--lg-text-tertiary)]" aria-hidden="true">·</span>
               <span className="shrink-0 tabular-nums text-[var(--lg-text-secondary)]">
                 {!paperSpec.isThermal && effectiveSheets.length > 0
@@ -1727,7 +1727,7 @@ export function PrintPage({
                   setControlsOpen((v) => !v);
                 }}
                 aria-expanded={controlsOpen}
-                className={`lg-pill-btn h-9 whitespace-nowrap px-3 text-[13px] font-medium ${
+                className={`lg-pill-btn h-9 whitespace-nowrap px-2.5 text-[13px] font-medium sm:px-3 ${
                   controlsOpen
                     ? 'bg-[var(--lg-accent-soft)] text-[var(--lg-accent)]'
                     : ''
@@ -1780,14 +1780,17 @@ export function PrintPage({
                   type="button"
                   disabled={printQuestions.length === 0 || isPrinting || isExportingPdf}
                   onClick={handlePrint}
-                  className="lg-primary-pill h-9 whitespace-nowrap px-3.5 text-[13px] font-semibold"
+                  title={t('print.webPrintOrSavePdf')}
+                  aria-label={t('print.webPrintOrSavePdf')}
+                  className="lg-primary-pill h-9 whitespace-nowrap px-3 text-[13px] font-semibold sm:px-3.5"
                 >
                   {isPrinting ? (
                     <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" />
                   ) : (
                     <Printer className="h-3.5 w-3.5 shrink-0" />
                   )}
-                  <span>{t('print.webPrintOrSavePdf')}</span>
+                  <span className="min-[480px]:hidden">{t('common.print')}</span>
+                  <span className="hidden min-[480px]:inline">{t('print.webPrintOrSavePdf')}</span>
                 </button>
               )}
             </div>

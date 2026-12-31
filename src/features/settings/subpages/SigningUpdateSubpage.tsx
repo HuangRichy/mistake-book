@@ -1062,10 +1062,11 @@ export function SigningUpdateSubpage({ onBack }: SigningUpdateSubpageProps) {
           type="button"
           onClick={handleRefreshAll}
           disabled={checkingRelease || statusLoading}
-          className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-full text-[var(--lg-accent)] active:opacity-65 disabled:opacity-40"
+          data-shape="circle"
+          className="lg-glass-btn"
           aria-label={t('signing.refreshAria')}
         >
-          <RefreshCw className={`h-4 w-4 ${checkingRelease || statusLoading ? 'animate-spin' : ''}`} />
+          <RefreshCw className={`h-[18px] w-[18px] ${checkingRelease || statusLoading ? 'animate-spin' : ''}`} />
         </button>
       }
       nativeRightItems={nativeRightItems}

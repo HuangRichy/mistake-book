@@ -110,7 +110,6 @@ import { useIsTabActive } from '../../utils/tabActive';
 import { useGlassPreferences, useThemeMode } from '../../utils/theme';
 import { refreshCaptureVlmConfig } from '../capture/captureStore';
 import {
-  buildPdfExportFilename,
   loadPdfFilenameTemplate,
   subscribePdfFilenameTemplate,
 } from '../print/printFilename';
@@ -212,7 +211,22 @@ interface SettingsIndexRowProps {
   onClick: () => void;
 }
 
-/** 设置首页使用双行信息层级，避免窄屏上标题与摘要互相挤压。 */
+/** 设置首页「打印与导出」摘要使用的占位符本地化词 */
+const PDF_TOKEN_SUMMARY_KEYS = {
+  folder: 'print.filename.token.folder',
+  title: 'print.filename.token.title',
+  subject: 'print.filename.token.subject',
+  date: 'print.filename.token.date',
+  dateCompact: 'print.filename.token.dateCompact',
+  count: 'print.filename.token.count',
+} as const satisfies Record<string, TranslationKey>;
+
+/**
+ * 设置一级索引行：
+ * - Android 端呈现 Material 3 两行列表项（40dp 色调圆标 + 主标题 + 副标题摘要 + 轻指引箭头）
+ * - iOS / Web 端：着色浅底圆角图标 + 标题 + 右侧短摘要 + 「›」
+ * - 鸿蒙端保持实心彩色圆角图标
+ */
 function SettingsIndexRow({
   title,
   value,
@@ -221,25 +235,56 @@ function SettingsIndexRow({
   onClick,
 }: SettingsIndexRowProps) {
   const isAndroidM3 = useIsAndroidM3();
+  const isHarmonyDesign = useIsHarmonyDesign();
+
+  if (isAndroidM3) {
+    return (
+      <button
+        type="button"
+        onClick={onClick}
+        className="m3-list-item m3-state-layer flex min-h-[68px] w-full items-center gap-4 px-4 py-3 text-left"
+      >
+        <span
+          aria-hidden="true"
+          className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-[var(--md-sys-color-secondary-container)] text-[var(--md-sys-color-on-secondary-container)]"
+        >
+          <Icon className="h-5 w-5" strokeWidth={2} />
+        </span>
+        <span className="min-w-0 flex-1">
+          <span className="block truncate text-[16px] font-medium leading-6 text-[var(--md-sys-color-on-surface)]">
+            {title}
+          </span>
+          <span className="block truncate text-[14px] leading-5 text-[var(--md-sys-color-on-surface-variant)]">
+            {value}
+          </span>
+        </span>
+        <ChevronRight
+          aria-hidden="true"
+          className="h-5 w-5 shrink-0 text-[var(--md-sys-color-on-surface-variant)]"
+          strokeWidth={2}
+        />
+      </button>
+    );
+  }
 
   return (
     <button
       type="button"
       onClick={onClick}
       data-has-icon="true"
-      className={`lg-list-row lg-settings-index-row settings-index-row ${isAndroidM3 ? 'm3-state-layer' : ''}`}
+      className="lg-list-row lg-settings-index-row min-h-[52px] py-2.5"
     >
+      {/* iOS / Web：着色浅底图标（克制、不抢标题）；鸿蒙保留实心彩色图标 */}
       <span
         aria-hidden="true"
-        className="lg-row-icon settings-index-icon"
-        style={{ background: iconColor }}
+        className="lg-row-icon"
+        data-tone={isHarmonyDesign ? undefined : 'tinted'}
+        style={isHarmonyDesign ? { background: iconColor } : { color: iconColor }}
       >
-        <Icon className="h-[18px] w-[18px]" strokeWidth={2} />
+        <Icon className="h-[17px] w-[17px]" strokeWidth={2.1} />
       </span>
-      <span className="settings-index-copy">
-        <span className="settings-index-title">{title}</span>
-        <span className="settings-index-summary">{value}</span>
-      </span>
+      <span className="lg-row-title lg-settings-index-title">{title}</span>
+      <span className="lg-row-value">{value}</span>
       <ChevronRight
         aria-hidden="true"
         className="lg-row-chevron h-[18px] w-[18px]"
@@ -1582,7 +1627,7 @@ export function SettingsPage({
           }`}
           style={{
             paddingTop: 'calc(var(--safe-top) + 20px)',
-            opacity: isScrolled ? 0.18 : 1,
+            opacity: isScrolled ? 0 : 1,
             transform: isScrolled ? 'translateY(-4px) scale(0.985)' : 'translateY(0) scale(1)',
             transformOrigin: 'left center',
           }}
@@ -1617,11 +1662,11 @@ export function SettingsPage({
           />
           <SettingsIndexRow
             title={t('settings.row.printExport')}
-            value={buildPdfExportFilename(pdfFilenameTemplate, {
-              folder: t('library.allQuestions'),
-              subject: t('subject.math'),
-              count: 12,
-            })}
+            value={pdfFilenameTemplate.replace(/\{(\w+)\}/g, (raw, key: string) =>
+              key in PDF_TOKEN_SUMMARY_KEYS
+                ? t(PDF_TOKEN_SUMMARY_KEYS[key as keyof typeof PDF_TOKEN_SUMMARY_KEYS])
+                : raw,
+            )}
             icon={Printer}
             iconColor="var(--lg-icon-orange)"
             onClick={() => handleOpenSubpage('print_export')}
@@ -2166,6 +2211,13 @@ export function SettingsPage({
             </div>
           )}
         </section>
+      )}
+
+      {/* 页脚：应用名与版本号，安静收尾 */}
+      {!isAndroidM3 && (
+        <p className="lg-meta pt-2 text-center text-[var(--lg-text-tertiary)]">
+          {t('app.name')} · v{currentAppVersion}
+        </p>
       )}
       </div>
 

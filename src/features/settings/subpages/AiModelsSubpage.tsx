@@ -1061,7 +1061,7 @@ export function AiModelsSubpage({
               type="button"
               disabled={saving}
               onClick={handleSaveDraftProvider}
-              className="inline-flex min-h-[44px] items-center rounded-full px-2 text-[16px] font-semibold text-[var(--lg-accent)] active:opacity-60 disabled:opacity-40"
+              className="lg-glass-btn text-[var(--lg-accent)]"
             >
               {t('common.save')}
             </button>
@@ -1554,7 +1554,7 @@ export function AiModelsSubpage({
         className={
           isAndroidM3
             ? 'lg-popover w-full max-w-[328px] overflow-hidden p-6'
-            : 'lg-popover w-full max-w-[300px] overflow-hidden'
+            : 'lg-popover lg-alert w-full max-w-[300px] overflow-hidden'
         }
       >
         {isAndroidM3 ? (
@@ -1594,7 +1594,7 @@ export function AiModelsSubpage({
           </>
         ) : (
           <>
-            <div className="space-y-2 px-5 pb-4 pt-5 text-center">
+            <div className="space-y-2 px-5 pb-4 pt-6 text-center">
               <h3
                 id="provider-discard-dialog-title"
                 className="text-[17px] font-semibold text-[var(--lg-text)]"
@@ -1605,14 +1605,14 @@ export function AiModelsSubpage({
                 {t('aiModels.discardDesc')}
               </p>
             </div>
-            <div className="grid grid-cols-2 border-t border-[var(--lg-separator)]">
+            <div className="lg-alert-actions">
               <button
                 type="button"
                 onClick={() => {
                   void haptics.impactLight();
                   setConfirmDiscardOpen(false);
                 }}
-                className="min-h-[48px] border-r border-[var(--lg-separator)] text-[16px] font-medium text-[var(--lg-accent)] active:bg-[var(--lg-surface-secondary)]"
+                className="lg-alert-btn"
               >
                 {t('common.continueEdit')}
               </button>
@@ -1622,7 +1622,8 @@ export function AiModelsSubpage({
                   void haptics.notifyWarning();
                   forceCloseEditor();
                 }}
-                className="min-h-[48px] text-[16px] font-semibold text-[var(--lg-red)] active:bg-[var(--lg-red-soft)]"
+                data-tone="destructive"
+                className="lg-alert-btn"
               >
                 {t('common.discard')}
               </button>

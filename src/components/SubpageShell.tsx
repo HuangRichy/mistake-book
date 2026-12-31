@@ -198,23 +198,26 @@ export function SubpageShell({
         >
           {!hasNativeChrome && (
             <header
-              className="lg-subpage-header sticky top-0 z-40 grid grid-cols-[minmax(76px,1fr)_auto_minmax(76px,1fr)] items-center px-1.5 pb-2"
+              className="lg-subpage-header sticky top-0 z-40 grid grid-cols-[minmax(60px,1fr)_auto_minmax(60px,1fr)] items-center px-4 pb-2"
               style={{ paddingTop: 'calc(var(--safe-top) + 8px)' }}
             >
+              {/* iOS 26+ 导航栏：悬浮玻璃圆形返回按钮，仅保留图标 */}
               <button
                 type="button"
                 onClick={onBack}
-                className="inline-flex min-h-[44px] items-center justify-self-start gap-0.5 rounded-full pl-1 pr-2.5 text-[16px] text-[var(--lg-accent)] active:opacity-60"
+                aria-label={resolvedBackLabel}
+                title={resolvedBackLabel}
+                data-shape="circle"
+                className="lg-glass-btn justify-self-start"
               >
-                <ChevronLeft className="h-[22px] w-[22px]" strokeWidth={2.4} />
-                <span className="truncate">{resolvedBackLabel}</span>
+                <ChevronLeft className="h-[22px] w-[22px] -translate-x-px" strokeWidth={2.2} />
               </button>
 
               <h2 className="lg-nav-title max-w-[56vw] truncate text-center sm:max-w-[240px]">
                 {title}
               </h2>
 
-              <div className="flex min-h-[44px] items-center justify-end justify-self-end pr-2.5">
+              <div className="flex min-h-[44px] items-center justify-end justify-self-end">
                 {rightAction}
               </div>
             </header>

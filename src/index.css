@@ -426,193 +426,155 @@
 }
 
 
-/* Minimal workspace refinements. Scoped to screen so exported/printed papers stay unchanged. */
+/* Minimal workspace refinements & Capture Empty State. Scoped to screen so exported/printed papers stay unchanged. */
 @media screen {
-  .capture-welcome {
-    width: 100%;
-    max-width: 620px;
-    margin-inline: auto;
-    gap: 16px;
+  :root {
+    --capture-art-frame: #2575FC;
+    --capture-art-frame-glow: rgba(37, 117, 252, 0.22);
+    --capture-art-dash: #D3DAE6;
+    --capture-art-paper-back: #EEF2F7;
+    --capture-art-paper-front-start: #FFFFFF;
+    --capture-art-paper-front-end: #F4F7FC;
+    --capture-art-paper-stroke: #D6DDE8;
+    --capture-art-paper-fold: #E3E8F1;
+    --capture-art-ink: #8491A3;
+    --capture-art-ink-muted: #B6C0CE;
+    --capture-art-axis: #9AA6B8;
+    --capture-art-curve: #7C8CA4;
+    --capture-art-circle: #1F6FEB;
+    --capture-art-circle-fill: rgba(31, 111, 235, 0.08);
+    --capture-art-badge-bg: #FFFFFF;
+    --capture-art-badge-border: rgba(37, 117, 252, 0.14);
+    --capture-art-badge-lens-fill: #DCEBFF;
+    --capture-art-badge-lens-stroke: #2575FC;
+    --capture-amber-bg: linear-gradient(180deg, #FFF5E2 0%, #FDEFD4 100%);
+    --capture-amber-border: rgba(235, 159, 40, 0.30);
+    --capture-amber-text: #6E4B17;
+    --capture-amber-action: #6E4B17;
+    --capture-amber-chevron: rgba(110, 75, 23, 0.56);
+    --capture-amber-icon: #F5A623;
   }
 
-  .capture-welcome-notice {
-    line-height: 1.45;
+  :root[data-theme='dark'],
+  :root.dark {
+    --capture-art-frame: #52A6FF;
+    --capture-art-frame-glow: rgba(82, 166, 255, 0.28);
+    --capture-art-dash: rgba(235, 235, 245, 0.22);
+    --capture-art-paper-back: #262629;
+    --capture-art-paper-front-start: #323236;
+    --capture-art-paper-front-end: #27272B;
+    --capture-art-paper-stroke: rgba(255, 255, 255, 0.14);
+    --capture-art-paper-fold: #3D3D42;
+    --capture-art-ink: rgba(235, 235, 245, 0.56);
+    --capture-art-ink-muted: rgba(235, 235, 245, 0.28);
+    --capture-art-axis: rgba(235, 235, 245, 0.44);
+    --capture-art-curve: rgba(235, 235, 245, 0.52);
+    --capture-art-circle: #52A6FF;
+    --capture-art-circle-fill: rgba(82, 166, 255, 0.16);
+    --capture-art-badge-bg: #2C2C30;
+    --capture-art-badge-border: rgba(82, 166, 255, 0.30);
+    --capture-art-badge-lens-fill: rgba(82, 166, 255, 0.24);
+    --capture-art-badge-lens-stroke: #52A6FF;
+    --capture-amber-bg: rgba(255, 159, 10, 0.14);
+    --capture-amber-border: rgba(255, 159, 10, 0.28);
+    --capture-amber-text: #FCE5BD;
+    --capture-amber-action: #F6CF88;
+    --capture-amber-chevron: rgba(252, 229, 189, 0.58);
+    --capture-amber-icon: #FFB020;
   }
 
-  .capture-welcome-hero {
+  .capture-empty-page {
     display: flex;
-    min-height: clamp(270px, 42dvh, 390px);
-    flex: 1 0 auto;
+    width: 100%;
+    max-width: 560px;
+    margin-inline: auto;
+    flex-direction: column;
+    gap: 14px;
+    padding: 4px 16px 24px;
+  }
+
+  .capture-empty-amber-banner {
+    display: flex;
+    width: 100%;
+    min-height: 48px;
+    align-items: center;
+    gap: 10px;
+    padding: 10px 14px;
+    border-radius: 16px;
+    background: var(--capture-amber-bg);
+    border: 1px solid var(--capture-amber-border);
+    color: var(--capture-amber-text);
+    text-align: left;
+    transition: transform 0.2s var(--lg-spring), opacity 0.18s ease;
+  }
+
+  .capture-empty-amber-banner:active {
+    transform: scale(0.985);
+    opacity: 0.9;
+  }
+
+  .capture-empty-card {
+    display: flex;
     flex-direction: column;
     align-items: center;
-    justify-content: center;
-    padding: 32px 24px;
-    overflow: hidden;
-    border: 0.5px solid var(--lg-card-border);
-    border-radius: var(--lg-radius-outer);
+    padding: 28px 20px 22px;
+    border-radius: 28px;
     background: var(--lg-surface);
+    border: 0.5px solid var(--lg-card-border);
+    box-shadow:
+      0 12px 32px -12px rgba(15, 23, 42, 0.08),
+      0 2px 6px rgba(15, 23, 42, 0.04);
     text-align: center;
   }
 
-  .capture-welcome-art {
-    position: relative;
-    display: grid;
-    width: 148px;
-    height: 148px;
-    margin-bottom: 25px;
-    place-items: center;
-    border-radius: 46px;
-    background: var(--lg-accent-soft);
-    color: var(--lg-accent);
+  :root[data-theme='dark'] .capture-empty-card,
+  :root.dark .capture-empty-card {
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06);
   }
 
-  .capture-welcome-paper {
+  .capture-empty-art {
+    width: 100%;
+    max-width: 232px;
+    margin-bottom: 10px;
+  }
+
+  .capture-empty-draft-row {
     display: flex;
-    width: 80px;
-    height: 103px;
-    flex-direction: column;
-    gap: 7px;
-    padding: 15px 13px;
-    transform: rotate(-5deg);
-    border: 0.5px solid var(--lg-card-border);
-    border-radius: 11px;
-    background: var(--lg-surface-elevated);
-    box-shadow: 0 8px 20px rgba(20, 35, 60, 0.10);
-  }
-
-  .capture-welcome-paper-heading,
-  .capture-welcome-paper-line,
-  .capture-welcome-paper-question span {
-    display: block;
-    height: 4px;
-    flex: none;
-    border-radius: 999px;
-    background: var(--lg-text-quaternary);
-  }
-
-  .capture-welcome-paper-heading {
-    width: 55%;
-    height: 5px;
-    margin-bottom: 3px;
-    background: var(--lg-accent);
-    opacity: 0.8;
-  }
-
-  .capture-welcome-paper-line.is-short { width: 57%; }
-  .capture-welcome-paper-line.is-medium { width: 72%; }
-
-  .capture-welcome-paper-question {
-    display: flex;
-    height: 23px;
-    flex: none;
-    flex-direction: column;
-    justify-content: center;
-    gap: 5px;
-    margin: -1px -5px;
-    padding: 0 5px;
-    border: 1.5px solid var(--lg-accent);
-    border-radius: 5px;
-  }
-
-  .capture-welcome-paper-question span:last-child { width: 65%; }
-
-  .capture-welcome-scan {
-    position: absolute;
-    right: 12px;
-    bottom: 13px;
-    display: grid;
-    width: 42px;
-    height: 42px;
-    place-items: center;
-    border: 3px solid var(--lg-surface);
-    border-radius: 15px;
-    background: var(--lg-accent-fill);
-    color: #fff;
-  }
-
-  .capture-welcome-title {
-    margin: 0;
-    color: var(--lg-text);
-    font-size: 23px;
-    font-weight: 700;
-    letter-spacing: -0.025em;
-    line-height: 1.3;
-  }
-
-  .capture-welcome-description {
-    max-width: 280px;
-    margin: 9px 0 0;
-    color: var(--lg-text-secondary);
-    font-size: 14px;
-    line-height: 1.6;
-  }
-
-  .capture-welcome-actions {
-    display: grid;
-    gap: 10px;
-  }
-
-  .library-filters .lg-search {
-    height: 46px;
-    gap: 10px;
-    padding-inline: 14px;
-    border: 0.5px solid var(--lg-card-border);
-    border-radius: 15px;
+    width: 100%;
+    min-height: 54px;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 14px 18px;
+    border-radius: 18px;
     background: var(--lg-surface);
+    border: 0.5px solid var(--lg-card-border);
+    box-shadow:
+      0 8px 24px -14px rgba(15, 23, 42, 0.08),
+      0 1px 3px rgba(15, 23, 42, 0.03);
+    color: var(--lg-text);
+    text-align: left;
+    transition: transform 0.2s var(--lg-spring), background-color 0.16s ease;
+  }
+
+  :root[data-theme='dark'] .capture-empty-draft-row,
+  :root.dark .capture-empty-draft-row {
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05);
+  }
+
+  .capture-empty-draft-row:active {
+    transform: scale(0.985);
+    background-color: var(--lg-surface-secondary);
+  }
+
+  .capture-empty-btn-secondary {
+    background: var(--lg-surface-secondary);
+    color: var(--lg-accent);
   }
 
   .library-question-card {
     padding: 16px;
     border-radius: var(--lg-radius-card);
-  }
-
-  .library-question-card .library-subject {
-    padding: 3px 8px;
-    border-radius: 7px;
-    background: var(--lg-accent-soft);
-    color: var(--lg-accent);
-    line-height: 1.35;
-  }
-
-  .library-empty {
-    min-height: 260px;
-    border: 0.5px solid var(--lg-card-border);
-    border-radius: var(--lg-radius-outer);
-    background: var(--lg-surface);
-  }
-
-  .library-empty > svg {
-    box-sizing: content-box;
-    padding: 16px;
-    border-radius: 22px;
-    background: var(--lg-accent-soft);
-    color: var(--lg-accent);
-  }
-
-  .settings-overview > .workbench-dual-pane > section > .lg-group-header,
-  .settings-overview > div:first-child > section > .lg-group-header {
-    padding: 0 4px 9px;
-    font-size: 13px;
-    font-weight: 600;
-    letter-spacing: 0.01em;
-  }
-
-  .settings-overview .lg-inset-group {
-    border-radius: var(--lg-radius-card);
-  }
-
-  .settings-overview .lg-settings-index-row {
-    min-height: 62px;
-  }
-
-  .settings-overview .lg-settings-index-row .lg-row-icon {
-    width: 34px;
-    height: 34px;
-    border-radius: 10px;
-  }
-
-  .app-tab-bar {
-    box-shadow: 0 8px 28px rgba(20, 35, 60, 0.10);
   }
 
   @media (hover: hover) {
@@ -625,74 +587,20 @@
     }
   }
 
-  @media (min-width: 600px) {
-    .capture-welcome-actions {
-      grid-template-columns: 1fr 1fr;
+  @media (max-height: 700px) {
+    .capture-empty-card {
+      padding: 20px 18px 18px;
     }
-  }
 
-  @media (max-height: 650px) {
-    .capture-welcome-hero {
-      min-height: 220px;
-      padding-block: 22px;
-    }
-    .capture-welcome-art {
-      width: 112px;
-      height: 112px;
-      margin-bottom: 16px;
-      border-radius: 34px;
-    }
-    .capture-welcome-paper {
-      transform: scale(0.8) rotate(-5deg);
+    .capture-empty-art {
+      max-width: 196px;
+      margin-bottom: 6px;
     }
   }
 }
 
-/* Settings: readable summaries and a consistent type scale in every subpage. */
+/* Settings: keep subpage inputs and group notes comfortably readable. */
 @media screen {
-  .settings-overview .settings-index-row {
-    --lg-row-inset: 66px;
-    min-height: 76px;
-    gap: 14px;
-    padding: 14px 16px;
-  }
-
-  .settings-overview .settings-index-row .settings-index-icon {
-    width: 36px;
-    height: 36px;
-    border-radius: 11px;
-  }
-
-  .settings-index-copy {
-    display: flex;
-    min-width: 0;
-    flex: 1 1 auto;
-    flex-direction: column;
-    align-items: flex-start;
-    gap: 3px;
-  }
-
-  .settings-index-title {
-    color: var(--lg-text);
-    font-size: 16px;
-    font-weight: 600;
-    line-height: 1.4;
-    overflow-wrap: anywhere;
-  }
-
-  .settings-index-summary {
-    display: -webkit-box;
-    width: 100%;
-    overflow: hidden;
-    color: var(--lg-text-secondary);
-    font-size: 14px;
-    line-height: 1.45;
-    overflow-wrap: anywhere;
-    -webkit-box-orient: vertical;
-    -webkit-line-clamp: 2;
-  }
-
-  .settings-overview > div:first-child > section > .lg-group-header,
   .settings-detail .lg-group-header {
     padding: 0 4px 10px;
     font-size: 14px;
