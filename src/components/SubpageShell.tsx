@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { ArrowLeft, ChevronLeft } from 'lucide-react';
 import { isNativeIOSPlatform } from 'native-ios-kit';
 import { useI18n } from '../i18n';
@@ -58,9 +58,19 @@ export function SubpageShell({
   useHideTabBarForSubpage(!isDualPane);
   const resolvedZIndexClass = zIndexClass ?? (isAndroidM3 ? 'z-[35]' : 'z-[28]');
   const [subpageScrolled, setSubpageScrolled] = useState(false);
+  const subpageScrollRef = useRef<HTMLDivElement | null>(null);
   const subpageTopEdgeRef = useRef<HTMLDivElement | null>(null);
   const { t: tr } = useI18n();
   const resolvedBackLabel = backLabel ?? tr('settings.title');
+
+  useEffect(() => {
+    if (subpageScrollRef.current) {
+      subpageScrollRef.current.scrollTop = 0;
+    }
+    if (subpageTopEdgeRef.current) {
+      subpageTopEdgeRef.current.style.opacity = '0';
+    }
+  }, [title]);
 
   const nativeTopBarConfig = useMemo(() => {
     if (!hasNativeChrome || isDualPane) return null;
@@ -153,7 +163,7 @@ export function SubpageShell({
 
   return (
     <div
-      className={`settings-detail fixed inset-x-0 bottom-0 top-0 ${resolvedZIndexClass} mx-auto w-full overflow-hidden bg-[var(--lg-bg)] will-change-transform ${
+      className={`settings-detail absolute inset-0 ${resolvedZIndexClass} mx-auto w-full overflow-hidden bg-transparent ${
         isHarmonyDesign ? 'hm-subpage-shell' : 'max-w-md'
       }`}
       role="region"
@@ -162,6 +172,7 @@ export function SubpageShell({
       <SwipeBackContainer
         enabled={enableSwipeBack}
         onBack={onBack}
+        foregroundClassName="bg-[var(--lg-page-bg)]"
         underlayLayerRef={underlayLayerRef}
         scrimLayerRef={scrimLayerRef}
       >
@@ -176,11 +187,12 @@ export function SubpageShell({
         )}
 
         <div
+          ref={subpageScrollRef}
           className="h-full w-full overflow-y-auto overscroll-y-contain pb-[calc(44px+var(--safe-bottom))]"
           onScroll={(e) => {
             const st = e.currentTarget.scrollTop;
             if (subpageTopEdgeRef.current) {
-              subpageTopEdgeRef.current.style.opacity = String(Math.min(1, Math.max(0, st / 28)));
+              subpageTopEdgeRef.current.style.opacity = String(Math.min(1, Math.max(0, st / 20)));
             }
           }}
         >
@@ -214,7 +226,7 @@ export function SubpageShell({
             }`}
             style={
               hasNativeChrome
-                ? { paddingTop: 'calc(var(--safe-top) + 64px)' }
+                ? { paddingTop: 'calc(max(env(safe-area-inset-top, 0px), var(--safe-top)) + 68px)' }
                 : undefined
             }
           >

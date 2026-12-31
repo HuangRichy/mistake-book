@@ -16,6 +16,7 @@
 
   /* 纯正 iOS 系统分组画布与内容实体表面 */
   --lg-bg: #F2F2F7;
+  --lg-page-bg: var(--lg-bg);
   --lg-bg-ambient: none;
   --lg-surface: #FFFFFF;
   --lg-surface-elevated: #FFFFFF;
@@ -118,6 +119,7 @@
 
   /* 纯正 iOS OLED 深色分组画布与实体表面 */
   --lg-bg: #000000;
+  --lg-page-bg: #000000;
   --lg-bg-ambient: none;
   --lg-surface: #1C1C1E;
   --lg-surface-elevated: #2C2C2E;
@@ -197,6 +199,14 @@
 
   /* 打印工作台背景 */
   --lg-print-stage-bg: #111114;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme='light']) {
+    --lg-bg: #000000;
+    --lg-page-bg: #000000;
+    --lg-scroll-edge-rgb: 0, 0, 0;
+  }
 }
 
 /* ==========================================================================
@@ -990,7 +1000,7 @@ body {
   .ios-subpage-scroll-edge-top,
   .lg-scroll-edge-top {
     pointer-events: none;
-    height: calc(var(--safe-top) + 96px);
+    height: calc(var(--safe-top) + 108px);
     will-change: opacity;
   }
 
@@ -1042,18 +1052,18 @@ body {
     -webkit-backdrop-filter: blur(1.5px);
   }
 
-  /* 6 停靠点宽羽化渐变：越过胶囊底部继续柔和衰减 ~34–40px */
+  /* 6 停靠点宽羽化渐变：以 var(--safe-top) 像素停靠点锚定，确保灵动岛与刘海屏浅/深色均匀柔和过渡 */
   .lg-scroll-edge-feather {
     position: absolute;
     inset: 0;
     background: linear-gradient(
       to bottom,
-      rgba(var(--lg-scroll-edge-rgb), 0.96) 0%,
-      rgba(var(--lg-scroll-edge-rgb), 0.90) 32%,
-      rgba(var(--lg-scroll-edge-rgb), 0.68) 52%,
-      rgba(var(--lg-scroll-edge-rgb), 0.34) 70%,
-      rgba(var(--lg-scroll-edge-rgb), 0.10) 86%,
-      rgba(var(--lg-scroll-edge-rgb), 0) 100%
+      rgba(var(--lg-scroll-edge-rgb), 0.98) 0px,
+      rgba(var(--lg-scroll-edge-rgb), 0.96) calc(var(--safe-top) + 28px),
+      rgba(var(--lg-scroll-edge-rgb), 0.84) calc(var(--safe-top) + 52px),
+      rgba(var(--lg-scroll-edge-rgb), 0.45) calc(var(--safe-top) + 74px),
+      rgba(var(--lg-scroll-edge-rgb), 0.12) calc(var(--safe-top) + 92px),
+      rgba(var(--lg-scroll-edge-rgb), 0) calc(var(--safe-top) + 108px)
     );
   }
 

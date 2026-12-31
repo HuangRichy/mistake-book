@@ -8,15 +8,16 @@ import {
   type ReactNode,
   type RefObject,
 } from 'react';
-import { setNativeSwipeBackProgress } from '../utils/nativeIOSKit';
+import { flushSync } from 'react-dom';
+import { commitNativeSwipeBackPop, setNativeSwipeBackProgress } from '../utils/nativeIOSKit';
 
 const EDGE_START_MAX_PX = 28;
 const POP_DISTANCE_RATIO = 0.35;
 const POP_VELOCITY_PX_PER_MS = 0.55;
 const POP_VELOCITY_MIN_DX = 28;
 const UNDERLAY_PARALLAX_PERCENT = 24;
-const SCRIM_MAX_OPACITY = 0.24;
-const POP_ANIMATION_MS = 240;
+const SCRIM_MAX_OPACITY = 0.28;
+const POP_ANIMATION_MS = 220;
 const CANCEL_ANIMATION_MS = 260;
 const EASING = 'cubic-bezier(0.22, 1, 0.36, 1)';
 
@@ -82,11 +83,12 @@ export interface SwipeBackContainerProps {
   enabled?: boolean;
   onBack: () => void;
   className?: string;
+  foregroundClassName?: string;
   children: ReactNode;
   underlay?: ReactNode;
   /** 可选：外部父级底层图层 DOM ref，拖拽期间直接写入 -24% -> 0% GPU 视差位移 */
   underlayLayerRef?: RefObject<HTMLDivElement | null>;
-  /** 可选：外部父级暗色遮罩 DOM ref，拖拽期间 opacity 从 0.24 渐隐至 0 */
+  /** 可选：外部父级暗色遮罩 DOM ref，拖拽期间 opacity 从 0.28 渐隐至 0 */
   scrimLayerRef?: RefObject<HTMLDivElement | null>;
   /** 可选：同步告知父级边缘手势进度 (0..1) 以驱动底层页面 -24% -> 0% 视差 */
   onDragProgress?: (progress: number) => void;
@@ -104,6 +106,7 @@ export function SwipeBackContainer({
   enabled = true,
   onBack,
   className = '',
+  foregroundClassName = '',
   children,
   underlay,
   underlayLayerRef,
@@ -200,6 +203,7 @@ export function SwipeBackContainer({
       el.style.transition = '';
       el.style.transform = '';
       el.style.boxShadow = '';
+      el.style.willChange = '';
     }
   }, []);
 
@@ -219,10 +223,11 @@ export function SwipeBackContainer({
       if (el) {
         el.style.transition =
           animate && !reduced ? `transform ${durationMs}ms ${EASING}` : 'none';
+        el.style.willChange = clampedDx > 0 && !reduced ? 'transform' : '';
         el.style.transform =
           clampedDx > 0 && !reduced ? `translate3d(${clampedDx}px, 0, 0)` : '';
         el.style.boxShadow =
-          clampedDx > 0 && !reduced ? '-10px 0 28px rgba(0, 0, 0, 0.16)' : '';
+          clampedDx > 0 && !reduced ? '-10px 0 28px rgba(0, 0, 0, 0.22)' : '';
       }
       if (extUl) {
         extUl.style.transition =
@@ -261,19 +266,23 @@ export function SwipeBackContainer({
 
   useEffect(() => {
     return () => {
+      const wasNativeSwipeActive = nativeSwipeActiveRef.current;
       const hadActiveGesture =
         gestureRef.current.active ||
         gestureRef.current.locked ||
-        nativeSwipeActiveRef.current ||
+        wasNativeSwipeActive ||
         completeTimerRef.current !== null ||
         cancelTimerRef.current !== null;
       clearTimers();
       gestureRef.current.active = false;
       gestureRef.current.locked = false;
       setDraggingAttr(false);
-      if (nativeSwipeActiveRef.current || hadActiveGesture) {
+      // 仅在手势中途被打断卸载时通知原生回滚；已 commitNativeSwipeBackPop() 的情况绝不覆盖
+      if (wasNativeSwipeActive) {
         nativeSwipeActiveRef.current = false;
-        setNativeSwipeBackProgress(0, false);
+        setNativeSwipeBackProgress(0, false, false);
+      }
+      if (hadActiveGesture) {
         clearForegroundInlineStyles();
         clearExternalInlineStyles(true);
       }
@@ -356,11 +365,13 @@ export function SwipeBackContainer({
     if (shouldPop) {
       if (prefersReducedMotion()) {
         nativeSwipeActiveRef.current = false;
-        setNativeSwipeBackProgress(0, false);
+        commitNativeSwipeBackPop();
         clearForegroundInlineStyles();
         clearExternalInlineStyles(true);
         onDragProgress?.(0);
-        onBack();
+        flushSync(() => {
+          onBack();
+        });
         return;
       }
       applyTransform(g.width, true, POP_ANIMATION_MS);
@@ -369,20 +380,30 @@ export function SwipeBackContainer({
       completeTimerRef.current = setTimeout(() => {
         completeTimerRef.current = null;
         nativeSwipeActiveRef.current = false;
-        setNativeSwipeBackProgress(0, false);
+        commitNativeSwipeBackPop();
         clearExternalInlineStyles(true);
-        onBack();
+        flushSync(() => {
+          onBack();
+        });
       }, POP_ANIMATION_MS);
       return;
     }
 
     applyTransform(0, true, CANCEL_ANIMATION_MS);
     nativeSwipeActiveRef.current = false;
-    setNativeSwipeBackProgress(0, false);
+    setNativeSwipeBackProgress(0, false, false);
     cancelTimerRef.current = setTimeout(() => {
       cancelTimerRef.current = null;
       clearForegroundInlineStyles();
-      clearExternalInlineStyles(false);
+      const extUl = latestExternalRefs.current.underlay?.current;
+      const extScrim = latestExternalRefs.current.scrim?.current;
+      if (extUl) {
+        extUl.style.transition = '';
+        extUl.style.transform = '';
+      }
+      if (extScrim) {
+        extScrim.style.transition = '';
+      }
     }, CANCEL_ANIMATION_MS);
   }, [
     applyTransform,
@@ -414,7 +435,10 @@ export function SwipeBackContainer({
             {underlay}
           </div>
         )}
-        <div ref={foregroundRef} className="relative h-full w-full will-change-transform">
+        <div
+          ref={foregroundRef}
+          className={`relative h-full w-full bg-[var(--lg-page-bg)] ${foregroundClassName}`}
+        >
           {children}
         </div>
       </div>

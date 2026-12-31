@@ -154,25 +154,26 @@ class TabErrorBoundary extends Component<TabErrorBoundaryProps, TabErrorBoundary
 function getTabLayerStyle(isActive: boolean): CSSProperties {
   return isActive
     ? {
-        visibility: 'visible',
-        pointerEvents: 'auto',
         position: 'absolute',
         inset: 0,
-        zIndex: 1,
-        overflowY: 'auto',
-        overflowX: 'hidden',
-        overscrollBehaviorY: 'contain',
-        contain: 'layout style paint',
+        zIndex: 2,
+        opacity: 1,
+        visibility: 'visible',
+        pointerEvents: 'auto',
+        transform: 'translate3d(0, 0, 0)',
+        backgroundColor: 'var(--lg-page-bg)',
+        overflow: 'hidden',
       }
     : {
-        visibility: 'hidden',
-        pointerEvents: 'none',
         position: 'absolute',
         inset: 0,
         zIndex: 0,
-        overflowY: 'auto',
-        overflowX: 'hidden',
-        contain: 'layout style paint',
+        opacity: 0,
+        visibility: 'hidden',
+        pointerEvents: 'none',
+        transform: 'translate3d(-200vw, 0, 0)',
+        backgroundColor: 'var(--lg-page-bg)',
+        overflow: 'hidden',
       };
 }
 
@@ -273,6 +274,7 @@ export function App() {
   const androidUpdateState = useAndroidUpdateState();
   const androidUpdaterAvailable = useMemo(() => isNativeAndroidUpdaterAvailable(), []);
   const [nativeOverlayResetSeq, setNativeOverlayResetSeq] = useState(0);
+  const [isSettingsSubpageOpen, setIsSettingsSubpageOpen] = useState(false);
   const isOverlayOpen = useIsNativeTabBarSuppressed();
   const isTabBarHidden = useIsTabBarHidden();
   const caps = usePlatformCapabilities();
@@ -284,6 +286,12 @@ export function App() {
     if (activeTab === 'print') return;
     setVisitedTabs((prev) => (prev[activeTab] ? prev : { ...prev, [activeTab]: true }));
   }, [activeTab]);
+
+  useEffect(() => {
+    if (!visitedTabs.settings && isSettingsSubpageOpen) {
+      setIsSettingsSubpageOpen(false);
+    }
+  }, [visitedTabs.settings, isSettingsSubpageOpen]);
 
   useEffect(() => {
     return startAutoUpdateWatcher();
@@ -392,21 +400,26 @@ export function App() {
     isWideShell && viewport.navLayout === 'collapsible-sidebar' && !sidebarCollapsed;
   const isPrintPreview = activeTab === 'print';
   // iOS / HarmonyOS 原生端拍题工作台与错题本已接入原生顶栏，不再叠加网页悬浮标题胶囊；移动端二级子页或底栏隐藏态同样隐藏
+  const hideMainChromeEdges = isTabBarHidden || isSettingsSubpageOpen;
   const showFloatingTitle =
     isScrolled &&
     !isTabBarHidden &&
+    !isSettingsSubpageOpen &&
     !(activeTab === 'capture' && hasCapturePages) &&
     !(hasNativeChrome && activeTab === 'library');
   const foundNavIndex = navTabs.findIndex((item) => item.key === activeTab);
   const activeTabIndex = foundNavIndex >= 0 ? foundNavIndex : 1;
   const currentTabMeta = navTabs[activeTabIndex];
-  const shouldHideNativeTabBar = isPrintPreview || isTabBarHidden || isWideShell;
+  const shouldHideNativeTabBar =
+    isPrintPreview || isTabBarHidden || isSettingsSubpageOpen || isWideShell;
   const hasCapturePagesRef = useRef(hasCapturePages);
   hasCapturePagesRef.current = hasCapturePages;
   const isPrintPreviewRef = useRef(isPrintPreview);
   isPrintPreviewRef.current = isPrintPreview;
   const isTabBarHiddenRef = useRef(isTabBarHidden);
   isTabBarHiddenRef.current = isTabBarHidden;
+  const isSettingsSubpageOpenRef = useRef(isSettingsSubpageOpen);
+  isSettingsSubpageOpenRef.current = isSettingsSubpageOpen;
 
   // 启动与语言切换时同步原生壳（iOS TabBar / TopBar 缓存 / Alert 按钮 / 灵动岛文案 / 到期提醒，及鸿蒙原生导航壳）
   useLayoutEffect(() => {
@@ -446,10 +459,21 @@ export function App() {
       const y = e.currentTarget.scrollTop;
       tabScrollTopsRef.current[tab] = y;
       if (activeTabRef.current === tab && !isPrintPreviewRef.current) {
-        syncTopScrollVisual(y, isTabBarHiddenRef.current);
+        syncTopScrollVisual(y, isTabBarHiddenRef.current || isSettingsSubpageOpenRef.current);
       }
     },
     [syncTopScrollVisual],
+  );
+
+  const handleSettingsScrollRef = useCallback((el: HTMLDivElement | null) => {
+    tabScrollRefs.current.settings = el;
+  }, []);
+
+  const handleSettingsOverviewScroll = useCallback(
+    (e: UIEvent<HTMLDivElement>) => {
+      handleTabScroll('settings', e);
+    },
+    [handleTabScroll],
   );
 
   // 非打印页使用各 Tab 独立滚动容器；切 Tab 同步读取对应 scrollTop 驱动顶部渐隐遮罩与动态收敛标题
@@ -462,8 +486,8 @@ export function App() {
 
     const y = tabScrollRefs.current[activeTab]?.scrollTop ?? tabScrollTopsRef.current[activeTab] ?? 0;
     tabScrollTopsRef.current[activeTab] = y;
-    syncTopScrollVisual(y, isTabBarHidden);
-  }, [isPrintPreview, activeTab, isTabBarHidden, syncTopScrollVisual]);
+    syncTopScrollVisual(y, isTabBarHidden || isSettingsSubpageOpen);
+  }, [isPrintPreview, activeTab, isTabBarHidden, isSettingsSubpageOpen, syncTopScrollVisual]);
 
   // 切换 Tab 时各容器天然保持自身滚动位置，同步更新顶栏状态；再次点击当前 Tab 平滑滚回顶部
   const switchTab = useCallback(
@@ -494,7 +518,7 @@ export function App() {
         setVisitedTabs((prev) => (prev[nextTab] ? prev : { ...prev, [nextTab]: true }));
         const nextY =
           tabScrollRefs.current[nextTab]?.scrollTop ?? tabScrollTopsRef.current[nextTab] ?? 0;
-        syncTopScrollVisual(nextY, isTabBarHiddenRef.current);
+        syncTopScrollVisual(nextY, isTabBarHiddenRef.current || isSettingsSubpageOpenRef.current);
       } else {
         syncTopScrollVisual(0, true);
       }
@@ -683,7 +707,7 @@ export function App() {
 
     if (!isNativeIOS) return;
 
-    if (shouldHideNativeTabBar) {
+    if (shouldHideNativeTabBar || isSettingsSubpageOpen) {
       lastSyncedNativeTabRef.current = null;
       void NativeIOSKit.hideTabBar().catch(() => undefined);
     } else if (activeTab === 'capture' || activeTab === 'library' || activeTab === 'settings') {
@@ -699,13 +723,14 @@ export function App() {
     isNativeIOS,
     isNativeHarmonyShell,
     shouldHideNativeTabBar,
+    isSettingsSubpageOpen,
     activeTab,
     activeTabIndex,
     nativeOverlayResetSeq,
   ]);
 
   useLayoutEffect(() => {
-    if (!hasNativeChrome || shouldHideNativeTabBar) return;
+    if (!hasNativeChrome || shouldHideNativeTabBar || isSettingsSubpageOpen) return;
     if (lastSyncedNativeTabRef.current === activeTabIndex) return;
     lastSyncedNativeTabRef.current = activeTabIndex;
     if (isNativeHarmonyShell) {
@@ -715,7 +740,14 @@ export function App() {
     if (isNativeIOS) {
       void NativeIOSKit.setActiveTab({ index: activeTabIndex }).catch(() => undefined);
     }
-  }, [hasNativeChrome, isNativeIOS, isNativeHarmonyShell, shouldHideNativeTabBar, activeTabIndex]);
+  }, [
+    hasNativeChrome,
+    isNativeIOS,
+    isNativeHarmonyShell,
+    shouldHideNativeTabBar,
+    isSettingsSubpageOpen,
+    activeTabIndex,
+  ]);
 
   useEffect(() => {
     if (!hasNativeChrome) return;
@@ -739,7 +771,7 @@ export function App() {
     const restoreTabBarAfterPrint = () => {
       if (!tabBarHiddenForPrint) return;
       tabBarHiddenForPrint = false;
-      if (!shouldHideNativeTabBarRef.current) {
+      if (!shouldHideNativeTabBarRef.current && !isSettingsSubpageOpenRef.current) {
         const idx = activeTabIndexRef.current;
         lastSyncedNativeTabRef.current = idx;
         if (isNativeHarmonyShell) {
@@ -991,14 +1023,14 @@ export function App() {
             <>
               <TopScrollEdge
                 ref={topScrollEdgeRef}
-                data-hidden={isTabBarHidden ? 'true' : undefined}
+                data-hidden={hideMainChromeEdges ? 'true' : undefined}
                 style={{
                   opacity: 0,
-                  visibility: isTabBarHidden ? 'hidden' : undefined,
+                  visibility: hideMainChromeEdges ? 'hidden' : undefined,
                 }}
                 className={`${isNativeIOS ? 'ios-scroll-edge-top' : 'lg-fade-top'} no-print`}
               />
-              {!isTabBarHidden && (
+              {!hideMainChromeEdges && (
                 <div
                   aria-hidden="true"
                   className={`${isNativeIOS ? 'ios-scroll-edge-bottom' : 'lg-fade-bottom'} no-print`}
@@ -1060,6 +1092,7 @@ export function App() {
       {/* Android M3 顶栏：空态拍题页与设置首页统一使用 M3 64dp Top App Bar（滚动时平滑切至 surfaceContainer；二级子页由 SubpageShell 接管） */}
       {!isPrintPreview &&
         !isTabBarHidden &&
+        !isSettingsSubpageOpen &&
         isAndroidM3 &&
         activeTab !== 'library' &&
         !(activeTab === 'capture' && hasCapturePages) && (
@@ -1094,40 +1127,44 @@ export function App() {
           {visitedTabs.capture && (
             <TabActiveProvider active={activeTab === 'capture'}>
               <div
-                ref={(el) => {
-                  tabScrollRefs.current.capture = el;
-                }}
-                onScroll={(e) => handleTabScroll('capture', e)}
                 style={getTabLayerStyle(activeTab === 'capture')}
                 aria-hidden={activeTab === 'capture' ? undefined : true}
               >
-                <div className={tabInnerPaddingClass}>
-                  {!isAndroidM3 && !hasCapturePages && (
-                    <div
-                      className="no-print px-5 pb-3 transition-[opacity,transform] duration-200"
-                      style={{
-                        paddingTop: 'calc(var(--safe-top) + 20px)',
-                        opacity: activeTab === 'capture' && isScrolled ? 0.18 : 1,
-                        transform:
-                          activeTab === 'capture' && isScrolled
-                            ? 'translateY(-4px) scale(0.985)'
-                            : 'translateY(0) scale(1)',
-                        transformOrigin: 'left center',
-                      }}
-                    >
-                      <h1 className="lg-large-title">{t('app.tab.capture')}</h1>
-                    </div>
-                  )}
-                  <TabErrorBoundary title={t('errorBoundary.title')} retryLabel={t('common.retry')}>
-                    <Suspense fallback={null}>
-                      <CapturePage
-                        isScrolled={activeTab === 'capture' ? isScrolled : false}
-                        viewport={viewport}
-                        onSaved={handleSaved}
-                        onOpenSettings={handleOpenSettings}
-                      />
-                    </Suspense>
-                  </TabErrorBoundary>
+                <div
+                  ref={(el) => {
+                    tabScrollRefs.current.capture = el;
+                  }}
+                  onScroll={(e) => handleTabScroll('capture', e)}
+                  className="h-full w-full overflow-y-auto overflow-x-hidden overscroll-y-contain"
+                >
+                  <div className={tabInnerPaddingClass}>
+                    {!isAndroidM3 && !hasCapturePages && (
+                      <div
+                        className="no-print px-5 pb-3 transition-[opacity,transform] duration-200"
+                        style={{
+                          paddingTop: 'calc(var(--safe-top) + 20px)',
+                          opacity: activeTab === 'capture' && isScrolled ? 0.18 : 1,
+                          transform:
+                            activeTab === 'capture' && isScrolled
+                              ? 'translateY(-4px) scale(0.985)'
+                              : 'translateY(0) scale(1)',
+                          transformOrigin: 'left center',
+                        }}
+                      >
+                        <h1 className="lg-large-title">{t('app.tab.capture')}</h1>
+                      </div>
+                    )}
+                    <TabErrorBoundary title={t('errorBoundary.title')} retryLabel={t('common.retry')}>
+                      <Suspense fallback={null}>
+                        <CapturePage
+                          isScrolled={activeTab === 'capture' ? isScrolled : false}
+                          viewport={viewport}
+                          onSaved={handleSaved}
+                          onOpenSettings={handleOpenSettings}
+                        />
+                      </Suspense>
+                    </TabErrorBoundary>
+                  </div>
                 </div>
               </div>
             </TabActiveProvider>
@@ -1135,22 +1172,26 @@ export function App() {
           {visitedTabs.library && (
             <TabActiveProvider active={activeTab === 'library'}>
               <div
-                ref={(el) => {
-                  tabScrollRefs.current.library = el;
-                }}
-                onScroll={(e) => handleTabScroll('library', e)}
                 style={getTabLayerStyle(activeTab === 'library')}
                 aria-hidden={activeTab === 'library' ? undefined : true}
               >
-                <div className={tabInnerPaddingClass}>
-                  <LibraryPage
-                    selectedIds={selectedPrintIds}
-                    isScrolled={activeTab === 'library' ? isScrolled : false}
-                    viewport={viewport}
-                    onToggleSelect={handleToggleSelect}
-                    onSetSelectedIds={setSelectedPrintIds}
-                    onGoPrint={handleGoPrint}
-                  />
+                <div
+                  ref={(el) => {
+                    tabScrollRefs.current.library = el;
+                  }}
+                  onScroll={(e) => handleTabScroll('library', e)}
+                  className="h-full w-full overflow-y-auto overflow-x-hidden overscroll-y-contain"
+                >
+                  <div className={tabInnerPaddingClass}>
+                    <LibraryPage
+                      selectedIds={selectedPrintIds}
+                      isScrolled={activeTab === 'library' ? isScrolled : false}
+                      viewport={viewport}
+                      onToggleSelect={handleToggleSelect}
+                      onSetSelectedIds={setSelectedPrintIds}
+                      onGoPrint={handleGoPrint}
+                    />
+                  </div>
                 </div>
               </div>
             </TabActiveProvider>
@@ -1158,24 +1199,21 @@ export function App() {
           {visitedTabs.settings && (
             <TabActiveProvider active={activeTab === 'settings'}>
               <div
-                ref={(el) => {
-                  tabScrollRefs.current.settings = el;
-                }}
-                onScroll={(e) => handleTabScroll('settings', e)}
                 style={getTabLayerStyle(activeTab === 'settings')}
                 aria-hidden={activeTab === 'settings' ? undefined : true}
               >
-                <div className={tabInnerPaddingClass}>
-                  <TabErrorBoundary title={t('errorBoundary.title')} retryLabel={t('common.retry')}>
-                    <Suspense fallback={null}>
-                      <SettingsPage
-                        viewport={viewport}
-                        showLargeTitle={!isAndroidM3}
-                        isScrolled={activeTab === 'settings' ? isScrolled : false}
-                      />
-                    </Suspense>
-                  </TabErrorBoundary>
-                </div>
+                <TabErrorBoundary title={t('errorBoundary.title')} retryLabel={t('common.retry')}>
+                  <Suspense fallback={null}>
+                    <SettingsPage
+                      viewport={viewport}
+                      showLargeTitle={!isAndroidM3}
+                      isScrolled={activeTab === 'settings' ? isScrolled : false}
+                      scrollContainerRef={handleSettingsScrollRef}
+                      onOverviewScroll={handleSettingsOverviewScroll}
+                      onSubpageOpenChange={setIsSettingsSubpageOpen}
+                    />
+                  </Suspense>
+                </TabErrorBoundary>
               </div>
             </TabActiveProvider>
           )}

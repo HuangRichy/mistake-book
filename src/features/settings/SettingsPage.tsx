@@ -3,10 +3,14 @@ import {
   Suspense,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
   type ChangeEvent,
+  type MutableRefObject,
+  type Ref,
+  type UIEventHandler,
 } from 'react';
 import {
   getRuntimePlatform,
@@ -98,7 +102,7 @@ import {
 import { useBodyScrollLock } from '../../utils/bodyScrollLock';
 import { haptics } from '../../utils/haptics';
 import { hasNativeShellChrome, presentNativeAlert } from '../../utils/nativeIOSKit';
-import { useIsAndroidM3 } from '../../utils/platform';
+import { useIsAndroidM3, useIsHarmonyDesign } from '../../utils/platform';
 import { usePlatformCapabilities } from '../../utils/platformCapabilities';
 import { useIsTabActive } from '../../utils/tabActive';
 import { useGlassPreferences, useThemeMode } from '../../utils/theme';
@@ -247,20 +251,44 @@ export interface SettingsPageProps {
   viewport?: import('../../hooks/useViewportMode').ViewportState;
   showLargeTitle?: boolean;
   isScrolled?: boolean;
+  scrollContainerRef?: Ref<HTMLDivElement>;
+  onOverviewScroll?: UIEventHandler<HTMLDivElement>;
+  onSubpageOpenChange?: (open: boolean) => void;
 }
 
 export function SettingsPage({
   viewport,
   showLargeTitle = false,
   isScrolled = false,
+  scrollContainerRef,
+  onOverviewScroll,
+  onSubpageOpenChange,
 }: SettingsPageProps = {}) {
   const { t } = useI18n();
   const isAndroidM3 = useIsAndroidM3();
+  const isHarmonyDesign = useIsHarmonyDesign();
   const caps = usePlatformCapabilities();
   const isTabActive = useIsTabActive();
   const isDualSettings = viewport?.mode === 'expanded-dual';
   const overviewLayerRef = useRef<HTMLDivElement | null>(null);
   const overviewScrimRef = useRef<HTMLDivElement | null>(null);
+  const assignScrollRef = useCallback(
+    (node: HTMLDivElement | null) => {
+      if (typeof scrollContainerRef === 'function') {
+        scrollContainerRef(node);
+      } else if (scrollContainerRef && 'current' in scrollContainerRef) {
+        (scrollContainerRef as MutableRefObject<HTMLDivElement | null>).current = node;
+      }
+    },
+    [scrollContainerRef],
+  );
+  const setOverviewNode = useCallback(
+    (node: HTMLDivElement | null) => {
+      overviewLayerRef.current = node;
+      assignScrollRef(node);
+    },
+    [assignScrollRef],
+  );
   const swipeBackUnderlayCtx = useMemo(
     () => ({
       underlayLayerRef: overviewLayerRef,
@@ -282,6 +310,11 @@ export function SettingsPage({
   const activeSubpage: SettingsSubpageId | null = isDualSettings
     ? dualPaneSelection
     : enteredSubpage;
+  const isSinglePaneSubpageOpen = !isDualSettings && enteredSubpage !== null;
+
+  useLayoutEffect(() => {
+    onSubpageOpenChange?.(isSinglePaneSubpageOpen);
+  }, [isSinglePaneSubpageOpen, onSubpageOpenChange]);
 
   const handleCloseSubpage = useCallback(() => {
     void haptics.impactLight();
@@ -299,11 +332,11 @@ export function SettingsPage({
     [isDualSettings],
   );
 
-  useBackHandler(!isDualSettings && enteredSubpage !== null, () => {
+  useBackHandler(isSinglePaneSubpageOpen, () => {
     handleCloseSubpage();
     return true;
   });
-  useBodyScrollLock(!isDualSettings && enteredSubpage !== null);
+  useBodyScrollLock(isSinglePaneSubpageOpen);
 
   // ---------------- 0. 外观模式与液态玻璃质感 & PDF 导出文件名模板 ----------------
   const { mode: themeMode, setMode: setThemeMode } = useThemeMode();
@@ -1452,10 +1485,12 @@ export function SettingsPage({
 
   return (
     <div
+      ref={isDualSettings ? assignScrollRef : undefined}
+      onScroll={isDualSettings ? onOverviewScroll : undefined}
       className={
         isDualSettings
-          ? 'settings-overview workbench-dual-grid px-4 pb-8 pt-1.5'
-          : 'relative min-h-full overflow-x-hidden'
+          ? 'settings-overview workbench-dual-grid h-full w-full overflow-y-auto overflow-x-hidden overscroll-y-contain bg-[var(--lg-page-bg)] px-4 pb-8 pt-1.5'
+          : 'relative h-full w-full overflow-hidden bg-[var(--lg-page-bg)]'
       }
       style={
         isDualSettings
@@ -1469,20 +1504,33 @@ export function SettingsPage({
       }
     >
       <div
-        ref={isDualSettings ? undefined : overviewLayerRef}
-        aria-hidden={!isDualSettings && enteredSubpage !== null ? 'true' : undefined}
+        ref={isDualSettings ? undefined : setOverviewNode}
+        onScroll={isDualSettings ? undefined : onOverviewScroll}
+        aria-hidden={isSinglePaneSubpageOpen ? 'true' : undefined}
         className={
           isDualSettings
             ? 'workbench-dual-pane space-y-6'
-            : `settings-overview space-y-6 px-4 pb-8 will-change-transform ${
-                showLargeTitle && !isAndroidM3 ? 'pt-0' : 'pt-1.5'
+            : `settings-overview absolute inset-0 z-[1] overflow-y-auto overflow-x-hidden overscroll-y-contain bg-[var(--lg-page-bg)] space-y-6 px-4 ${
+                isAndroidM3
+                  ? 'm3-main-content pb-8'
+                  : isHarmonyDesign
+                    ? 'hm-main-content pb-[calc(6rem+var(--safe-bottom))]'
+                    : 'pb-[calc(6.25rem+var(--safe-bottom))]'
+              } ${showLargeTitle && !isAndroidM3 ? 'pt-0' : 'pt-1.5'} ${
+                isSinglePaneSubpageOpen ? 'will-change-transform' : ''
               }`
         }
         style={
-          !isDualSettings && enteredSubpage !== null
+          isSinglePaneSubpageOpen
             ? isAndroidM3
-              ? { pointerEvents: 'none' }
-              : { pointerEvents: 'none', transform: 'translate3d(-24%, 0, 0)' }
+              ? { display: 'block', opacity: 1, visibility: 'visible', pointerEvents: 'none' }
+              : {
+                  display: 'block',
+                  opacity: 1,
+                  visibility: 'visible',
+                  pointerEvents: 'none',
+                  transform: 'translate3d(-24%, 0, 0)',
+                }
             : undefined
         }
       >
@@ -2015,12 +2063,12 @@ export function SettingsPage({
       )}
       </div>
 
-      {!isDualSettings && enteredSubpage !== null && !isAndroidM3 && (
+      {isSinglePaneSubpageOpen && !isAndroidM3 && (
         <div
           ref={overviewScrimRef}
           aria-hidden="true"
-          className="pointer-events-none fixed inset-0 z-[27] bg-black will-change-[opacity]"
-          style={{ opacity: 0.24 }}
+          className="pointer-events-none absolute inset-0 z-[27] bg-black will-change-[opacity]"
+          style={{ opacity: 0.28 }}
         />
       )}
 
