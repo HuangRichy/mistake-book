@@ -157,7 +157,7 @@ actor ONNXLayoutEngine {
         if let existing = ortEnv {
             env = existing
         } else {
-            env = try ORTEnv(loggingLevel: .warning, logID: "mistake-book-layout")
+            env = try ORTEnv(loggingLevel: .warning)
             ortEnv = env
         }
 
@@ -660,6 +660,6 @@ actor ONNXLayoutEngine {
 
 private extension Int32 {
     func clamped(to range: ClosedRange<Int32>) -> Int32 {
-        min(max(self, range.lowerBound), range.upperBound)
+        Swift.min(Swift.max(self, range.lowerBound), range.upperBound)
     }
 }

@@ -144,6 +144,6 @@ actor VisionOCRService {
 
 private extension Int32 {
     func clamped(to range: ClosedRange<Int32>) -> Int32 {
-        min(max(self, range.lowerBound), range.upperBound)
+        Swift.min(Swift.max(self, range.lowerBound), range.upperBound)
     }
 }

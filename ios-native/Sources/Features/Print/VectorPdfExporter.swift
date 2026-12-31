@@ -349,7 +349,7 @@ public final class VectorPdfExporter: NSObject, WKScriptMessageHandler {
         }
     }
 
-    func userContentController(
+    public func userContentController(
         _ userContentController: WKUserContentController,
         didReceive message: WKScriptMessage
     ) {
