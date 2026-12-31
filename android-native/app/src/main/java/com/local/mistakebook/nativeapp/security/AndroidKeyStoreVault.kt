@@ -1,12 +1,19 @@
 package com.local.mistakebook.nativeapp.security
 
 import android.content.Context
+import android.os.Build
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
 import org.json.JSONObject
 import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
+import java.io.IOException
 import java.nio.charset.StandardCharsets
+import java.nio.file.AtomicMoveNotSupportedException
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import java.security.KeyStore
 import java.util.regex.Pattern
 import javax.crypto.Cipher
@@ -23,6 +30,7 @@ class AndroidKeyStoreVault(context: Context) {
     private val appContext = context.applicationContext
     private val storeFile = File(appContext.noBackupFilesDir, "vault_secrets.enc")
     private val tempFile = File(appContext.noBackupFilesDir, "vault_secrets.enc.tmp")
+    private val backupFile = File(appContext.noBackupFilesDir, "vault_secrets.enc.bak")
     private val lock = Any()
 
     fun isAvailable(): Boolean = runCatching {
@@ -32,13 +40,36 @@ class AndroidKeyStoreVault(context: Context) {
     fun setSecret(key: String, value: String): Boolean {
         if (!isValidKey(key)) return false
         synchronized(lock) {
-            return runCatching {
+            val hadBackup = try {
+                createBackupLocked()
+            } catch (_: Throwable) {
+                deleteQuietly(tempFile)
+                deleteQuietly(backupFile)
+                return false
+            }
+            var wroteStore = false
+            var verified = false
+            return try {
                 val map = readMapLocked()
                 map.put(key, value)
                 writeMapLocked(map)
+                wroteStore = true
                 // Verify-before-success readback check
-                readMapLocked().optString(key, null) == value
-            }.getOrDefault(false)
+                verified = readMapLocked().optString(key, null) == value
+                verified
+            } catch (_: Throwable) {
+                verified = false
+                false
+            } finally {
+                deleteQuietly(tempFile)
+                if (verified) {
+                    deleteQuietly(backupFile)
+                } else if (wroteStore) {
+                    rollbackFromBackupLocked(hadBackup)
+                } else {
+                    deleteQuietly(backupFile)
+                }
+            }
         }
     }
 
@@ -55,12 +86,37 @@ class AndroidKeyStoreVault(context: Context) {
     fun deleteSecret(key: String): Boolean {
         if (!isValidKey(key)) return false
         synchronized(lock) {
-            return runCatching {
+            val hadBackup = try {
+                createBackupLocked()
+            } catch (_: Throwable) {
+                deleteQuietly(tempFile)
+                deleteQuietly(backupFile)
+                return false
+            }
+            var wroteStore = false
+            var verified = false
+            return try {
                 val map = readMapLocked()
                 map.remove(key)
                 writeMapLocked(map)
-                true
-            }.getOrDefault(false)
+                wroteStore = true
+                // Verify-before-success readback check
+                val readback = readMapLocked()
+                verified = !readback.has(key) || readback.isNull(key)
+                verified
+            } catch (_: Throwable) {
+                verified = false
+                false
+            } finally {
+                deleteQuietly(tempFile)
+                if (verified) {
+                    deleteQuietly(backupFile)
+                } else if (wroteStore) {
+                    rollbackFromBackupLocked(hadBackup)
+                } else {
+                    deleteQuietly(backupFile)
+                }
+            }
         }
     }
 
@@ -95,18 +151,81 @@ class AndroidKeyStoreVault(context: Context) {
         val cipher = Cipher.getInstance(TRANSFORMATION)
         cipher.init(Cipher.ENCRYPT_MODE, secretKey)
         val plaintext = map.toString().toByteArray(StandardCharsets.UTF_8)
-        val cipherBytes = cipher.doFinal(plaintext)
+        val cipherBytes = try {
+            cipher.doFinal(plaintext)
+        } finally {
+            plaintext.fill(0)
+        }
         val envelope = JSONObject()
             .put("v", 1)
             .put("iv", Base64.encodeToString(cipher.iv, Base64.NO_WRAP))
             .put("ct", Base64.encodeToString(cipherBytes, Base64.NO_WRAP))
 
         storeFile.parentFile?.mkdirs()
-        tempFile.writeText(envelope.toString(), StandardCharsets.UTF_8)
-        if (!tempFile.renameTo(storeFile)) {
-            tempFile.copyTo(storeFile, overwrite = true)
-            tempFile.delete()
+        val envelopeBytes = envelope.toString().toByteArray(StandardCharsets.UTF_8)
+        try {
+            FileOutputStream(tempFile).use { fos ->
+                fos.write(envelopeBytes)
+                fos.flush()
+                fos.fd.sync()
+            }
+            atomicReplace(tempFile, storeFile)
+        } catch (err: Throwable) {
+            deleteQuietly(tempFile)
+            throw err
         }
+    }
+
+    private fun createBackupLocked(): Boolean {
+        deleteQuietly(backupFile)
+        if (!storeFile.exists()) return false
+        storeFile.parentFile?.mkdirs()
+        FileInputStream(storeFile).use { input ->
+            FileOutputStream(backupFile).use { output ->
+                input.copyTo(output)
+                output.flush()
+                output.fd.sync()
+            }
+        }
+        return true
+    }
+
+    private fun rollbackFromBackupLocked(hadBackup: Boolean) {
+        if (hadBackup && backupFile.exists()) {
+            runCatching { atomicReplace(backupFile, storeFile) }
+                .onFailure { deleteQuietly(backupFile) }
+        } else if (!hadBackup) {
+            deleteQuietly(storeFile)
+            deleteQuietly(backupFile)
+        } else {
+            deleteQuietly(backupFile)
+        }
+    }
+
+    private fun atomicReplace(source: File, target: File) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            try {
+                Files.move(
+                    source.toPath(),
+                    target.toPath(),
+                    StandardCopyOption.ATOMIC_MOVE,
+                    StandardCopyOption.REPLACE_EXISTING,
+                )
+            } catch (err: AtomicMoveNotSupportedException) {
+                deleteQuietly(source)
+                throw IOException("Atomic move not supported for vault store", err)
+            }
+        } else {
+            // Pre-API 26: POSIX rename(2) within the same directory is atomic; never fall back to copyTo.
+            if (!source.renameTo(target)) {
+                deleteQuietly(source)
+                throw IOException("Atomic rename failed for vault store")
+            }
+        }
+    }
+
+    private fun deleteQuietly(file: File) {
+        runCatching { if (file.exists()) file.delete() }
     }
 
     private fun ensureSecretKey(): SecretKey? {

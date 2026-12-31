@@ -17,6 +17,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import java.io.ByteArrayInputStream
 import java.nio.charset.StandardCharsets
+import java.security.MessageDigest
+import java.util.Locale
 
 /**
  * Offline read-only WebView island for rendering math expressions and SMILES chemical notation.
@@ -38,6 +40,17 @@ fun MathIslandView(
     }
     val html = remember(template, markdownContent, smilesList, darkTheme) {
         buildOfflineMathHtml(template, markdownContent, smilesList, darkTheme)
+    }
+    val htmlSignature = remember(html) {
+        val digest = MessageDigest.getInstance("SHA-256")
+            .digest(html.toByteArray(StandardCharsets.UTF_8))
+        buildString(digest.size * 2 + 16) {
+            append(html.length)
+            append(':')
+            for (b in digest) {
+                append(String.format(Locale.US, "%02x", b))
+            }
+        }
     }
 
     AndroidView(
@@ -80,7 +93,10 @@ fun MathIslandView(
             }
         },
         update = { webView ->
-            webView.loadDataWithBaseURL(null, html, "text/html", "UTF-8", null)
+            if (webView.tag as? String != htmlSignature) {
+                webView.tag = htmlSignature
+                webView.loadDataWithBaseURL(null, html, "text/html", "UTF-8", null)
+            }
         },
         onRelease = { webView ->
             webView.stopLoading()

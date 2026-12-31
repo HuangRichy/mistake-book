@@ -25,13 +25,22 @@ import java.net.HttpURLConnection;
 import java.net.Inet4Address;
 import java.net.Inet6Address;
 import java.net.InetAddress;
+import java.net.InetSocketAddress;
+import java.net.Socket;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.util.Collections;
 import java.util.HashSet;
 import java.util.Locale;
 import java.util.Set;
+import javax.net.ssl.HostnameVerifier;
+import javax.net.ssl.HttpsURLConnection;
+import javax.net.ssl.SNIHostName;
+import javax.net.ssl.SSLParameters;
+import javax.net.ssl.SSLSocket;
+import javax.net.ssl.SSLSocketFactory;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
@@ -159,44 +168,81 @@ public class NativeAndroidUpdaterPlugin extends Plugin {
         return candidate;
     }
 
-    private static boolean isDisallowedHostOrAddress(URL url) throws IOException {
-        if (url == null) {
-            return true;
-        }
-        if (!"https".equalsIgnoreCase(url.getProtocol())) {
-            return true;
-        }
-        String userInfo = url.getUserInfo();
-        if (userInfo != null && !userInfo.isEmpty()) {
-            return true;
-        }
-        String rawHost = url.getHost();
-        if (rawHost == null || rawHost.trim().isEmpty()) {
-            return true;
-        }
-        String host = rawHost.trim().toLowerCase(Locale.US);
+    private static final Pattern IPV4_LITERAL_PATTERN =
+        Pattern.compile("^\\d{1,3}(?:\\.\\d{1,3}){3}$");
+
+    private static String normalizeHost(String rawHost) {
+        String host = rawHost == null ? "" : rawHost.trim();
         if (host.startsWith("[") && host.endsWith("]") && host.length() > 2) {
             host = host.substring(1, host.length() - 1);
         }
+        while (host.endsWith(".")) {
+            host = host.substring(0, host.length() - 1);
+        }
+        return host;
+    }
+
+    private static String formatUrlHost(InetAddress addr) {
+        String raw = addr.getHostAddress();
+        if (raw == null || raw.isEmpty()) {
+            throw new SecurityException("Resolved IP address has no hostAddress");
+        }
+        int scopeIdx = raw.indexOf('%');
+        if (scopeIdx >= 0) {
+            raw = raw.substring(0, scopeIdx);
+        }
+        return addr instanceof Inet6Address ? "[" + raw + "]" : raw;
+    }
+
+    private static String buildHostHeader(String cleanHost, int explicitPort) {
+        String hostPart = cleanHost.indexOf(':') >= 0 ? "[" + cleanHost + "]" : cleanHost;
+        return (explicitPort > 0 && explicitPort != 443) ? hostPart + ":" + explicitPort : hostPart;
+    }
+
+    private static boolean isIpLiteral(String host) {
+        return host.indexOf(':') >= 0 || IPV4_LITERAL_PATTERN.matcher(host).matches();
+    }
+
+    private static InetAddress[] resolveVerifiedPublicAddresses(URL url) throws IOException {
+        if (url == null) {
+            return null;
+        }
+        if (!"https".equalsIgnoreCase(url.getProtocol())) {
+            return null;
+        }
+        String userInfo = url.getUserInfo();
+        if (userInfo != null && !userInfo.isEmpty()) {
+            return null;
+        }
+        String rawHost = url.getHost();
+        if (rawHost == null || rawHost.trim().isEmpty()) {
+            return null;
+        }
+        String host = normalizeHost(rawHost).toLowerCase(Locale.US);
         if (
+            host.isEmpty() ||
             host.equals("localhost") ||
             host.endsWith(".localhost") ||
             host.endsWith(".local")
         ) {
-            return true;
+            return null;
         }
 
-        // Reject raw IPv4/IPv6 literals and resolved DNS targets pointing to non-public ranges
+        // Resolve DNS once and verify ALL returned addresses are public
         InetAddress[] addresses = InetAddress.getAllByName(host);
         if (addresses == null || addresses.length == 0) {
-            return true;
+            return null;
         }
         for (InetAddress addr : addresses) {
             if (isNonPublicAddress(addr)) {
-                return true;
+                return null;
             }
         }
-        return false;
+        return addresses;
+    }
+
+    private static boolean isDisallowedHostOrAddress(URL url) throws IOException {
+        return resolveVerifiedPublicAddresses(url) == null;
     }
 
     private static boolean isNonPublicAddress(InetAddress addr) {
@@ -251,6 +297,10 @@ public class NativeAndroidUpdaterPlugin extends Plugin {
         if (b0 == 10) {
             return true;
         }
+        // 100.64.0.0/10 (CGNAT)
+        if (b0 == 100 && (b1 & 0xc0) == 64) {
+            return true;
+        }
         // 172.16.0.0/12
         if (b0 == 172 && b1 >= 16 && b1 <= 31) {
             return true;
@@ -270,23 +320,176 @@ public class NativeAndroidUpdaterPlugin extends Plugin {
         return false;
     }
 
+    private static final class PinnedSSLSocketFactory extends SSLSocketFactory {
+        private final SSLSocketFactory delegate;
+        private final String originalHost;
+        private final InetAddress pinnedAddress;
+        private final int defaultPort;
+        private final int connectTimeoutMs;
+
+        PinnedSSLSocketFactory(
+            SSLSocketFactory delegate,
+            String originalHost,
+            InetAddress pinnedAddress,
+            int defaultPort,
+            int connectTimeoutMs
+        ) {
+            this.delegate = delegate;
+            this.originalHost = originalHost;
+            this.pinnedAddress = pinnedAddress;
+            this.defaultPort = defaultPort;
+            this.connectTimeoutMs = connectTimeoutMs;
+        }
+
+        @Override
+        public String[] getDefaultCipherSuites() {
+            return delegate.getDefaultCipherSuites();
+        }
+
+        @Override
+        public String[] getSupportedCipherSuites() {
+            return delegate.getSupportedCipherSuites();
+        }
+
+        @Override
+        public Socket createSocket() throws IOException {
+            return configureTlsSocket(delegate.createSocket());
+        }
+
+        @Override
+        public Socket createSocket(Socket s, String host, int port, boolean autoClose)
+            throws IOException {
+            int targetPort = port > 0 ? port : defaultPort;
+            boolean canReuse = s != null && s.isConnected() && pinnedAddress.equals(s.getInetAddress());
+            Socket wrapped;
+            if (canReuse) {
+                wrapped = delegate.createSocket(s, originalHost, targetPort, autoClose);
+            } else {
+                if (s != null) {
+                    try {
+                        s.close();
+                    } catch (IOException ignored) {
+                        // Ignore close errors on unverified socket
+                    }
+                }
+                Socket raw = openPinnedRawSocket(targetPort, null, 0);
+                wrapped = delegate.createSocket(raw, originalHost, targetPort, true);
+            }
+            return configureTlsSocket(wrapped);
+        }
+
+        @Override
+        public Socket createSocket(String host, int port) throws IOException {
+            int targetPort = port > 0 ? port : defaultPort;
+            Socket raw = openPinnedRawSocket(targetPort, null, 0);
+            return configureTlsSocket(delegate.createSocket(raw, originalHost, targetPort, true));
+        }
+
+        @Override
+        public Socket createSocket(String host, int port, InetAddress localHost, int localPort)
+            throws IOException {
+            int targetPort = port > 0 ? port : defaultPort;
+            Socket raw = openPinnedRawSocket(targetPort, localHost, localPort);
+            return configureTlsSocket(delegate.createSocket(raw, originalHost, targetPort, true));
+        }
+
+        @Override
+        public Socket createSocket(InetAddress host, int port) throws IOException {
+            int targetPort = port > 0 ? port : defaultPort;
+            Socket raw = openPinnedRawSocket(targetPort, null, 0);
+            return configureTlsSocket(delegate.createSocket(raw, originalHost, targetPort, true));
+        }
+
+        @Override
+        public Socket createSocket(
+            InetAddress address,
+            int port,
+            InetAddress localAddress,
+            int localPort
+        ) throws IOException {
+            int targetPort = port > 0 ? port : defaultPort;
+            Socket raw = openPinnedRawSocket(targetPort, localAddress, localPort);
+            return configureTlsSocket(delegate.createSocket(raw, originalHost, targetPort, true));
+        }
+
+        private Socket openPinnedRawSocket(int port, InetAddress localAddress, int localPort)
+            throws IOException {
+            Socket socket = new Socket();
+            if (localAddress != null) {
+                socket.bind(new InetSocketAddress(localAddress, localPort));
+            }
+            try {
+                socket.connect(new InetSocketAddress(pinnedAddress, port), connectTimeoutMs);
+            } catch (IOException | RuntimeException err) {
+                try {
+                    socket.close();
+                } catch (IOException ignored) {
+                    // Ignore close error
+                }
+                throw err;
+            }
+            return socket;
+        }
+
+        private Socket configureTlsSocket(Socket socket) {
+            if (
+                socket instanceof SSLSocket &&
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.N &&
+                !isIpLiteral(originalHost)
+            ) {
+                SSLSocket sslSocket = (SSLSocket) socket;
+                SSLParameters params = sslSocket.getSSLParameters();
+                params.setServerNames(Collections.singletonList(new SNIHostName(originalHost)));
+                sslSocket.setSSLParameters(params);
+            }
+            return socket;
+        }
+    }
+
     private HttpURLConnection openVerifiedHttpsConnection(String initialUrl) throws IOException {
         URL currentUrl = new URL(initialUrl);
         for (int hop = 0; hop <= MAX_REDIRECTS; hop++) {
             if (cancelRequested.get()) {
                 throw new IOException("Cancelled");
             }
-            if (isDisallowedHostOrAddress(currentUrl)) {
+            InetAddress[] verifiedAddresses = resolveVerifiedPublicAddresses(currentUrl);
+            if (verifiedAddresses == null || verifiedAddresses.length == 0) {
                 throw new SecurityException("Blocked non-HTTPS or non-public download URL");
             }
+            final String cleanHost = normalizeHost(currentUrl.getHost());
+            final InetAddress pinnedAddress = verifiedAddresses[0];
+            final int explicitPort = currentUrl.getPort();
+            final int targetPort = explicitPort > 0 ? explicitPort : 443;
+            final URL pinnedUrl = new URL(
+                "https",
+                formatUrlHost(pinnedAddress),
+                explicitPort > 0 ? explicitPort : -1,
+                currentUrl.getFile()
+            );
+            final String hostHeader = buildHostHeader(cleanHost, explicitPort);
+            final HostnameVerifier defaultVerifier = HttpsURLConnection.getDefaultHostnameVerifier();
+            final SSLSocketFactory baseSocketFactory = HttpsURLConnection.getDefaultSSLSocketFactory();
 
-            HttpURLConnection conn = (HttpURLConnection) currentUrl.openConnection();
+            HttpsURLConnection conn = (HttpsURLConnection) pinnedUrl.openConnection();
             conn.setInstanceFollowRedirects(false);
             conn.setConnectTimeout(CONNECT_TIMEOUT_MS);
             conn.setReadTimeout(READ_TIMEOUT_MS);
             conn.setRequestMethod("GET");
+            conn.setRequestProperty("Host", hostHeader);
             conn.setRequestProperty("Accept", "application/vnd.android.package-archive,application/octet-stream,*/*");
             conn.setRequestProperty("User-Agent", "MistakeBook-Android-Updater/1.0");
+            conn.setSSLSocketFactory(
+                new PinnedSSLSocketFactory(
+                    baseSocketFactory,
+                    cleanHost,
+                    pinnedAddress,
+                    targetPort,
+                    CONNECT_TIMEOUT_MS
+                )
+            );
+            conn.setHostnameVerifier((_hostname, session) ->
+                defaultVerifier.verify(cleanHost, session)
+            );
             activeConnection.set(conn);
 
             try {
