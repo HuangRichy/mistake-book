@@ -102,7 +102,10 @@ fn blob_magic_bytes_accept_raster_and_reject_svg_and_html() {
     assert!(validate_raster_image_bytes(&sample_jpeg()).valid);
     assert!(validate_raster_image_bytes(b"GIF89a\x01\x00\x01\x00").valid);
     assert!(validate_raster_image_bytes(b"RIFF\x20\x00\x00\x00WEBPvp8 ").valid);
-    assert!(validate_raster_image_bytes(b"BM\x36\x00\x00\x00").valid);
+    let mut bmp40 = vec![0u8; 18];
+    bmp40[0..2].copy_from_slice(b"BM");
+    bmp40[14..18].copy_from_slice(&40u32.to_le_bytes());
+    assert!(validate_raster_image_bytes(&bmp40).valid);
     assert!(validate_raster_image_bytes(b"\x00\x00\x00\x18ftypheic\x00\x00\x00\x00").valid);
     assert!(validate_raster_image_bytes(b"\x00\x00\x00\x18ftypavif\x00\x00\x00\x00").valid);
 
@@ -1275,4 +1278,235 @@ fn security_vlm_debug_redaction_model_validation_and_response_caps() {
         run_cloud_sync_blocking(&store, &wd_big),
         Err(CoreError::Validation { .. })
     ));
+}
+
+#[test]
+fn p2_07_backup_import_failure_leaves_zero_orphan_blobs() {
+    let dir = tempfile::tempdir().unwrap();
+    let blob_dir = dir.path().join("blobs");
+    let store = MistakeCoreStore::open(
+        dir.path().join("db.sqlite").to_string_lossy().into(),
+        blob_dir.to_string_lossy().into(),
+    )
+    .unwrap();
+
+    let assert_clean_store = || {
+        assert!(store.list_blob_keys().unwrap().is_empty());
+        assert!(store.list_questions(true).unwrap().is_empty());
+        let entries: Vec<_> = std::fs::read_dir(&blob_dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().to_string())
+            .collect();
+        assert!(
+            entries.is_empty(),
+            "expected empty blob_dir after failed import, found: {entries:?}"
+        );
+    };
+
+    // Case 1: valid blob staged, then another referenced blob is missing
+    let missing_zip = dir.path().join("missing_blob.zip");
+    {
+        let mut q = sample_question("q_missing", "a_valid.png", 10_000, false);
+        q.cropped_question_blob_key = Some("b_missing.png".into());
+        let manifest = SyncManifest {
+            version: 1,
+            updated_at: 10_000,
+            revision: Some(1),
+            questions: vec![q],
+            folders: None,
+            blob_sha256: None,
+        };
+        let f = std::fs::File::create(&missing_zip).unwrap();
+        let mut zw = ZipWriter::new(f);
+        zw.start_file(
+            "manifest.json",
+            SimpleFileOptions::default().compression_method(CompressionMethod::Deflated),
+        )
+        .unwrap();
+        zw.write_all(&serde_json::to_vec(&manifest).unwrap())
+            .unwrap();
+        zw.start_file(
+            "blobs/a_valid.png",
+            SimpleFileOptions::default().compression_method(CompressionMethod::Stored),
+        )
+        .unwrap();
+        zw.write_all(&sample_png()).unwrap();
+        zw.finish().unwrap();
+    }
+    assert!(matches!(
+        import_backup_zip(&store, &missing_zip, false),
+        Err(CoreError::ZipBackup { .. })
+    ));
+    assert_clean_store();
+
+    // Case 2: valid blob staged, then second blob fails raster magic check
+    let bad_magic_zip = dir.path().join("bad_magic.zip");
+    {
+        let mut q = sample_question("q_bad_magic", "a_valid.png", 10_001, false);
+        q.cropped_question_blob_key = Some("b_svg.png".into());
+        let manifest = SyncManifest {
+            version: 1,
+            updated_at: 10_001,
+            revision: Some(2),
+            questions: vec![q],
+            folders: None,
+            blob_sha256: None,
+        };
+        let f = std::fs::File::create(&bad_magic_zip).unwrap();
+        let mut zw = ZipWriter::new(f);
+        zw.start_file(
+            "manifest.json",
+            SimpleFileOptions::default().compression_method(CompressionMethod::Deflated),
+        )
+        .unwrap();
+        zw.write_all(&serde_json::to_vec(&manifest).unwrap())
+            .unwrap();
+        zw.start_file(
+            "blobs/a_valid.png",
+            SimpleFileOptions::default().compression_method(CompressionMethod::Stored),
+        )
+        .unwrap();
+        zw.write_all(&sample_png()).unwrap();
+        zw.start_file(
+            "blobs/b_svg.png",
+            SimpleFileOptions::default().compression_method(CompressionMethod::Stored),
+        )
+        .unwrap();
+        zw.write_all(b"<svg></svg>").unwrap();
+        zw.finish().unwrap();
+    }
+    assert!(matches!(
+        import_backup_zip(&store, &bad_magic_zip, false),
+        Err(CoreError::Security { .. })
+    ));
+    assert_clean_store();
+
+    // Case 3: valid blob staged, then second blob fails SHA-256 verification
+    let bad_sha_zip = dir.path().join("bad_sha.zip");
+    {
+        let mut q = sample_question("q_bad_sha", "a_valid.png", 10_002, false);
+        q.cropped_question_blob_key = Some("b_bad_sha.png".into());
+        let mut hashes = std::collections::BTreeMap::new();
+        hashes.insert("a_valid.png".into(), sha256_hex(&sample_png()));
+        hashes.insert("b_bad_sha.png".into(), "0".repeat(64));
+        let manifest = SyncManifest {
+            version: 1,
+            updated_at: 10_002,
+            revision: Some(3),
+            questions: vec![q],
+            folders: None,
+            blob_sha256: Some(hashes),
+        };
+        let f = std::fs::File::create(&bad_sha_zip).unwrap();
+        let mut zw = ZipWriter::new(f);
+        zw.start_file(
+            "manifest.json",
+            SimpleFileOptions::default().compression_method(CompressionMethod::Deflated),
+        )
+        .unwrap();
+        zw.write_all(&serde_json::to_vec(&manifest).unwrap())
+            .unwrap();
+        zw.start_file(
+            "blobs/a_valid.png",
+            SimpleFileOptions::default().compression_method(CompressionMethod::Stored),
+        )
+        .unwrap();
+        zw.write_all(&sample_png()).unwrap();
+        zw.start_file(
+            "blobs/b_bad_sha.png",
+            SimpleFileOptions::default().compression_method(CompressionMethod::Stored),
+        )
+        .unwrap();
+        zw.write_all(&sample_jpeg()).unwrap();
+        zw.finish().unwrap();
+    }
+    assert!(matches!(
+        import_backup_zip(&store, &bad_sha_zip, false),
+        Err(CoreError::Validation { .. })
+    ));
+    assert_clean_store();
+}
+
+#[test]
+fn p3_02_bmp_validation_requires_valid_dib_header_size() {
+    for dib_size in [12u32, 40, 52, 56, 108, 124] {
+        let mut bmp = vec![0u8; 26];
+        bmp[0..2].copy_from_slice(b"BM");
+        bmp[14..18].copy_from_slice(&dib_size.to_le_bytes());
+        let res = validate_raster_image_bytes(&bmp);
+        assert!(res.valid, "expected valid BMP for DIB size {dib_size}");
+        assert_eq!(res.mime_type.as_deref(), Some("image/bmp"));
+    }
+
+    // Truncated headers (<14B and <18B) must be rejected
+    assert!(!validate_raster_image_bytes(b"BM").valid);
+    assert!(!validate_raster_image_bytes(b"BM\x36\x00\x00\x00").valid);
+    assert!(!validate_raster_image_bytes(b"BM\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00").valid);
+    let mut bmp17 = vec![0u8; 17];
+    bmp17[0..2].copy_from_slice(b"BM");
+    bmp17[14..17].copy_from_slice(&[40, 0, 0]);
+    assert!(!validate_raster_image_bytes(&bmp17).valid);
+
+    // Invalid DIB header sizes must be rejected
+    for bad_dib in [0u32, 11, 16, 41, 64, 99, u32::MAX] {
+        let mut bmp = vec![0u8; 18];
+        bmp[0..2].copy_from_slice(b"BM");
+        bmp[14..18].copy_from_slice(&bad_dib.to_le_bytes());
+        assert!(
+            !validate_raster_image_bytes(&bmp).valid,
+            "expected invalid BMP for DIB size {bad_dib}"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn p3_03_read_blob_rejects_unix_symlinks_with_security_error() {
+    use std::os::unix::fs::symlink;
+
+    let dir = tempfile::tempdir().unwrap();
+    let blob_dir = dir.path().join("blobs");
+    let store = MistakeCoreStore::open(
+        dir.path().join("db.sqlite").to_string_lossy().into(),
+        blob_dir.to_string_lossy().into(),
+    )
+    .unwrap();
+
+    // Symlink pointing outside blob_dir
+    let outside_secret = dir.path().join("secret.png");
+    std::fs::write(&outside_secret, sample_png()).unwrap();
+    symlink(&outside_secret, blob_dir.join("escape_link.png")).unwrap();
+    assert!(matches!(
+        store.read_blob("escape_link.png".into()),
+        Err(CoreError::Security { .. })
+    ));
+
+    // Symlink pointing inside blob_dir (still a symlink, must be rejected by O_NOFOLLOW/symlink check)
+    store
+        .save_blob("real.png".into(), sample_png(), None)
+        .unwrap();
+    symlink(blob_dir.join("real.png"), blob_dir.join("intra_link.png")).unwrap();
+    assert!(matches!(
+        store.read_blob("intra_link.png".into()),
+        Err(CoreError::Security { .. })
+    ));
+
+    // Dangling symlink must also be rejected via O_NOFOLLOW -> ELOOP -> CoreError::Security
+    symlink(
+        dir.path().join("does_not_exist.png"),
+        blob_dir.join("dangling_link.png"),
+    )
+    .unwrap();
+    assert!(matches!(
+        store.read_blob("dangling_link.png".into()),
+        Err(CoreError::Security { .. })
+    ));
+
+    // Regular missing blob returns Ok(None)
+    assert!(
+        store
+            .read_blob("missing_regular.png".into())
+            .unwrap()
+            .is_none()
+    );
 }

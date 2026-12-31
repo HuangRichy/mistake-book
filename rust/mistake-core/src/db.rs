@@ -28,9 +28,21 @@ pub struct MistakeCoreStore {
     sync_lock: Mutex<()>,
 }
 
+pub struct StagedBlob {
+    pub key: String,
+    pub staged_path: PathBuf,
+    pub mime_type: String,
+    pub size_bytes: u64,
+    pub sha256: String,
+}
+
 impl MistakeCoreStore {
     pub fn blob_dir(&self) -> &Path {
         &self.blob_dir
+    }
+
+    pub fn blob_dir_canonical(&self) -> &Path {
+        &self.blob_dir_canonical
     }
 
     pub fn with_conn<T>(
@@ -182,12 +194,30 @@ impl MistakeCoreStore {
 
     pub fn read_blob_bytes(&self, key: &str) -> Result<Option<Vec<u8>>, CoreError> {
         let path = self.resolve_safe_blob_path(key)?;
-        if !path.exists() {
-            return Ok(None);
+        let mut opts = fs::OpenOptions::new();
+        opts.read(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.custom_flags(libc::O_NOFOLLOW);
         }
-        let mut file = File::open(&path).map_err(|e| CoreError::Io {
-            message: format!("Failed to open blob {key}: {e}"),
-        })?;
+        let mut file = match opts.open(&path) {
+            Ok(file) => file,
+            Err(err) => {
+                #[cfg(unix)]
+                if err.raw_os_error() == Some(libc::ELOOP) {
+                    return Err(CoreError::Security {
+                        message: format!("Symlink blob entry rejected: {key}"),
+                    });
+                }
+                if err.kind() == std::io::ErrorKind::NotFound {
+                    return Ok(None);
+                }
+                return Err(CoreError::Io {
+                    message: format!("Failed to open blob {key}: {err}"),
+                });
+            }
+        };
         let meta = file.metadata().map_err(|e| CoreError::Io {
             message: format!("Failed to stat blob {key}: {e}"),
         })?;
@@ -335,10 +365,74 @@ impl MistakeCoreStore {
         folder_candidates: &[FolderItem],
         last_sync_at: Option<i64>,
     ) -> Result<(u32, u32), CoreError> {
-        self.with_conn(|conn| {
+        self.apply_sync_updates_atomic_with_blobs(
+            question_candidates,
+            folder_candidates,
+            &[],
+            last_sync_at,
+            0,
+        )
+    }
+
+    /// Commits pre-validated staged blobs into `blob_dir` and applies blob metadata, question,
+    /// and folder updates atomically inside a single `IMMEDIATE` transaction. If renaming or the
+    /// transaction fails, any newly created blob files moved into `blob_dir` are removed.
+    pub(crate) fn apply_sync_updates_atomic_with_blobs(
+        &self,
+        question_candidates: &[MistakeQuestion],
+        folder_candidates: &[FolderItem],
+        staged_blobs: &[StagedBlob],
+        last_sync_at: Option<i64>,
+        blob_updated_at: i64,
+    ) -> Result<(u32, u32), CoreError> {
+        let mut resolved_targets: Vec<(&StagedBlob, PathBuf)> =
+            Vec::with_capacity(staged_blobs.len());
+        for item in staged_blobs {
+            let target = self.resolve_safe_blob_path(&item.key)?;
+            resolved_targets.push((item, target));
+        }
+
+        let mut moved_new_paths: Vec<PathBuf> = Vec::with_capacity(staged_blobs.len());
+        for (item, target) in &resolved_targets {
+            let existed_before = fs::symlink_metadata(target).is_ok();
+            if let Err(e) = fs::rename(&item.staged_path, target) {
+                for p in moved_new_paths.drain(..) {
+                    let _ = fs::remove_file(p);
+                }
+                return Err(CoreError::Io {
+                    message: format!("Failed to commit staged blob {}: {e}", item.key),
+                });
+            }
+            if !existed_before {
+                moved_new_paths.push(target.clone());
+            }
+        }
+
+        let db_res = self.with_conn(|conn| {
             let tx = conn
                 .transaction_with_behavior(TransactionBehavior::Immediate)
                 .map_err(map_db_err)?;
+
+            for item in staged_blobs {
+                tx.execute(
+                    "INSERT INTO blobs (key, mime_type, size_bytes, sha256, updated_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5)
+                     ON CONFLICT(key) DO UPDATE SET
+                       mime_type = excluded.mime_type,
+                       size_bytes = excluded.size_bytes,
+                       sha256 = excluded.sha256,
+                       updated_at = excluded.updated_at",
+                    params![
+                        item.key,
+                        item.mime_type,
+                        item.size_bytes as i64,
+                        item.sha256,
+                        blob_updated_at
+                    ],
+                )
+                .map_err(map_db_err)?;
+            }
+
             let mut applied_q = 0u32;
             let mut applied_f = 0u32;
 
@@ -403,7 +497,14 @@ impl MistakeCoreStore {
 
             tx.commit().map_err(map_db_err)?;
             Ok((applied_q, applied_f))
-        })
+        });
+
+        if db_res.is_err() {
+            for p in moved_new_paths {
+                let _ = fs::remove_file(p);
+            }
+        }
+        db_res
     }
 }
 

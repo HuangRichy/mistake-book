@@ -9,11 +9,16 @@ repository = "https://github.com/HuangRichy/mistake-book"
 
 [lib]
 name = "mistake_core"
-crate-type = ["cdylib", "rlib"]
+crate-type = ["cdylib", "staticlib", "rlib"]
 
 [[bin]]
 name = "uniffi_bindgen"
 path = "src/bin/uniffi_bindgen.rs"
+required-features = ["bindgen-cli"]
+
+[[bin]]
+name = "uniffi-bindgen-swift"
+path = "src/bin/uniffi_bindgen_swift.rs"
 required-features = ["bindgen-cli"]
 
 [features]
@@ -39,6 +44,9 @@ roxmltree = "0.20"
 percent-encoding = "2"
 futures-util = "0.3"
 regex = "1"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
 
 [dev-dependencies]
 tempfile = "3"

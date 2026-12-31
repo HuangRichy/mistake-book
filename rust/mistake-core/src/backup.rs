@@ -1,13 +1,13 @@
 use std::collections::{BTreeMap, HashSet};
 use std::fs::{self, File};
 use std::io::{Read, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
-use crate::db::{MAX_SINGLE_BLOB_BYTES, MistakeCoreStore, collect_question_blob_refs};
+use crate::db::{MAX_SINGLE_BLOB_BYTES, MistakeCoreStore, StagedBlob, collect_question_blob_refs};
 use crate::sync::{merge_folder_lists, merge_question_lists};
 use crate::types::{
     CoreError, ExportBackupReport, FolderItem, ImportBackupReport, MistakeQuestion,
@@ -465,12 +465,46 @@ pub fn import_backup_zip(
         let mut sorted_needed: Vec<String> = needed_keys.into_iter().collect();
         sorted_needed.sort();
 
-        let mut imported_blobs = 0u32;
+        struct ImportStagingDir {
+            path: PathBuf,
+        }
+
+        impl ImportStagingDir {
+            fn create(blob_dir: &Path) -> Result<Self, CoreError> {
+                let path =
+                    blob_dir.join(format!(".import-staging-{}", uuid::Uuid::new_v4().simple()));
+                fs::create_dir_all(&path).map_err(|e| CoreError::Io {
+                    message: format!("Failed to create backup staging directory: {e}"),
+                })?;
+                Ok(Self { path })
+            }
+
+            fn stage_blob(&self, key: &str, bytes: &[u8]) -> Result<PathBuf, CoreError> {
+                let staged_path = self.path.join(key);
+                let mut file = File::create(&staged_path).map_err(|e| CoreError::Io {
+                    message: format!("Failed to create staged blob {key}: {e}"),
+                })?;
+                file.write_all(bytes).map_err(|e| CoreError::Io {
+                    message: format!("Failed to write staged blob {key}: {e}"),
+                })?;
+                let _ = file.sync_all();
+                Ok(staged_path)
+            }
+        }
+
+        impl Drop for ImportStagingDir {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.path);
+            }
+        }
+
+        let mut staging_dir: Option<ImportStagingDir> = None;
+        let mut staged_blobs: Vec<StagedBlob> = Vec::new();
         let mut skipped_blobs = 0u32;
         let mut missing_referenced_blobs = Vec::new();
         let now = now_epoch_ms();
 
-        // Import and validate blobs before committing metadata updates
+        // Extract, validate, and stage all referenced blobs before committing any file or DB row.
         for key in &sorted_needed {
             if let Ok(Some(existing)) = store.read_blob_bytes(key)
                 && !existing.is_empty()
@@ -518,18 +552,29 @@ pub fn import_backup_zip(
                             ),
                         });
                     }
+                    let actual_hash = sha256_hex(&bytes);
                     if let Some(expected_hash) =
                         manifest.blob_sha256.as_ref().and_then(|m| m.get(key))
+                        && &actual_hash != expected_hash
                     {
-                        let actual_hash = sha256_hex(&bytes);
-                        if &actual_hash != expected_hash {
-                            return Err(CoreError::Validation {
-                                message: format!("Backup blob {key} SHA-256 mismatch"),
-                            });
-                        }
+                        return Err(CoreError::Validation {
+                            message: format!("Backup blob {key} SHA-256 mismatch"),
+                        });
                     }
-                    store.save_blob_internal(key, &bytes, validation.mime_type.as_deref(), now)?;
-                    imported_blobs += 1;
+                    if staging_dir.is_none() {
+                        staging_dir = Some(ImportStagingDir::create(store.blob_dir_canonical())?);
+                    }
+                    let staged_path = staging_dir.as_ref().unwrap().stage_blob(key, &bytes)?;
+                    let mime_type = validation
+                        .mime_type
+                        .unwrap_or_else(|| "application/octet-stream".to_string());
+                    staged_blobs.push(StagedBlob {
+                        key: key.clone(),
+                        staged_path,
+                        mime_type,
+                        size_bytes: bytes.len() as u64,
+                        sha256: actual_hash,
+                    });
                 }
                 _ => {
                     missing_referenced_blobs.push(key.clone());
@@ -546,12 +591,16 @@ pub fn import_backup_zip(
             });
         }
 
+        let imported_blobs = staged_blobs.len() as u32;
         let total_in_backup = manifest.questions.len() as u32;
-        store.apply_sync_updates_atomic(
+        store.apply_sync_updates_atomic_with_blobs(
             &q_merge.to_update_local,
             &f_merge.to_update_local,
+            &staged_blobs,
             None,
+            now,
         )?;
+        drop(staging_dir);
 
         Ok(ImportBackupReport {
             total_in_backup,
