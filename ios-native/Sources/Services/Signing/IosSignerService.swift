@@ -1273,6 +1273,44 @@ final class IosSignerService {
         return digest.map { String(format: "%02x", $0) }.joined()
     }
 
+    static func isNewerVersion(installed: String, candidate: String) -> Bool {
+        func parse(_ raw: String) -> (nums: [Int], isPre: Bool) {
+            var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            if s.hasPrefix("v") || s.hasPrefix("V") {
+                s.removeFirst()
+            }
+            let parts = s.split(separator: "-", maxSplits: 1, omittingEmptySubsequences: false)
+            let numPart = String(parts[0])
+            let isPre = parts.count > 1 && !parts[1].isEmpty
+            let nums = numPart.split(separator: ".").map { Int($0) ?? 0 }
+            return (nums, isPre)
+        }
+        let a = parse(installed)
+        let b = parse(candidate)
+        let maxLen = max(a.nums.count, b.nums.count)
+        for i in 0..<maxLen {
+            let av = i < a.nums.count ? a.nums[i] : 0
+            let bv = i < b.nums.count ? b.nums[i] : 0
+            if bv != av { return bv > av }
+        }
+        return a.isPre && !b.isPre
+    }
+
+    var hasOfficialUpdate: Bool {
+        guard let rel = latestRelease else { return false }
+        return Self.isNewerVersion(installed: Self.currentAppVersion, candidate: rel.tagName)
+    }
+
+    func prepareSelfRenewal() async throws -> PreparedSignedPackage {
+        if let rel = latestRelease {
+            return try await downloadVerifyAndPrepareUpdate(rel)
+        }
+        guard let rel = try await checkForOfficialUpdate() else {
+            throw SignerServiceError.networkFailure("未获取到可用于续期的官方安装包，请先检查更新或从本地选择 IPA。")
+        }
+        return try await downloadVerifyAndPrepareUpdate(rel)
+    }
+
     func formattedExpiry(_ unix: Int64?) -> String {
         guard let unix, unix > 0 else { return "未知" }
         let date = Date(timeIntervalSince1970: TimeInterval(unix))

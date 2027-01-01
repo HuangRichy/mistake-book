@@ -5,6 +5,7 @@ import Observation
 public enum AppPreferenceKeys {
     public static let appearanceMode = "mb.settings.appearanceMode"
     public static let appLocale = "mb.settings.appLocale"
+    public static let glassStyle = "mb.settings.glassStyle"
     public static let printFilenameTemplate = "mb.settings.printFilenameTemplate"
     public static let defaultPrintPaper = "mb.settings.defaultPrintPaper"
     public static let defaultPrintColumns = "mb.settings.defaultPrintColumns"
@@ -12,20 +13,40 @@ public enum AppPreferenceKeys {
 }
 
 /// Reactive in-app localization controller backed directly by `.lproj/Localizable.strings`.
-/// Avoids `NSLocalizedString` ignoring SwiftUI `.environment(\.locale, ...)` and guarantees
-/// instant switching across `zh-Hans`, `zh-HK`, `zh-Hant`, and `en` without mixed scripts.
+/// Supports `"auto"` (follow device language) plus `"zh-Hans"`, `"zh-HK"`, `"zh-Hant"`, and `"en"`.
 @MainActor
 @Observable
 public final class AppLocalization {
     public static let shared = AppLocalization()
 
+    public static let autoPreference = "auto"
     public static let supportedCodes = ["zh-Hans", "zh-HK", "zh-Hant", "en"]
 
+    /// User preference (`"auto"` or one of `supportedCodes`).
+    public var preference: String
+
+    /// Effective resolved locale code (`"zh-Hans"`, `"zh-HK"`, `"zh-Hant"`, or `"en"`).
     public var languageCode: String
 
     private init() {
         let saved = UserDefaults.standard.string(forKey: AppPreferenceKeys.appLocale)
-        self.languageCode = Self.normalize(saved)
+        let normalizedPref = Self.normalizePreference(saved)
+        self.preference = normalizedPref
+        if normalizedPref == Self.autoPreference {
+            UserDefaults.standard.removeObject(forKey: "AppleLanguages")
+            self.languageCode = Self.resolveSystemLanguage()
+        } else {
+            self.languageCode = normalizedPref
+        }
+    }
+
+    public static func normalizePreference(_ raw: String?) -> String {
+        guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !trimmed.isEmpty,
+              trimmed.lowercased() != autoPreference else {
+            return autoPreference
+        }
+        return normalize(trimmed)
     }
 
     public static func normalize(_ raw: String?) -> String {
@@ -36,9 +57,9 @@ public final class AppLocalization {
         switch trimmed {
         case "zh-Hans", "zh-CN", "zh-SG":
             return "zh-Hans"
-        case "zh-HK", "zh-MO":
+        case "zh-HK", "zh-MO", "zh-Hant-HK", "zh-Hant-MO":
             return "zh-HK"
-        case "zh-Hant", "zh-TW":
+        case "zh-Hant", "zh-TW", "zh-Hant-TW":
             return "zh-Hant"
         case "en", "en-US", "en-GB":
             return "en"
@@ -47,15 +68,56 @@ public final class AppLocalization {
         }
     }
 
+    /// Resolves the device's preferred language from system settings without reading stale in-app overrides.
+    public static func resolveSystemLanguage() -> String {
+        let preferred = Locale.preferredLanguages
+        for entry in preferred {
+            let lower = entry.lowercased()
+            if lower.hasPrefix("zh-hans") || lower.hasPrefix("zh-cn") || lower.hasPrefix("zh-sg") {
+                return "zh-Hans"
+            }
+            if lower.hasPrefix("zh-hk") || lower.hasPrefix("zh-hant-hk") || lower.hasPrefix("zh-mo") || lower.hasPrefix("zh-hant-mo") {
+                return "zh-HK"
+            }
+            if lower.hasPrefix("zh-hant") || lower.hasPrefix("zh-tw") {
+                return "zh-Hant"
+            }
+            if lower.hasPrefix("en") {
+                return "en"
+            }
+        }
+        return "zh-Hans"
+    }
+
+    public func setPreference(_ raw: String) {
+        let normalizedPref = Self.normalizePreference(raw)
+        preference = normalizedPref
+        UserDefaults.standard.set(normalizedPref, forKey: AppPreferenceKeys.appLocale)
+        if normalizedPref == Self.autoPreference {
+            UserDefaults.standard.removeObject(forKey: "AppleLanguages")
+            languageCode = Self.resolveSystemLanguage()
+        } else {
+            languageCode = normalizedPref
+            UserDefaults.standard.set([normalizedPref], forKey: "AppleLanguages")
+        }
+    }
+
     public func setLanguage(_ code: String) {
-        let normalized = Self.normalize(code)
-        languageCode = normalized
-        UserDefaults.standard.set(normalized, forKey: AppPreferenceKeys.appLocale)
-        UserDefaults.standard.set([normalized], forKey: "AppleLanguages")
+        setPreference(code)
     }
 
     public var locale: Locale {
         Locale(identifier: languageCode)
+    }
+
+    public func shortLabel(for code: String) -> String {
+        switch Self.normalize(code) {
+        case "zh-Hans": return "简体中文"
+        case "zh-HK": return "繁體中文（香港）"
+        case "zh-Hant": return "繁體中文（台灣）"
+        case "en": return "English"
+        default: return "简体中文"
+        }
     }
 
     public func t(_ key: String) -> String {

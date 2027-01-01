@@ -134,8 +134,8 @@ public struct QuietGlassSurfaceModifier: ViewModifier {
             .overlay(
                 shape.strokeBorder(
                     colorScheme == .dark
-                        ? Color.white.opacity(0.12)
-                        : Color.black.opacity(0.06),
+                        ? Color.white.opacity(0.14)
+                        : Color.black.opacity(0.08),
                     lineWidth: 0.75
                 )
             )
@@ -148,9 +148,69 @@ public struct QuietGlassSurfaceModifier: ViewModifier {
     }
 }
 
+/// Crisp capsule glass surface for floating navigation controls (Library top bar, action pills).
+/// Ensures high-contrast separation in light mode on `#F5F6F8`.
+public struct QuietGlassCapsuleModifier: ViewModifier {
+    public let interactive: Bool
+    @Environment(\.colorScheme) private var colorScheme
+
+    public init(interactive: Bool) {
+        self.interactive = interactive
+    }
+
+    public func body(content: Content) -> some View {
+        #if compiler(>=6.2)
+        if #available(iOS 26.0, *) {
+            content
+                .glassEffect(
+                    interactive ? .regular.interactive() : .regular,
+                    in: Capsule()
+                )
+                .overlay(
+                    Capsule()
+                        .strokeBorder(QuietGlassColors.hairline, lineWidth: 0.5)
+                )
+        } else {
+            fallbackCapsule(content: content)
+        }
+        #else
+        fallbackCapsule(content: content)
+        #endif
+    }
+
+    @ViewBuilder
+    private func fallbackCapsule(content: Content) -> some View {
+        content
+            .background(
+                QuietGlassColors.cardBackground.opacity(colorScheme == .dark ? 0.78 : 0.88),
+                in: Capsule()
+            )
+            .background(.ultraThinMaterial, in: Capsule())
+            .overlay(
+                Capsule().strokeBorder(
+                    colorScheme == .dark
+                        ? Color.white.opacity(0.14)
+                        : Color.black.opacity(0.08),
+                    lineWidth: 0.8
+                )
+            )
+            .shadow(
+                color: Color.black.opacity(colorScheme == .dark ? 0.35 : 0.07),
+                radius: 12,
+                x: 0,
+                y: 4
+            )
+    }
+}
+
 public extension View {
     /// Applies the Quiet Glass surface treatment with graceful iOS 17–18 material fallback.
     func quietGlassSurface(cornerRadius: CGFloat = 20, interactive: Bool = false) -> some View {
         modifier(QuietGlassSurfaceModifier(cornerRadius: cornerRadius, interactive: interactive))
+    }
+
+    /// Applies the Quiet Glass capsule surface treatment with crisp light-mode border contrast.
+    func quietGlassCapsule(interactive: Bool = false) -> some View {
+        modifier(QuietGlassCapsuleModifier(interactive: interactive))
     }
 }

@@ -1,8 +1,9 @@
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// Backup export/import ZIP, `Documents/AutoBackup` status & restore, and orphan blob GC.
+/// Clean Data & Offline Backup subpage aligned 1:1 with `DataBackupSubpage.tsx`.
 struct DataBackupSettingsView: View {
+    @Environment(AppLocalization.self) private var l10n
     @State private var core = MistakeCoreService.shared
 
     @State private var exportDocument: ZipBackupFileDocument?
@@ -11,177 +12,165 @@ struct DataBackupSettingsView: View {
     @State private var isRestoreConfirmShown = false
 
     @State private var isWorking = false
-    @State private var autoBackupInfo: AutoBackupSnapshot?
     @State private var statusBanner: (ok: Bool, message: String)?
-    @State private var lastGcReport: GcReport?
 
-    private struct AutoBackupSnapshot: Decodable {
-        let updatedAt: Int64
-        let questionCount: Int
-        let folderCount: Int
-        let sizeBytes: UInt64
-        let fileName: String
+    private var actionDisabled: Bool {
+        core.isSyncing || isWorking
     }
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 18) {
-                // Summary Card
-                SettingsGroupCard(title: "本地数据概览") {
-                    VStack(spacing: 12) {
-                        HStack {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("错题总数")
-                                    .font(.caption)
-                                    .foregroundStyle(QuietGlassColors.inkSecondary)
-                                Text("\(core.questions.count)")
-                                    .font(.title2.weight(.bold).monospacedDigit())
-                                    .foregroundStyle(QuietGlassColors.inkPrimary)
-                            }
-                            Spacer()
-                            VStack(alignment: .trailing, spacing: 2) {
-                                Text("文件夹")
-                                    .font(.caption)
-                                    .foregroundStyle(QuietGlassColors.inkSecondary)
-                                Text("\(core.folders.count)")
-                                    .font(.title2.weight(.bold).monospacedDigit())
-                                    .foregroundStyle(QuietGlassColors.inkPrimary)
-                            }
-                        }
+            VStack(alignment: .leading, spacing: 22) {
+                // Section 1: 本机存储 (single-line key/value rows)
+                SettingsGroupCard(title: l10n.t("data_backup.local_storage_header")) {
+                    HStack {
+                        Text(l10n.t("data_backup.local_questions"))
+                            .font(.system(size: 16))
+                            .foregroundStyle(QuietGlassColors.inkPrimary)
+                        Spacer()
+                        Text(localQuestionsValue)
+                            .font(.system(size: 15))
+                            .foregroundStyle(QuietGlassColors.inkSecondary)
+                            .monospacedDigit()
                     }
-                    .padding(14)
+                    .padding(.horizontal, 14)
+                    .frame(minHeight: 50)
+
+                    SettingsRowDivider(leadingInset: 14)
+
+                    HStack {
+                        Text(l10n.t("data_backup.image_cache"))
+                            .font(.system(size: 16))
+                            .foregroundStyle(QuietGlassColors.inkPrimary)
+                        Spacer()
+                        Text(
+                            l10n.format(
+                                "data_backup.image_cache_val",
+                                SettingsByteFormatter.compact(core.storageStats.totalBlobBytes),
+                                core.storageStats.blobCount
+                            )
+                        )
+                        .font(.system(size: 15))
+                        .foregroundStyle(QuietGlassColors.inkSecondary)
+                        .monospacedDigit()
+                    }
+                    .padding(.horizontal, 14)
+                    .frame(minHeight: 50)
                 }
 
-                // Manual Export / Import
-                SettingsGroupCard(title: "ZIP 完整备份") {
-                    VStack(spacing: 10) {
+                // Section 2: 离线备份 (side-by-side Export / Import + clean button)
+                SettingsGroupCard(title: l10n.t("data_backup.offline_header")) {
+                    if core.isSyncing {
+                        HStack(spacing: 8) {
+                            Image(systemName: "exclamationmark.triangle.fill")
+                                .foregroundStyle(QuietGlassColors.amberBannerText)
+                            Text(l10n.t("data_backup.syncing_warning"))
+                                .font(.footnote)
+                                .foregroundStyle(QuietGlassColors.amberBannerText)
+                        }
+                        .padding(12)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(
+                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                .fill(QuietGlassColors.amberBannerBg)
+                        )
+                        .padding(.horizontal, 14)
+                        .padding(.top, 12)
+                    }
+
+                    HStack(spacing: 10) {
                         Button {
                             Task { await prepareExportZip() }
                         } label: {
-                            HStack(spacing: 8) {
+                            HStack(spacing: 6) {
                                 if isWorking {
                                     ProgressView().controlSize(.small).tint(.white)
                                 } else {
-                                    Image(systemName: "square.and.arrow.up")
+                                    Image(systemName: "arrow.down.circle")
+                                        .font(.system(size: 15, weight: .semibold))
                                 }
-                                Text("导出备份 ZIP")
-                                    .font(.subheadline.weight(.semibold))
+                                Text(isWorking ? l10n.t("data_backup.packing") : l10n.t("data_backup.export_short"))
+                                    .font(.system(size: 14.5, weight: .semibold))
+                                    .lineLimit(1)
                             }
                             .foregroundStyle(.white)
                             .frame(maxWidth: .infinity)
-                            .padding(.vertical, 12)
-                            .background(
-                                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                    .fill(QuietGlassColors.accentBlue)
-                            )
+                            .frame(height: 44)
+                            .background(Capsule().fill(QuietGlassColors.accentBlue))
+                            .contentShape(Capsule())
                         }
                         .buttonStyle(.plain)
-                        .disabled(isWorking)
+                        .disabled(actionDisabled)
 
                         Button {
                             isImportPresenterShown = true
                         } label: {
-                            HStack(spacing: 8) {
-                                Image(systemName: "square.and.arrow.down")
-                                Text("从 ZIP 导入恢复")
-                                    .font(.subheadline.weight(.medium))
-                            }
-                            .foregroundStyle(QuietGlassColors.inkPrimary)
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 12)
-                            .background(
-                                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                    .fill(QuietGlassColors.noteSurface)
-                            )
-                        }
-                        .buttonStyle(.plain)
-                        .disabled(isWorking)
-                    }
-                    .padding(14)
-                }
-
-                // AutoBackup Status
-                SettingsGroupCard(title: "自动备份（Documents/AutoBackup）") {
-                    VStack(alignment: .leading, spacing: 12) {
-                        let exists = FileManager.default.fileExists(atPath: core.latestAutoBackupURL.path)
-                        HStack(spacing: 10) {
-                            Image(systemName: exists ? "checkmark.shield.fill" : "clock.arrow.circlepath")
-                                .foregroundStyle(exists ? QuietGlassColors.success : QuietGlassColors.inkSecondary)
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(exists ? "自动备份已就绪" : "暂无自动备份文件")
-                                    .font(.subheadline.weight(.medium))
+                            HStack(spacing: 6) {
+                                Image(systemName: "arrow.up.circle")
+                                    .font(.system(size: 15, weight: .semibold))
+                                    .foregroundStyle(QuietGlassColors.accentText)
+                                Text(l10n.t("data_backup.import_short"))
+                                    .font(.system(size: 14.5, weight: .medium))
                                     .foregroundStyle(QuietGlassColors.inkPrimary)
-                                if let info = autoBackupInfo {
-                                    Text("\(info.questionCount) 题 · \(info.folderCount) 文件夹 · \(formatBytes(info.sizeBytes))")
-                                        .font(.caption)
-                                        .foregroundStyle(QuietGlassColors.inkSecondary)
-                                    Text("更新于 \(formatEpochMs(info.updatedAt))")
-                                        .font(.caption2.monospacedDigit())
-                                        .foregroundStyle(QuietGlassColors.inkSecondary)
-                                } else {
-                                    Text("每次数据变更后约 5 秒自动原子写入最新快照。")
-                                        .font(.caption)
-                                        .foregroundStyle(QuietGlassColors.inkSecondary)
-                                }
+                                    .lineLimit(1)
                             }
-                            Spacer()
-                        }
-
-                        if exists {
-                            Button {
-                                isRestoreConfirmShown = true
-                            } label: {
-                                Text("从最新自动备份恢复")
-                                    .font(.subheadline.weight(.medium))
-                                    .foregroundStyle(QuietGlassColors.accentBlue)
-                                    .frame(maxWidth: .infinity)
-                                    .padding(.vertical, 10)
-                                    .background(
-                                        RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                            .fill(QuietGlassColors.accentBlueSoft)
-                                    )
-                            }
-                            .buttonStyle(.plain)
-                            .disabled(isWorking)
-                        }
-                    }
-                    .padding(14)
-                }
-
-                // Orphan Blob GC
-                SettingsGroupCard(title: "存储维护") {
-                    VStack(alignment: .leading, spacing: 12) {
-                        Text("清理已删除题目遗留且超过宽限期的孤立图片文件（不影响当前引用与同步安全）。")
-                            .font(.caption)
-                            .foregroundStyle(QuietGlassColors.inkSecondary)
-
-                        Button {
-                            Task { await runOrphanGC() }
-                        } label: {
-                            HStack(spacing: 8) {
-                                Image(systemName: "trash.slash")
-                                Text("清理孤立缓存文件")
-                                    .font(.subheadline.weight(.medium))
-                            }
-                            .foregroundStyle(QuietGlassColors.inkPrimary)
                             .frame(maxWidth: .infinity)
-                            .padding(.vertical, 11)
-                            .background(
-                                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                    .fill(QuietGlassColors.noteSurface)
+                            .frame(height: 44)
+                            .background(Capsule().fill(QuietGlassColors.secondaryButtonFill))
+                            .overlay(
+                                Capsule().strokeBorder(QuietGlassColors.hairline, lineWidth: 0.75)
                             )
+                            .contentShape(Capsule())
                         }
                         .buttonStyle(.plain)
-                        .disabled(isWorking)
-
-                        if let report = lastGcReport {
-                            Text("上次清理：删除 \(report.deletedCount) 个，释放 \(formatBytes(report.freedBytes))，保留引用 \(report.keptReferencedCount) / 宽限期 \(report.keptGraceCount)。")
-                                .font(.caption)
-                                .foregroundStyle(QuietGlassColors.inkSecondary)
-                        }
+                        .disabled(actionDisabled)
                     }
                     .padding(14)
+
+                    SettingsRowDivider(leadingInset: 0)
+
+                    Button {
+                        Task { await runOrphanGC() }
+                    } label: {
+                        HStack(spacing: 6) {
+                            if isWorking {
+                                ProgressView().controlSize(.small)
+                            } else {
+                                Image(systemName: "trash")
+                                    .font(.system(size: 15, weight: .medium))
+                            }
+                            Text(isWorking ? l10n.t("data_backup.cleaning") : l10n.t("data_backup.clean_redundant"))
+                                .font(.system(size: 15, weight: .medium))
+                        }
+                        .foregroundStyle(QuietGlassColors.accentText)
+                        .frame(maxWidth: .infinity)
+                        .frame(minHeight: 48)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(actionDisabled)
+
+                    if FileManager.default.fileExists(atPath: core.latestAutoBackupURL.path) {
+                        SettingsRowDivider(leadingInset: 0)
+                        Button {
+                            isRestoreConfirmShown = true
+                        } label: {
+                            HStack(spacing: 6) {
+                                Image(systemName: "clock.arrow.circlepath")
+                                    .font(.system(size: 14, weight: .medium))
+                                Text(l10n.t("data_backup.restore_auto"))
+                                    .font(.system(size: 14.5, weight: .medium))
+                            }
+                            .foregroundStyle(QuietGlassColors.inkSecondary)
+                            .frame(maxWidth: .infinity)
+                            .frame(minHeight: 46)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(actionDisabled)
+                    }
                 }
+                SettingsSectionFooter(text: l10n.t("data_backup.hint_ios"))
 
                 if let statusBanner {
                     HStack(spacing: 8) {
@@ -203,11 +192,21 @@ struct DataBackupSettingsView: View {
             .padding(.vertical, 12)
         }
         .background(QuietGlassColors.pageBackground.ignoresSafeArea())
-        .navigationTitle("数据与离线备份")
+        .navigationTitle(l10n.t("settings.data_backup"))
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(.hidden, for: .tabBar)
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button {
+                    core.refreshStorageStats()
+                } label: {
+                    Image(systemName: "arrow.clockwise")
+                }
+                .accessibilityLabel(l10n.t("common.retry"))
+            }
+        }
         .onAppear {
-            loadAutoBackupMeta()
+            core.refreshStorageStats()
         }
         .fileExporter(
             isPresented: $isExportPresenterShown,
@@ -237,8 +236,8 @@ struct DataBackupSettingsView: View {
             }
         }
         .alert("确认恢复自动备份？", isPresented: $isRestoreConfirmShown) {
-            Button("取消", role: .cancel) {}
-            Button("确认恢复") {
+            Button(l10n.t("common.cancel"), role: .cancel) {}
+            Button(l10n.t("common.confirm")) {
                 Task { await restoreAutoBackup() }
             }
         } message: {
@@ -246,14 +245,13 @@ struct DataBackupSettingsView: View {
         }
     }
 
-    private func loadAutoBackupMeta() {
-        let metaURL = core.latestAutoBackupMetaURL
-        guard let data = try? Data(contentsOf: metaURL),
-              let decoded = try? JSONDecoder().decode(AutoBackupSnapshot.self, from: data) else {
-            autoBackupInfo = nil
-            return
+    private var localQuestionsValue: String {
+        let stats = core.storageStats
+        var text = l10n.format("data_backup.local_questions_count", stats.activeQuestionCount)
+        if stats.deletedQuestionCount > 0 {
+            text += l10n.format("data_backup.deleted_suffix", stats.deletedQuestionCount)
         }
-        autoBackupInfo = decoded
+        return text
     }
 
     private func defaultExportFilename() -> String {
@@ -279,7 +277,7 @@ struct DataBackupSettingsView: View {
             isExportPresenterShown = true
             statusBanner = (
                 true,
-                "已打包 \(report.activeQuestions) 道错题、\(report.blobCount) 个图片（\(formatBytes(report.sizeBytes))）。"
+                "已打包 \(report.activeQuestions) 道错题、\(report.blobCount) 个图片（\(SettingsByteFormatter.compact(report.sizeBytes))）。"
             )
         } catch {
             statusBanner = (false, "导出失败：\(error.localizedDescription)")
@@ -304,7 +302,6 @@ struct DataBackupSettingsView: View {
         do {
             try FileManager.default.copyItem(at: sourceURL, to: tempURL)
             let report = try await core.importBackupZip(from: tempURL, allowPartialMissingBlobs: false)
-            loadAutoBackupMeta()
             statusBanner = (
                 true,
                 "导入完成：新增 \(report.addedQuestions) 题，更新 \(report.updatedQuestions) 题，导入图片 \(report.importedBlobs) 张。"
@@ -322,7 +319,6 @@ struct DataBackupSettingsView: View {
                 from: core.latestAutoBackupURL,
                 allowPartialMissingBlobs: false
             )
-            loadAutoBackupMeta()
             statusBanner = (
                 true,
                 "自动备份恢复完成：新增 \(report.addedQuestions) 题，更新 \(report.updatedQuestions) 题。"
@@ -337,25 +333,13 @@ struct DataBackupSettingsView: View {
         defer { isWorking = false }
         do {
             let report = try await core.gcOrphanBlobs()
-            lastGcReport = report
             statusBanner = (
                 true,
-                "已清理 \(report.deletedCount) 个孤立文件，释放 \(formatBytes(report.freedBytes))。"
+                "已清理 \(report.deletedCount) 个冗余图片，释放 \(SettingsByteFormatter.compact(report.freedBytes))。"
             )
         } catch {
             statusBanner = (false, "清理失败：\(error.localizedDescription)")
         }
-    }
-
-    private func formatBytes(_ bytes: UInt64) -> String {
-        ByteCountFormatter.string(fromByteCount: Int64(bytes), countStyle: .file)
-    }
-
-    private func formatEpochMs(_ ms: Int64) -> String {
-        let date = Date(timeIntervalSince1970: TimeInterval(ms) / 1000.0)
-        let formatter = DateFormatter()
-        formatter.dateFormat = "yyyy-MM-dd HH:mm:ss"
-        return formatter.string(from: date)
     }
 }
 

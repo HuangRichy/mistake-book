@@ -195,9 +195,9 @@ struct RootTabView: View {
     private func tabIcon(_ tab: AppRouter.MainTab) -> String {
         switch tab {
         case .capture:
-            return "camera.viewfinder"
+            return "camera"
         case .library:
-            return "books.vertical"
+            return "book"
         case .settings:
             return "gearshape"
         }

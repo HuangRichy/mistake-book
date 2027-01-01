@@ -23,6 +23,20 @@ public enum MistakeCoreServiceError: LocalizedError {
     }
 }
 
+public struct LocalStorageStats: Equatable, Sendable {
+    public let activeQuestionCount: Int
+    public let deletedQuestionCount: Int
+    public let blobCount: Int
+    public let totalBlobBytes: UInt64
+
+    public static let empty = LocalStorageStats(
+        activeQuestionCount: 0,
+        deletedQuestionCount: 0,
+        blobCount: 0,
+        totalBlobBytes: 0
+    )
+}
+
 @MainActor
 @Observable
 public final class MistakeCoreService {
@@ -30,12 +44,14 @@ public final class MistakeCoreService {
 
     public var questions: [MistakeQuestion] = []
     public var folders: [FolderItem] = []
+    public var storageStats: LocalStorageStats = .empty
     public var isSyncing: Bool = false
     public var lastSyncAt: Int64? = nil
     public var lastError: String? = nil
     public var hasPendingLegacyRestore: Bool = false
 
     private let store: MistakeCoreStore?
+    private let blobDir: URL
     private let autoBackupDir: URL
     private let pendingRestorePath: URL
     private var autoBackupTask: Task<Void, Never>?
@@ -59,6 +75,7 @@ public final class MistakeCoreService {
         let documents = fm.urls(for: .documentDirectory, in: .userDomainMask).first
             ?? appSupport
         let backupDir = documents.appendingPathComponent("AutoBackup", isDirectory: true)
+        self.blobDir = blobDir
         self.autoBackupDir = backupDir
         self.pendingRestorePath = backupDir.appendingPathComponent("pending-restore.zip")
 
@@ -100,9 +117,40 @@ public final class MistakeCoreService {
             }
             hasPendingLegacyRestore = FileManager.default.fileExists(atPath: pendingRestorePath.path)
             lastError = nil
+            refreshStorageStats()
         } catch {
             lastError = error.localizedDescription
         }
+    }
+
+    public func refreshStorageStats() {
+        let activeCount = questions.count
+        let deletedCount = (try? store?.listQuestions(includeDeleted: true).filter(\.deleted).count) ?? 0
+        var count = 0
+        var totalBytes: UInt64 = 0
+        let fm = FileManager.default
+        if let enumerator = fm.enumerator(
+            at: blobDir,
+            includingPropertiesForKeys: [.isRegularFileKey, .fileSizeKey],
+            options: [.skipsHiddenFiles, .skipsSubdirectoryDescendants]
+        ) {
+            for case let fileURL as URL in enumerator {
+                let name = fileURL.lastPathComponent
+                if name.hasPrefix(".") { continue }
+                guard let values = try? fileURL.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
+                      values.isRegularFile == true else {
+                    continue
+                }
+                count += 1
+                totalBytes += UInt64(max(0, values.fileSize ?? 0))
+            }
+        }
+        storageStats = LocalStorageStats(
+            activeQuestionCount: activeCount,
+            deletedQuestionCount: deletedCount,
+            blobCount: count,
+            totalBlobBytes: totalBytes
+        )
     }
 
     public func saveQuestion(_ question: MistakeQuestion) throws {
@@ -376,9 +424,11 @@ public final class MistakeCoreService {
 
     public func gcOrphanBlobs() async throws -> GcReport {
         let store = try requireStore()
-        return try await Task.detached(priority: .utility) {
+        let report = try await Task.detached(priority: .utility) {
             try store.gcOrphanBlobs(gracePeriodMs: nil, newBlobGraceMs: nil)
         }.value
+        refreshStorageStats()
+        return report
     }
 
     // MARK: - Private Helpers

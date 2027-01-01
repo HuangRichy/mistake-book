@@ -2,6 +2,7 @@ name: MistakeBookNative
 options:
   bundleIdPrefix: com.local.mistakebook
   developmentLanguage: zh-Hans
+  useBaseInternationalization: false
   deploymentTarget:
     iOS: "17.0"
   xcodeVersion: "16.0"
@@ -9,6 +10,7 @@ options:
 
 settings:
   base:
+    DEVELOPMENT_LANGUAGE: "zh-Hans"
     IPHONEOS_DEPLOYMENT_TARGET: "17.0"
     SWIFT_VERSION: "5.9"
     MARKETING_VERSION: "0.5.0"
@@ -54,14 +56,11 @@ targets:
         optional: true
       - path: Resources/Assets.xcassets
         buildPhase: resources
-      - path: Resources/zh-Hans.lproj
-        buildPhase: resources
-      - path: Resources/zh-HK.lproj
-        buildPhase: resources
-      - path: Resources/zh-Hant.lproj
-        buildPhase: resources
-      - path: Resources/en.lproj
-        buildPhase: resources
+      - path: Resources
+        excludes:
+          - Info.plist
+          - Assets.xcassets
+          - FormulaIsland
       - path: Resources/FormulaIsland
         type: folder
         optional: true

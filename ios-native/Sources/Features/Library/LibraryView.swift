@@ -27,20 +27,24 @@ struct LibraryView: View {
                 QuietGlassColors.pageBackground.ignoresSafeArea()
 
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 14) {
+                    VStack(alignment: .leading, spacing: 12) {
                         headerSection
                         searchBar
                         subjectFilterRow
 
+                        if !filteredQuestions.isEmpty {
+                            countAndSelectAllRow
+                        }
+
                         if filteredQuestions.isEmpty {
                             emptyStateCard
-                                .padding(.top, 24)
+                                .padding(.top, 20)
                         } else {
                             questionCollection
                         }
                     }
                     .padding(.horizontal, 16)
-                    .padding(.top, 8)
+                    .padding(.top, 6)
                     .padding(.bottom, isSelecting ? 104 : 28)
                 }
 
@@ -98,7 +102,7 @@ struct LibraryView: View {
         }
     }
 
-    // MARK: - Header & Filters (NO top-right ⋮ button)
+    // MARK: - Compact Liquid Glass Top Bar (aligned with LibraryPage.tsx & IMG_2668.heic, NO ⋮ button)
 
     private var activeFolderTitle: String {
         if filterUnfiledOnly {
@@ -118,10 +122,11 @@ struct LibraryView: View {
                     selectedFolderId = nil
                     filterUnfiledOnly = false
                 } label: {
+                    let label = "\(l10n.t("library.all_mistakes")) (\(core.questions.count))"
                     if selectedFolderId == nil && !filterUnfiledOnly {
-                        Label(l10n.t("library.all_mistakes"), systemImage: "checkmark")
+                        Label(label, systemImage: "checkmark")
                     } else {
-                        Label(l10n.t("library.all_mistakes"), systemImage: "tray.full")
+                        Label(label, systemImage: "tray.full")
                     }
                 }
 
@@ -129,24 +134,27 @@ struct LibraryView: View {
                     selectedFolderId = nil
                     filterUnfiledOnly = true
                 } label: {
+                    let label = "\(l10n.t("library.unfiled")) (\(unfiledQuestionCount))"
                     if filterUnfiledOnly {
-                        Label(l10n.t("library.unfiled"), systemImage: "checkmark")
+                        Label(label, systemImage: "checkmark")
                     } else {
-                        Label(l10n.t("library.unfiled"), systemImage: "folder.badge.questionmark")
+                        Label(label, systemImage: "folder")
                     }
                 }
 
                 if !core.folders.isEmpty {
                     Divider()
                     ForEach(core.folders, id: \.id) { folder in
+                        let count = core.questions.filter { $0.folderId == folder.id }.count
                         Button {
                             selectedFolderId = folder.id
                             filterUnfiledOnly = false
                         } label: {
+                            let label = "\(folder.name) (\(count))"
                             if selectedFolderId == folder.id && !filterUnfiledOnly {
-                                Label(folder.name, systemImage: "checkmark")
+                                Label(label, systemImage: "checkmark")
                             } else {
-                                Label(folder.name, systemImage: "folder")
+                                Label(label, systemImage: "folder")
                             }
                         }
                     }
@@ -161,85 +169,91 @@ struct LibraryView: View {
                 }
             } label: {
                 HStack(spacing: 6) {
+                    Image(systemName: "folder")
+                        .font(.system(size: 15, weight: .medium))
+                        .foregroundStyle(QuietGlassColors.accentText)
                     Text(activeFolderTitle)
-                        .font(.largeTitle.weight(.bold))
+                        .font(.system(size: 15, weight: .semibold))
                         .foregroundStyle(QuietGlassColors.inkPrimary)
                         .lineLimit(1)
                     Image(systemName: "chevron.down")
-                        .font(.system(size: 16, weight: .bold))
+                        .font(.system(size: 12, weight: .semibold))
                         .foregroundStyle(QuietGlassColors.inkSecondary)
                 }
+                .padding(.horizontal, 14)
+                .frame(minHeight: 40)
+                .quietGlassCapsule(interactive: true)
             }
             .buttonStyle(.plain)
 
             Spacer(minLength: 8)
 
-            if isSelecting {
-                Button(
-                    selectedIds.count == filteredQuestions.count
-                        ? l10n.t("library.deselect_all")
-                        : l10n.t("library.select_all")
-                ) {
-                    if selectedIds.count == filteredQuestions.count {
-                        selectedIds.removeAll()
-                    } else {
-                        selectedIds = Set(filteredQuestions.map(\.id))
+            HStack(spacing: 0) {
+                if isSelecting {
+                    Button(l10n.t("common.cancel")) {
+                        withAnimation(.snappy(duration: 0.22)) {
+                            exitSelectionMode()
+                        }
                     }
-                }
-                .font(.subheadline.weight(.medium))
-                .foregroundStyle(QuietGlassColors.accentText)
-
-                Button(l10n.t("common.done")) {
-                    withAnimation(.snappy(duration: 0.22)) {
-                        exitSelectionMode()
-                    }
-                }
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(QuietGlassColors.accentText)
-            } else {
-                if !filteredQuestions.isEmpty {
+                    .font(.system(size: 15, weight: .medium))
+                    .foregroundStyle(QuietGlassColors.accentText)
+                    .padding(.horizontal, 14)
+                    .frame(height: 36)
+                } else {
                     Button(l10n.t("library.select")) {
                         withAnimation(.snappy(duration: 0.22)) {
                             isSelecting = true
                         }
                     }
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(QuietGlassColors.accentText)
-                }
+                    .font(.system(size: 14.5, weight: .medium))
+                    .foregroundStyle(
+                        filteredQuestions.isEmpty
+                            ? QuietGlassColors.inkPrimary.opacity(0.38)
+                            : QuietGlassColors.inkPrimary
+                    )
+                    .disabled(filteredQuestions.isEmpty)
+                    .padding(.horizontal, 12)
+                    .frame(height: 36)
 
-                Button {
-                    let ids = filteredQuestions.map(\.id)
-                    router.openPrintPreview(questionIds: ids)
-                } label: {
-                    Image(systemName: "printer")
-                        .font(.system(size: 16, weight: .semibold))
-                        .foregroundStyle(
-                            filteredQuestions.isEmpty
-                                ? QuietGlassColors.inkSecondary.opacity(0.45)
-                                : QuietGlassColors.inkPrimary
-                        )
-                        .frame(width: 40, height: 40)
-                        .quietGlassSurface(cornerRadius: 20, interactive: true)
+                    Rectangle()
+                        .fill(QuietGlassColors.hairline)
+                        .frame(width: 1, height: 16)
+
+                    Button {
+                        let ids = filteredQuestions.map(\.id)
+                        router.openPrintPreview(questionIds: ids)
+                    } label: {
+                        Image(systemName: "printer")
+                            .font(.system(size: 16.5, weight: .medium))
+                            .foregroundStyle(
+                                filteredQuestions.isEmpty
+                                    ? QuietGlassColors.inkPrimary.opacity(0.55)
+                                    : QuietGlassColors.inkPrimary
+                            )
+                            .frame(width: 38, height: 36)
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(filteredQuestions.isEmpty)
+                    .accessibilityLabel(l10n.t("library.print_quick"))
                 }
-                .buttonStyle(.plain)
-                .disabled(filteredQuestions.isEmpty)
-                .accessibilityLabel(l10n.t("library.print_quick"))
             }
+            .padding(.horizontal, 2)
+            .frame(minHeight: 40)
+            .quietGlassCapsule(interactive: true)
         }
-        .padding(.top, 6)
     }
 
     private var searchBar: some View {
         HStack(spacing: 10) {
             Image(systemName: "magnifyingglass")
-                .font(.system(size: 16, weight: .medium))
+                .font(.system(size: 15, weight: .medium))
                 .foregroundStyle(QuietGlassColors.inkSecondary)
 
             TextField(
                 l10n.t("library.search_placeholder"),
                 text: $searchText
             )
-            .font(.subheadline)
+            .font(.system(size: 15))
             .foregroundStyle(QuietGlassColors.inkPrimary)
             .submitLabel(.search)
 
@@ -254,14 +268,10 @@ struct LibraryView: View {
             }
         }
         .padding(.horizontal, 14)
-        .frame(height: 46)
-        .background(
-            QuietGlassColors.cardBackground,
-            in: RoundedRectangle(cornerRadius: 16, style: .continuous)
-        )
+        .frame(height: 44)
+        .background(QuietGlassColors.cardBackground, in: Capsule())
         .overlay(
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .strokeBorder(QuietGlassColors.hairline, lineWidth: 0.75)
+            Capsule().strokeBorder(QuietGlassColors.hairline, lineWidth: 0.75)
         )
         .shadow(color: Color.black.opacity(0.03), radius: 8, x: 0, y: 2)
     }
@@ -271,13 +281,19 @@ struct LibraryView: View {
             HStack(spacing: 8) {
                 subjectPill(
                     title: l10n.t("common.all"),
+                    count: folderFilteredQuestions.count,
                     isActive: selectedSubject == allSubjectToken
                 ) {
                     selectedSubject = allSubjectToken
                 }
 
                 ForEach(availableSubjects, id: \.self) { subject in
-                    subjectPill(title: subject, isActive: selectedSubject == subject) {
+                    let count = folderFilteredQuestions.filter { $0.subject == subject }.count
+                    subjectPill(
+                        title: subject,
+                        count: count,
+                        isActive: selectedSubject == subject
+                    ) {
                         selectedSubject = subject
                     }
                 }
@@ -286,25 +302,71 @@ struct LibraryView: View {
         }
     }
 
-    private func subjectPill(title: String, isActive: Bool, action: @escaping () -> Void) -> some View {
+    private func subjectPill(
+        title: String,
+        count: Int,
+        isActive: Bool,
+        action: @escaping () -> Void
+    ) -> some View {
         Button(action: action) {
-            Text(title)
-                .font(.subheadline.weight(isActive ? .semibold : .medium))
-                .foregroundStyle(isActive ? QuietGlassColors.activePillForeground : QuietGlassColors.inkPrimary)
-                .padding(.horizontal, 14)
-                .padding(.vertical, 8)
-                .background(
-                    isActive ? QuietGlassColors.activePillBackground : QuietGlassColors.cardBackground,
-                    in: Capsule()
+            HStack(spacing: 5) {
+                Text(title)
+                    .font(.system(size: 14, weight: isActive ? .semibold : .medium))
+                if count > 0 {
+                    Text("\(count)")
+                        .font(.system(size: 12, weight: .medium).monospacedDigit())
+                        .opacity(isActive ? 0.78 : 0.55)
+                }
+            }
+            .foregroundStyle(isActive ? QuietGlassColors.activePillForeground : QuietGlassColors.inkPrimary)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 7)
+            .background(
+                isActive ? QuietGlassColors.activePillBackground : QuietGlassColors.cardBackground,
+                in: Capsule()
+            )
+            .overlay(
+                Capsule().strokeBorder(
+                    isActive ? Color.clear : QuietGlassColors.hairline,
+                    lineWidth: 0.75
                 )
-                .overlay(
-                    Capsule().strokeBorder(
-                        isActive ? Color.clear : QuietGlassColors.hairline,
-                        lineWidth: 0.75
-                    )
-                )
+            )
         }
         .buttonStyle(.plain)
+    }
+
+    private var countAndSelectAllRow: some View {
+        let allSelected = !filteredQuestions.isEmpty && selectedIds.count == filteredQuestions.count
+        return HStack {
+            Text(l10n.format("library.question_count", filteredQuestions.count))
+                .font(.system(size: 13, weight: .regular).monospacedDigit())
+                .foregroundStyle(QuietGlassColors.inkSecondary)
+
+            Spacer()
+
+            Button {
+                withAnimation(.snappy(duration: 0.2)) {
+                    if allSelected {
+                        selectedIds.removeAll()
+                        isSelecting = false
+                    } else {
+                        isSelecting = true
+                        selectedIds = Set(filteredQuestions.map(\.id))
+                    }
+                }
+            } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: allSelected ? "checkmark.square.fill" : "square")
+                        .font(.system(size: 14, weight: .medium))
+                    Text(allSelected ? l10n.t("library.deselect_all") : l10n.t("library.select_all"))
+                        .font(.system(size: 13.5, weight: .medium))
+                }
+                .foregroundStyle(QuietGlassColors.accentText)
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(.horizontal, 4)
+        .padding(.top, 2)
     }
 
     // MARK: - Collection
@@ -359,7 +421,7 @@ struct LibraryView: View {
 
     private var emptyStateCard: some View {
         VStack(spacing: 14) {
-            Image(systemName: "books.vertical")
+            Image(systemName: "book")
                 .font(.system(size: 38, weight: .light))
                 .foregroundStyle(QuietGlassColors.accentBlue)
                 .padding(.bottom, 2)
@@ -399,16 +461,33 @@ struct LibraryView: View {
         )
     }
 
-    // MARK: - High-Opacity Frosted Batch Action Bar
+    // MARK: - Floating Batch Action Bar (aligned with IMG_2669.heic)
 
     private var floatingBatchActionBar: some View {
         HStack(spacing: 10) {
-            Text(l10n.format("common.selected_count", selectedIds.count))
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(QuietGlassColors.inkPrimary)
-                .padding(.leading, 6)
+            Button {
+                showMoveSheet = true
+            } label: {
+                Label(l10n.t("library.batch_move"), systemImage: "folder")
+                    .font(.system(size: 14, weight: .medium))
+                    .foregroundStyle(QuietGlassColors.inkPrimary)
+                    .padding(.horizontal, 14)
+                    .frame(height: 40)
+                    .quietGlassCapsule(interactive: true)
+            }
+            .buttonStyle(.plain)
 
-            Spacer(minLength: 4)
+            Button {
+                showDeleteConfirm = true
+            } label: {
+                Label("\(l10n.t("library.batch_delete")) (\(selectedIds.count))", systemImage: "trash")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 16)
+                    .frame(height: 40)
+                    .background(QuietGlassColors.danger, in: Capsule())
+            }
+            .buttonStyle(.plain)
 
             Button {
                 let ordered = filteredQuestions
@@ -416,50 +495,44 @@ struct LibraryView: View {
                     .map(\.id)
                 router.openPrintPreview(questionIds: ordered)
             } label: {
-                Label(l10n.t("library.batch_print"), systemImage: "printer.fill")
-                    .font(.subheadline.weight(.semibold))
+                Label("\(l10n.t("library.batch_print")) (\(selectedIds.count))", systemImage: "printer")
+                    .font(.system(size: 14, weight: .semibold))
                     .foregroundStyle(.white)
-                    .padding(.horizontal, 14)
+                    .padding(.horizontal, 16)
                     .frame(height: 40)
                     .background(QuietGlassColors.accentBlue, in: Capsule())
             }
-
-            Button {
-                showMoveSheet = true
-            } label: {
-                Image(systemName: "folder")
-                    .font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle(QuietGlassColors.inkPrimary)
-                    .frame(width: 40, height: 40)
-                    .background(QuietGlassColors.noteSurface, in: Circle())
-            }
-            .accessibilityLabel(l10n.t("library.batch_move"))
-
-            Button {
-                showDeleteConfirm = true
-            } label: {
-                Image(systemName: "trash")
-                    .font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle(QuietGlassColors.danger)
-                    .frame(width: 40, height: 40)
-                    .background(QuietGlassColors.dangerSoft, in: Circle())
-            }
-            .accessibilityLabel(l10n.t("library.batch_delete"))
+            .buttonStyle(.plain)
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 10)
-        .background(
-            QuietGlassColors.cardBackground.opacity(0.88),
-            in: RoundedRectangle(cornerRadius: 24, style: .continuous)
-        )
-        .quietGlassSurface(cornerRadius: 24, interactive: true)
     }
 
     // MARK: - Computed & Actions
 
+    private var unfiledQuestionCount: Int {
+        let validIds = Set(core.folders.map(\.id))
+        return core.questions.filter { q in
+            guard let fid = q.folderId, !fid.isEmpty else { return true }
+            return !validIds.contains(fid)
+        }.count
+    }
+
+    private var folderFilteredQuestions: [MistakeQuestion] {
+        let validIds = Set(core.folders.map(\.id))
+        return core.questions.filter { q in
+            if filterUnfiledOnly {
+                guard let fid = q.folderId, !fid.isEmpty else { return true }
+                return !validIds.contains(fid)
+            }
+            if let selectedFolderId {
+                return q.folderId == selectedFolderId
+            }
+            return true
+        }
+    }
+
     private var availableSubjects: [String] {
         let subjects = Set(
-            core.questions
+            folderFilteredQuestions
                 .map { $0.subject.trimmingCharacters(in: .whitespacesAndNewlines) }
                 .filter { !$0.isEmpty }
         )
@@ -468,16 +541,9 @@ struct LibraryView: View {
 
     private var filteredQuestions: [MistakeQuestion] {
         let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        return core.questions
+        return folderFilteredQuestions
             .filter { q in
                 if selectedSubject != allSubjectToken && q.subject != selectedSubject {
-                    return false
-                }
-                if filterUnfiledOnly {
-                    if let fid = q.folderId, !fid.isEmpty {
-                        return false
-                    }
-                } else if let selectedFolderId, q.folderId != selectedFolderId {
                     return false
                 }
                 if !query.isEmpty {

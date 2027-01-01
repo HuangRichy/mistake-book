@@ -161,6 +161,16 @@ jobs:
             lipo -info "${EXT_BIN}"
           fi
 
+          echo "=== Localization Verification ==="
+          grep -E "developmentRegion|knownRegions" ios-native/MistakeBookNative.xcodeproj/project.pbxproj | head -n 10
+          grep -qE 'developmentRegion = "?zh-Hans"?' ios-native/MistakeBookNative.xcodeproj/project.pbxproj \
+            || { echo "::error::developmentRegion is not zh-Hans"; exit 1; }
+          plutil -p "${APP_PATH}/Info.plist" | grep -A6 -E "CFBundleDevelopmentRegion|CFBundleLocalizations|CFBundleAllowMixedLocalizations"
+          for loc in zh-Hans zh-HK zh-Hant en; do
+            test -f "${APP_PATH}/${loc}.lproj/Localizable.strings" \
+              || { echo "::error::Missing ${loc}.lproj/Localizable.strings in app bundle"; exit 1; }
+          done
+
       - name: Package unsigned IPA and generate SHA256SUMS.txt
         run: |
           set -euo pipefail
