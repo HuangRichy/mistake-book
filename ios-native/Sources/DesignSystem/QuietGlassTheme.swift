@@ -1,75 +1,341 @@
 import SwiftUI
 import UIKit
 
-/// Quiet Glass design tokens with automatic Light / Dark OLED adaptation.
-///
-/// Light palette:
-/// - Page: `#F5F6F8`, Card: `#FFFFFF`, Ink: `#14171F`, Primary Blue: `#1A6DFF`, Text Blue: `#0066CC`
-/// Dark OLED palette:
-/// - Page: `#000000`, Card: `#15171C`, Ink: `#F5F7FA`, Blue: `#3B82F6`
+/// Backwards-compatible semantic color alias delegating 100% to `QuietGlassTokens.Colors`
+/// so all existing views inherit exact CSS-extracted Light (`#F2F2F7` / `#FFFFFF` / `#0066CC`)
+/// and Dark OLED (`#000000` / `#1C1C1E` / `#4AA3FF`) values.
 public enum QuietGlassColors {
-    public static let pageBackground = dynamicColor(light: 0xF5F6F8, dark: 0x000000)
-    public static let cardBackground = dynamicColor(light: 0xFFFFFF, dark: 0x15171C)
-    public static let inkPrimary = dynamicColor(light: 0x14171F, dark: 0xF5F7FA)
-    public static let inkSecondary = dynamicColor(light: 0x646B78, dark: 0x9CA3AF)
-    public static let accentBlue = dynamicColor(light: 0x1A6DFF, dark: 0x3B82F6)
-    public static let accentText = dynamicColor(light: 0x0066CC, dark: 0x3B82F6)
-    public static let accentBlueSoft = dynamicColor(
-        light: 0x1A6DFF, lightAlpha: 0.11,
-        dark: 0x3B82F6, darkAlpha: 0.18
-    )
-    public static let secondaryButtonFill = dynamicColor(light: 0xF2F4F7, dark: 0x23262F)
-    public static let noteSurface = dynamicColor(light: 0xF1F3F6, dark: 0x1F222A)
-    public static let amberBannerBg = dynamicColor(light: 0xFFF6E5, dark: 0x2B200D)
-    public static let amberBannerText = dynamicColor(light: 0x9A5B00, dark: 0xFBBF24)
-    public static let hairline = dynamicColor(
-        light: 0x14171F, lightAlpha: 0.08,
-        dark: 0xFFFFFF, darkAlpha: 0.10
-    )
+    public static let pageBackground = QuietGlassTokens.Colors.pageBackground
+    public static let cardBackground = QuietGlassTokens.Colors.surface
+    public static let inkPrimary = QuietGlassTokens.Colors.textPrimary
+    public static let inkSecondary = QuietGlassTokens.Colors.textSecondary
+    public static let inkTertiary = QuietGlassTokens.Colors.textTertiary
+    public static let accentBlue = QuietGlassTokens.Colors.accentFill
+    public static let accentText = QuietGlassTokens.Colors.accent
+    public static let accentBlueSoft = QuietGlassTokens.Colors.accentSoft
+    public static let secondaryButtonFill = QuietGlassTokens.Colors.surfaceSecondary
+    public static let noteSurface = QuietGlassTokens.Colors.surfaceSecondary
+    public static let amberBannerBg = QuietGlassTokens.Colors.captureAmberStart
+    public static let amberBannerText = QuietGlassTokens.Colors.captureAmberText
+    public static let hairline = QuietGlassTokens.Colors.separator
 
     // Inverted ink-black pill tokens used for active subject filters
-    public static let activePillBackground = dynamicColor(light: 0x14171F, dark: 0xF5F7FA)
-    public static let activePillForeground = dynamicColor(light: 0xFFFFFF, dark: 0x14171F)
+    public static let activePillBackground = QuietGlassTokens.Colors.chipActiveBackground
+    public static let activePillForeground = QuietGlassTokens.Colors.chipActiveForeground
 
-    public static let danger = dynamicColor(light: 0xDC2626, dark: 0xEF4444)
-    public static let dangerSoft = dynamicColor(
-        light: 0xDC2626, lightAlpha: 0.10,
-        dark: 0xEF4444, darkAlpha: 0.18
-    )
-    public static let success = dynamicColor(light: 0x16A34A, dark: 0x22C55E)
+    public static let danger = QuietGlassTokens.Colors.red
+    public static let dangerSoft = QuietGlassTokens.Colors.redSoft
+    public static let success = QuietGlassTokens.Colors.green
 
     // WCAG-AA high-contrast disabled action button tokens (never faded blue + pale white)
-    public static let disabledButtonFill = dynamicColor(light: 0xE6E9EF, dark: 0x252830)
-    public static let disabledButtonForeground = dynamicColor(light: 0x525866, dark: 0xA1A7B3)
-    public static let disabledButtonBorder = dynamicColor(
-        light: 0x14171F, lightAlpha: 0.08,
-        dark: 0xFFFFFF, darkAlpha: 0.10
-    )
-    public static let segmentThumbFill = dynamicColor(light: 0xFFFFFF, dark: 0x2E323D)
+    public static let disabledButtonFill = QuietGlassTokens.Colors.disabledFill
+    public static let disabledButtonForeground = QuietGlassTokens.Colors.disabledForeground
+    public static let disabledButtonBorder = QuietGlassTokens.Colors.disabledBorder
+    public static let segmentThumbFill = QuietGlassTokens.Colors.segmentedThumbBackground
+}
 
-    private static func dynamicColor(
-        light: UInt32,
-        lightAlpha: CGFloat = 1.0,
-        dark: UInt32,
-        darkAlpha: CGFloat = 1.0
-    ) -> Color {
-        Color(
-            uiColor: UIColor { traits in
-                if traits.userInterfaceStyle == .dark {
-                    return UIColor(rgbHex: dark, alpha: darkAlpha)
-                }
-                return UIColor(rgbHex: light, alpha: lightAlpha)
+// MARK: - Canonical Quiet Glass Layout Primitives (Zero Form/List)
+
+/// Section header aligned with `.lg-group-header` (`overview`) and `.settings-detail` (`subpage`).
+public struct QuietGlassSectionHeader: View {
+    public enum Style {
+        case overview
+        case subpage
+    }
+
+    public let title: String
+    public let trailing: String?
+    public let style: Style
+
+    public init(title: String, trailing: String? = nil, style: Style = .overview) {
+        self.title = title
+        self.trailing = trailing
+        self.style = style
+    }
+
+    public var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Text(title)
+                .font(
+                    .system(
+                        size: style == .overview
+                            ? QuietGlassTokens.Typography.sectionHeader
+                            : QuietGlassTokens.Typography.subpageSectionHeader,
+                        weight: style == .overview ? .medium : .semibold
+                    )
+                )
+                .foregroundStyle(QuietGlassTokens.Colors.textSecondary)
+
+            Spacer(minLength: 8)
+
+            if let trailing, !trailing.isEmpty {
+                Text(trailing)
+                    .font(.system(size: QuietGlassTokens.Typography.meta, weight: .regular))
+                    .foregroundStyle(QuietGlassTokens.Colors.textSecondary)
             }
+        }
+        .padding(
+            .horizontal,
+            style == .overview
+                ? QuietGlassTokens.Spacing.sectionHeaderHorizontal
+                : QuietGlassTokens.Spacing.subpageSectionHeaderHorizontal
+        )
+        .padding(
+            .bottom,
+            style == .overview
+                ? QuietGlassTokens.Spacing.sectionHeaderBottom
+                : QuietGlassTokens.Spacing.subpageSectionHeaderBottom
         )
     }
 }
 
-private extension UIColor {
-    convenience init(rgbHex hex: UInt32, alpha: CGFloat) {
-        let r = CGFloat((hex >> 16) & 0xFF) / 255.0
-        let g = CGFloat((hex >> 8) & 0xFF) / 255.0
-        let b = CGFloat(hex & 0xFF) / 255.0
-        self.init(red: r, green: g, blue: b, alpha: alpha)
+/// Section footer aligned with `.lg-group-footer` (`overview`) and `.settings-detail` (`subpage`).
+public struct QuietGlassSectionFooter: View {
+    public let text: String
+    public let style: QuietGlassSectionHeader.Style
+
+    public init(text: String, style: QuietGlassSectionHeader.Style = .subpage) {
+        self.text = text
+        self.style = style
+    }
+
+    public var body: some View {
+        Text(text)
+            .font(
+                .system(
+                    size: style == .overview
+                        ? QuietGlassTokens.Typography.meta
+                        : QuietGlassTokens.Typography.subpageFooter,
+                    weight: .regular
+                )
+            )
+            .foregroundStyle(QuietGlassTokens.Colors.textSecondary)
+            .padding(
+                .horizontal,
+                style == .overview
+                    ? QuietGlassTokens.Spacing.sectionFooterHorizontal
+                    : QuietGlassTokens.Spacing.subpageSectionFooterHorizontal
+            )
+            .padding(
+                .top,
+                style == .overview
+                    ? QuietGlassTokens.Spacing.sectionFooterTop
+                    : QuietGlassTokens.Spacing.subpageSectionFooterTop
+            )
+            .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
+/// Pure white / OLED dark grouped card (`.lg-inset-group`, `22pt` radius, `0.5pt` border, soft light shadow).
+public struct QuietGlassCard<Content: View>: View {
+    public let cornerRadius: CGFloat
+    @ViewBuilder public let content: Content
+
+    @Environment(\.colorScheme) private var colorScheme
+
+    public init(
+        cornerRadius: CGFloat = QuietGlassTokens.Radius.card,
+        @ViewBuilder content: () -> Content
+    ) {
+        self.cornerRadius = cornerRadius
+        self.content = content()
+    }
+
+    public var body: some View {
+        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+
+        VStack(spacing: 0) {
+            content
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(shape.fill(QuietGlassTokens.Colors.surface))
+        .overlay(
+            shape.strokeBorder(
+                QuietGlassTokens.Colors.cardBorder,
+                lineWidth: QuietGlassTokens.Spacing.dividerWidth
+            )
+        )
+        .clipShape(shape)
+        .shadow(
+            color: QuietGlassTokens.Colors.cardShadowColor.opacity(colorScheme == .dark ? 0 : 1),
+            radius: QuietGlassTokens.Shadow.cardRadius,
+            x: 0,
+            y: QuietGlassTokens.Shadow.cardY
+        )
+    }
+}
+
+/// Hairline `0.5pt` internal row divider aligned to the title leading edge (`60pt` with icon, `18pt` plain).
+public struct QuietGlassDivider: View {
+    public let leadingInset: CGFloat
+
+    public init(leadingInset: CGFloat = QuietGlassTokens.Spacing.dividerInsetWithIcon) {
+        self.leadingInset = leadingInset
+    }
+
+    public var body: some View {
+        Rectangle()
+            .fill(QuietGlassTokens.Colors.separator)
+            .frame(height: QuietGlassTokens.Spacing.dividerWidth)
+            .padding(.leading, leadingInset)
+    }
+}
+
+/// Low-saturation tinted `30×30` rounded icon tile matching `.lg-row-icon`.
+public struct QuietGlassIconTile: View {
+    public let systemName: String
+    public let tint: Color
+    @Environment(\.colorScheme) private var colorScheme
+
+    public init(systemName: String, tint: Color) {
+        self.systemName = systemName
+        self.tint = tint
+    }
+
+    public var body: some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: QuietGlassTokens.Radius.rowIcon, style: .continuous)
+                .fill(
+                    tint.opacity(
+                        colorScheme == .dark
+                            ? QuietGlassTokens.Colors.iconTileAlphaDark
+                            : QuietGlassTokens.Colors.iconTileAlphaLight
+                    )
+                )
+                .frame(
+                    width: QuietGlassTokens.Spacing.rowIconSize,
+                    height: QuietGlassTokens.Spacing.rowIconSize
+                )
+            Image(systemName: systemName)
+                .font(.system(size: 15.5, weight: .medium))
+                .symbolVariant(.none)
+                .foregroundStyle(tint)
+        }
+    }
+}
+
+/// Canonical single-line left/right row matching `.lg-list-row` / `.lg-settings-index-row`.
+/// Automatically omits the trailing divider on the last row when `showDivider` is `false`.
+public struct QuietGlassRow: View {
+    public enum Density {
+        case index
+        case subpage
+
+        var minHeight: CGFloat {
+            switch self {
+            case .index: return QuietGlassTokens.Spacing.indexRowMinHeight
+            case .subpage: return QuietGlassTokens.Spacing.rowMinHeight
+            }
+        }
+
+        var gap: CGFloat {
+            switch self {
+            case .index: return QuietGlassTokens.Spacing.indexRowGap
+            case .subpage: return QuietGlassTokens.Spacing.rowGap
+            }
+        }
+    }
+
+    public let icon: String?
+    public let iconTint: Color?
+    public let title: String
+    public let titleColor: Color?
+    public let value: String?
+    public let showsChevron: Bool
+    public let isChecked: Bool
+    public let showDivider: Bool
+    public let density: Density
+    public let action: (() -> Void)?
+
+    public init(
+        icon: String? = nil,
+        iconTint: Color? = nil,
+        title: String,
+        titleColor: Color? = nil,
+        value: String? = nil,
+        showsChevron: Bool = false,
+        isChecked: Bool = false,
+        showDivider: Bool = false,
+        density: Density = .subpage,
+        action: (() -> Void)? = nil
+    ) {
+        self.icon = icon
+        self.iconTint = iconTint
+        self.title = title
+        self.titleColor = titleColor
+        self.value = value
+        self.showsChevron = showsChevron
+        self.isChecked = isChecked
+        self.showDivider = showDivider
+        self.density = density
+        self.action = action
+    }
+
+    public var body: some View {
+        VStack(spacing: 0) {
+            if let action {
+                Button(action: action) {
+                    rowContent
+                }
+                .buttonStyle(.plain)
+            } else {
+                rowContent
+            }
+
+            if showDivider {
+                QuietGlassDivider(
+                    leadingInset: icon != nil
+                        ? QuietGlassTokens.Spacing.dividerInsetWithIcon
+                        : QuietGlassTokens.Spacing.dividerInsetPlain
+                )
+            }
+        }
+    }
+
+    private var rowContent: some View {
+        HStack(spacing: density.gap) {
+            if let icon, let iconTint {
+                QuietGlassIconTile(systemName: icon, tint: iconTint)
+            } else if let icon {
+                Image(systemName: icon)
+                    .font(.system(size: 16, weight: .medium))
+                    .foregroundStyle(titleColor ?? QuietGlassTokens.Colors.accent)
+                    .frame(width: 22)
+            }
+
+            Text(title)
+                .font(.system(size: QuietGlassTokens.Typography.rowTitle, weight: .regular))
+                .tracking(QuietGlassTokens.Typography.rowTitleTracking)
+                .foregroundStyle(titleColor ?? QuietGlassTokens.Colors.textPrimary)
+                .lineLimit(1)
+
+            Spacer(minLength: 8)
+
+            if let value, !value.isEmpty {
+                Text(value)
+                    .font(.system(size: QuietGlassTokens.Typography.rowValue, weight: .regular))
+                    .foregroundStyle(QuietGlassTokens.Colors.textSecondary)
+                    .monospacedDigit()
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+            }
+
+            if isChecked {
+                Image(systemName: "checkmark")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(QuietGlassTokens.Colors.accent)
+            }
+
+            if showsChevron {
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(QuietGlassTokens.Colors.textTertiary.opacity(0.7))
+            }
+        }
+        .padding(.horizontal, QuietGlassTokens.Spacing.rowHorizontal)
+        .padding(.vertical, QuietGlassTokens.Spacing.rowVertical)
+        .frame(minHeight: density.minHeight)
+        .contentShape(Rectangle())
     }
 }
 
@@ -139,17 +405,20 @@ public struct QuietGlassSurfaceModifier: ViewModifier {
     @ViewBuilder
     private func fallbackSurface(content: Content, shape: RoundedRectangle) -> some View {
         content
+            .background(QuietGlassTokens.Colors.glassBackground, in: shape)
             .background(.ultraThinMaterial, in: shape)
             .overlay(
                 shape.strokeBorder(
-                    colorScheme == .dark
-                        ? Color.white.opacity(0.14)
-                        : Color.black.opacity(0.08),
-                    lineWidth: 0.75
+                    QuietGlassTokens.Colors.glassBorder,
+                    lineWidth: QuietGlassTokens.Spacing.dividerWidth
                 )
             )
             .shadow(
-                color: Color.black.opacity(colorScheme == .dark ? 0.35 : 0.08),
+                color: Color.black.opacity(
+                    colorScheme == .dark
+                        ? QuietGlassTokens.Shadow.glassCapsuleAlphaDark
+                        : QuietGlassTokens.Shadow.glassCapsuleAlphaLight
+                ),
                 radius: 16,
                 x: 0,
                 y: 6
@@ -158,7 +427,7 @@ public struct QuietGlassSurfaceModifier: ViewModifier {
 }
 
 /// Crisp capsule glass surface for floating navigation controls (Library top bar, action pills).
-/// Ensures high-contrast separation in light mode on `#F5F6F8`.
+/// Uses `--lg-glass-bg-strong` + `--lg-glass-border` for unmistakable light-mode contrast on `#F2F2F7`.
 public struct QuietGlassCapsuleModifier: ViewModifier {
     public let interactive: Bool
     @Environment(\.colorScheme) private var colorScheme
@@ -177,7 +446,10 @@ public struct QuietGlassCapsuleModifier: ViewModifier {
                 )
                 .overlay(
                     Capsule()
-                        .strokeBorder(QuietGlassColors.hairline, lineWidth: 0.5)
+                        .strokeBorder(
+                            QuietGlassTokens.Colors.glassBorder,
+                            lineWidth: QuietGlassTokens.Spacing.dividerWidth
+                        )
                 )
         } else {
             fallbackCapsule(content: content)
@@ -191,30 +463,32 @@ public struct QuietGlassCapsuleModifier: ViewModifier {
     private func fallbackCapsule(content: Content) -> some View {
         content
             .background(
-                QuietGlassColors.cardBackground.opacity(colorScheme == .dark ? 0.78 : 0.88),
+                QuietGlassTokens.Colors.glassBackgroundStrong,
                 in: Capsule()
             )
             .background(.ultraThinMaterial, in: Capsule())
             .overlay(
                 Capsule().strokeBorder(
-                    colorScheme == .dark
-                        ? Color.white.opacity(0.14)
-                        : Color.black.opacity(0.08),
-                    lineWidth: 0.8
+                    QuietGlassTokens.Colors.glassBorder,
+                    lineWidth: QuietGlassTokens.Spacing.dividerWidth
                 )
             )
             .shadow(
-                color: Color.black.opacity(colorScheme == .dark ? 0.35 : 0.07),
-                radius: 12,
+                color: Color.black.opacity(
+                    colorScheme == .dark
+                        ? QuietGlassTokens.Shadow.glassCapsuleAlphaDark
+                        : QuietGlassTokens.Shadow.glassCapsuleAlphaLight
+                ),
+                radius: QuietGlassTokens.Shadow.glassCapsuleRadius,
                 x: 0,
-                y: 4
+                y: QuietGlassTokens.Shadow.glassCapsuleY
             )
     }
 }
 
 public extension View {
     /// Applies the Quiet Glass surface treatment with graceful iOS 17–18 material fallback.
-    func quietGlassSurface(cornerRadius: CGFloat = 20, interactive: Bool = false) -> some View {
+    func quietGlassSurface(cornerRadius: CGFloat = QuietGlassTokens.Radius.card, interactive: Bool = false) -> some View {
         modifier(QuietGlassSurfaceModifier(cornerRadius: cornerRadius, interactive: interactive))
     }
 
@@ -251,7 +525,7 @@ public struct QuietGlassActionButtonStyle: ButtonStyle {
 
     public init(
         _ variant: Variant,
-        height: CGFloat = 44,
+        height: CGFloat = QuietGlassTokens.Spacing.controlButtonHeight,
         cornerShape: CornerShape = .capsule,
         expandsHorizontally: Bool = true
     ) {
@@ -281,30 +555,30 @@ public struct QuietGlassActionButtonStyle: ButtonStyle {
     }
 
     private var resolvedForeground: Color {
-        guard isEnabled else { return QuietGlassColors.disabledButtonForeground }
+        guard isEnabled else { return QuietGlassTokens.Colors.disabledForeground }
         switch variant {
         case .primary, .success: return .white
-        case .secondary: return QuietGlassColors.inkPrimary
-        case .accentSoft: return QuietGlassColors.accentText
-        case .dangerSoft: return QuietGlassColors.danger
+        case .secondary: return QuietGlassTokens.Colors.textPrimary
+        case .accentSoft: return QuietGlassTokens.Colors.accent
+        case .dangerSoft: return QuietGlassTokens.Colors.red
         }
     }
 
     private var resolvedBackground: Color {
-        guard isEnabled else { return QuietGlassColors.disabledButtonFill }
+        guard isEnabled else { return QuietGlassTokens.Colors.disabledFill }
         switch variant {
-        case .primary: return QuietGlassColors.accentBlue
-        case .secondary: return QuietGlassColors.secondaryButtonFill
-        case .accentSoft: return QuietGlassColors.accentBlueSoft
-        case .success: return QuietGlassColors.success
-        case .dangerSoft: return QuietGlassColors.dangerSoft
+        case .primary: return QuietGlassTokens.Colors.accentFill
+        case .secondary: return QuietGlassTokens.Colors.surfaceSecondary
+        case .accentSoft: return QuietGlassTokens.Colors.accentSoft
+        case .success: return QuietGlassTokens.Colors.green
+        case .dangerSoft: return QuietGlassTokens.Colors.redSoft
         }
     }
 
     private var resolvedBorder: Color? {
-        guard isEnabled else { return QuietGlassColors.disabledButtonBorder }
+        guard isEnabled else { return QuietGlassTokens.Colors.disabledBorder }
         switch variant {
-        case .secondary: return QuietGlassColors.hairline
+        case .secondary: return QuietGlassTokens.Colors.cardBorder
         case .primary, .accentSoft, .success, .dangerSoft: return nil
         }
     }
@@ -324,9 +598,12 @@ public struct QuietGlassActionButtonStyle: ButtonStyle {
         if let stroke {
             switch cornerShape {
             case .capsule:
-                Capsule().strokeBorder(stroke, lineWidth: 0.75)
+                Capsule().strokeBorder(stroke, lineWidth: QuietGlassTokens.Spacing.dividerWidth)
             case .rounded(let radius):
-                RoundedRectangle(cornerRadius: radius, style: .continuous).strokeBorder(stroke, lineWidth: 0.75)
+                RoundedRectangle(cornerRadius: radius, style: .continuous).strokeBorder(
+                    stroke,
+                    lineWidth: QuietGlassTokens.Spacing.dividerWidth
+                )
             }
         }
     }
@@ -359,9 +636,8 @@ public struct QuietGlassSegmentOption<Value: Hashable>: Identifiable {
     }
 }
 
-/// Custom capsule segmented control matching `LiquidSegmented.tsx` with crisp SF Symbols icons
-/// and an animated sliding pill thumb. Unlike UIKit's `UISegmentedControl`, labels can display
-/// both an icon and text cleanly side-by-side.
+/// Custom capsule segmented control matching `LiquidSegmented.tsx` with exact track padding,
+/// crisp SF Symbols icons, and animated sliding pill thumb (`--lg-track-bg` / `--lg-lens-bg`).
 public struct QuietGlassSegmentedControl<Value: Hashable>: View {
     public let options: [QuietGlassSegmentOption<Value>]
     @Binding public var selection: Value
@@ -412,18 +688,28 @@ public struct QuietGlassSegmentedControl<Value: Hashable>: View {
                     .background {
                         if isSelected {
                             Capsule()
-                                .fill(optionDisabled ? QuietGlassColors.disabledButtonFill : QuietGlassColors.segmentThumbFill)
+                                .fill(
+                                    optionDisabled
+                                        ? QuietGlassTokens.Colors.disabledFill
+                                        : QuietGlassTokens.Colors.segmentedThumbBackground
+                                )
                                 .overlay(
                                     Capsule().strokeBorder(
-                                        optionDisabled ? QuietGlassColors.disabledButtonBorder : QuietGlassColors.hairline,
-                                        lineWidth: 0.5
+                                        optionDisabled
+                                            ? QuietGlassTokens.Colors.disabledBorder
+                                            : QuietGlassTokens.Colors.segmentedThumbBorder,
+                                        lineWidth: QuietGlassTokens.Spacing.dividerWidth
                                     )
                                 )
                                 .shadow(
-                                    color: Color.black.opacity(colorScheme == .dark ? 0.35 : 0.08),
-                                    radius: 4,
+                                    color: Color.black.opacity(
+                                        colorScheme == .dark
+                                            ? QuietGlassTokens.Shadow.segmentedThumbAlphaDark
+                                            : QuietGlassTokens.Shadow.segmentedThumbAlphaLight
+                                    ),
+                                    radius: QuietGlassTokens.Shadow.segmentedThumbRadius,
                                     x: 0,
-                                    y: 1.5
+                                    y: QuietGlassTokens.Shadow.segmentedThumbY
                                 )
                                 .matchedGeometryEffect(id: "segmentThumb", in: thumbNamespace)
                         }
@@ -435,15 +721,16 @@ public struct QuietGlassSegmentedControl<Value: Hashable>: View {
                 .accessibilityAddTraits(isSelected ? [.isSelected] : [])
             }
         }
-        .padding(3)
-        .background(Capsule().fill(QuietGlassColors.noteSurface))
-        .overlay(Capsule().strokeBorder(QuietGlassColors.hairline, lineWidth: 0.5))
+        .padding(QuietGlassTokens.Spacing.segmentedTrackPadding)
+        .background(Capsule().fill(QuietGlassTokens.Colors.segmentedTrackBackground))
     }
 
     private func foregroundColor(isSelected: Bool, isDisabled: Bool) -> Color {
         if isDisabled {
-            return QuietGlassColors.disabledButtonForeground
+            return QuietGlassTokens.Colors.disabledForeground
         }
-        return isSelected ? QuietGlassColors.inkPrimary : QuietGlassColors.inkSecondary
+        return isSelected
+            ? QuietGlassTokens.Colors.segmentedThumbText
+            : QuietGlassTokens.Colors.textSecondary
     }
 }

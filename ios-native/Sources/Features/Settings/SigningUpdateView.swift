@@ -66,7 +66,7 @@ struct SigningUpdateView: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 22) {
+            VStack(alignment: .leading, spacing: QuietGlassTokens.Spacing.sectionGap) {
                 if !signer.isSignerLinked {
                     bannerView(ok: false, text: l10n.t("signing.unlinked_banner"))
                 }
@@ -228,7 +228,7 @@ struct SigningUpdateView: View {
             .padding(.vertical, 11)
             .frame(minHeight: 50)
 
-            SettingsRowDivider(leadingInset: 14)
+            SettingsRowDivider(leadingInset: QuietGlassTokens.Spacing.dividerInsetPlain)
 
             // 更新通道：正式版 / 快照版
             VStack(alignment: .leading, spacing: 8) {
@@ -261,7 +261,7 @@ struct SigningUpdateView: View {
             .padding(.horizontal, 14)
             .padding(.vertical, 12)
 
-            SettingsRowDivider(leadingInset: 14)
+            SettingsRowDivider(leadingInset: QuietGlassTokens.Spacing.dividerInsetPlain)
 
             // 最新版本 + 官方 SHA-256 校验状态标签
             HStack(alignment: .center) {
@@ -335,7 +335,7 @@ struct SigningUpdateView: View {
             .frame(minHeight: 54)
 
             if signer.isSnapshotWaitingForStable {
-                SettingsRowDivider(leadingInset: 14)
+                SettingsRowDivider(leadingInset: QuietGlassTokens.Spacing.dividerInsetPlain)
                 Text(l10n.format("signing.snapshot_waiting_stable", IosSignerService.currentAppVersion))
                     .font(.caption)
                     .foregroundStyle(QuietGlassColors.inkSecondary)
@@ -344,7 +344,7 @@ struct SigningUpdateView: View {
                     .padding(.vertical, 10)
             }
 
-            SettingsRowDivider(leadingInset: 14)
+            SettingsRowDivider(leadingInset: QuietGlassTokens.Spacing.dividerInsetPlain)
 
             // 启动时自动静默检查更新开关
             Toggle(l10n.t("signing.auto_check_launch"), isOn: $signer.autoCheckOnLaunch)
@@ -355,7 +355,7 @@ struct SigningUpdateView: View {
                 .padding(.vertical, 11)
                 .frame(minHeight: 50)
 
-            SettingsRowDivider(leadingInset: 14)
+            SettingsRowDivider(leadingInset: QuietGlassTokens.Spacing.dividerInsetPlain)
 
             // 安装签名有效期至
             HStack {
@@ -503,7 +503,7 @@ struct SigningUpdateView: View {
                 }
                 .padding(14)
 
-                SettingsRowDivider(leadingInset: 56)
+                SettingsRowDivider(leadingInset: QuietGlassTokens.Spacing.dividerInsetWithIcon)
 
                 // 从文件选择 IPA 更新 / 安装
                 Button {
@@ -678,7 +678,7 @@ struct SigningUpdateView: View {
             }
             .padding(14)
 
-            SettingsRowDivider(leadingInset: 14)
+            SettingsRowDivider(leadingInset: QuietGlassTokens.Spacing.dividerInsetPlain)
 
             // 高级参数披露区（默认折叠）
             DisclosureGroup(isExpanded: $isAdvancedExpanded) {

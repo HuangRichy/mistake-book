@@ -5,6 +5,7 @@ struct LibraryView: View {
     @Environment(AppRouter.self) private var router
     @Environment(AppLocalization.self) private var l10n
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.colorScheme) private var colorScheme
 
     @State private var searchText: String = ""
     @State private var selectedSubject: String = "__all__"
@@ -172,17 +173,17 @@ struct LibraryView: View {
                 HStack(spacing: 6) {
                     Image(systemName: "folder")
                         .font(.system(size: 15, weight: .medium))
-                        .foregroundStyle(QuietGlassColors.accentText)
+                        .foregroundStyle(QuietGlassTokens.Colors.accent)
                     Text(activeFolderTitle)
                         .font(.system(size: 15, weight: .semibold))
-                        .foregroundStyle(QuietGlassColors.inkPrimary)
+                        .foregroundStyle(QuietGlassTokens.Colors.textPrimary)
                         .lineLimit(1)
                     Image(systemName: "chevron.down")
                         .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(QuietGlassColors.inkSecondary)
+                        .foregroundStyle(QuietGlassTokens.Colors.textSecondary)
                 }
                 .padding(.horizontal, 14)
-                .frame(minHeight: 40)
+                .frame(minHeight: QuietGlassTokens.Spacing.topCapsuleHeight)
                 .quietGlassCapsule(interactive: true)
             }
             .buttonStyle(.plain)
@@ -197,7 +198,7 @@ struct LibraryView: View {
                         }
                     }
                     .font(.system(size: 15, weight: .medium))
-                    .foregroundStyle(QuietGlassColors.accentText)
+                    .foregroundStyle(QuietGlassTokens.Colors.accent)
                     .padding(.horizontal, 14)
                     .frame(height: 36)
                 } else {
@@ -209,16 +210,16 @@ struct LibraryView: View {
                     .font(.system(size: 14.5, weight: .medium))
                     .foregroundStyle(
                         filteredQuestions.isEmpty
-                            ? QuietGlassColors.inkPrimary.opacity(0.38)
-                            : QuietGlassColors.inkPrimary
+                            ? QuietGlassTokens.Colors.textPrimary.opacity(0.38)
+                            : QuietGlassTokens.Colors.textPrimary
                     )
                     .disabled(filteredQuestions.isEmpty)
                     .padding(.horizontal, 12)
                     .frame(height: 36)
 
                     Rectangle()
-                        .fill(QuietGlassColors.hairline)
-                        .frame(width: 1, height: 16)
+                        .fill(QuietGlassTokens.Colors.separator)
+                        .frame(width: QuietGlassTokens.Spacing.dividerWidth, height: 16)
 
                     Button {
                         let ids = filteredQuestions.map(\.id)
@@ -228,8 +229,8 @@ struct LibraryView: View {
                             .font(.system(size: 16.5, weight: .medium))
                             .foregroundStyle(
                                 filteredQuestions.isEmpty
-                                    ? QuietGlassColors.inkPrimary.opacity(0.55)
-                                    : QuietGlassColors.inkPrimary
+                                    ? QuietGlassTokens.Colors.textPrimary.opacity(0.55)
+                                    : QuietGlassTokens.Colors.textPrimary
                             )
                             .frame(width: 38, height: 36)
                     }
@@ -239,7 +240,7 @@ struct LibraryView: View {
                 }
             }
             .padding(.horizontal, 2)
-            .frame(minHeight: 40)
+            .frame(minHeight: QuietGlassTokens.Spacing.topCapsuleHeight)
             .quietGlassCapsule(interactive: true)
         }
     }
@@ -248,14 +249,14 @@ struct LibraryView: View {
         HStack(spacing: 10) {
             Image(systemName: "magnifyingglass")
                 .font(.system(size: 15, weight: .medium))
-                .foregroundStyle(QuietGlassColors.inkSecondary)
+                .foregroundStyle(QuietGlassTokens.Colors.textTertiary)
 
             TextField(
                 l10n.t("library.search_placeholder"),
                 text: $searchText
             )
             .font(.system(size: 15))
-            .foregroundStyle(QuietGlassColors.inkPrimary)
+            .foregroundStyle(QuietGlassTokens.Colors.textPrimary)
             .submitLabel(.search)
 
             if !searchText.isEmpty {
@@ -263,18 +264,26 @@ struct LibraryView: View {
                     searchText = ""
                 } label: {
                     Image(systemName: "xmark.circle.fill")
-                        .foregroundStyle(QuietGlassColors.inkSecondary)
+                        .foregroundStyle(QuietGlassTokens.Colors.textTertiary)
                 }
                 .buttonStyle(.plain)
             }
         }
         .padding(.horizontal, 14)
-        .frame(height: 44)
-        .background(QuietGlassColors.cardBackground, in: Capsule())
+        .frame(height: QuietGlassTokens.Spacing.searchBarHeight)
+        .background(QuietGlassTokens.Colors.surface, in: Capsule())
         .overlay(
-            Capsule().strokeBorder(QuietGlassColors.hairline, lineWidth: 0.75)
+            Capsule().strokeBorder(
+                QuietGlassTokens.Colors.cardBorder,
+                lineWidth: QuietGlassTokens.Spacing.dividerWidth
+            )
         )
-        .shadow(color: Color.black.opacity(0.03), radius: 8, x: 0, y: 2)
+        .shadow(
+            color: QuietGlassTokens.Colors.cardShadowColor.opacity(colorScheme == .dark ? 0 : 1),
+            radius: QuietGlassTokens.Shadow.cardRadius,
+            x: 0,
+            y: QuietGlassTokens.Shadow.cardY
+        )
     }
 
     private var subjectFilterRow: some View {
@@ -312,24 +321,34 @@ struct LibraryView: View {
         Button(action: action) {
             HStack(spacing: 5) {
                 Text(title)
-                    .font(.system(size: 14, weight: isActive ? .semibold : .medium))
+                    .font(.system(size: QuietGlassTokens.Typography.chip, weight: .medium))
                 if count > 0 {
                     Text("\(count)")
-                        .font(.system(size: 12, weight: .medium).monospacedDigit())
-                        .opacity(isActive ? 0.78 : 0.55)
+                        .font(.system(size: QuietGlassTokens.Typography.chipCount, weight: .medium).monospacedDigit())
+                        .foregroundStyle(
+                            isActive
+                                ? QuietGlassTokens.Colors.chipActiveForeground.opacity(0.60)
+                                : QuietGlassTokens.Colors.textTertiary
+                        )
                 }
             }
-            .foregroundStyle(isActive ? QuietGlassColors.activePillForeground : QuietGlassColors.inkPrimary)
+            .foregroundStyle(
+                isActive
+                    ? QuietGlassTokens.Colors.chipActiveForeground
+                    : QuietGlassTokens.Colors.textPrimary
+            )
             .padding(.horizontal, 14)
-            .padding(.vertical, 7)
+            .frame(height: 32)
             .background(
-                isActive ? QuietGlassColors.activePillBackground : QuietGlassColors.cardBackground,
+                isActive
+                    ? QuietGlassTokens.Colors.chipActiveBackground
+                    : QuietGlassTokens.Colors.surface,
                 in: Capsule()
             )
             .overlay(
                 Capsule().strokeBorder(
-                    isActive ? Color.clear : QuietGlassColors.hairline,
-                    lineWidth: 0.75
+                    isActive ? Color.clear : QuietGlassTokens.Colors.cardBorder,
+                    lineWidth: QuietGlassTokens.Spacing.dividerWidth
                 )
             )
         }
@@ -340,8 +359,8 @@ struct LibraryView: View {
         let allSelected = !filteredQuestions.isEmpty && selectedIds.count == filteredQuestions.count
         return HStack {
             Text(l10n.format("library.question_count", filteredQuestions.count))
-                .font(.system(size: 13, weight: .regular).monospacedDigit())
-                .foregroundStyle(QuietGlassColors.inkSecondary)
+                .font(.system(size: QuietGlassTokens.Typography.meta, weight: .regular).monospacedDigit())
+                .foregroundStyle(QuietGlassTokens.Colors.textSecondary)
 
             Spacer()
 
@@ -360,13 +379,14 @@ struct LibraryView: View {
                     Image(systemName: allSelected ? "checkmark.square.fill" : "square")
                         .font(.system(size: 14, weight: .medium))
                     Text(allSelected ? l10n.t("library.deselect_all") : l10n.t("library.select_all"))
-                        .font(.system(size: 13.5, weight: .medium))
+                        .font(.system(size: QuietGlassTokens.Typography.chip, weight: .medium))
                 }
-                .foregroundStyle(QuietGlassColors.accentText)
+                .foregroundStyle(QuietGlassTokens.Colors.accent)
             }
             .buttonStyle(.plain)
         }
         .padding(.horizontal, 4)
+        .frame(minHeight: 28)
         .padding(.top, 2)
     }
 
@@ -404,7 +424,7 @@ struct LibraryView: View {
             isSelecting: isSelecting,
             isSelected: isSelected
         )
-        .contentShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .contentShape(RoundedRectangle(cornerRadius: QuietGlassTokens.Radius.card, style: .continuous))
         .onTapGesture {
             if isSelecting {
                 toggleSelection(question.id)
@@ -424,16 +444,17 @@ struct LibraryView: View {
         VStack(spacing: 14) {
             Image(systemName: "book")
                 .font(.system(size: 38, weight: .light))
-                .foregroundStyle(QuietGlassColors.accentBlue)
+                .foregroundStyle(QuietGlassTokens.Colors.accent)
                 .padding(.bottom, 2)
 
             Text(l10n.t("library.empty_title"))
-                .font(.title3.weight(.semibold))
-                .foregroundStyle(QuietGlassColors.inkPrimary)
+                .font(.system(size: 22, weight: .semibold))
+                .tracking(-0.44)
+                .foregroundStyle(QuietGlassTokens.Colors.textPrimary)
 
             Text(l10n.t("library.empty_subtitle"))
-                .font(.subheadline)
-                .foregroundStyle(QuietGlassColors.inkSecondary)
+                .font(.system(size: 15))
+                .foregroundStyle(QuietGlassTokens.Colors.textSecondary)
                 .multilineTextAlignment(.center)
                 .padding(.horizontal, 12)
 
@@ -441,11 +462,11 @@ struct LibraryView: View {
                 router.selectedTab = .capture
             } label: {
                 Text(l10n.t("library.go_capture"))
-                    .font(.subheadline.weight(.semibold))
+                    .font(.system(size: 15, weight: .semibold))
                     .foregroundStyle(.white)
                     .padding(.horizontal, 24)
-                    .frame(height: 44)
-                    .background(QuietGlassColors.accentBlue, in: Capsule())
+                    .frame(height: QuietGlassTokens.Spacing.controlButtonHeight)
+                    .background(QuietGlassTokens.Colors.accentFill, in: Capsule())
             }
             .padding(.top, 4)
         }
@@ -453,42 +474,65 @@ struct LibraryView: View {
         .padding(.horizontal, 20)
         .frame(maxWidth: .infinity)
         .background(
-            QuietGlassColors.cardBackground,
-            in: RoundedRectangle(cornerRadius: 24, style: .continuous)
+            QuietGlassTokens.Colors.surface,
+            in: RoundedRectangle(cornerRadius: QuietGlassTokens.Radius.card, style: .continuous)
         )
         .overlay(
-            RoundedRectangle(cornerRadius: 24, style: .continuous)
-                .strokeBorder(QuietGlassColors.hairline, lineWidth: 0.75)
+            RoundedRectangle(cornerRadius: QuietGlassTokens.Radius.card, style: .continuous)
+                .strokeBorder(
+                    QuietGlassTokens.Colors.cardBorder,
+                    lineWidth: QuietGlassTokens.Spacing.dividerWidth
+                )
+        )
+        .shadow(
+            color: QuietGlassTokens.Colors.cardShadowColor.opacity(colorScheme == .dark ? 0 : 1),
+            radius: QuietGlassTokens.Shadow.cardRadius,
+            x: 0,
+            y: QuietGlassTokens.Shadow.cardY
         )
     }
 
-    // MARK: - Floating Batch Action Bar (aligned with IMG_2669.heic)
+    // MARK: - Floating Batch Action Bar (1:1 port of `.lg-selection-bar` in LibraryPage.tsx)
 
     private var floatingBatchActionBar: some View {
-        HStack(spacing: 10) {
+        HStack(spacing: 4) {
+            Button {
+                withAnimation(.snappy(duration: 0.22)) {
+                    exitSelectionMode()
+                }
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(QuietGlassTokens.Colors.textSecondary)
+                    .frame(width: 44, height: 44)
+                    .contentShape(Circle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(l10n.t("library.deselect_all"))
+
             Button {
                 showMoveSheet = true
             } label: {
-                Label(l10n.t("library.batch_move"), systemImage: "folder")
-                    .font(.system(size: 14, weight: .medium))
-                    .foregroundStyle(QuietGlassColors.inkPrimary)
-                    .padding(.horizontal, 14)
-                    .frame(height: 40)
-                    .quietGlassCapsule(interactive: true)
+                Image(systemName: "folder")
+                    .font(.system(size: 18, weight: .medium))
+                    .foregroundStyle(QuietGlassTokens.Colors.textPrimary)
+                    .frame(width: 44, height: 44)
+                    .contentShape(Circle())
             }
             .buttonStyle(.plain)
+            .accessibilityLabel(l10n.t("library.batch_move"))
 
             Button {
                 showDeleteConfirm = true
             } label: {
-                Label("\(l10n.t("library.batch_delete")) (\(selectedIds.count))", systemImage: "trash")
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 16)
-                    .frame(height: 40)
-                    .background(QuietGlassColors.danger, in: Capsule())
+                Image(systemName: "trash")
+                    .font(.system(size: 18, weight: .medium))
+                    .foregroundStyle(QuietGlassTokens.Colors.red)
+                    .frame(width: 44, height: 44)
+                    .contentShape(Circle())
             }
             .buttonStyle(.plain)
+            .accessibilityLabel("\(l10n.t("library.batch_delete")) (\(selectedIds.count))")
 
             Button {
                 let ordered = filteredQuestions
@@ -496,15 +540,45 @@ struct LibraryView: View {
                     .map(\.id)
                 router.openPrintPreview(questionIds: ordered)
             } label: {
-                Label("\(l10n.t("library.batch_print")) (\(selectedIds.count))", systemImage: "printer")
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 16)
-                    .frame(height: 40)
-                    .background(QuietGlassColors.accentBlue, in: Capsule())
+                HStack(spacing: 6) {
+                    Image(systemName: "printer")
+                        .font(.system(size: 15, weight: .semibold))
+                    Text("\(l10n.t("library.batch_print")) (\(selectedIds.count))")
+                        .font(.system(size: 15, weight: .semibold).monospacedDigit())
+                        .lineLimit(1)
+                }
+                .foregroundStyle(.white)
+                .padding(.horizontal, 16)
+                .frame(maxWidth: .infinity)
+                .frame(height: 44)
+                .background(QuietGlassTokens.Colors.accentFill, in: Capsule())
             }
             .buttonStyle(.plain)
+            .padding(.leading, 4)
         }
+        .padding(QuietGlassTokens.Spacing.selectionBarPadding)
+        .frame(maxWidth: QuietGlassTokens.Spacing.selectionBarMaxWidth)
+        .background(
+            QuietGlassTokens.Colors.selectionBarBackground,
+            in: Capsule()
+        )
+        .background(.ultraThinMaterial, in: Capsule())
+        .overlay(
+            Capsule().strokeBorder(
+                QuietGlassTokens.Colors.glassBorder,
+                lineWidth: QuietGlassTokens.Spacing.dividerWidth
+            )
+        )
+        .shadow(
+            color: Color.black.opacity(
+                colorScheme == .dark
+                    ? QuietGlassTokens.Shadow.selectionBarAlphaDark
+                    : QuietGlassTokens.Shadow.selectionBarAlphaLight
+            ),
+            radius: QuietGlassTokens.Shadow.selectionBarRadius,
+            x: 0,
+            y: QuietGlassTokens.Shadow.selectionBarY
+        )
     }
 
     // MARK: - Computed & Actions
@@ -603,34 +677,72 @@ private struct MoveToFolderSheet: View {
 
     var body: some View {
         NavigationStack {
-            List {
-                Button {
-                    onSelect(nil)
-                } label: {
-                    Label(l10n.t("library.unfiled"), systemImage: "folder.badge.questionmark")
-                        .foregroundStyle(QuietGlassColors.inkPrimary)
-                }
-
-                ForEach(folders, id: \.id) { folder in
-                    Button {
-                        onSelect(folder.id)
-                    } label: {
-                        Label(folder.name, systemImage: "folder")
-                            .foregroundStyle(QuietGlassColors.inkPrimary)
-                    }
-                }
-
-                Section(l10n.t("library.new_folder")) {
-                    HStack {
-                        TextField(l10n.t("library.folder_name"), text: $newName)
-                        Button(l10n.t("common.save")) {
-                            onCreateFolder(newName)
-                            newName = ""
+            ScrollView {
+                VStack(alignment: .leading, spacing: QuietGlassTokens.Spacing.sectionGap) {
+                    QuietGlassCard {
+                        QuietGlassRow(
+                            icon: "folder.badge.questionmark",
+                            iconTint: QuietGlassTokens.Colors.iconGray,
+                            title: l10n.t("library.unfiled"),
+                            showsChevron: true,
+                            showDivider: !folders.isEmpty
+                        ) {
+                            onSelect(nil)
                         }
-                        .disabled(newName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+
+                        ForEach(Array(folders.enumerated()), id: \.element.id) { index, folder in
+                            QuietGlassRow(
+                                icon: "folder",
+                                iconTint: QuietGlassTokens.Colors.iconBlue,
+                                title: folder.name,
+                                showsChevron: true,
+                                showDivider: index < folders.count - 1
+                            ) {
+                                onSelect(folder.id)
+                            }
+                        }
+                    }
+
+                    VStack(alignment: .leading, spacing: 0) {
+                        QuietGlassSectionHeader(
+                            title: l10n.t("library.new_folder"),
+                            style: .subpage
+                        )
+                        QuietGlassCard {
+                            HStack(spacing: 10) {
+                                TextField(l10n.t("library.folder_name"), text: $newName)
+                                    .font(.system(size: QuietGlassTokens.Typography.rowTitle))
+                                    .foregroundStyle(QuietGlassTokens.Colors.textPrimary)
+
+                                Button {
+                                    onCreateFolder(newName)
+                                    newName = ""
+                                } label: {
+                                    Text(l10n.t("common.save"))
+                                        .font(.system(size: 14, weight: .semibold))
+                                        .padding(.horizontal, 16)
+                                }
+                                .buttonStyle(
+                                    QuietGlassActionButtonStyle(
+                                        .primary,
+                                        height: 36,
+                                        expandsHorizontally: false
+                                    )
+                                )
+                                .disabled(newName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                            }
+                            .padding(.horizontal, QuietGlassTokens.Spacing.rowHorizontal)
+                            .padding(.vertical, 10)
+                            .frame(minHeight: QuietGlassTokens.Spacing.rowMinHeight)
+                        }
                     }
                 }
+                .padding(.horizontal, QuietGlassTokens.Spacing.pageHorizontal)
+                .padding(.top, 12)
+                .padding(.bottom, 28)
             }
+            .background(QuietGlassTokens.Colors.pageBackground.ignoresSafeArea())
+            .topScrollEdgeOverlay(style: .subpage)
             .navigationTitle(l10n.t("library.move_to_folder"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

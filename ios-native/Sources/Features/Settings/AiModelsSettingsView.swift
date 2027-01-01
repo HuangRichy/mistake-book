@@ -46,7 +46,7 @@ struct AiModelsSettingsView: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 18) {
+            VStack(alignment: .leading, spacing: QuietGlassTokens.Spacing.sectionGap) {
                 // Protocol Switch
                 SettingsGroupCard(title: l10n.t("ai.protocol_header")) {
                     VStack(alignment: .leading, spacing: 12) {

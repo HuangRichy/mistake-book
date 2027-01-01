@@ -211,44 +211,71 @@ struct CaptureWorkbenchView: View {
                     .background(QuietGlassColors.dangerSoft)
             }
 
-            List {
-                ForEach(draftStore.pages) { page in
-                    DraftPageRowView(
-                        page: page,
-                        onOpenBBox: { editingBBoxPage = page },
-                        onOpenEraser: { erasingPage = page },
-                        onReanalyze: {
-                            Task { await coordinator.analyzePages(pageIds: [page.id]) }
-                        }
-                    )
-                    .listRowBackground(QuietGlassColors.cardBackground)
-                    .listRowSeparatorTint(QuietGlassColors.hairline)
-                }
-                .onMove { source, destination in
-                    draftStore.movePages(from: source, to: destination)
-                }
-                .onDelete { offsets in
-                    let ids = offsets.map { draftStore.pages[$0].id }
-                    draftStore.removePages(ids: Set(ids))
-                }
-
-                Section {
-                    Button(role: .destructive) {
-                        draftStore.clearAll()
-                    } label: {
-                        HStack {
-                            Spacer()
-                            Text(l10n.t("capture.clear_all_drafts"))
-                                .font(.system(size: 14, weight: .medium))
-                            Spacer()
+            ScrollView {
+                LazyVStack(spacing: 12) {
+                    ForEach(Array(draftStore.pages.enumerated()), id: \.element.id) { index, page in
+                        QuietGlassCard {
+                            DraftPageRowView(
+                                page: page,
+                                isReordering: isEditingQueueOrder,
+                                canMoveUp: index > 0,
+                                canMoveDown: index < draftStore.pages.count - 1,
+                                onOpenBBox: { editingBBoxPage = page },
+                                onOpenEraser: { erasingPage = page },
+                                onReanalyze: {
+                                    Task { await coordinator.analyzePages(pageIds: [page.id]) }
+                                },
+                                onMoveUp: {
+                                    guard index > 0 else { return }
+                                    withAnimation(.snappy(duration: 0.2)) {
+                                        draftStore.movePages(
+                                            from: IndexSet(integer: index),
+                                            to: index - 1
+                                        )
+                                    }
+                                },
+                                onMoveDown: {
+                                    guard index < draftStore.pages.count - 1 else { return }
+                                    withAnimation(.snappy(duration: 0.2)) {
+                                        draftStore.movePages(
+                                            from: IndexSet(integer: index),
+                                            to: index + 2
+                                        )
+                                    }
+                                },
+                                onDelete: {
+                                    withAnimation(.snappy(duration: 0.2)) {
+                                        draftStore.removePages(ids: [page.id])
+                                    }
+                                }
+                            )
+                            .padding(.horizontal, QuietGlassTokens.Spacing.questionCardPadding)
+                            .padding(.vertical, 14)
                         }
                     }
-                    .listRowBackground(QuietGlassColors.cardBackground)
+
+                    QuietGlassCard {
+                        Button(role: .destructive) {
+                            draftStore.clearAll()
+                        } label: {
+                            HStack {
+                                Spacer()
+                                Text(l10n.t("capture.clear_all_drafts"))
+                                    .font(.system(size: 14.5, weight: .medium))
+                                    .foregroundStyle(QuietGlassTokens.Colors.red)
+                                Spacer()
+                            }
+                            .frame(minHeight: QuietGlassTokens.Spacing.rowMinHeight)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    .padding(.top, 4)
                 }
+                .padding(.horizontal, QuietGlassTokens.Spacing.pageHorizontal)
+                .padding(.top, 8)
+                .padding(.bottom, 16)
             }
-            .listStyle(.insetGrouped)
-            .scrollContentBackground(.hidden)
-            .environment(\.editMode, .constant(isEditingQueueOrder ? .active : .inactive))
 
             stickyBottomBar
         }
@@ -336,9 +363,15 @@ struct CaptureWorkbenchView: View {
 private struct DraftPageRowView: View {
     @Environment(AppLocalization.self) private var l10n
     let page: CaptureDraftPage
+    let isReordering: Bool
+    let canMoveUp: Bool
+    let canMoveDown: Bool
     let onOpenBBox: () -> Void
     let onOpenEraser: () -> Void
     let onReanalyze: () -> Void
+    let onMoveUp: () -> Void
+    let onMoveDown: () -> Void
+    let onDelete: () -> Void
 
     @State private var thumbnail: UIImage?
 
@@ -352,10 +385,10 @@ private struct DraftPageRowView: View {
                             .aspectRatio(contentMode: .fill)
                     } else {
                         RoundedRectangle(cornerRadius: 10, style: .continuous)
-                            .fill(QuietGlassColors.noteSurface)
+                            .fill(QuietGlassTokens.Colors.surfaceSecondary)
                             .overlay(
                                 Image(systemName: "doc")
-                                    .foregroundStyle(QuietGlassColors.inkSecondary)
+                                    .foregroundStyle(QuietGlassTokens.Colors.textSecondary)
                             )
                     }
                 }
@@ -363,31 +396,72 @@ private struct DraftPageRowView: View {
                 .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                 .overlay(
                     RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .strokeBorder(QuietGlassColors.hairline, lineWidth: 0.75)
+                        .strokeBorder(QuietGlassTokens.Colors.cardBorder, lineWidth: QuietGlassTokens.Spacing.dividerWidth)
                 )
 
                 VStack(alignment: .leading, spacing: 5) {
                     HStack(spacing: 6) {
                         Text(page.displayName)
                             .font(.system(size: 15, weight: .semibold))
-                            .foregroundStyle(QuietGlassColors.inkPrimary)
+                            .foregroundStyle(QuietGlassTokens.Colors.textPrimary)
                             .lineLimit(1)
                         statusBadge
                     }
 
                     Text(detailSummary)
                         .font(.system(size: 13, weight: .regular))
-                        .foregroundStyle(QuietGlassColors.inkSecondary)
+                        .foregroundStyle(QuietGlassTokens.Colors.textSecondary)
                         .lineLimit(2)
 
                     if page.cleanedImageFilename != nil {
                         Label(l10n.t("capture.mask_applied"), systemImage: "eraser.fill")
                             .font(.system(size: 11, weight: .medium))
-                            .foregroundStyle(QuietGlassColors.accentBlue)
+                            .foregroundStyle(QuietGlassTokens.Colors.accent)
                     }
                 }
 
                 Spacer(minLength: 4)
+
+                if isReordering {
+                    HStack(spacing: 6) {
+                        Button(action: onMoveUp) {
+                            Image(systemName: "arrow.up")
+                                .font(.system(size: 13, weight: .semibold))
+                                .frame(width: 32, height: 32)
+                                .background(QuietGlassTokens.Colors.surfaceSecondary, in: Circle())
+                                .foregroundStyle(
+                                    canMoveUp
+                                        ? QuietGlassTokens.Colors.textPrimary
+                                        : QuietGlassTokens.Colors.textQuaternary
+                                )
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(!canMoveUp)
+
+                        Button(action: onMoveDown) {
+                            Image(systemName: "arrow.down")
+                                .font(.system(size: 13, weight: .semibold))
+                                .frame(width: 32, height: 32)
+                                .background(QuietGlassTokens.Colors.surfaceSecondary, in: Circle())
+                                .foregroundStyle(
+                                    canMoveDown
+                                        ? QuietGlassTokens.Colors.textPrimary
+                                        : QuietGlassTokens.Colors.textQuaternary
+                                )
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(!canMoveDown)
+
+                        Button(action: onDelete) {
+                            Image(systemName: "trash")
+                                .font(.system(size: 13, weight: .semibold))
+                                .frame(width: 32, height: 32)
+                                .background(QuietGlassTokens.Colors.redSoft, in: Circle())
+                                .foregroundStyle(QuietGlassTokens.Colors.red)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
             }
 
             HStack(spacing: 8) {
@@ -396,8 +470,8 @@ private struct DraftPageRowView: View {
                         .font(.system(size: 13, weight: .medium))
                         .padding(.horizontal, 11)
                         .padding(.vertical, 6)
-                        .background(Capsule().fill(QuietGlassColors.accentBlueSoft))
-                        .foregroundStyle(QuietGlassColors.accentText)
+                        .background(Capsule().fill(QuietGlassTokens.Colors.accentSoft))
+                        .foregroundStyle(QuietGlassTokens.Colors.accent)
                 }
                 .buttonStyle(.plain)
 
@@ -406,8 +480,8 @@ private struct DraftPageRowView: View {
                         .font(.system(size: 13, weight: .medium))
                         .padding(.horizontal, 11)
                         .padding(.vertical, 6)
-                        .background(Capsule().fill(QuietGlassColors.noteSurface))
-                        .foregroundStyle(QuietGlassColors.inkPrimary)
+                        .background(Capsule().fill(QuietGlassTokens.Colors.surfaceSecondary))
+                        .foregroundStyle(QuietGlassTokens.Colors.textPrimary)
                 }
                 .buttonStyle(.plain)
 
@@ -416,11 +490,15 @@ private struct DraftPageRowView: View {
                 if page.status == .error {
                     Button(l10n.t("common.retry"), action: onReanalyze)
                         .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(QuietGlassColors.danger)
+                        .foregroundStyle(QuietGlassTokens.Colors.red)
                 }
             }
         }
-        .padding(.vertical, 4)
+        .contextMenu {
+            Button(role: .destructive, action: onDelete) {
+                Label(l10n.t("common.delete"), systemImage: "trash")
+            }
+        }
         .task(id: page.cleanedImageFilename ?? page.imageFilename) {
             thumbnail = CaptureDraftStore.shared.loadThumbnail(for: page, maxPixelSize: 180)
         }
@@ -429,11 +507,11 @@ private struct DraftPageRowView: View {
     private var statusBadge: some View {
         let color: Color = {
             switch page.status {
-            case .queued: return QuietGlassColors.inkSecondary
-            case .processing: return QuietGlassColors.accentBlue
-            case .ready: return QuietGlassColors.accentBlue
-            case .recognized: return QuietGlassColors.success
-            case .error: return QuietGlassColors.danger
+            case .queued: return QuietGlassTokens.Colors.textSecondary
+            case .processing: return QuietGlassTokens.Colors.accent
+            case .ready: return QuietGlassTokens.Colors.accent
+            case .recognized: return QuietGlassTokens.Colors.green
+            case .error: return QuietGlassTokens.Colors.red
             }
         }()
         return Text(page.status.displayLabel(l10n: l10n))

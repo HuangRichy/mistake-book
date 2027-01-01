@@ -151,11 +151,15 @@ struct RootTabView: View {
                         Text(tabTitle(tab))
                             .font(.system(size: 10, weight: isActive ? .semibold : .medium))
                     }
-                    .foregroundStyle(isActive ? QuietGlassColors.accentText : QuietGlassColors.inkSecondary)
+                    .foregroundStyle(
+                        isActive
+                            ? QuietGlassTokens.Colors.accent
+                            : QuietGlassTokens.Colors.textSecondary
+                    )
                     .frame(width: 58, height: 54)
                     .background(
-                        isActive ? QuietGlassColors.accentBlueSoft : Color.clear,
-                        in: RoundedRectangle(cornerRadius: 16, style: .continuous)
+                        isActive ? QuietGlassTokens.Colors.tabLensBackground : Color.clear,
+                        in: RoundedRectangle(cornerRadius: QuietGlassTokens.Radius.inner, style: .continuous)
                     )
                 }
                 .buttonStyle(.plain)

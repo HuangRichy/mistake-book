@@ -13,7 +13,7 @@ struct AppearanceLanguageSettingsView: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 22) {
+            VStack(alignment: .leading, spacing: QuietGlassTokens.Spacing.sectionGap) {
                 // 1. 主题外观（带 SF Symbols 图标的分段控制器）
                 SettingsGroupCard(title: l10n.t("appearance.theme_header")) {
                     QuietGlassSegmentedControl(
@@ -34,68 +34,51 @@ struct AppearanceLanguageSettingsView: View {
                     Button {
                         l10n.setPreference(AppLocalization.autoPreference)
                     } label: {
-                        HStack(spacing: 12) {
+                        HStack(spacing: QuietGlassTokens.Spacing.rowGap) {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(l10n.t("appearance.language_auto"))
-                                    .font(.system(size: 16))
-                                    .foregroundStyle(QuietGlassColors.inkPrimary)
+                                    .font(.system(size: QuietGlassTokens.Typography.rowTitle))
+                                    .tracking(QuietGlassTokens.Typography.rowTitleTracking)
+                                    .foregroundStyle(QuietGlassTokens.Colors.textPrimary)
                                 Text(l10n.format("appearance.language_auto_desc", l10n.shortLabel(for: resolvedSystemDisplayCode)))
-                                    .font(.footnote)
-                                    .foregroundStyle(QuietGlassColors.inkSecondary)
+                                    .font(.system(size: QuietGlassTokens.Typography.meta))
+                                    .foregroundStyle(QuietGlassTokens.Colors.textSecondary)
                             }
                             Spacer()
                             if l10n.preference == AppLocalization.autoPreference {
                                 Image(systemName: "checkmark")
                                     .font(.system(size: 15, weight: .semibold))
-                                    .foregroundStyle(QuietGlassColors.accentBlue)
+                                    .foregroundStyle(QuietGlassTokens.Colors.accent)
                             }
                         }
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 11)
-                        .frame(minHeight: 50)
+                        .padding(.horizontal, QuietGlassTokens.Spacing.rowHorizontal)
+                        .padding(.vertical, QuietGlassTokens.Spacing.rowVertical)
+                        .frame(minHeight: QuietGlassTokens.Spacing.rowMinHeight)
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
 
                     ForEach(AppLocaleOption.allCases) { locale in
-                        SettingsRowDivider(leadingInset: 14)
-                        Button {
+                        QuietGlassDivider(leadingInset: QuietGlassTokens.Spacing.dividerInsetPlain)
+                        QuietGlassRow(
+                            title: locale.displayName,
+                            isChecked: l10n.preference == locale.rawValue,
+                            showDivider: false,
+                            density: .subpage
+                        ) {
                             l10n.setPreference(locale.rawValue)
-                        } label: {
-                            HStack(spacing: 12) {
-                                Text(locale.displayName)
-                                    .font(.system(size: 16))
-                                    .foregroundStyle(QuietGlassColors.inkPrimary)
-                                Spacer()
-                                if l10n.preference == locale.rawValue {
-                                    Image(systemName: "checkmark")
-                                        .font(.system(size: 15, weight: .semibold))
-                                        .foregroundStyle(QuietGlassColors.accentBlue)
-                                }
-                            }
-                            .padding(.horizontal, 14)
-                            .padding(.vertical, 11)
-                            .frame(minHeight: 50)
-                            .contentShape(Rectangle())
                         }
-                        .buttonStyle(.plain)
                     }
                 }
                 SettingsSectionFooter(text: l10n.t("appearance.language_footer"))
 
                 // 3. 液态玻璃质感（带 drop / square.3.layers.3d 图标）
-                VStack(alignment: .leading, spacing: 6) {
-                    HStack {
-                        Text(l10n.t("appearance.glass_header"))
-                            .font(.footnote.weight(.medium))
-                            .foregroundStyle(QuietGlassColors.inkSecondary)
-                        Spacer()
-                        Text(glassStateLabel)
-                            .font(.footnote)
-                            .foregroundStyle(QuietGlassColors.inkSecondary)
-                    }
-                    .padding(.horizontal, 14)
-                    .padding(.bottom, 2)
+                VStack(alignment: .leading, spacing: 0) {
+                    QuietGlassSectionHeader(
+                        title: l10n.t("appearance.glass_header"),
+                        trailing: glassStateLabel,
+                        style: .subpage
+                    )
 
                     SettingsGroupCard {
                         QuietGlassSegmentedControl(
@@ -123,10 +106,10 @@ struct AppearanceLanguageSettingsView: View {
                         : l10n.t("appearance.glass_footer")
                 )
             }
-            .padding(.horizontal, 16)
+            .padding(.horizontal, QuietGlassTokens.Spacing.pageHorizontal)
             .padding(.vertical, 12)
         }
-        .background(QuietGlassColors.pageBackground.ignoresSafeArea())
+        .background(QuietGlassTokens.Colors.pageBackground.ignoresSafeArea())
         .topScrollEdgeOverlay(style: .subpage)
         .navigationTitle(l10n.t("settings.appearance_language"))
         .navigationBarTitleDisplayMode(.inline)

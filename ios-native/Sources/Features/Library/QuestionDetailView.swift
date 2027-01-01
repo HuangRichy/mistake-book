@@ -338,44 +338,121 @@ private struct QuestionEditSheet: View {
 
     var body: some View {
         NavigationStack {
-            Form {
-                Section(l10n.t("library.subject")) {
-                    TextField(l10n.t("library.subject"), text: $subject)
-                    Picker(l10n.t("library.move_to_folder"), selection: $selectedFolderId) {
-                        Text(l10n.t("library.unfiled"))
-                            .tag(Optional<String>.none)
-                        ForEach(core.folders, id: \.id) { folder in
-                            Text(folder.name).tag(Optional(folder.id))
+            ScrollView {
+                VStack(alignment: .leading, spacing: QuietGlassTokens.Spacing.sectionGap) {
+                    VStack(alignment: .leading, spacing: 0) {
+                        QuietGlassSectionHeader(title: l10n.t("library.subject"), style: .subpage)
+                        QuietGlassCard {
+                            TextField(l10n.t("library.subject"), text: $subject)
+                                .font(.system(size: QuietGlassTokens.Typography.rowTitle))
+                                .foregroundStyle(QuietGlassTokens.Colors.textPrimary)
+                                .padding(.horizontal, QuietGlassTokens.Spacing.rowHorizontal)
+                                .frame(minHeight: QuietGlassTokens.Spacing.rowMinHeight)
+
+                            QuietGlassDivider(leadingInset: QuietGlassTokens.Spacing.dividerInsetPlain)
+
+                            Menu {
+                                Button {
+                                    selectedFolderId = nil
+                                } label: {
+                                    if selectedFolderId == nil {
+                                        Label(l10n.t("library.unfiled"), systemImage: "checkmark")
+                                    } else {
+                                        Text(l10n.t("library.unfiled"))
+                                    }
+                                }
+                                ForEach(core.folders, id: \.id) { folder in
+                                    Button {
+                                        selectedFolderId = folder.id
+                                    } label: {
+                                        if selectedFolderId == folder.id {
+                                            Label(folder.name, systemImage: "checkmark")
+                                        } else {
+                                            Text(folder.name)
+                                        }
+                                    }
+                                }
+                            } label: {
+                                HStack(spacing: QuietGlassTokens.Spacing.rowGap) {
+                                    Text(l10n.t("library.move_to_folder"))
+                                        .font(.system(size: QuietGlassTokens.Typography.rowTitle))
+                                        .foregroundStyle(QuietGlassTokens.Colors.textPrimary)
+                                    Spacer(minLength: 8)
+                                    Text(selectedFolderLabel)
+                                        .font(.system(size: QuietGlassTokens.Typography.rowValue))
+                                        .foregroundStyle(QuietGlassTokens.Colors.textSecondary)
+                                        .lineLimit(1)
+                                    Image(systemName: "chevron.up.chevron.down")
+                                        .font(.system(size: 12, weight: .semibold))
+                                        .foregroundStyle(QuietGlassTokens.Colors.textTertiary)
+                                }
+                                .padding(.horizontal, QuietGlassTokens.Spacing.rowHorizontal)
+                                .frame(minHeight: QuietGlassTokens.Spacing.rowMinHeight)
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+
+                            QuietGlassDivider(leadingInset: QuietGlassTokens.Spacing.dividerInsetPlain)
+
+                            TextField(l10n.t("library.tags_placeholder"), text: $tagsText)
+                                .font(.system(size: QuietGlassTokens.Typography.rowTitle))
+                                .foregroundStyle(QuietGlassTokens.Colors.textPrimary)
+                                .padding(.horizontal, QuietGlassTokens.Spacing.rowHorizontal)
+                                .frame(minHeight: QuietGlassTokens.Spacing.rowMinHeight)
                         }
                     }
-                    TextField(l10n.t("library.tags_placeholder"), text: $tagsText)
-                }
 
-                Section(l10n.t("library.user_note")) {
-                    TextField(
-                        l10n.t("library.add_note_placeholder"),
-                        text: $userNote,
-                        axis: .vertical
-                    )
-                    .lineLimit(3...6)
-                }
+                    VStack(alignment: .leading, spacing: 0) {
+                        QuietGlassSectionHeader(title: l10n.t("library.user_note"), style: .subpage)
+                        QuietGlassCard {
+                            TextField(
+                                l10n.t("library.add_note_placeholder"),
+                                text: $userNote,
+                                axis: .vertical
+                            )
+                            .font(.system(size: QuietGlassTokens.Typography.rowValue))
+                            .foregroundStyle(QuietGlassTokens.Colors.textPrimary)
+                            .lineLimit(3...6)
+                            .padding(.horizontal, QuietGlassTokens.Spacing.rowHorizontal)
+                            .padding(.vertical, 12)
+                        }
+                    }
 
-                Section(l10n.t("library.answer_space")) {
-                    HStack {
-                        Slider(value: $answerSpaceMm, in: 0...120, step: 5)
-                        Text("\(Int(answerSpaceMm.rounded())) mm")
-                            .monospacedDigit()
-                            .foregroundStyle(QuietGlassColors.inkSecondary)
-                            .frame(width: 60, alignment: .trailing)
+                    VStack(alignment: .leading, spacing: 0) {
+                        QuietGlassSectionHeader(title: l10n.t("library.answer_space"), style: .subpage)
+                        QuietGlassCard {
+                            HStack(spacing: 12) {
+                                Slider(value: $answerSpaceMm, in: 0...120, step: 5)
+                                    .tint(QuietGlassTokens.Colors.accentFill)
+                                Text("\(Int(answerSpaceMm.rounded())) mm")
+                                    .font(.system(size: QuietGlassTokens.Typography.rowValue).monospacedDigit())
+                                    .foregroundStyle(QuietGlassTokens.Colors.textSecondary)
+                                    .frame(width: 60, alignment: .trailing)
+                            }
+                            .padding(.horizontal, QuietGlassTokens.Spacing.rowHorizontal)
+                            .padding(.vertical, 12)
+                            .frame(minHeight: QuietGlassTokens.Spacing.rowMinHeight)
+                        }
+                    }
+
+                    VStack(alignment: .leading, spacing: 0) {
+                        QuietGlassSectionHeader(title: l10n.t("library.rendered_content"), style: .subpage)
+                        QuietGlassCard {
+                            TextEditor(text: $markdownContent)
+                                .font(.system(.footnote, design: .monospaced))
+                                .foregroundStyle(QuietGlassTokens.Colors.textPrimary)
+                                .scrollContentBackground(.hidden)
+                                .frame(minHeight: 160)
+                                .padding(12)
+                        }
                     }
                 }
-
-                Section(l10n.t("library.rendered_content")) {
-                    TextEditor(text: $markdownContent)
-                        .font(.system(.footnote, design: .monospaced))
-                        .frame(minHeight: 160)
-                }
+                .padding(.horizontal, QuietGlassTokens.Spacing.pageHorizontal)
+                .padding(.top, 12)
+                .padding(.bottom, 28)
             }
+            .background(QuietGlassTokens.Colors.pageBackground.ignoresSafeArea())
+            .topScrollEdgeOverlay(style: .subpage)
             .navigationTitle(l10n.t("common.edit"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -392,6 +469,14 @@ private struct QuestionEditSheet: View {
                 }
             }
         }
+    }
+
+    private var selectedFolderLabel: String {
+        if let selectedFolderId,
+           let folder = core.folders.first(where: { $0.id == selectedFolderId }) {
+            return folder.name
+        }
+        return l10n.t("library.unfiled")
     }
 
     private func saveChanges() {

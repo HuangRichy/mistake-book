@@ -1,25 +1,18 @@
 import SwiftUI
 import UIKit
 
-/// Apple `ScrollEdgeEffectStyle.soft` inspired progressive blur & feathering overlay
-/// ported from `src/components/TopScrollEdge.tsx` and `src/styles/liquid-glass.css`.
+/// 1:1 port of `src/components/TopScrollEdge.tsx` and `src/styles/liquid-glass.css` lines 1336–1407.
 ///
-/// Renders a non-interactive top edge mask extending behind the status bar / Dynamic Island
-/// and navigation bar transition zone so scrolled content melts cleanly instead of colliding
-/// with the clock, signal indicators, or toolbar items.
+/// Renders a non-interactive top edge mask extending behind the status bar / Dynamic Island:
+/// - 3-tier stepped progressive blur band ending cleanly at `safeTop + 56pt`
+/// - 6-stop feathering tint gradient extending to `safeTop + 108pt` matched to
+///   Light `#F2F2F7` / Dark OLED `#000000`.
 public struct TopScrollEdgeOverlay: View {
     public enum Style {
         /// For root tab pages (`拍题`, `错题本`, `设置`).
         case rootTab
         /// For pushed settings / detail subpages with inline navigation headers.
         case subpage
-
-        var extraHeight: CGFloat {
-            switch self {
-            case .rootTab: return 44
-            case .subpage: return 52
-            }
-        }
     }
 
     public let style: Style
@@ -32,45 +25,68 @@ public struct TopScrollEdgeOverlay: View {
 
     public var body: some View {
         let safeTop = Self.windowSafeAreaTop
-        let totalHeight = safeTop + style.extraHeight
-        let safeFraction = min(max(safeTop / max(totalHeight, 1), 0.25), 0.72)
+        let extra = QuietGlassTokens.TopScrollEdge.extraHeight
+        let totalHeight = safeTop + extra
+        let tier1Height = safeTop + QuietGlassTokens.TopScrollEdge.blurBand1Extra
+        let tier2Height = QuietGlassTokens.TopScrollEdge.blurBand2Height
+        let tier3Height = QuietGlassTokens.TopScrollEdge.blurBand3Height
+        let blurTotalHeight = tier1Height + tier2Height + tier3Height
 
         ZStack(alignment: .top) {
-            // 1. Stepped progressive blur that fades out smoothly before any hard edge.
+            // 1. Three-tier stepped progressive blur band ending cleanly at safeTop + 56pt.
             if !reduceTransparency {
-                Rectangle()
-                    .fill(.ultraThinMaterial)
-                    .mask(
-                        LinearGradient(
-                            stops: [
-                                .init(color: .black, location: 0.0),
-                                .init(color: .black.opacity(0.62), location: min(0.85, safeFraction * 0.92)),
-                                .init(color: .black.opacity(0.22), location: min(0.92, safeFraction + 0.16)),
-                                .init(color: .clear, location: 0.78)
-                            ],
-                            startPoint: .top,
-                            endPoint: .bottom
-                        )
+                VStack(spacing: 0) {
+                    // Tier 1: 0 -> safeTop + 22pt (CSS blur 8px)
+                    Rectangle()
+                        .fill(.thinMaterial)
+                        .frame(height: tier1Height)
+                        .opacity(0.95)
+
+                    // Tier 2: safeTop + 22pt -> safeTop + 40pt (18pt, CSS blur 4px)
+                    Rectangle()
+                        .fill(.ultraThinMaterial)
+                        .frame(height: tier2Height)
+                        .opacity(0.55)
+
+                    // Tier 3: safeTop + 40pt -> safeTop + 56pt (16pt, CSS blur 1.5px)
+                    Rectangle()
+                        .fill(.ultraThinMaterial)
+                        .frame(height: tier3Height)
+                        .opacity(0.22)
+                }
+                .frame(height: blurTotalHeight, alignment: .top)
+                .mask(
+                    LinearGradient(
+                        stops: [
+                            .init(color: .black, location: 0.0),
+                            .init(color: .black.opacity(0.85), location: min(0.92, tier1Height / max(blurTotalHeight, 1))),
+                            .init(color: .black.opacity(0.36), location: min(0.96, (tier1Height + tier2Height) / max(blurTotalHeight, 1))),
+                            .init(color: .clear, location: 1.0)
+                        ],
+                        startPoint: .top,
+                        endPoint: .bottom
                     )
+                )
             }
 
-            // 2. Six-stop feathering tint matched to Light `#F5F6F8` / Dark OLED `#000000`.
+            // 2. Exact 6-stop feathering tint matched to Light `#F2F2F7` / Dark OLED `#000000`.
             LinearGradient(
-                stops: [
-                    .init(color: QuietGlassColors.pageBackground.opacity(0.98), location: 0.0),
-                    .init(color: QuietGlassColors.pageBackground.opacity(0.95), location: safeFraction),
-                    .init(color: QuietGlassColors.pageBackground.opacity(0.80), location: safeFraction + (1.0 - safeFraction) * 0.28),
-                    .init(color: QuietGlassColors.pageBackground.opacity(0.42), location: safeFraction + (1.0 - safeFraction) * 0.56),
-                    .init(color: QuietGlassColors.pageBackground.opacity(0.12), location: safeFraction + (1.0 - safeFraction) * 0.80),
-                    .init(color: QuietGlassColors.pageBackground.opacity(0.0), location: 1.0)
-                ],
+                stops: QuietGlassTokens.TopScrollEdge.gradientOffsetsAndAlphas.map { entry in
+                    let location: CGFloat = entry.offset == 0
+                        ? 0.0
+                        : min(1.0, (safeTop + entry.offset) / max(totalHeight, 1))
+                    return Gradient.Stop(
+                        color: QuietGlassTokens.Colors.pageBackground.opacity(entry.alpha),
+                        location: location
+                    )
+                },
                 startPoint: .top,
                 endPoint: .bottom
             )
             // Keep gradient reactive on theme toggles inside UIKit-hosted sheets.
             .id(colorScheme)
         }
-        .frame(height: totalHeight)
+        .frame(height: totalHeight, alignment: .top)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .ignoresSafeArea(edges: .top)
         .allowsHitTesting(false)

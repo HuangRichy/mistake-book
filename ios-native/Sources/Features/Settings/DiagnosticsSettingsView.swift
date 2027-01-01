@@ -13,7 +13,7 @@ struct DiagnosticsSettingsView: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 18) {
+            VStack(alignment: .leading, spacing: QuietGlassTokens.Spacing.sectionGap) {
                 // Runtime Info
                 SettingsGroupCard(title: l10n.t("diag.runtime_header")) {
                     VStack(spacing: 10) {
@@ -32,7 +32,7 @@ struct DiagnosticsSettingsView: View {
                     VStack(spacing: 0) {
                         ForEach(Array(LayoutModelManager.ModelTier.allCases.enumerated()), id: \.element.id) { index, tier in
                             if index > 0 {
-                                SettingsRowDivider(leadingInset: 14)
+                                SettingsRowDivider(leadingInset: QuietGlassTokens.Spacing.dividerInsetPlain)
                             }
                             modelRow(for: tier)
                         }

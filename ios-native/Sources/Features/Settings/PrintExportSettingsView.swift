@@ -17,7 +17,7 @@ struct PrintExportSettingsView: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 18) {
+            VStack(alignment: .leading, spacing: QuietGlassTokens.Spacing.sectionGap) {
                 // Default print layout preferences
                 SettingsGroupCard(title: l10n.t("settings.print_defaults_title")) {
                     VStack(alignment: .leading, spacing: 14) {

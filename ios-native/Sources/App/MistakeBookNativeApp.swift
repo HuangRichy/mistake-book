@@ -17,7 +17,7 @@ struct MistakeBookNativeApp: App {
                 .environment(localization)
                 .preferredColorScheme(resolvedColorScheme)
                 .environment(\.locale, localization.locale)
-                .tint(QuietGlassColors.accentBlue)
+                .tint(QuietGlassTokens.Colors.accent)
                 .onOpenURL { url in
                     handleIncomingURL(url)
                 }

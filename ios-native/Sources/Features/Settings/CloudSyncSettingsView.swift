@@ -23,7 +23,7 @@ struct CloudSyncSettingsView: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 18) {
+            VStack(alignment: .leading, spacing: QuietGlassTokens.Spacing.sectionGap) {
                 // Provider Picker
                 SettingsGroupCard(title: l10n.t("sync.provider_header")) {
                     VStack(alignment: .leading, spacing: 12) {

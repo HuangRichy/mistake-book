@@ -5,7 +5,6 @@ import SwiftUI
 struct SettingsView: View {
     @Environment(AppRouter.self) private var router
     @Environment(AppLocalization.self) private var l10n
-    @Environment(\.colorScheme) private var colorScheme
     @State private var navigationPath: [AppRouter.SettingsDestination] = []
     @State private var core = MistakeCoreService.shared
     @State private var signer = IosSignerService.shared
@@ -27,14 +26,12 @@ struct SettingsView: View {
     var body: some View {
         NavigationStack(path: $navigationPath) {
             ScrollView {
-                VStack(spacing: 22) {
+                VStack(spacing: QuietGlassTokens.Spacing.sectionGap) {
                     // Group 1: 外观与语言
-                    SettingsGroupCard(title: l10n.t("settings.group.app_appearance")) {
+                    SettingsGroupCard(title: l10n.t("settings.group.app_appearance"), style: .overview) {
                         SettingsRowButton(
                             icon: "paintpalette",
-                            tint: colorScheme == .dark
-                                ? Color(red: 0.290, green: 0.639, blue: 1.000) // #4AA3FF
-                                : Color(red: 0.000, green: 0.443, blue: 0.890), // #0071E3
+                            tint: QuietGlassTokens.Colors.iconBlue,
                             title: l10n.t("settings.appearance_language"),
                             value: appearanceAndLocaleSummary
                         ) {
@@ -45,9 +42,7 @@ struct SettingsView: View {
 
                         SettingsRowButton(
                             icon: "printer",
-                            tint: colorScheme == .dark
-                                ? Color(red: 1.000, green: 0.624, blue: 0.039) // #FF9F0A
-                                : Color(red: 0.761, green: 0.306, blue: 0.000), // #C24E00
+                            tint: QuietGlassTokens.Colors.iconOrange,
                             title: l10n.t("settings.print_export"),
                             value: PrintFilenameTemplateHelper.humanReadableSummary(for: printFilenameTemplate, l10n: l10n)
                         ) {
@@ -56,12 +51,10 @@ struct SettingsView: View {
                     }
 
                     // Group 2: 模型与同步
-                    SettingsGroupCard(title: l10n.t("settings.group.ai_sync")) {
+                    SettingsGroupCard(title: l10n.t("settings.group.ai_sync"), style: .overview) {
                         SettingsRowButton(
                             icon: "sparkles",
-                            tint: colorScheme == .dark
-                                ? Color(red: 0.816, green: 0.549, blue: 1.000) // #D08CFF
-                                : Color(red: 0.522, green: 0.251, blue: 0.690), // #8540B0
+                            tint: QuietGlassTokens.Colors.iconPurple,
                             title: l10n.t("settings.ai_models"),
                             value: aiSummary
                         ) {
@@ -72,9 +65,7 @@ struct SettingsView: View {
 
                         SettingsRowButton(
                             icon: "cloud",
-                            tint: colorScheme == .dark
-                                ? Color(red: 0.251, green: 0.784, blue: 0.878) // #40C8E0
-                                : Color(red: 0.000, green: 0.447, blue: 0.498), // #00727F
+                            tint: QuietGlassTokens.Colors.iconTeal,
                             title: l10n.t("settings.cloud_sync"),
                             value: syncSummary
                         ) {
@@ -83,12 +74,10 @@ struct SettingsView: View {
                     }
 
                     // Group 3: 数据与系统
-                    SettingsGroupCard(title: l10n.t("settings.group.data_system")) {
+                    SettingsGroupCard(title: l10n.t("settings.group.data_system"), style: .overview) {
                         SettingsRowButton(
                             icon: "archivebox",
-                            tint: colorScheme == .dark
-                                ? Color(red: 0.188, green: 0.820, blue: 0.345) // #30D158
-                                : Color(red: 0.122, green: 0.478, blue: 0.208), // #1F7A35
+                            tint: QuietGlassTokens.Colors.iconGreen,
                             title: l10n.t("settings.data_backup"),
                             value: backupSummary
                         ) {
@@ -99,9 +88,7 @@ struct SettingsView: View {
 
                         SettingsRowButton(
                             icon: "wrench",
-                            tint: colorScheme == .dark
-                                ? Color(red: 0.682, green: 0.682, blue: 0.698) // #AEAEB2
-                                : Color(red: 0.388, green: 0.388, blue: 0.400), // #636366
+                            tint: QuietGlassTokens.Colors.iconGray,
                             title: l10n.t("settings.diagnostics"),
                             value: diagnosticsSummary
                         ) {
@@ -112,9 +99,7 @@ struct SettingsView: View {
 
                         SettingsRowButton(
                             icon: "checkmark.shield",
-                            tint: colorScheme == .dark
-                                ? Color(red: 0.557, green: 0.541, blue: 1.000) // #8E8AFF
-                                : Color(red: 0.294, green: 0.267, blue: 0.784), // #4B44C8
+                            tint: QuietGlassTokens.Colors.iconIndigo,
                             title: l10n.t("settings.signing_update"),
                             value: signingSummary
                         ) {
@@ -124,15 +109,15 @@ struct SettingsView: View {
 
                     // Quiet version footer
                     Text("\(l10n.t("app.name")) · v\(IosSignerService.currentAppVersion)")
-                        .font(.footnote)
-                        .foregroundStyle(QuietGlassColors.inkSecondary.opacity(0.8))
+                        .font(.system(size: QuietGlassTokens.Typography.meta))
+                        .foregroundStyle(QuietGlassTokens.Colors.textTertiary)
                         .padding(.top, 2)
                         .padding(.bottom, 24)
                 }
-                .padding(.horizontal, 16)
+                .padding(.horizontal, QuietGlassTokens.Spacing.pageHorizontal)
                 .padding(.top, 8)
             }
-            .background(QuietGlassColors.pageBackground.ignoresSafeArea())
+            .background(QuietGlassTokens.Colors.pageBackground.ignoresSafeArea())
             .topScrollEdgeOverlay(style: .rootTab)
             .navigationTitle(l10n.t("settings.title"))
             .navigationBarTitleDisplayMode(.large)
@@ -399,68 +384,50 @@ enum PrintFilenameTemplateHelper {
     }
 }
 
-// MARK: - Quiet Glass Reusable Settings Components
+// MARK: - Quiet Glass Reusable Settings Components (Delegating to Canonical Primitives)
 
 struct SettingsGroupCard<Content: View>: View {
     let title: String?
+    let style: QuietGlassSectionHeader.Style
     @ViewBuilder let content: Content
 
-    init(title: String? = nil, @ViewBuilder content: () -> Content) {
+    init(
+        title: String? = nil,
+        style: QuietGlassSectionHeader.Style = .subpage,
+        @ViewBuilder content: () -> Content
+    ) {
         self.title = title
+        self.style = style
         self.content = content()
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: 0) {
             if let title, !title.isEmpty {
-                Text(title)
-                    .font(.footnote.weight(.medium))
-                    .foregroundStyle(QuietGlassColors.inkSecondary)
-                    .padding(.horizontal, 14)
-                    .padding(.bottom, 2)
+                QuietGlassSectionHeader(title: title, style: style)
             }
 
-            VStack(spacing: 0) {
+            QuietGlassCard {
                 content
             }
-            .background(
-                RoundedRectangle(cornerRadius: 20, style: .continuous)
-                    .fill(QuietGlassColors.cardBackground)
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 20, style: .continuous)
-                    .strokeBorder(QuietGlassColors.hairline, lineWidth: 0.75)
-            )
         }
     }
 }
 
 struct SettingsRowDivider: View {
-    var leadingInset: CGFloat = 56
+    var leadingInset: CGFloat = QuietGlassTokens.Spacing.dividerInsetWithIcon
 
     var body: some View {
-        Rectangle()
-            .fill(QuietGlassColors.hairline)
-            .frame(height: 0.75)
-            .padding(.leading, leadingInset)
+        QuietGlassDivider(leadingInset: leadingInset)
     }
 }
 
 struct SettingsTintedIcon: View {
     let systemName: String
     let tint: Color
-    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
-        ZStack {
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .fill(tint.opacity(colorScheme == .dark ? 0.18 : 0.12))
-                .frame(width: 30, height: 30)
-            Image(systemName: systemName)
-                .font(.system(size: 15.5, weight: .medium))
-                .symbolVariant(.none)
-                .foregroundStyle(tint)
-        }
+        QuietGlassIconTile(systemName: systemName, tint: tint)
     }
 }
 
@@ -487,47 +454,25 @@ struct SettingsRowButton: View {
     }
 
     var body: some View {
-        Button(action: action) {
-            HStack(spacing: 12) {
-                SettingsTintedIcon(systemName: icon, tint: tint)
-
-                Text(title)
-                    .font(.system(size: 16, weight: .regular))
-                    .foregroundStyle(QuietGlassColors.inkPrimary)
-                    .lineLimit(1)
-
-                Spacer(minLength: 8)
-
-                if let value, !value.isEmpty {
-                    Text(value)
-                        .font(.system(size: 15, weight: .regular))
-                        .foregroundStyle(QuietGlassColors.inkSecondary)
-                        .monospacedDigit()
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                }
-
-                Image(systemName: "chevron.right")
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(QuietGlassColors.inkSecondary.opacity(0.55))
-            }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 10)
-            .frame(minHeight: 52)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
+        QuietGlassRow(
+            icon: icon,
+            iconTint: tint,
+            title: title,
+            value: value,
+            showsChevron: true,
+            showDivider: false,
+            density: .index,
+            action: action
+        )
     }
 }
 
 struct SettingsSectionFooter: View {
     let text: String
+    var style: QuietGlassSectionHeader.Style = .subpage
 
     var body: some View {
-        Text(text)
-            .font(.footnote)
-            .foregroundStyle(QuietGlassColors.inkSecondary)
-            .padding(.horizontal, 14)
-            .padding(.top, -10)
+        QuietGlassSectionFooter(text: text, style: style)
+            .padding(.top, -QuietGlassTokens.Spacing.sectionGap)
     }
 }

@@ -13,7 +13,7 @@ struct QuestionCardView: View {
     @State private var islandHeight: CGFloat = 56
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: 18, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: QuietGlassTokens.Radius.card, style: .continuous)
 
         VStack(alignment: .leading, spacing: 10) {
             headerRow
@@ -28,28 +28,30 @@ struct QuestionCardView: View {
                 noteChip(note)
             }
         }
-        .padding(14)
+        .padding(QuietGlassTokens.Spacing.questionCardPadding)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background {
-            shape
-                .fill(QuietGlassColors.cardBackground)
-                .overlay {
-                    if isSelected {
-                        shape.fill(QuietGlassColors.accentBlueSoft)
-                    }
-                }
-        }
+        .background(
+            shape.fill(
+                isSelected
+                    ? QuietGlassTokens.Colors.cardSelectedBackground
+                    : QuietGlassTokens.Colors.surface
+            )
+        )
         .overlay(
             shape.strokeBorder(
-                isSelected ? QuietGlassColors.accentBlue : QuietGlassColors.hairline,
-                lineWidth: isSelected ? 1.5 : 0.75
+                isSelected
+                    ? QuietGlassTokens.Colors.cardSelectedBorder
+                    : QuietGlassTokens.Colors.cardBorder,
+                lineWidth: isSelected
+                    ? (colorScheme == .dark ? 1.5 : 2.0)
+                    : QuietGlassTokens.Spacing.dividerWidth
             )
         )
         .shadow(
-            color: Color.black.opacity(colorScheme == .dark ? 0.0 : 0.035),
-            radius: 10,
+            color: QuietGlassTokens.Colors.cardShadowColor.opacity(colorScheme == .dark ? 0 : 1),
+            radius: QuietGlassTokens.Shadow.cardRadius,
             x: 0,
-            y: 3
+            y: QuietGlassTokens.Shadow.cardY
         )
         .task(id: imageBlobKey) {
             await loadThumbnailIfNeeded()
@@ -59,39 +61,61 @@ struct QuestionCardView: View {
     // MARK: - Subviews
 
     private var headerRow: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: QuietGlassTokens.Spacing.questionCardMetaGap) {
             if isSelecting {
-                Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
-                    .font(.system(size: 20, weight: .semibold))
-                    .foregroundStyle(isSelected ? QuietGlassColors.accentBlue : QuietGlassColors.inkSecondary)
+                ZStack {
+                    if isSelected {
+                        Circle()
+                            .fill(QuietGlassTokens.Colors.accentFill)
+                        Image(systemName: "checkmark")
+                            .font(.system(size: 12, weight: .bold))
+                            .foregroundStyle(.white)
+                    } else {
+                        Circle()
+                            .strokeBorder(
+                                QuietGlassTokens.Colors.uncheckedCircleBorder,
+                                lineWidth: 1.5
+                            )
+                    }
+                }
+                .frame(
+                    width: QuietGlassTokens.Spacing.questionCardCheckSize,
+                    height: QuietGlassTokens.Spacing.questionCardCheckSize
+                )
             }
 
             Text(question.subject.isEmpty ? l10n.t("library.unfiled") : question.subject)
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(QuietGlassColors.accentText)
-                .padding(.horizontal, 9)
-                .padding(.vertical, 4)
-                .background(QuietGlassColors.accentBlueSoft, in: Capsule())
+                .font(.system(size: QuietGlassTokens.Typography.tag, weight: .semibold))
+                .foregroundStyle(QuietGlassTokens.Colors.textSecondary)
+                .padding(.horizontal, QuietGlassTokens.Spacing.questionCardTagHorizontal)
+                .frame(height: QuietGlassTokens.Spacing.questionCardTagHeight)
+                .background(
+                    QuietGlassTokens.Colors.surfaceSecondary,
+                    in: RoundedRectangle(cornerRadius: QuietGlassTokens.Radius.tag, style: .continuous)
+                )
 
             if let folderName, !folderName.isEmpty {
                 HStack(spacing: 3) {
                     Image(systemName: "folder")
-                        .font(.system(size: 10))
+                        .font(.system(size: 10, weight: .medium))
                     Text(folderName)
-                        .font(.caption)
+                        .font(.system(size: QuietGlassTokens.Typography.tag, weight: .medium))
                         .lineLimit(1)
                 }
-                .foregroundStyle(QuietGlassColors.inkSecondary)
-                .padding(.horizontal, 8)
-                .padding(.vertical, 4)
-                .background(QuietGlassColors.noteSurface, in: Capsule())
+                .foregroundStyle(QuietGlassTokens.Colors.textSecondary)
+                .padding(.horizontal, QuietGlassTokens.Spacing.questionCardTagHorizontal)
+                .frame(height: QuietGlassTokens.Spacing.questionCardTagHeight)
+                .background(
+                    QuietGlassTokens.Colors.surfaceSecondary,
+                    in: RoundedRectangle(cornerRadius: QuietGlassTokens.Radius.tag, style: .continuous)
+                )
             }
 
             Spacer(minLength: 4)
 
             Text(formattedDate)
-                .font(.caption2)
-                .foregroundStyle(QuietGlassColors.inkSecondary)
+                .font(.system(size: 12, weight: .regular).monospacedDigit())
+                .foregroundStyle(QuietGlassTokens.Colors.textTertiary)
         }
     }
 
@@ -113,11 +137,11 @@ struct QuestionCardView: View {
             .allowsHitTesting(false)
             .overlay(alignment: .bottom) {
                 if islandHeight >= 176 {
+                    let fadeColor = isSelected
+                        ? QuietGlassTokens.Colors.cardSelectedBackground
+                        : QuietGlassTokens.Colors.surface
                     LinearGradient(
-                        colors: [
-                            QuietGlassColors.cardBackground.opacity(0),
-                            QuietGlassColors.cardBackground
-                        ],
+                        colors: [fadeColor.opacity(0), fadeColor],
                         startPoint: .top,
                         endPoint: .bottom
                     )
@@ -130,15 +154,15 @@ struct QuestionCardView: View {
                 .resizable()
                 .scaledToFit()
                 .frame(maxWidth: .infinity, maxHeight: 168)
-                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .clipShape(RoundedRectangle(cornerRadius: QuietGlassTokens.Radius.control, style: .continuous))
                 .background(
-                    QuietGlassColors.noteSurface,
-                    in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    QuietGlassTokens.Colors.surfaceSecondary,
+                    in: RoundedRectangle(cornerRadius: QuietGlassTokens.Radius.control, style: .continuous)
                 )
         } else {
             Text(question.markdownContent.isEmpty ? "…" : question.markdownContent)
                 .font(.subheadline)
-                .foregroundStyle(QuietGlassColors.inkPrimary)
+                .foregroundStyle(QuietGlassTokens.Colors.textPrimary)
                 .lineLimit(3)
         }
     }
@@ -148,35 +172,38 @@ struct QuestionCardView: View {
             HStack(spacing: 6) {
                 ForEach(question.tags, id: \.self) { tag in
                     Text("#\(tag)")
-                        .font(.caption2.weight(.medium))
-                        .foregroundStyle(QuietGlassColors.inkSecondary)
+                        .font(.system(size: QuietGlassTokens.Typography.tag, weight: .medium))
+                        .foregroundStyle(QuietGlassTokens.Colors.textSecondary)
                         .padding(.horizontal, 8)
-                        .padding(.vertical, 3)
-                        .background(QuietGlassColors.noteSurface, in: Capsule())
+                        .frame(height: 20)
+                        .background(
+                            QuietGlassTokens.Colors.surfaceSecondary,
+                            in: RoundedRectangle(cornerRadius: QuietGlassTokens.Radius.tag, style: .continuous)
+                        )
                 }
             }
         }
     }
 
-    /// Rounded gray note chip with NO vertical accent bar.
+    /// Rounded gray note box with NO vertical accent bar (1:1 match to `QuestionCard.tsx`).
     private func noteChip(_ note: String) -> some View {
         HStack(alignment: .top, spacing: 6) {
             Image(systemName: "note.text")
-                .font(.system(size: 11, weight: .medium))
-                .foregroundStyle(QuietGlassColors.inkSecondary)
+                .font(.system(size: 11.5, weight: .medium))
+                .foregroundStyle(QuietGlassTokens.Colors.textSecondary)
                 .padding(.top, 2)
             Text(note)
-                .font(.footnote)
-                .foregroundStyle(QuietGlassColors.inkSecondary)
+                .font(.system(size: 13, weight: .regular))
+                .foregroundStyle(QuietGlassTokens.Colors.textSecondary)
                 .lineLimit(2)
                 .multilineTextAlignment(.leading)
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 7)
+        .padding(.horizontal, QuietGlassTokens.Spacing.questionCardNotePadH)
+        .padding(.vertical, QuietGlassTokens.Spacing.questionCardNotePadV)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(
-            QuietGlassColors.noteSurface,
-            in: RoundedRectangle(cornerRadius: 10, style: .continuous)
+            QuietGlassTokens.Colors.surfaceSecondary,
+            in: RoundedRectangle(cornerRadius: QuietGlassTokens.Radius.noteBox, style: .continuous)
         )
     }
 

@@ -20,42 +20,26 @@ struct DataBackupSettingsView: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 22) {
+            VStack(alignment: .leading, spacing: QuietGlassTokens.Spacing.sectionGap) {
                 // Section 1: 本机存储 (single-line key/value rows)
                 SettingsGroupCard(title: l10n.t("data_backup.local_storage_header")) {
-                    HStack {
-                        Text(l10n.t("data_backup.local_questions"))
-                            .font(.system(size: 16))
-                            .foregroundStyle(QuietGlassColors.inkPrimary)
-                        Spacer()
-                        Text(localQuestionsValue)
-                            .font(.system(size: 15))
-                            .foregroundStyle(QuietGlassColors.inkSecondary)
-                            .monospacedDigit()
-                    }
-                    .padding(.horizontal, 14)
-                    .frame(minHeight: 50)
+                    QuietGlassRow(
+                        title: l10n.t("data_backup.local_questions"),
+                        value: localQuestionsValue,
+                        showDivider: true,
+                        density: .subpage
+                    )
 
-                    SettingsRowDivider(leadingInset: 14)
-
-                    HStack {
-                        Text(l10n.t("data_backup.image_cache"))
-                            .font(.system(size: 16))
-                            .foregroundStyle(QuietGlassColors.inkPrimary)
-                        Spacer()
-                        Text(
-                            l10n.format(
-                                "data_backup.image_cache_val",
-                                SettingsByteFormatter.compact(core.storageStats.totalBlobBytes),
-                                core.storageStats.blobCount
-                            )
-                        )
-                        .font(.system(size: 15))
-                        .foregroundStyle(QuietGlassColors.inkSecondary)
-                        .monospacedDigit()
-                    }
-                    .padding(.horizontal, 14)
-                    .frame(minHeight: 50)
+                    QuietGlassRow(
+                        title: l10n.t("data_backup.image_cache"),
+                        value: l10n.format(
+                            "data_backup.image_cache_val",
+                            SettingsByteFormatter.compact(core.storageStats.totalBlobBytes),
+                            core.storageStats.blobCount
+                        ),
+                        showDivider: false,
+                        density: .subpage
+                    )
                 }
 
                 // Section 2: 离线备份 (side-by-side Export / Import + clean button)
