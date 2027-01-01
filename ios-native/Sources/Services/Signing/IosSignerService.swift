@@ -95,6 +95,13 @@ enum LocalIpaInstallResult: Equatable, Sendable {
     )
 }
 
+enum UpdateChannel: String, CaseIterable, Identifiable, Sendable {
+    case stable
+    case snapshot
+
+    var id: String { rawValue }
+}
+
 struct GitHubReleaseUpdate: Identifiable, Equatable, Sendable {
     var id: String { tagName }
     let tagName: String
@@ -105,8 +112,10 @@ struct GitHubReleaseUpdate: Identifiable, Equatable, Sendable {
     let ipaAssetName: String
     let ipaDownloadURL: URL
     let ipaSizeBytes: Int64?
-    let checksumURL: URL
+    let checksumURL: URL?
     let notes: String
+
+    var sha256Official: Bool { checksumURL != nil }
 }
 
 struct SignerProgressState: Equatable, Sendable {
@@ -419,6 +428,8 @@ final class IosSignerService {
         static let anisetteURL = "mb.signer.anisetteURL"
         static let removeExtensionsForLocal = "mb.signer.removeExtensionsForLocal"
         static let lastCheckAtUnix = "mb.signer.lastUpdateCheckUnix"
+        static let updateChannel = "mb.signer.updateChannel"
+        static let autoCheckOnLaunch = "mb.signer.autoCheckOnLaunch"
     }
 
     static let defaultLoopbackIP = "10.7.0.1"
@@ -426,6 +437,7 @@ final class IosSignerService {
 
     private let defaults = UserDefaults.standard
     private let runtime = SignerFFIRuntime.shared
+    private var hasRunSilentLaunchCheck = false
 
     var isSignerLinked: Bool { SignerFFIRuntime.isRustSignerLinked }
 
@@ -447,6 +459,14 @@ final class IosSignerService {
     var isInstallingPackage = false
     var lastError: String?
     var statusMessage: String?
+
+    var updateChannel: UpdateChannel {
+        didSet { defaults.set(updateChannel.rawValue, forKey: PrefKey.updateChannel) }
+    }
+
+    var autoCheckOnLaunch: Bool {
+        didSet { defaults.set(autoCheckOnLaunch, forKey: PrefKey.autoCheckOnLaunch) }
+    }
 
     var autoRenewBefore3Days: Bool {
         didSet { defaults.set(autoRenewBefore3Days, forKey: PrefKey.autoRenewBefore3Days) }
@@ -537,6 +557,17 @@ final class IosSignerService {
     private let urlSession: URLSession
 
     init() {
+        if let rawChannel = defaults.string(forKey: PrefKey.updateChannel),
+           let parsedChannel = UpdateChannel(rawValue: rawChannel) {
+            self.updateChannel = parsedChannel
+        } else {
+            self.updateChannel = Self.isPrereleaseVersion(Self.currentAppVersion) ? .snapshot : .stable
+        }
+        if defaults.object(forKey: PrefKey.autoCheckOnLaunch) == nil {
+            self.autoCheckOnLaunch = true
+        } else {
+            self.autoCheckOnLaunch = defaults.bool(forKey: PrefKey.autoCheckOnLaunch)
+        }
         if defaults.object(forKey: PrefKey.autoRenewBefore3Days) == nil {
             self.autoRenewBefore3Days = true
         } else {
@@ -1131,32 +1162,80 @@ final class IosSignerService {
         #endif
     }
 
-    // MARK: - Official GitHub Release Update Checker (Fail-Closed SHA-256)
+    // MARK: - Official GitHub Release Update Checker (Channel-Aware + Fail-Closed SHA-256)
 
-    func checkForOfficialUpdate() async throws -> GitHubReleaseUpdate? {
-        isCheckingUpdate = true
-        lastError = nil
-        defer { isCheckingUpdate = false }
+    func runSilentLaunchUpdateCheckIfNeeded() async {
+        guard autoCheckOnLaunch, !hasRunSilentLaunchCheck else { return }
+        hasRunSilentLaunchCheck = true
+        do {
+            _ = try await checkForOfficialUpdate(channel: updateChannel, silent: true)
+        } catch {
+            // Silent launch checks never surface network error banners.
+        }
+    }
 
-        guard let rawURL = URL(string: "https://api.github.com/repos/\(OfficialGitHubGuard.repository)/releases/latest") else {
+    func checkForOfficialUpdate(
+        channel channelOverride: UpdateChannel? = nil,
+        silent: Bool = false
+    ) async throws -> GitHubReleaseUpdate? {
+        let activeChannel = channelOverride ?? updateChannel
+        if !silent {
+            isCheckingUpdate = true
+            lastError = nil
+        }
+        defer {
+            if !silent {
+                isCheckingUpdate = false
+            }
+        }
+
+        guard let listRawURL = URL(string: "https://api.github.com/repos/\(OfficialGitHubGuard.repository)/releases?per_page=30") else {
             throw SignerServiceError.invalidURL("无效的官方更新接口地址。")
         }
-        let url = try OfficialGitHubGuard.validateOfficialURL(rawURL)
+        let listURL = try OfficialGitHubGuard.validateOfficialURL(listRawURL)
 
-        var request = URLRequest(url: url)
-        request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
-        request.setValue("MistakeBookNative/\(Self.currentAppVersion)", forHTTPHeaderField: "User-Agent")
+        var listRequest = URLRequest(url: listURL)
+        listRequest.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+        listRequest.setValue("MistakeBookNative/\(Self.currentAppVersion)", forHTTPHeaderField: "User-Agent")
 
-        let (data, response) = try await urlSession.data(for: request)
-        guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
-            let code = (response as? HTTPURLResponse)?.statusCode ?? 0
+        let (listData, listResponse) = try await urlSession.data(for: listRequest)
+        guard let listHTTP = listResponse as? HTTPURLResponse, (200...299).contains(listHTTP.statusCode) else {
+            let code = (listResponse as? HTTPURLResponse)?.statusCode ?? 0
             throw SignerServiceError.networkFailure("检查官方更新失败（HTTP \(code)）。")
         }
 
-        guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+        var candidates: [[String: Any]] = []
+        if let listArray = try JSONSerialization.jsonObject(with: listData) as? [[String: Any]] {
+            candidates = listArray
+        }
+
+        var selectedJSON = Self.selectBestRelease(from: candidates, channel: activeChannel)
+
+        // Fallback to `/releases/latest` when stable releases are pushed past the first 30 entries.
+        if selectedJSON == nil && activeChannel == .stable {
+            if let latestRawURL = URL(string: "https://api.github.com/repos/\(OfficialGitHubGuard.repository)/releases/latest"),
+               let latestURL = try? OfficialGitHubGuard.validateOfficialURL(latestRawURL) {
+                var latestReq = URLRequest(url: latestURL)
+                latestReq.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+                latestReq.setValue("MistakeBookNative/\(Self.currentAppVersion)", forHTTPHeaderField: "User-Agent")
+                if let (singleData, singleResp) = try? await urlSession.data(for: latestReq),
+                   let singleHTTP = singleResp as? HTTPURLResponse,
+                   (200...299).contains(singleHTTP.statusCode),
+                   let singleObj = try? JSONSerialization.jsonObject(with: singleData) as? [String: Any] {
+                    selectedJSON = Self.selectBestRelease(from: [singleObj], channel: .stable)
+                }
+            }
+        }
+
+        guard let json = selectedJSON,
               let tag = json["tag_name"] as? String,
               let assets = json["assets"] as? [[String: Any]] else {
-            throw SignerServiceError.invalidResponse("GitHub Release 数据格式无效。")
+            latestRelease = nil
+            defaults.set(Date().timeIntervalSince1970, forKey: PrefKey.lastCheckAtUnix)
+            if !silent {
+                statusMessage = nil
+            }
+            return nil
         }
 
         let htmlUrlStr = (json["html_url"] as? String)
@@ -1166,32 +1245,32 @@ final class IosSignerService {
         }
         let releasePageURL = try OfficialGitHubGuard.validateOfficialURL(rawReleasePageURL)
 
-        let ipaAsset = assets.first(where: { ($0["name"] as? String) == OfficialGitHubGuard.defaultIpaAssetName })
-            ?? assets.first(where: { (($0["name"] as? String)?.lowercased().hasSuffix(".ipa")) == true })
+        let ipaAsset = Self.selectIpaAsset(from: assets)
         guard let ipaAsset,
               let ipaName = ipaAsset["name"] as? String,
               let ipaUrlStr = ipaAsset["browser_download_url"] as? String,
               let rawIpaURL = URL(string: ipaUrlStr) else {
             latestRelease = nil
             defaults.set(Date().timeIntervalSince1970, forKey: PrefKey.lastCheckAtUnix)
-            statusMessage = "当前 Release（\(tag)）未附带可用 .ipa 资源。"
             return nil
         }
 
-        guard let sumsAsset = assets.first(where: { ($0["name"] as? String) == OfficialGitHubGuard.checksumFileName }),
-              let sumsUrlStr = sumsAsset["browser_download_url"] as? String,
-              let rawSumsURL = URL(string: sumsUrlStr) else {
-            throw SignerServiceError.checksumMissing("Release \(tag) 缺少 \(OfficialGitHubGuard.checksumFileName)，出于安全策略（Fail-Closed）已中止更新。")
+        let ipaURL = try OfficialGitHubGuard.validateOfficialURL(rawIpaURL, requireReleaseDownloadPath: true)
+
+        var checksumURL: URL? = nil
+        if let sumsAsset = assets.first(where: { ($0["name"] as? String) == OfficialGitHubGuard.checksumFileName }),
+           let sumsUrlStr = sumsAsset["browser_download_url"] as? String,
+           let rawSumsURL = URL(string: sumsUrlStr),
+           let validatedSums = try? OfficialGitHubGuard.validateOfficialURL(rawSumsURL, requireReleaseDownloadPath: true) {
+            checksumURL = validatedSums
         }
 
-        let ipaURL = try OfficialGitHubGuard.validateOfficialURL(rawIpaURL, requireReleaseDownloadPath: true)
-        let checksumURL = try OfficialGitHubGuard.validateOfficialURL(rawSumsURL, requireReleaseDownloadPath: true)
-
+        let isPre = ((json["prerelease"] as? Bool) ?? false) || Self.isPrereleaseVersion(tag)
         let update = GitHubReleaseUpdate(
             tagName: tag,
             name: (json["name"] as? String) ?? "MistakeBook \(tag)",
             publishedAt: json["published_at"] as? String,
-            isPrerelease: (json["prerelease"] as? Bool) ?? false,
+            isPrerelease: isPre,
             releasePageURL: releasePageURL,
             ipaAssetName: ipaName,
             ipaDownloadURL: ipaURL,
@@ -1201,11 +1280,56 @@ final class IosSignerService {
         )
         latestRelease = update
         defaults.set(Date().timeIntervalSince1970, forKey: PrefKey.lastCheckAtUnix)
-        statusMessage = "发现官方版本 \(tag)。"
+        if !silent {
+            statusMessage = nil
+        }
         return update
     }
 
+    private static func selectIpaAsset(from assets: [[String: Any]]) -> [String: Any]? {
+        if let exact = assets.first(where: { ($0["name"] as? String) == OfficialGitHubGuard.defaultIpaAssetName }) {
+            return exact
+        }
+        if let unsigned = assets.first(where: {
+            let n = ($0["name"] as? String)?.lowercased() ?? ""
+            return n.hasSuffix(".ipa") && n.contains("unsigned")
+        }) {
+            return unsigned
+        }
+        return assets.first(where: { (($0["name"] as? String)?.lowercased().hasSuffix(".ipa")) == true })
+    }
+
+    private static func selectBestRelease(from releases: [[String: Any]], channel: UpdateChannel) -> [String: Any]? {
+        var best: [String: Any]?
+        var bestTag: String?
+
+        for rel in releases {
+            if (rel["draft"] as? Bool) == true { continue }
+            guard let rawTag = (rel["tag_name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !rawTag.isEmpty,
+                  !rawTag.hasPrefix("setup-v") else { continue }
+            let isPre = ((rel["prerelease"] as? Bool) ?? false) || isPrereleaseVersion(rawTag)
+            if channel == .stable && isPre { continue }
+            guard let assets = rel["assets"] as? [[String: Any]], selectIpaAsset(from: assets) != nil else { continue }
+            if let currentBestTag = bestTag {
+                if compareSemVer(rawTag, currentBestTag) > 0 {
+                    best = rel
+                    bestTag = rawTag
+                }
+            } else {
+                best = rel
+                bestTag = rawTag
+            }
+        }
+        return best
+    }
+
     func downloadVerifyAndPrepareUpdate(_ release: GitHubReleaseUpdate) async throws -> PreparedSignedPackage {
+        // Strict Fail-Closed: refuse to download/prepare if official SHA256SUMS.txt is absent.
+        guard let rawChecksumURL = release.checksumURL else {
+            throw SignerServiceError.checksumMissing("Release \(release.tagName) 缺少 \(OfficialGitHubGuard.checksumFileName)，出于安全策略（Fail-Closed）已中止更新。")
+        }
+
         isDownloadingUpdate = true
         isBusy = true
         lastError = nil
@@ -1217,7 +1341,7 @@ final class IosSignerService {
         }
 
         // 1. Fetch & parse SHA256SUMS.txt (Fail-Closed)
-        let validatedSumsURL = try OfficialGitHubGuard.validateOfficialURL(release.checksumURL, requireReleaseDownloadPath: true)
+        let validatedSumsURL = try OfficialGitHubGuard.validateOfficialURL(rawChecksumURL, requireReleaseDownloadPath: true)
         let (sumsData, sumsResp) = try await urlSession.data(from: validatedSumsURL)
         guard let httpSums = sumsResp as? HTTPURLResponse, (200...299).contains(httpSums.statusCode),
               let sumsText = String(data: sumsData, encoding: .utf8),
@@ -1273,32 +1397,117 @@ final class IosSignerService {
         return digest.map { String(format: "%02x", $0) }.joined()
     }
 
-    static func isNewerVersion(installed: String, candidate: String) -> Bool {
-        func parse(_ raw: String) -> (nums: [Int], isPre: Bool) {
-            var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-            if s.hasPrefix("v") || s.hasPrefix("V") {
-                s.removeFirst()
+    // MARK: - SemVer 2.0 Comparison (aligned with src/services/update/versionCompare.ts)
+
+    private static let prereleaseStageRank: [String: Int] = [
+        "snapshot": 0,
+        "dev": 1,
+        "nightly": 2,
+        "canary": 3,
+        "alpha": 4,
+        "beta": 5,
+        "rc": 6
+    ]
+
+    private struct ParsedSemVer {
+        let major: Int
+        let minor: Int
+        let patch: Int
+        let prerelease: [String]
+    }
+
+    private static func parseSemVer(_ raw: String) -> ParsedSemVer? {
+        var trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        while trimmed.hasPrefix("v") || trimmed.hasPrefix("V") {
+            trimmed.removeFirst()
+        }
+        guard !trimmed.isEmpty else { return nil }
+        let withoutBuild = trimmed.split(separator: "+", maxSplits: 1, omittingEmptySubsequences: false).first.map(String.init) ?? trimmed
+        let parts = withoutBuild.split(separator: "-", maxSplits: 1, omittingEmptySubsequences: false)
+        let coreSegs = parts[0].split(separator: ".")
+        guard !coreSegs.isEmpty, coreSegs.count <= 3 else { return nil }
+        var nums = [0, 0, 0]
+        for (idx, seg) in coreSegs.enumerated() {
+            guard !seg.isEmpty, seg.allSatisfy({ $0.isASCII && $0.isNumber }), let val = Int(seg), val >= 0 else {
+                return nil
             }
-            let parts = s.split(separator: "-", maxSplits: 1, omittingEmptySubsequences: false)
-            let numPart = String(parts[0])
-            let isPre = parts.count > 1 && !parts[1].isEmpty
-            let nums = numPart.split(separator: ".").map { Int($0) ?? 0 }
-            return (nums, isPre)
+            nums[idx] = val
         }
-        let a = parse(installed)
-        let b = parse(candidate)
-        let maxLen = max(a.nums.count, b.nums.count)
-        for i in 0..<maxLen {
-            let av = i < a.nums.count ? a.nums[i] : 0
-            let bv = i < b.nums.count ? b.nums[i] : 0
-            if bv != av { return bv > av }
+        var prerelease: [String] = []
+        if parts.count > 1 {
+            let preStr = String(parts[1])
+            guard !preStr.isEmpty else { return nil }
+            prerelease = preStr.split(separator: ".").map(String.init)
+            if prerelease.contains(where: { $0.isEmpty }) {
+                return nil
+            }
         }
-        return a.isPre && !b.isPre
+        return ParsedSemVer(major: nums[0], minor: nums[1], patch: nums[2], prerelease: prerelease)
+    }
+
+    static func isPrereleaseVersion(_ raw: String) -> Bool {
+        if let parsed = parseSemVer(raw) {
+            return !parsed.prerelease.isEmpty
+        }
+        return raw.contains("-")
+    }
+
+    static func compareSemVer(_ lhs: String, _ rhs: String) -> Int {
+        let pa = parseSemVer(lhs)
+        let pb = parseSemVer(rhs)
+        switch (pa, pb) {
+        case (nil, nil): return 0
+        case (.some, nil): return 1
+        case (nil, .some): return -1
+        case let (.some(a), .some(b)):
+            if a.major != b.major { return a.major - b.major }
+            if a.minor != b.minor { return a.minor - b.minor }
+            if a.patch != b.patch { return a.patch - b.patch }
+            if a.prerelease.isEmpty && b.prerelease.isEmpty { return 0 }
+            if a.prerelease.isEmpty { return 1 }
+            if b.prerelease.isEmpty { return -1 }
+
+            let maxLen = max(a.prerelease.count, b.prerelease.count)
+            for i in 0..<maxLen {
+                if i >= a.prerelease.count { return -1 }
+                if i >= b.prerelease.count { return 1 }
+                let idA = a.prerelease[i]
+                let idB = b.prerelease[i]
+                if idA == idB { continue }
+
+                let numA = Int(idA)
+                let numB = Int(idB)
+                if let na = numA, let nb = numB {
+                    return na - nb
+                }
+                if numA != nil && numB == nil { return -1 }
+                if numA == nil && numB != nil { return 1 }
+
+                let rankA = prereleaseStageRank[idA.lowercased()]
+                let rankB = prereleaseStageRank[idB.lowercased()]
+                if let ra = rankA, let rb = rankB, ra != rb {
+                    return ra - rb
+                }
+                return idA < idB ? -1 : 1
+            }
+            return 0
+        }
+    }
+
+    static func isNewerVersion(installed: String, candidate: String) -> Bool {
+        compareSemVer(candidate, installed) > 0
     }
 
     var hasOfficialUpdate: Bool {
         guard let rel = latestRelease else { return false }
         return Self.isNewerVersion(installed: Self.currentAppVersion, candidate: rel.tagName)
+    }
+
+    var isSnapshotWaitingForStable: Bool {
+        Self.isPrereleaseVersion(Self.currentAppVersion)
+            && updateChannel == .stable
+            && !hasOfficialUpdate
+            && latestRelease != nil
     }
 
     func prepareSelfRenewal() async throws -> PreparedSignedPackage {
@@ -1312,7 +1521,7 @@ final class IosSignerService {
     }
 
     func formattedExpiry(_ unix: Int64?) -> String {
-        guard let unix, unix > 0 else { return "未知" }
+        guard let unix, unix > 0 else { return "—" }
         let date = Date(timeIntervalSince1970: TimeInterval(unix))
         let formatter = DateFormatter()
         formatter.dateFormat = "yyyy-MM-dd HH:mm"

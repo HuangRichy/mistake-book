@@ -2,7 +2,9 @@ import SwiftUI
 import UIKit
 
 /// Diagnostics info, 4-tier ONNX layout model manager, and zero-secret log summary.
+/// Fully localized across 4 locales with high-contrast disabled button states and TopScrollEdgeOverlay.
 struct DiagnosticsSettingsView: View {
+    @Environment(AppLocalization.self) private var l10n
     @State private var layoutModels = LayoutModelManager.shared
     @State private var core = MistakeCoreService.shared
     @State private var signer = IosSignerService.shared
@@ -13,20 +15,20 @@ struct DiagnosticsSettingsView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
                 // Runtime Info
-                SettingsGroupCard(title: "运行环境") {
+                SettingsGroupCard(title: l10n.t("diag.runtime_header")) {
                     VStack(spacing: 10) {
-                        infoRow(label: "应用版本", value: "v\(IosSignerService.currentAppVersion)")
-                        infoRow(label: "Rust 核心版本", value: coreVersion())
-                        infoRow(label: "iOS 系统版本", value: "\(UIDevice.current.systemName) \(UIDevice.current.systemVersion)")
-                        infoRow(label: "设备型号", value: UIDevice.current.model)
-                        infoRow(label: "签名核心链接", value: signer.isSignerLinked ? "已链接" : "未链接")
-                        infoRow(label: "本地题目 / 文件夹", value: "\(core.questions.count) / \(core.folders.count)")
+                        infoRow(label: l10n.t("diag.app_version"), value: "v\(IosSignerService.currentAppVersion)")
+                        infoRow(label: l10n.t("diag.core_version"), value: coreVersion())
+                        infoRow(label: l10n.t("diag.os_version"), value: "\(UIDevice.current.systemName) \(UIDevice.current.systemVersion)")
+                        infoRow(label: l10n.t("diag.device_model"), value: UIDevice.current.model)
+                        infoRow(label: l10n.t("diag.signer_link"), value: signer.isSignerLinked ? l10n.t("diag.linked") : l10n.t("diag.unlinked"))
+                        infoRow(label: l10n.t("diag.local_counts"), value: "\(core.questions.count) / \(core.folders.count)")
                     }
                     .padding(14)
                 }
 
                 // 4-Tier ONNX Layout Model Manager
-                SettingsGroupCard(title: "离线版面分析模型（PP-DocLayout ONNX）") {
+                SettingsGroupCard(title: l10n.t("diag.layout_header")) {
                     VStack(spacing: 0) {
                         ForEach(Array(LayoutModelManager.ModelTier.allCases.enumerated()), id: \.element.id) { index, tier in
                             if index > 0 {
@@ -36,12 +38,12 @@ struct DiagnosticsSettingsView: View {
                         }
                     }
                 }
-                SettingsSectionFooter(text: "模型下载自 Hugging Face（含 HF-Mirror 备选），落盘前强制执行 HTTPS 与 SHA-256 校验。未下载时自动使用 Apple Vision 降级分题。")
+                SettingsSectionFooter(text: l10n.t("diag.layout_footer"))
 
                 if let errorText = layoutModels.lastError ?? actionMessage {
                     HStack(spacing: 8) {
                         Image(systemName: "info.circle.fill")
-                            .foregroundStyle(QuietGlassColors.accentBlue)
+                            .foregroundStyle(QuietGlassColors.accentText)
                         Text(errorText)
                             .font(.footnote)
                             .foregroundStyle(QuietGlassColors.inkPrimary)
@@ -55,7 +57,7 @@ struct DiagnosticsSettingsView: View {
                 }
 
                 // Zero-secret diagnostic summary
-                SettingsGroupCard(title: "诊断摘要（不含任何密钥或凭证）") {
+                SettingsGroupCard(title: l10n.t("diag.summary_header")) {
                     VStack(alignment: .leading, spacing: 10) {
                         Text(diagnosticSummaryText)
                             .font(.caption.monospaced())
@@ -74,18 +76,11 @@ struct DiagnosticsSettingsView: View {
                         } label: {
                             HStack(spacing: 6) {
                                 Image(systemName: didCopySummary ? "checkmark" : "doc.on.doc")
-                                Text(didCopySummary ? "已复制诊断摘要" : "复制摘要")
+                                Text(didCopySummary ? l10n.t("diag.copied_summary") : l10n.t("diag.copy_summary"))
                                     .font(.subheadline.weight(.medium))
                             }
-                            .foregroundStyle(QuietGlassColors.accentBlue)
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 10)
-                            .background(
-                                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                    .fill(QuietGlassColors.accentBlueSoft)
-                            )
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(QuietGlassActionButtonStyle(.accentSoft, height: 42, cornerShape: .rounded(12)))
                     }
                     .padding(14)
                 }
@@ -94,7 +89,8 @@ struct DiagnosticsSettingsView: View {
             .padding(.vertical, 12)
         }
         .background(QuietGlassColors.pageBackground.ignoresSafeArea())
-        .navigationTitle("高级与诊断")
+        .topScrollEdgeOverlay(style: .subpage)
+        .navigationTitle(l10n.t("settings.diagnostics"))
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(.hidden, for: .tabBar)
     }
@@ -114,9 +110,9 @@ struct DiagnosticsSettingsView: View {
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(QuietGlassColors.inkPrimary)
                         if isSelected {
-                            Text("当前使用")
+                            Text(l10n.t("diag.in_use"))
                                 .font(.caption2.weight(.semibold))
-                                .foregroundStyle(QuietGlassColors.accentBlue)
+                                .foregroundStyle(QuietGlassColors.accentText)
                                 .padding(.horizontal, 6)
                                 .padding(.vertical, 2)
                                 .background(Capsule().fill(QuietGlassColors.accentBlueSoft))
@@ -124,7 +120,7 @@ struct DiagnosticsSettingsView: View {
                     }
 
                     HStack(spacing: 8) {
-                        Text("输入 \(tier.inputSize)×\(tier.inputSize)")
+                        Text(l10n.format("diag.input_size", tier.inputSize, tier.inputSize))
                             .font(.caption)
                             .foregroundStyle(QuietGlassColors.inkSecondary)
                         Text("·")
@@ -139,7 +135,7 @@ struct DiagnosticsSettingsView: View {
                             Image(systemName: "checkmark.seal.fill")
                                 .font(.caption2)
                                 .foregroundStyle(QuietGlassColors.success)
-                            Text("SHA-256 已校验 · \(String(tier.sha256.prefix(12)))…")
+                            Text(l10n.format("diag.sha_verified", String(tier.sha256.prefix(12))))
                                 .font(.caption2.monospaced())
                                 .foregroundStyle(QuietGlassColors.success)
                         }
@@ -152,7 +148,7 @@ struct DiagnosticsSettingsView: View {
                 VStack(alignment: .leading, spacing: 4) {
                     ProgressView(value: min(max(progress, 0), 1))
                         .tint(QuietGlassColors.accentBlue)
-                    Text("下载中 \(Int((progress * 100).rounded()))%")
+                    Text(l10n.format("diag.downloading_pct", Int((progress * 100).rounded())))
                         .font(.caption2.monospacedDigit())
                         .foregroundStyle(QuietGlassColors.inkSecondary)
                 }
@@ -162,57 +158,45 @@ struct DiagnosticsSettingsView: View {
                 if !isSelected {
                     Button {
                         layoutModels.selectedTier = tier
-                        actionMessage = "已将 \(tier.shortName) 设为当前版面模型。"
+                        actionMessage = l10n.format("diag.set_active_done", tier.shortName)
                     } label: {
-                        Text("设为主力")
+                        Text(l10n.t("diag.set_active"))
                             .font(.caption.weight(.semibold))
-                            .foregroundStyle(QuietGlassColors.inkPrimary)
                             .padding(.horizontal, 12)
-                            .padding(.vertical, 7)
-                            .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(QuietGlassColors.noteSurface))
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(QuietGlassActionButtonStyle(.secondary, height: 32, cornerShape: .rounded(10), expandsHorizontally: false))
                 }
 
                 if downloaded {
                     Button(role: .destructive) {
                         do {
                             try layoutModels.delete(tier: tier)
-                            actionMessage = "已删除 \(tier.shortName) 模型文件。"
+                            actionMessage = l10n.format("diag.deleted_done", tier.shortName)
                         } catch {
                             actionMessage = error.localizedDescription
                         }
                     } label: {
-                        Text("删除")
+                        Text(l10n.t("common.delete"))
                             .font(.caption.weight(.medium))
-                            .foregroundStyle(QuietGlassColors.danger)
                             .padding(.horizontal, 12)
-                            .padding(.vertical, 7)
-                            .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(QuietGlassColors.dangerSoft))
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(QuietGlassActionButtonStyle(.dangerSoft, height: 32, cornerShape: .rounded(10), expandsHorizontally: false))
                 } else {
                     Button {
                         Task {
                             do {
                                 try await layoutModels.download(tier: tier)
-                                actionMessage = "\(tier.shortName) 下载并校验完成。"
+                                actionMessage = l10n.format("diag.download_done", tier.shortName)
                             } catch {
                                 actionMessage = error.localizedDescription
                             }
                         }
                     } label: {
-                        Text(downloading ? "下载中…" : "下载模型")
+                        Text(downloading ? l10n.t("diag.downloading") : l10n.t("diag.download_model"))
                             .font(.caption.weight(.semibold))
-                            .foregroundStyle(.white)
                             .padding(.horizontal, 12)
-                            .padding(.vertical, 7)
-                            .background(
-                                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                    .fill(downloading ? QuietGlassColors.accentBlue.opacity(0.5) : QuietGlassColors.accentBlue)
-                            )
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(QuietGlassActionButtonStyle(.primary, height: 32, cornerShape: .rounded(10), expandsHorizontally: false))
                     .disabled(downloading)
                 }
             }

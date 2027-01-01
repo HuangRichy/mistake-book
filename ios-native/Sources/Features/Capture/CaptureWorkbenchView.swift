@@ -1,4 +1,3 @@
-import PhotosUI
 import SwiftUI
 import UIKit
 
@@ -12,7 +11,7 @@ struct CaptureWorkbenchView: View {
     @State private var draftStore = CaptureDraftStore.shared
     @State private var coordinator = CapturePipelineCoordinator()
     @State private var showingDraftWorkspace: Bool = false
-    @State private var selectedPhotoItems: [PhotosPickerItem] = []
+    @State private var isPhotoPickerPresented: Bool = false
 
     @State private var isScannerPresented: Bool = false
     @State private var scannerAlertMessage: String?
@@ -36,11 +35,14 @@ struct CaptureWorkbenchView: View {
                         draftCount: draftStore.pages.count,
                         isImporting: draftStore.isImporting,
                         importProgressText: draftStore.importProgressText,
-                        selectedPhotoItems: $selectedPhotoItems,
                         onTapConfigureApiKey: {
                             router.openSettings(section: .aiModels)
                         },
                         onTapCamera: launchScanner,
+                        onTapPickPhotos: {
+                            guard !draftStore.isImporting else { return }
+                            isPhotoPickerPresented = true
+                        },
                         onTapResumeDrafts: {
                             withAnimation(.easeInOut(duration: 0.22)) {
                                 showingDraftWorkspace = true
@@ -52,6 +54,25 @@ struct CaptureWorkbenchView: View {
                 }
             }
             .background(QuietGlassColors.pageBackground.ignoresSafeArea())
+            .background(
+                HalfSheetPhotoPickerHost(
+                    isPresented: $isPhotoPickerPresented,
+                    selectionLimit: 20
+                ) { providers in
+                    guard !providers.isEmpty else { return }
+                    Task {
+                        let added = await draftStore.importPhotoProviders(providers) { done, total in
+                            l10n.format("capture.importing_progress", done, total)
+                        }
+                        draftStore.syncRouterBadge(router)
+                        if added > 0 {
+                            showingDraftWorkspace = true
+                            await coordinator.analyzePages()
+                        }
+                    }
+                }
+                .frame(width: 0, height: 0)
+            )
             .navigationTitle(l10n.t("capture.title"))
             .navigationBarTitleDisplayMode(.large)
             .toolbar {
@@ -62,12 +83,12 @@ struct CaptureWorkbenchView: View {
                                 showingDraftWorkspace = false
                             }
                         } label: {
-                            Text("收起")
+                            Text(l10n.t("capture.collapse"))
                                 .font(.system(size: 15, weight: .medium))
                         }
                     }
                     ToolbarItem(placement: .topBarTrailing) {
-                        Button(isEditingQueueOrder ? "完成" : "排序") {
+                        Button(isEditingQueueOrder ? l10n.t("common.done") : l10n.t("capture.reorder")) {
                             isEditingQueueOrder.toggle()
                         }
                         .font(.system(size: 15, weight: .medium))
@@ -83,19 +104,6 @@ struct CaptureWorkbenchView: View {
             if draftStore.pages.isEmpty {
                 showingDraftWorkspace = false
                 isEditingQueueOrder = false
-            }
-        }
-        .onChange(of: selectedPhotoItems) { _, newItems in
-            guard !newItems.isEmpty else { return }
-            let itemsToImport = newItems
-            selectedPhotoItems = []
-            Task {
-                let added = await draftStore.importPhotos(items: itemsToImport)
-                draftStore.syncRouterBadge(router)
-                if added > 0 {
-                    showingDraftWorkspace = true
-                    await coordinator.analyzePages()
-                }
             }
         }
         .fullScreenCover(isPresented: $isScannerPresented) {
@@ -139,11 +147,11 @@ struct CaptureWorkbenchView: View {
         .sheet(isPresented: $isReviewPresented) {
             QuestionReviewSheet(coordinator: coordinator)
         }
-        .alert("相机扫描不可用", isPresented: Binding(
+        .alert(l10n.t("capture.scanner_unavailable_title"), isPresented: Binding(
             get: { scannerAlertMessage != nil },
             set: { if !$0 { scannerAlertMessage = nil } }
         )) {
-            Button("知道了", role: .cancel) { scannerAlertMessage = nil }
+            Button(l10n.t("common.got_it"), role: .cancel) { scannerAlertMessage = nil }
         } message: {
             Text(scannerAlertMessage ?? "")
         }
@@ -160,10 +168,10 @@ struct CaptureWorkbenchView: View {
                     HStack(spacing: 8) {
                         Image(systemName: "exclamationmark.triangle.fill")
                             .font(.system(size: 13, weight: .semibold))
-                        Text("未配置 API Key，将仅使用离线 OCR")
+                        Text(l10n.t("capture.missing_key_offline_hint"))
                             .font(.system(size: 13, weight: .medium))
                         Spacer()
-                        Text("去设置")
+                        Text(l10n.t("capture.go_settings"))
                             .font(.system(size: 13, weight: .semibold))
                         Image(systemName: "chevron.right")
                             .font(.system(size: 11, weight: .semibold))
@@ -230,7 +238,7 @@ struct CaptureWorkbenchView: View {
                     } label: {
                         HStack {
                             Spacer()
-                            Text("清空全部草稿")
+                            Text(l10n.t("capture.clear_all_drafts"))
                                 .font(.system(size: 14, weight: .medium))
                             Spacer()
                         }
@@ -244,6 +252,7 @@ struct CaptureWorkbenchView: View {
 
             stickyBottomBar
         }
+        .topScrollEdgeOverlay(style: .rootTab)
     }
 
     private var stickyBottomBar: some View {
@@ -254,30 +263,18 @@ struct CaptureWorkbenchView: View {
                 Image(systemName: "camera.viewfinder")
                     .font(.system(size: 17, weight: .semibold))
                     .frame(width: 46, height: 46)
-                    .background(
-                        RoundedRectangle(cornerRadius: 14, style: .continuous)
-                            .fill(QuietGlassColors.noteSurface)
-                    )
-                    .foregroundStyle(QuietGlassColors.inkPrimary)
             }
-            .buttonStyle(.plain)
+            .buttonStyle(QuietGlassActionButtonStyle(.secondary, height: 46, cornerShape: .rounded(14), expandsHorizontally: false))
             .disabled(coordinator.isProcessing)
 
-            PhotosPicker(
-                selection: $selectedPhotoItems,
-                maxSelectionCount: 20,
-                matching: .images
-            ) {
+            Button {
+                isPhotoPickerPresented = true
+            } label: {
                 Image(systemName: "photo.badge.plus")
                     .font(.system(size: 17, weight: .semibold))
                     .frame(width: 46, height: 46)
-                    .background(
-                        RoundedRectangle(cornerRadius: 14, style: .continuous)
-                            .fill(QuietGlassColors.noteSurface)
-                    )
-                    .foregroundStyle(QuietGlassColors.inkPrimary)
             }
-            .buttonStyle(.plain)
+            .buttonStyle(QuietGlassActionButtonStyle(.secondary, height: 46, cornerShape: .rounded(14), expandsHorizontally: false))
             .disabled(coordinator.isProcessing || draftStore.isImporting)
 
             Button {
@@ -292,23 +289,15 @@ struct CaptureWorkbenchView: View {
                     if coordinator.isProcessing {
                         ProgressView()
                             .controlSize(.small)
-                            .tint(.white)
                     } else {
                         Image(systemName: "sparkles")
                             .font(.system(size: 15, weight: .semibold))
                     }
-                    Text(totalSelected > 0 ? "识题并审校（\(totalSelected)）" : "分析并识题")
+                    Text(totalSelected > 0 ? l10n.format("capture.recognize_review_count", totalSelected) : l10n.t("capture.analyze_recognize"))
                         .font(.system(size: 15, weight: .semibold))
                 }
-                .foregroundStyle(Color.white)
-                .frame(maxWidth: .infinity)
-                .frame(height: 46)
-                .background(
-                    RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        .fill(QuietGlassColors.accentBlue)
-                )
             }
-            .buttonStyle(.plain)
+            .buttonStyle(QuietGlassActionButtonStyle(.primary, height: 46, cornerShape: .rounded(14)))
             .disabled(coordinator.isProcessing || draftStore.pages.isEmpty)
         }
         .padding(.horizontal, 16)
@@ -324,7 +313,7 @@ struct CaptureWorkbenchView: View {
         if DocumentScannerSheet.isSupported {
             isScannerPresented = true
         } else {
-            scannerAlertMessage = "当前设备不支持文档相机扫描，请使用「从相册选取」。"
+            scannerAlertMessage = l10n.t("capture.scanner_unavailable_msg")
         }
     }
 
@@ -345,6 +334,7 @@ struct CaptureWorkbenchView: View {
 }
 
 private struct DraftPageRowView: View {
+    @Environment(AppLocalization.self) private var l10n
     let page: CaptureDraftPage
     let onOpenBBox: () -> Void
     let onOpenEraser: () -> Void
@@ -391,7 +381,7 @@ private struct DraftPageRowView: View {
                         .lineLimit(2)
 
                     if page.cleanedImageFilename != nil {
-                        Label("已应用手写擦除", systemImage: "eraser.fill")
+                        Label(l10n.t("capture.mask_applied"), systemImage: "eraser.fill")
                             .font(.system(size: 11, weight: .medium))
                             .foregroundStyle(QuietGlassColors.accentBlue)
                     }
@@ -402,17 +392,17 @@ private struct DraftPageRowView: View {
 
             HStack(spacing: 8) {
                 Button(action: onOpenBBox) {
-                    Label("框选 (\(page.questions.count))", systemImage: "viewfinder")
+                    Label(l10n.format("capture.bbox_count", page.questions.count), systemImage: "viewfinder")
                         .font(.system(size: 13, weight: .medium))
                         .padding(.horizontal, 11)
                         .padding(.vertical, 6)
                         .background(Capsule().fill(QuietGlassColors.accentBlueSoft))
-                        .foregroundStyle(QuietGlassColors.accentBlue)
+                        .foregroundStyle(QuietGlassColors.accentText)
                 }
                 .buttonStyle(.plain)
 
                 Button(action: onOpenEraser) {
-                    Label("擦除", systemImage: "eraser")
+                    Label(l10n.t("capture.eraser"), systemImage: "eraser")
                         .font(.system(size: 13, weight: .medium))
                         .padding(.horizontal, 11)
                         .padding(.vertical, 6)
@@ -424,7 +414,7 @@ private struct DraftPageRowView: View {
                 Spacer()
 
                 if page.status == .error {
-                    Button("重试", action: onReanalyze)
+                    Button(l10n.t("common.retry"), action: onReanalyze)
                         .font(.system(size: 13, weight: .semibold))
                         .foregroundStyle(QuietGlassColors.danger)
                 }
@@ -446,7 +436,7 @@ private struct DraftPageRowView: View {
             case .error: return QuietGlassColors.danger
             }
         }()
-        return Text(page.status.displayLabel)
+        return Text(page.status.displayLabel(l10n: l10n))
             .font(.system(size: 11, weight: .semibold))
             .foregroundStyle(color)
             .padding(.horizontal, 7)
@@ -459,10 +449,10 @@ private struct DraftPageRowView: View {
             return err
         }
         if page.questions.isEmpty {
-            return "等待版面分析与题目框选"
+            return l10n.t("capture.waiting_layout")
         }
         let engineLabel = page.layoutSource.map { " · \($0)" } ?? ""
         let timeLabel = page.durationMs.map { " · \($0)ms" } ?? ""
-        return "已选 \(page.selectedQuestionCount)/\(page.questions.count) 题\(engineLabel)\(timeLabel)"
+        return l10n.format("capture.selected_questions_summary", page.selectedQuestionCount, page.questions.count) + engineLabel + timeLabel
     }
 }

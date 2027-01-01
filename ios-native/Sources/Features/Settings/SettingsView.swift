@@ -49,7 +49,7 @@ struct SettingsView: View {
                                 ? Color(red: 1.000, green: 0.624, blue: 0.039) // #FF9F0A
                                 : Color(red: 0.761, green: 0.306, blue: 0.000), // #C24E00
                             title: l10n.t("settings.print_export"),
-                            value: PrintFilenameTemplateHelper.humanReadableSummary(for: printFilenameTemplate)
+                            value: PrintFilenameTemplateHelper.humanReadableSummary(for: printFilenameTemplate, l10n: l10n)
                         ) {
                             navigationPath.append(.printExport)
                         }
@@ -133,6 +133,7 @@ struct SettingsView: View {
                 .padding(.top, 8)
             }
             .background(QuietGlassColors.pageBackground.ignoresSafeArea())
+            .topScrollEdgeOverlay(style: .rootTab)
             .navigationTitle(l10n.t("settings.title"))
             .navigationBarTitleDisplayMode(.large)
             .navigationDestination(for: AppRouter.SettingsDestination.self) { destination in
@@ -280,14 +281,6 @@ enum AppearanceMode: String, CaseIterable, Identifiable {
 
     var id: String { rawValue }
 
-    var displayName: String {
-        switch self {
-        case .system: return "跟随系统"
-        case .light: return "浅色"
-        case .dark: return "深色"
-        }
-    }
-
     @MainActor
     func localizedName(_ l10n: AppLocalization) -> String {
         switch self {
@@ -346,42 +339,43 @@ enum PrintFilenameTemplateHelper {
 
     struct TokenDef: Identifiable {
         let token: String
-        let label: String
+        let labelKey: String
         var id: String { token }
     }
 
     struct PresetDef: Identifiable {
         let id: String
         let template: String
-        let sampleLabel: String
     }
 
     static let tokens: [TokenDef] = [
-        TokenDef(token: "{folder}", label: "文件夹"),
-        TokenDef(token: "{title}", label: "标题"),
-        TokenDef(token: "{subject}", label: "学科"),
-        TokenDef(token: "{date}", label: "日期"),
-        TokenDef(token: "{dateCompact}", label: "紧凑日期"),
-        TokenDef(token: "{count}", label: "题数")
+        TokenDef(token: "{folder}", labelKey: "print_tpl.folder"),
+        TokenDef(token: "{title}", labelKey: "print_tpl.title"),
+        TokenDef(token: "{subject}", labelKey: "print_tpl.subject"),
+        TokenDef(token: "{date}", labelKey: "print_tpl.date"),
+        TokenDef(token: "{dateCompact}", labelKey: "print_tpl.date_compact"),
+        TokenDef(token: "{count}", labelKey: "print_tpl.count")
     ]
 
     static let presets: [PresetDef] = [
-        PresetDef(id: "default", template: "{folder}-{title}-{date}", sampleLabel: "文件夹-标题-日期"),
-        PresetDef(id: "subjectDate", template: "{title}-{subject}-{date}", sampleLabel: "标题-学科-日期"),
-        PresetDef(id: "compactCount", template: "{dateCompact}-{folder}-{title}-{count}", sampleLabel: "紧凑日期-文件夹-标题-题数"),
-        PresetDef(id: "underscoreFull", template: "{folder}_{subject}_{count}_{date}", sampleLabel: "文件夹_学科_题数_日期")
+        PresetDef(id: "default", template: "{folder}-{title}-{date}"),
+        PresetDef(id: "subjectDate", template: "{title}-{subject}-{date}"),
+        PresetDef(id: "compactCount", template: "{dateCompact}-{folder}-{title}-{count}"),
+        PresetDef(id: "underscoreFull", template: "{folder}_{subject}_{count}_{date}")
     ]
 
-    static func humanReadableSummary(for rawTemplate: String) -> String {
+    @MainActor
+    static func humanReadableSummary(for rawTemplate: String, l10n: AppLocalization) -> String {
         let trimmed = rawTemplate.trimmingCharacters(in: .whitespacesAndNewlines)
         var text = trimmed.isEmpty ? defaultTemplate : trimmed
         for def in tokens {
-            text = text.replacingOccurrences(of: def.token, with: def.label)
+            text = text.replacingOccurrences(of: def.token, with: l10n.t(def.labelKey))
         }
         return text
     }
 
-    static func previewFilename(for rawTemplate: String) -> String {
+    @MainActor
+    static func previewFilename(for rawTemplate: String, l10n: AppLocalization) -> String {
         let trimmed = rawTemplate.trimmingCharacters(in: .whitespacesAndNewlines)
         var text = trimmed.isEmpty ? defaultTemplate : trimmed
         let formatter = DateFormatter()
@@ -391,12 +385,12 @@ enum PrintFilenameTemplateHelper {
         let compactDate = formatter.string(from: Date())
 
         let replacements: [(String, String)] = [
-            ("{folder}", "数学期末复习"),
-            ("{title}", "错题练习卷"),
-            ("{subject}", "数学"),
+            ("{folder}", l10n.t("print_tpl.sample_folder")),
+            ("{title}", l10n.t("print_tpl.sample_title")),
+            ("{subject}", l10n.t("print_tpl.sample_subject")),
             ("{date}", isoDate),
             ("{dateCompact}", compactDate),
-            ("{count}", "12题")
+            ("{count}", l10n.t("print_tpl.sample_count"))
         ]
         for (token, sample) in replacements {
             text = text.replacingOccurrences(of: token, with: sample)

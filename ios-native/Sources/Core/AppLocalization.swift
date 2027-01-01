@@ -29,11 +29,12 @@ public final class AppLocalization {
     public var languageCode: String
 
     private init() {
+        // Purge any stale in-app override from earlier builds so `Locale.preferredLanguages` reflects the OS.
+        UserDefaults.standard.removeObject(forKey: "AppleLanguages")
         let saved = UserDefaults.standard.string(forKey: AppPreferenceKeys.appLocale)
         let normalizedPref = Self.normalizePreference(saved)
         self.preference = normalizedPref
         if normalizedPref == Self.autoPreference {
-            UserDefaults.standard.removeObject(forKey: "AppleLanguages")
             self.languageCode = Self.resolveSystemLanguage()
         } else {
             self.languageCode = normalizedPref
@@ -54,51 +55,106 @@ public final class AppLocalization {
               !trimmed.isEmpty else {
             return "zh-Hans"
         }
-        switch trimmed {
-        case "zh-Hans", "zh-CN", "zh-SG":
-            return "zh-Hans"
-        case "zh-HK", "zh-MO", "zh-Hant-HK", "zh-Hant-MO":
-            return "zh-HK"
-        case "zh-Hant", "zh-TW", "zh-Hant-TW":
-            return "zh-Hant"
-        case "en", "en-US", "en-GB":
-            return "en"
-        default:
-            return supportedCodes.contains(trimmed) ? trimmed : "zh-Hans"
-        }
+        return matchSupportedCode(trimmed) ?? "zh-Hans"
     }
 
-    /// Resolves the device's preferred language from system settings without reading stale in-app overrides.
-    public static func resolveSystemLanguage() -> String {
-        let preferred = Locale.preferredLanguages
-        for entry in preferred {
-            let lower = entry.lowercased()
-            if lower.hasPrefix("zh-hans") || lower.hasPrefix("zh-cn") || lower.hasPrefix("zh-sg") {
+    /// Reads the OS-level preferred language list first (unaffected by stale per-app defaults),
+    /// followed by `Locale.preferredLanguages`, `Bundle.main.preferredLocalizations`, and `Locale.autoupdatingCurrent`.
+    public static func systemPreferredLanguageIdentifiers() -> [String] {
+        var candidates: [String] = []
+        var seen = Set<String>()
+
+        func appendUnique(_ raw: String?) {
+            guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !trimmed.isEmpty else { return }
+            let key = trimmed.lowercased()
+            if seen.insert(key).inserted {
+                candidates.append(trimmed)
+            }
+        }
+
+        if let globalList = CFPreferencesCopyValue(
+            "AppleLanguages" as CFString,
+            kCFPreferencesAnyApplication,
+            kCFPreferencesCurrentUser,
+            kCFPreferencesAnyHost
+        ) as? [String] {
+            for entry in globalList {
+                appendUnique(entry)
+            }
+        }
+        for entry in Locale.preferredLanguages {
+            appendUnique(entry)
+        }
+        for entry in Bundle.main.preferredLocalizations {
+            appendUnique(entry)
+        }
+        appendUnique(Locale.autoupdatingCurrent.identifier)
+        return candidates
+    }
+
+    private static func matchSupportedCode(_ raw: String) -> String? {
+        let normalized = raw
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+            .replacingOccurrences(of: "_", with: "-")
+        let subtags = normalized.split(separator: "-").map(String.init)
+        guard let primary = subtags.first else { return nil }
+
+        if primary == "zh" || primary == "cmn" || primary == "yue" {
+            let tagSet = Set(subtags.dropFirst())
+            if tagSet.contains("hans") || tagSet.contains("cn") || tagSet.contains("sg") {
                 return "zh-Hans"
             }
-            if lower.hasPrefix("zh-hk") || lower.hasPrefix("zh-hant-hk") || lower.hasPrefix("zh-mo") || lower.hasPrefix("zh-hant-mo") {
+            if tagSet.contains("hk") || tagSet.contains("mo") {
                 return "zh-HK"
             }
-            if lower.hasPrefix("zh-hant") || lower.hasPrefix("zh-tw") {
+            if tagSet.contains("hant") || tagSet.contains("tw") {
                 return "zh-Hant"
             }
-            if lower.hasPrefix("en") {
-                return "en"
+            if primary == "yue" {
+                return "zh-HK"
+            }
+            return "zh-Hans"
+        }
+
+        if primary == "en" {
+            return "en"
+        }
+        return nil
+    }
+
+    /// Resolves the device's preferred language from OS settings without ever falling through
+    /// from `zh-Hans-CN` / `zh-CN` into `zh-Hant` / `zh-TW`.
+    public static func resolveSystemLanguage(
+        from candidates: [String] = systemPreferredLanguageIdentifiers()
+    ) -> String {
+        for entry in candidates {
+            if let matched = matchSupportedCode(entry) {
+                return matched
             }
         }
         return "zh-Hans"
+    }
+
+    public func refreshSystemLanguageIfNeeded() {
+        guard preference == Self.autoPreference else { return }
+        let resolved = Self.resolveSystemLanguage()
+        if languageCode != resolved {
+            languageCode = resolved
+        }
     }
 
     public func setPreference(_ raw: String) {
         let normalizedPref = Self.normalizePreference(raw)
         preference = normalizedPref
         UserDefaults.standard.set(normalizedPref, forKey: AppPreferenceKeys.appLocale)
+        // Never write `"AppleLanguages"` so in-app switching never pollutes `Locale.preferredLanguages`.
+        UserDefaults.standard.removeObject(forKey: "AppleLanguages")
         if normalizedPref == Self.autoPreference {
-            UserDefaults.standard.removeObject(forKey: "AppleLanguages")
             languageCode = Self.resolveSystemLanguage()
         } else {
             languageCode = normalizedPref
-            UserDefaults.standard.set([normalizedPref], forKey: "AppleLanguages")
         }
     }
 

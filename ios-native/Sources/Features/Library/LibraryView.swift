@@ -47,6 +47,7 @@ struct LibraryView: View {
                     .padding(.top, 6)
                     .padding(.bottom, isSelecting ? 104 : 28)
                 }
+                .topScrollEdgeOverlay(style: .rootTab)
 
                 if isSelecting && !selectedIds.isEmpty {
                     floatingBatchActionBar

@@ -1,8 +1,11 @@
 import SwiftUI
 
-/// AI model configuration with Gemini (`defaultGeminiModel()`), Gemma 4 catalog (`listGemma4Models()`),
-/// OpenAI-compatible protocol toggle, and Keychain-only API key management.
+/// AI model configuration with Gemini (`defaultGeminiModel()`), OpenAI-compatible protocol toggle,
+/// Keychain-only API key management, full 4-locale copy, WCAG-AA disabled button states,
+/// and a collapsed-by-default Gemma 4 reference catalog.
 struct AiModelsSettingsView: View {
+    @Environment(AppLocalization.self) private var l10n
+
     @AppStorage(SettingsPreferenceKeys.useOpenAICompatible)
     private var useOpenAICompatible: Bool = false
     @AppStorage(SettingsPreferenceKeys.geminiModelId)
@@ -19,6 +22,7 @@ struct AiModelsSettingsView: View {
     @State private var hasSavedOpenAIKey: Bool = false
     @State private var testStatus: (ok: Bool, message: String)?
     @State private var isTesting = false
+    @State private var isGemma4Expanded = false
     @State private var gemma4Catalog: [Gemma4ModelSpec] = []
 
     private var activeKeyType: KeychainVault.SecretKey {
@@ -29,17 +33,38 @@ struct AiModelsSettingsView: View {
         useOpenAICompatible ? hasSavedOpenAIKey : hasSavedGeminiKey
     }
 
+    private var canSaveKey: Bool {
+        !apiKeyInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    private var selectedGemma4Summary: String {
+        if let spec = gemma4Catalog.first(where: { $0.modelId == selectedGemma4Id }) {
+            return "\(spec.displayName) · \(spec.contextWindowTokens / 1024)K"
+        }
+        return selectedGemma4Id
+    }
+
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
                 // Protocol Switch
-                SettingsGroupCard(title: "识别协议") {
+                SettingsGroupCard(title: l10n.t("ai.protocol_header")) {
                     VStack(alignment: .leading, spacing: 12) {
-                        Picker("接口协议", selection: $useOpenAICompatible) {
-                            Text("Google Gemini").tag(false)
-                            Text("OpenAI 兼容").tag(true)
-                        }
-                        .pickerStyle(.segmented)
+                        QuietGlassSegmentedControl(
+                            options: [
+                                QuietGlassSegmentOption(
+                                    value: false,
+                                    title: l10n.t("ai.protocol_gemini"),
+                                    systemImage: "sparkles"
+                                ),
+                                QuietGlassSegmentOption(
+                                    value: true,
+                                    title: l10n.t("ai.protocol_openai"),
+                                    systemImage: "network"
+                                )
+                            ],
+                            selection: $useOpenAICompatible
+                        )
                         .onChange(of: useOpenAICompatible) { _, _ in
                             apiKeyInput = ""
                             testStatus = nil
@@ -47,7 +72,7 @@ struct AiModelsSettingsView: View {
 
                         if useOpenAICompatible {
                             VStack(alignment: .leading, spacing: 6) {
-                                Text("自定义 Base URL")
+                                Text(l10n.t("ai.base_url_label"))
                                     .font(.caption.weight(.medium))
                                     .foregroundStyle(QuietGlassColors.inkSecondary)
                                 TextField("https://api.openai.com/v1", text: $openaiBaseURL)
@@ -61,7 +86,7 @@ struct AiModelsSettingsView: View {
                             }
 
                             VStack(alignment: .leading, spacing: 6) {
-                                Text("模型名称")
+                                Text(l10n.t("ai.model_name_label"))
                                     .font(.caption.weight(.medium))
                                     .foregroundStyle(QuietGlassColors.inkSecondary)
                                 TextField("gpt-4o-mini", text: $openaiModelId)
@@ -74,7 +99,7 @@ struct AiModelsSettingsView: View {
                             }
                         } else {
                             VStack(alignment: .leading, spacing: 6) {
-                                Text("Gemini 模型")
+                                Text(l10n.t("ai.gemini_model_label"))
                                     .font(.caption.weight(.medium))
                                     .foregroundStyle(QuietGlassColors.inkSecondary)
                                 TextField(defaultGeminiModel(), text: $geminiModelId)
@@ -85,15 +110,15 @@ struct AiModelsSettingsView: View {
                                     .padding(.vertical, 10)
                                     .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(QuietGlassColors.noteSurface))
                                 HStack {
-                                    Text("默认推荐：\(defaultGeminiModel())")
+                                    Text(l10n.format("ai.default_recommend", defaultGeminiModel()))
                                         .font(.caption)
                                         .foregroundStyle(QuietGlassColors.inkSecondary)
                                     Spacer()
-                                    Button("恢复默认") {
+                                    Button(l10n.t("ai.restore_default")) {
                                         geminiModelId = defaultGeminiModel()
                                     }
                                     .font(.caption.weight(.medium))
-                                    .foregroundStyle(QuietGlassColors.accentBlue)
+                                    .foregroundStyle(QuietGlassColors.accentText)
                                 }
                             }
                         }
@@ -102,17 +127,17 @@ struct AiModelsSettingsView: View {
                 }
 
                 // Keychain API Key Card
-                SettingsGroupCard(title: "API Key（仅保存在系统钥匙串）") {
+                SettingsGroupCard(title: l10n.t("ai.key_header")) {
                     VStack(alignment: .leading, spacing: 12) {
                         HStack {
                             Image(systemName: activeKeySaved ? "lock.shield.fill" : "key")
                                 .foregroundStyle(activeKeySaved ? QuietGlassColors.success : QuietGlassColors.amberBannerText)
-                            Text(activeKeySaved ? "已安全保存（隐藏显示）" : "尚未保存 API Key")
+                            Text(activeKeySaved ? l10n.t("ai.key_saved") : l10n.t("ai.key_missing"))
                                 .font(.subheadline.weight(.medium))
                                 .foregroundStyle(QuietGlassColors.inkPrimary)
                             Spacer()
                             if activeKeySaved {
-                                Button("清除", role: .destructive) {
+                                Button(l10n.t("ai.key_clear"), role: .destructive) {
                                     _ = KeychainVault.shared.delete(activeKeyType)
                                     refreshKeychainStatus()
                                     testStatus = nil
@@ -122,7 +147,7 @@ struct AiModelsSettingsView: View {
                         }
 
                         SecureField(
-                            activeKeySaved ? "输入新密钥以覆盖已保存内容" : "粘贴 API Key",
+                            activeKeySaved ? l10n.t("ai.key_placeholder_replace") : l10n.t("ai.key_placeholder_paste"),
                             text: $apiKeyInput
                         )
                         .font(.subheadline.monospaced())
@@ -136,20 +161,11 @@ struct AiModelsSettingsView: View {
                             Button {
                                 saveAPIKey()
                             } label: {
-                                Text("保存到钥匙串")
+                                Text(l10n.t("ai.save_key_btn"))
                                     .font(.subheadline.weight(.semibold))
-                                    .foregroundStyle(.white)
-                                    .frame(maxWidth: .infinity)
-                                    .padding(.vertical, 11)
-                                    .background(
-                                        RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                            .fill(apiKeyInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                                                  ? QuietGlassColors.accentBlue.opacity(0.45)
-                                                  : QuietGlassColors.accentBlue)
-                                    )
                             }
-                            .buttonStyle(.plain)
-                            .disabled(apiKeyInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                            .buttonStyle(QuietGlassActionButtonStyle(.primary, height: 44, cornerShape: .rounded(12)))
+                            .disabled(!canSaveKey)
 
                             Button {
                                 Task { await testConfiguration() }
@@ -159,18 +175,12 @@ struct AiModelsSettingsView: View {
                                         ProgressView()
                                             .controlSize(.small)
                                     }
-                                    Text(isTesting ? "校验中…" : "测试状态")
+                                    Text(isTesting ? l10n.t("ai.testing_btn") : l10n.t("ai.test_status_btn"))
                                         .font(.subheadline.weight(.medium))
                                 }
-                                .foregroundStyle(QuietGlassColors.inkPrimary)
                                 .padding(.horizontal, 16)
-                                .padding(.vertical, 11)
-                                .background(
-                                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                        .fill(QuietGlassColors.noteSurface)
-                                )
                             }
-                            .buttonStyle(.plain)
+                            .buttonStyle(QuietGlassActionButtonStyle(.secondary, height: 44, cornerShape: .rounded(12), expandsHorizontally: false))
                             .disabled(isTesting)
                         }
 
@@ -192,61 +202,91 @@ struct AiModelsSettingsView: View {
                     }
                     .padding(14)
                 }
-                SettingsSectionFooter(text: "API Key 永不写入 UserDefaults、SQLite 或日志，也不会在保存后以明文回显。")
+                SettingsSectionFooter(text: l10n.t("ai.key_footer"))
 
-                // Gemma 4 Catalog
-                SettingsGroupCard(title: "Gemma 4 端侧模型目录") {
-                    ForEach(Array(gemma4Catalog.enumerated()), id: \.element.modelId) { index, spec in
-                        if index > 0 {
-                            SettingsRowDivider(leadingInset: 14)
-                        }
-                        Button {
-                            selectedGemma4Id = spec.modelId
-                        } label: {
-                            HStack(alignment: .top, spacing: 12) {
-                                VStack(alignment: .leading, spacing: 4) {
-                                    HStack(spacing: 6) {
-                                        Text(spec.displayName)
-                                            .font(.subheadline.weight(.semibold))
-                                            .foregroundStyle(QuietGlassColors.inkPrimary)
-                                        if spec.supportsVision {
-                                            Text("视觉")
-                                                .font(.caption2.weight(.medium))
+                // Collapsible Gemma 4 On-Device Reference Catalog (100% localized)
+                SettingsGroupCard {
+                    DisclosureGroup(isExpanded: $isGemma4Expanded) {
+                        VStack(spacing: 0) {
+                            ForEach(Array(gemma4Catalog.enumerated()), id: \.element.modelId) { index, spec in
+                                if index > 0 {
+                                    SettingsRowDivider(leadingInset: 0)
+                                }
+                                Button {
+                                    selectedGemma4Id = spec.modelId
+                                } label: {
+                                    HStack(alignment: .top, spacing: 12) {
+                                        VStack(alignment: .leading, spacing: 4) {
+                                            HStack(spacing: 6) {
+                                                Text(spec.displayName)
+                                                    .font(.subheadline.weight(.semibold))
+                                                    .foregroundStyle(QuietGlassColors.inkPrimary)
+                                                if spec.supportsVision {
+                                                    Text(l10n.t("ai.gemma4_vision_badge"))
+                                                        .font(.caption2.weight(.medium))
+                                                        .foregroundStyle(QuietGlassColors.accentText)
+                                                        .padding(.horizontal, 6)
+                                                        .padding(.vertical, 2)
+                                                        .background(Capsule().fill(QuietGlassColors.accentBlueSoft))
+                                                }
+                                            }
+                                            Text(
+                                                l10n.format(
+                                                    "ai.gemma4_meta_format",
+                                                    localizedGemma4Params(for: spec),
+                                                    Int(spec.recommendedRamGb),
+                                                    Int(spec.contextWindowTokens / 1024)
+                                                )
+                                            )
+                                            .font(.caption)
+                                            .foregroundStyle(QuietGlassColors.inkSecondary)
+
+                                            Text(localizedGemma4Guidance(for: spec))
+                                                .font(.caption2)
+                                                .foregroundStyle(QuietGlassColors.inkSecondary)
+                                        }
+                                        Spacer(minLength: 8)
+                                        if selectedGemma4Id == spec.modelId {
+                                            Image(systemName: "checkmark.circle.fill")
                                                 .foregroundStyle(QuietGlassColors.accentBlue)
-                                                .padding(.horizontal, 6)
-                                                .padding(.vertical, 2)
-                                                .background(Capsule().fill(QuietGlassColors.accentBlueSoft))
+                                        } else {
+                                            Image(systemName: "circle")
+                                                .foregroundStyle(QuietGlassColors.inkSecondary.opacity(0.45))
                                         }
                                     }
-                                    Text("\(spec.totalParams) · 推荐 \(spec.recommendedRamGb) GB RAM · \(spec.contextWindowTokens / 1024)K 上下文")
-                                        .font(.caption)
-                                        .foregroundStyle(QuietGlassColors.inkSecondary)
-                                    Text(spec.guidance)
-                                        .font(.caption2)
-                                        .foregroundStyle(QuietGlassColors.inkSecondary)
+                                    .padding(.vertical, 12)
+                                    .contentShape(Rectangle())
                                 }
-                                Spacer(minLength: 8)
-                                if selectedGemma4Id == spec.modelId {
-                                    Image(systemName: "checkmark.circle.fill")
-                                        .foregroundStyle(QuietGlassColors.accentBlue)
-                                } else {
-                                    Image(systemName: "circle")
-                                        .foregroundStyle(QuietGlassColors.inkSecondary.opacity(0.45))
-                                }
+                                .buttonStyle(.plain)
                             }
-                            .padding(.horizontal, 14)
-                            .padding(.vertical, 12)
-                            .contentShape(Rectangle())
                         }
-                        .buttonStyle(.plain)
+                        .padding(.top, 8)
+                    } label: {
+                        HStack {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(l10n.t("ai.gemma4_title"))
+                                    .font(.system(size: 15.5, weight: .medium))
+                                    .foregroundStyle(QuietGlassColors.inkPrimary)
+                                Text(selectedGemma4Summary)
+                                    .font(.caption)
+                                    .foregroundStyle(QuietGlassColors.inkSecondary)
+                                    .lineLimit(1)
+                            }
+                            Spacer(minLength: 8)
+                        }
                     }
+                    .tint(QuietGlassColors.inkSecondary)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 12)
                 }
+                SettingsSectionFooter(text: l10n.t("ai.gemma4_footer"))
             }
             .padding(.horizontal, 16)
             .padding(.vertical, 12)
         }
         .background(QuietGlassColors.pageBackground.ignoresSafeArea())
-        .navigationTitle("AI 模型")
+        .topScrollEdgeOverlay(style: .subpage)
+        .navigationTitle(l10n.t("settings.ai_models"))
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(.hidden, for: .tabBar)
         .onAppear {
@@ -255,6 +295,28 @@ struct AiModelsSettingsView: View {
             }
             gemma4Catalog = listGemma4Models()
             refreshKeychainStatus()
+        }
+    }
+
+    private func localizedGemma4Params(for spec: Gemma4ModelSpec) -> String {
+        switch spec.modelId {
+        case "gemma-4-e2b": return l10n.t("ai.gemma4_params_e2b")
+        case "gemma-4-e4b": return l10n.t("ai.gemma4_params_e4b")
+        case "gemma-4-12b": return l10n.t("ai.gemma4_params_12b")
+        case "gemma-4-26b-a4b": return l10n.t("ai.gemma4_params_26b")
+        case "gemma-4-31b": return l10n.t("ai.gemma4_params_31b")
+        default: return spec.totalParams
+        }
+    }
+
+    private func localizedGemma4Guidance(for spec: Gemma4ModelSpec) -> String {
+        switch spec.modelId {
+        case "gemma-4-e2b": return l10n.t("ai.gemma4_guide_e2b")
+        case "gemma-4-e4b": return l10n.t("ai.gemma4_guide_e4b")
+        case "gemma-4-12b": return l10n.t("ai.gemma4_guide_12b")
+        case "gemma-4-26b-a4b": return l10n.t("ai.gemma4_guide_26b")
+        case "gemma-4-31b": return l10n.t("ai.gemma4_guide_31b")
+        default: return spec.guidance
         }
     }
 
@@ -270,8 +332,8 @@ struct AiModelsSettingsView: View {
         apiKeyInput = ""
         refreshKeychainStatus()
         testStatus = ok
-            ? (true, "密钥已存入系统钥匙串。")
-            : (false, "写入钥匙串失败，请确认设备已解锁。")
+            ? (true, l10n.t("ai.notice_saved"))
+            : (false, l10n.t("ai.notice_save_failed"))
     }
 
     private func testConfiguration() async {
@@ -279,7 +341,7 @@ struct AiModelsSettingsView: View {
         defer { isTesting = false }
 
         guard activeKeySaved else {
-            testStatus = (false, "请先保存 API Key 再进行测试。")
+            testStatus = (false, l10n.t("ai.notice_save_first"))
             return
         }
 
@@ -288,17 +350,16 @@ struct AiModelsSettingsView: View {
             guard let url = URL(string: trimmedURL),
                   let scheme = url.scheme?.lowercased(),
                   scheme == "https" else {
-                testStatus = (false, "Base URL 必须是有效的 HTTPS 地址。")
+                testStatus = (false, l10n.t("ai.notice_https_only"))
                 return
             }
         }
 
-        // Verify vault secret readability without exposing plaintext to UI.
         guard let key = KeychainVault.shared.get(activeKeyType), !key.isEmpty else {
-            testStatus = (false, "无法从钥匙串读取密钥，请重新保存。")
+            testStatus = (false, l10n.t("ai.notice_read_failed"))
             return
         }
         let targetModel = useOpenAICompatible ? openaiModelId : (geminiModelId.isEmpty ? defaultGeminiModel() : geminiModelId)
-        testStatus = (true, "配置就绪：\(targetModel) · 钥匙串密钥可读（长度 \(key.count)）。")
+        testStatus = (true, l10n.format("ai.notice_ready", targetModel, key.count))
     }
 }

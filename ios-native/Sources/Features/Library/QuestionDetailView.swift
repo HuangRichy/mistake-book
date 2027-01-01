@@ -82,6 +82,7 @@ struct QuestionDetailView: View {
                     .padding(.bottom, 28)
                 }
                 .background(QuietGlassColors.pageBackground.ignoresSafeArea())
+                .topScrollEdgeOverlay(style: .subpage)
                 .task(id: question.id) {
                     await loadOriginalImage(for: question)
                 }

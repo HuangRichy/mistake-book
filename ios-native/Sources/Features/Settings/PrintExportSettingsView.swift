@@ -67,10 +67,10 @@ struct PrintExportSettingsView: View {
                 SettingsGroupCard(title: l10n.t("settings.print_template_title")) {
                     VStack(alignment: .leading, spacing: 12) {
                         VStack(alignment: .leading, spacing: 4) {
-                            Text(l10n.format("settings.print_template_current", PrintFilenameTemplateHelper.humanReadableSummary(for: templateDraft)))
+                            Text(l10n.format("settings.print_template_current", PrintFilenameTemplateHelper.humanReadableSummary(for: templateDraft, l10n: l10n)))
                                 .font(.subheadline.weight(.medium))
                                 .foregroundStyle(QuietGlassColors.inkPrimary)
-                            Text(l10n.format("settings.print_template_preview", PrintFilenameTemplateHelper.previewFilename(for: templateDraft)))
+                            Text(l10n.format("settings.print_template_preview", PrintFilenameTemplateHelper.previewFilename(for: templateDraft, l10n: l10n)))
                                 .font(.caption.monospaced())
                                 .foregroundStyle(QuietGlassColors.inkSecondary)
                         }
@@ -102,7 +102,7 @@ struct PrintExportSettingsView: View {
                                         templateDraft += "-\(token.token)"
                                     }
                                 } label: {
-                                    Text("+ \(token.label)")
+                                    Text("+ \(l10n.t(token.labelKey))")
                                         .font(.caption.weight(.medium))
                                         .foregroundStyle(QuietGlassColors.accentText)
                                         .frame(maxWidth: .infinity)
@@ -127,7 +127,7 @@ struct PrintExportSettingsView: View {
                                     templateDraft = preset.template
                                 } label: {
                                     HStack {
-                                        Text(preset.sampleLabel)
+                                        Text(PrintFilenameTemplateHelper.humanReadableSummary(for: preset.template, l10n: l10n))
                                             .font(.subheadline)
                                             .foregroundStyle(QuietGlassColors.inkPrimary)
                                         Spacer()
@@ -150,6 +150,7 @@ struct PrintExportSettingsView: View {
             .padding(.vertical, 12)
         }
         .background(QuietGlassColors.pageBackground.ignoresSafeArea())
+        .topScrollEdgeOverlay(style: .subpage)
         .navigationTitle(l10n.t("settings.print_export"))
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(.hidden, for: .tabBar)

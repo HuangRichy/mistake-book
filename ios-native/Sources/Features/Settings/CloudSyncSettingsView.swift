@@ -1,7 +1,9 @@
 import SwiftUI
 
-/// Cloud sync settings supporting None / WebDAV / Supabase with Keychain-only secrets.
+/// Cloud sync settings supporting None / WebDAV / Supabase with Keychain-only secrets,
+/// full 4-locale strings, crisp disabled button states, and TopScrollEdgeOverlay.
 struct CloudSyncSettingsView: View {
+    @Environment(AppLocalization.self) private var l10n
     @State private var core = MistakeCoreService.shared
 
     @State private var providerKind: SyncProviderKind = .none
@@ -23,17 +25,19 @@ struct CloudSyncSettingsView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
                 // Provider Picker
-                SettingsGroupCard(title: "同步方式") {
+                SettingsGroupCard(title: l10n.t("sync.provider_header")) {
                     VStack(alignment: .leading, spacing: 12) {
-                        Picker("同步服务", selection: $providerKind) {
-                            Text("关闭").tag(SyncProviderKind.none)
-                            Text("WebDAV").tag(SyncProviderKind.webDav)
-                            Text("Supabase").tag(SyncProviderKind.supabase)
-                        }
-                        .pickerStyle(.segmented)
+                        QuietGlassSegmentedControl(
+                            options: [
+                                QuietGlassSegmentOption(value: SyncProviderKind.none, title: l10n.t("sync.provider_off")),
+                                QuietGlassSegmentOption(value: SyncProviderKind.webDav, title: "WebDAV"),
+                                QuietGlassSegmentOption(value: SyncProviderKind.supabase, title: "Supabase")
+                            ],
+                            selection: $providerKind
+                        )
 
                         HStack {
-                            Text("上次同步")
+                            Text(l10n.t("sync.last_sync"))
                                 .font(.footnote)
                                 .foregroundStyle(QuietGlassColors.inkSecondary)
                             Spacer()
@@ -57,17 +61,10 @@ struct CloudSyncSettingsView: View {
                         Button {
                             saveSettings()
                         } label: {
-                            Text("保存同步配置")
+                            Text(l10n.t("sync.save_btn"))
                                 .font(.subheadline.weight(.semibold))
-                                .foregroundStyle(.white)
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 12)
-                                .background(
-                                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                        .fill(QuietGlassColors.accentBlue)
-                                )
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(QuietGlassActionButtonStyle(.primary, height: 44, cornerShape: .rounded(12)))
 
                         if providerKind != .none {
                             HStack(spacing: 10) {
@@ -78,15 +75,11 @@ struct CloudSyncSettingsView: View {
                                         if isTesting {
                                             ProgressView().controlSize(.small)
                                         }
-                                        Text(isTesting ? "测试中…" : "测试连接")
+                                        Text(isTesting ? l10n.t("sync.testing_btn") : l10n.t("sync.test_btn"))
                                             .font(.subheadline.weight(.medium))
                                     }
-                                    .foregroundStyle(QuietGlassColors.inkPrimary)
-                                    .frame(maxWidth: .infinity)
-                                    .padding(.vertical, 11)
-                                    .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(QuietGlassColors.noteSurface))
                                 }
-                                .buttonStyle(.plain)
+                                .buttonStyle(QuietGlassActionButtonStyle(.secondary, height: 42, cornerShape: .rounded(12)))
                                 .disabled(isTesting || core.isSyncing)
 
                                 Button {
@@ -96,15 +89,11 @@ struct CloudSyncSettingsView: View {
                                         if core.isSyncing {
                                             ProgressView().controlSize(.small)
                                         }
-                                        Text(core.isSyncing ? "同步中…" : "立即同步")
+                                        Text(core.isSyncing ? l10n.t("sync.syncing_btn") : l10n.t("sync.sync_now_btn"))
                                             .font(.subheadline.weight(.medium))
                                     }
-                                    .foregroundStyle(QuietGlassColors.accentBlue)
-                                    .frame(maxWidth: .infinity)
-                                    .padding(.vertical, 11)
-                                    .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(QuietGlassColors.accentBlueSoft))
                                 }
-                                .buttonStyle(.plain)
+                                .buttonStyle(QuietGlassActionButtonStyle(.accentSoft, height: 42, cornerShape: .rounded(12)))
                                 .disabled(isTesting || core.isSyncing)
                             }
                         }
@@ -132,7 +121,8 @@ struct CloudSyncSettingsView: View {
             .padding(.vertical, 12)
         }
         .background(QuietGlassColors.pageBackground.ignoresSafeArea())
-        .navigationTitle("云端同步")
+        .topScrollEdgeOverlay(style: .subpage)
+        .navigationTitle(l10n.t("settings.cloud_sync"))
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(.hidden, for: .tabBar)
         .onAppear {
@@ -141,30 +131,30 @@ struct CloudSyncSettingsView: View {
     }
 
     private var webdavSection: some View {
-        SettingsGroupCard(title: "WebDAV 配置") {
+        SettingsGroupCard(title: l10n.t("sync.webdav_header")) {
             VStack(alignment: .leading, spacing: 12) {
-                labeledField(title: "服务器地址", placeholder: "https://dav.example.com/dav", text: $webdavURL, isURL: true)
-                labeledField(title: "用户名", placeholder: "username", text: $webdavUsername)
-                labeledField(title: "远程目录", placeholder: "/mistake-book", text: $webdavRemoteDir)
+                labeledField(title: l10n.t("sync.webdav_url"), placeholder: "https://dav.example.com/dav", text: $webdavURL, isURL: true)
+                labeledField(title: l10n.t("sync.webdav_user"), placeholder: "username", text: $webdavUsername)
+                labeledField(title: l10n.t("sync.webdav_dir"), placeholder: "/mistake-book", text: $webdavRemoteDir)
 
                 VStack(alignment: .leading, spacing: 6) {
                     HStack {
-                        Text("密码（系统钥匙串）")
+                        Text(l10n.t("sync.webdav_pass_label"))
                             .font(.caption.weight(.medium))
                             .foregroundStyle(QuietGlassColors.inkSecondary)
                         Spacer()
                         if hasSavedWebdavPassword {
-                            Text("已保存")
+                            Text(l10n.t("sync.saved_badge"))
                                 .font(.caption2.weight(.semibold))
                                 .foregroundStyle(QuietGlassColors.success)
-                            Button("清除", role: .destructive) {
+                            Button(l10n.t("ai.key_clear"), role: .destructive) {
                                 _ = KeychainVault.shared.delete(.webdavPassword)
                                 hasSavedWebdavPassword = false
                             }
                             .font(.caption)
                         }
                     }
-                    SecureField(hasSavedWebdavPassword ? "留空保持原密码" : "输入 WebDAV 密码", text: $webdavPasswordInput)
+                    SecureField(hasSavedWebdavPassword ? l10n.t("sync.webdav_pass_keep") : l10n.t("sync.webdav_pass_placeholder"), text: $webdavPasswordInput)
                         .font(.subheadline.monospaced())
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
@@ -178,29 +168,29 @@ struct CloudSyncSettingsView: View {
     }
 
     private var supabaseSection: some View {
-        SettingsGroupCard(title: "Supabase 配置") {
+        SettingsGroupCard(title: l10n.t("sync.supabase_header")) {
             VStack(alignment: .leading, spacing: 12) {
-                labeledField(title: "项目 URL", placeholder: "https://xxx.supabase.co", text: $supabaseURL, isURL: true)
-                labeledField(title: "存储桶 (Bucket)", placeholder: "mistake-book", text: $supabaseBucket)
+                labeledField(title: l10n.t("sync.supabase_url"), placeholder: "https://xxx.supabase.co", text: $supabaseURL, isURL: true)
+                labeledField(title: l10n.t("sync.supabase_bucket"), placeholder: "mistake-book", text: $supabaseBucket)
 
                 VStack(alignment: .leading, spacing: 6) {
                     HStack {
-                        Text("Anon Key（系统钥匙串）")
+                        Text(l10n.t("sync.supabase_key_label"))
                             .font(.caption.weight(.medium))
                             .foregroundStyle(QuietGlassColors.inkSecondary)
                         Spacer()
                         if hasSavedSupabaseKey {
-                            Text("已保存")
+                            Text(l10n.t("sync.saved_badge"))
                                 .font(.caption2.weight(.semibold))
                                 .foregroundStyle(QuietGlassColors.success)
-                            Button("清除", role: .destructive) {
+                            Button(l10n.t("ai.key_clear"), role: .destructive) {
                                 _ = KeychainVault.shared.delete(.supabaseAnonKey)
                                 hasSavedSupabaseKey = false
                             }
                             .font(.caption)
                         }
                     }
-                    SecureField(hasSavedSupabaseKey ? "留空保持原密钥" : "输入 Supabase Anon Key", text: $supabaseAnonKeyInput)
+                    SecureField(hasSavedSupabaseKey ? l10n.t("sync.supabase_key_keep") : l10n.t("sync.supabase_key_placeholder"), text: $supabaseAnonKeyInput)
                         .font(.subheadline.monospaced())
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
@@ -284,7 +274,7 @@ struct CloudSyncSettingsView: View {
         persistSecretsIfTyped()
         do {
             try core.saveSyncSettings(buildSanitizedSettings(includeDraftSecret: false))
-            statusBanner = (true, "同步配置已保存（凭据已存入系统钥匙串）。")
+            statusBanner = (true, l10n.t("sync.notice_saved"))
         } catch {
             statusBanner = (false, error.localizedDescription)
         }
@@ -307,7 +297,12 @@ struct CloudSyncSettingsView: View {
             let report = try await core.syncNow()
             statusBanner = (
                 true,
-                "同步完成：拉取 +\(report.addedFromRemote)/~\(report.updatedFromRemote)，推送 \(report.pushedToRemote)。"
+                l10n.format(
+                    "sync.notice_done",
+                    Int(report.addedFromRemote),
+                    Int(report.updatedFromRemote),
+                    Int(report.pushedToRemote)
+                )
             )
         } catch {
             statusBanner = (false, error.localizedDescription)
@@ -315,7 +310,7 @@ struct CloudSyncSettingsView: View {
     }
 
     private func formattedLastSync(_ epochMs: Int64?) -> String {
-        guard let epochMs, epochMs > 0 else { return "从未同步" }
+        guard let epochMs, epochMs > 0 else { return l10n.t("sync.never_synced") }
         let date = Date(timeIntervalSince1970: TimeInterval(epochMs) / 1000.0)
         let formatter = DateFormatter()
         formatter.dateFormat = "yyyy-MM-dd HH:mm:ss"

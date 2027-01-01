@@ -1,7 +1,7 @@
 import SwiftUI
 
-/// Appearance (System / Light / Dark), Follow-System + 4-locale picker (no raw locale codes),
-/// and Liquid Glass surface style toggle aligned 1:1 with `AppearanceSubpage.tsx` and `IMG_2674.heic`.
+/// Appearance (System / Light / Dark with SF Symbols icons), Follow-System + 4-locale picker
+/// (zero raw locale codes exposed), and Liquid Glass surface style toggle aligned 1:1 with `AppearanceSubpage.tsx`.
 struct AppearanceLanguageSettingsView: View {
     @Environment(AppLocalization.self) private var l10n
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
@@ -14,19 +14,22 @@ struct AppearanceLanguageSettingsView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 22) {
-                // 1. 主题外观
+                // 1. 主题外观（带 SF Symbols 图标的分段控制器）
                 SettingsGroupCard(title: l10n.t("appearance.theme_header")) {
-                    Picker(l10n.t("appearance.theme_header"), selection: $appearanceModeRaw) {
-                        ForEach(AppearanceMode.allCases) { mode in
-                            Label(mode.localizedName(l10n), systemImage: mode.systemIcon)
-                                .tag(mode.rawValue)
-                        }
-                    }
-                    .pickerStyle(.segmented)
+                    QuietGlassSegmentedControl(
+                        options: AppearanceMode.allCases.map { mode in
+                            QuietGlassSegmentOption(
+                                value: mode.rawValue,
+                                title: mode.localizedName(l10n),
+                                systemImage: mode.systemIcon
+                            )
+                        },
+                        selection: $appearanceModeRaw
+                    )
                     .padding(14)
                 }
 
-                // 2. 语言 · Language (with Follow System, zero technical codes exposed)
+                // 2. 语言 · Language（跟随系统 + 四语，不暴露技术语言代码）
                 SettingsGroupCard(title: l10n.t("appearance.language_header")) {
                     Button {
                         l10n.setPreference(AppLocalization.autoPreference)
@@ -36,7 +39,7 @@ struct AppearanceLanguageSettingsView: View {
                                 Text(l10n.t("appearance.language_auto"))
                                     .font(.system(size: 16))
                                     .foregroundStyle(QuietGlassColors.inkPrimary)
-                                Text(l10n.format("appearance.language_auto_desc", l10n.shortLabel(for: AppLocalization.resolveSystemLanguage())))
+                                Text(l10n.format("appearance.language_auto_desc", l10n.shortLabel(for: resolvedSystemDisplayCode)))
                                     .font(.footnote)
                                     .foregroundStyle(QuietGlassColors.inkSecondary)
                             }
@@ -80,7 +83,7 @@ struct AppearanceLanguageSettingsView: View {
                 }
                 SettingsSectionFooter(text: l10n.t("appearance.language_footer"))
 
-                // 3. 液态玻璃质感
+                // 3. 液态玻璃质感（带 drop / square.3.layers.3d 图标）
                 VStack(alignment: .leading, spacing: 6) {
                     HStack {
                         Text(l10n.t("appearance.glass_header"))
@@ -95,14 +98,22 @@ struct AppearanceLanguageSettingsView: View {
                     .padding(.bottom, 2)
 
                     SettingsGroupCard {
-                        Picker(l10n.t("appearance.glass_header"), selection: $glassStyleRaw) {
-                            Label(l10n.t("appearance.glass_clear"), systemImage: "drop")
-                                .tag("clear")
-                            Label(l10n.t("appearance.glass_standard"), systemImage: "square.3.layers.3d")
-                                .tag("regular")
-                        }
-                        .pickerStyle(.segmented)
-                        .disabled(reduceTransparency)
+                        QuietGlassSegmentedControl(
+                            options: [
+                                QuietGlassSegmentOption(
+                                    value: "clear",
+                                    title: l10n.t("appearance.glass_clear"),
+                                    systemImage: "drop"
+                                ),
+                                QuietGlassSegmentOption(
+                                    value: "regular",
+                                    title: l10n.t("appearance.glass_standard"),
+                                    systemImage: "square.3.layers.3d"
+                                )
+                            ],
+                            selection: $glassStyleRaw,
+                            isDisabled: reduceTransparency
+                        )
                         .padding(14)
                     }
                 }
@@ -116,9 +127,16 @@ struct AppearanceLanguageSettingsView: View {
             .padding(.vertical, 12)
         }
         .background(QuietGlassColors.pageBackground.ignoresSafeArea())
+        .topScrollEdgeOverlay(style: .subpage)
         .navigationTitle(l10n.t("settings.appearance_language"))
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(.hidden, for: .tabBar)
+    }
+
+    private var resolvedSystemDisplayCode: String {
+        l10n.preference == AppLocalization.autoPreference
+            ? l10n.languageCode
+            : AppLocalization.resolveSystemLanguage()
     }
 
     private var glassStateLabel: String {

@@ -6,6 +6,7 @@ struct MistakeBookNativeApp: App {
     @State private var core = MistakeCoreService.shared
     @State private var localization = AppLocalization.shared
 
+    @Environment(\.scenePhase) private var scenePhase
     @AppStorage(AppPreferenceKeys.appearanceMode) private var appearanceMode: String = "system"
 
     var body: some Scene {
@@ -21,11 +22,20 @@ struct MistakeBookNativeApp: App {
                     handleIncomingURL(url)
                 }
                 .onAppear {
+                    localization.refreshSystemLanguageIfNeeded()
                     if router.pendingRestoreURL == nil,
                        core.hasPendingLegacyRestore,
                        let legacyURL = core.pendingLegacyRestoreURL {
                         router.pendingRestoreURL = legacyURL
                     }
+                }
+                .onChange(of: scenePhase) { _, phase in
+                    if phase == .active {
+                        localization.refreshSystemLanguageIfNeeded()
+                    }
+                }
+                .task {
+                    await IosSignerService.shared.runSilentLaunchUpdateCheckIfNeeded()
                 }
         }
     }

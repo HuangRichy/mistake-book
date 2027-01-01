@@ -84,7 +84,7 @@ struct DataBackupSettingsView: View {
                         } label: {
                             HStack(spacing: 6) {
                                 if isWorking {
-                                    ProgressView().controlSize(.small).tint(.white)
+                                    ProgressView().controlSize(.small)
                                 } else {
                                     Image(systemName: "arrow.down.circle")
                                         .font(.system(size: 15, weight: .semibold))
@@ -93,13 +93,8 @@ struct DataBackupSettingsView: View {
                                     .font(.system(size: 14.5, weight: .semibold))
                                     .lineLimit(1)
                             }
-                            .foregroundStyle(.white)
-                            .frame(maxWidth: .infinity)
-                            .frame(height: 44)
-                            .background(Capsule().fill(QuietGlassColors.accentBlue))
-                            .contentShape(Capsule())
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(QuietGlassActionButtonStyle(.primary, height: 44))
                         .disabled(actionDisabled)
 
                         Button {
@@ -108,21 +103,13 @@ struct DataBackupSettingsView: View {
                             HStack(spacing: 6) {
                                 Image(systemName: "arrow.up.circle")
                                     .font(.system(size: 15, weight: .semibold))
-                                    .foregroundStyle(QuietGlassColors.accentText)
+                                    .foregroundStyle(actionDisabled ? QuietGlassColors.disabledButtonForeground : QuietGlassColors.accentText)
                                 Text(l10n.t("data_backup.import_short"))
                                     .font(.system(size: 14.5, weight: .medium))
-                                    .foregroundStyle(QuietGlassColors.inkPrimary)
                                     .lineLimit(1)
                             }
-                            .frame(maxWidth: .infinity)
-                            .frame(height: 44)
-                            .background(Capsule().fill(QuietGlassColors.secondaryButtonFill))
-                            .overlay(
-                                Capsule().strokeBorder(QuietGlassColors.hairline, lineWidth: 0.75)
-                            )
-                            .contentShape(Capsule())
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(QuietGlassActionButtonStyle(.secondary, height: 44))
                         .disabled(actionDisabled)
                     }
                     .padding(14)
@@ -142,7 +129,7 @@ struct DataBackupSettingsView: View {
                             Text(isWorking ? l10n.t("data_backup.cleaning") : l10n.t("data_backup.clean_redundant"))
                                 .font(.system(size: 15, weight: .medium))
                         }
-                        .foregroundStyle(QuietGlassColors.accentText)
+                        .foregroundStyle(actionDisabled ? QuietGlassColors.disabledButtonForeground : QuietGlassColors.accentText)
                         .frame(maxWidth: .infinity)
                         .frame(minHeight: 48)
                         .contentShape(Rectangle())
@@ -161,7 +148,7 @@ struct DataBackupSettingsView: View {
                                 Text(l10n.t("data_backup.restore_auto"))
                                     .font(.system(size: 14.5, weight: .medium))
                             }
-                            .foregroundStyle(QuietGlassColors.inkSecondary)
+                            .foregroundStyle(actionDisabled ? QuietGlassColors.disabledButtonForeground : QuietGlassColors.inkSecondary)
                             .frame(maxWidth: .infinity)
                             .frame(minHeight: 46)
                             .contentShape(Rectangle())
@@ -192,6 +179,7 @@ struct DataBackupSettingsView: View {
             .padding(.vertical, 12)
         }
         .background(QuietGlassColors.pageBackground.ignoresSafeArea())
+        .topScrollEdgeOverlay(style: .subpage)
         .navigationTitle(l10n.t("settings.data_backup"))
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(.hidden, for: .tabBar)
@@ -216,9 +204,9 @@ struct DataBackupSettingsView: View {
         ) { result in
             switch result {
             case .success(let url):
-                statusBanner = (true, "备份已导出至 \(url.lastPathComponent)。")
+                statusBanner = (true, l10n.format("data_backup.export_done_path", url.lastPathComponent))
             case .failure(let error):
-                statusBanner = (false, "导出失败：\(error.localizedDescription)")
+                statusBanner = (false, l10n.format("data_backup.export_failed", error.localizedDescription))
             }
             exportDocument = nil
         }
@@ -232,16 +220,16 @@ struct DataBackupSettingsView: View {
                 guard let url = urls.first else { return }
                 Task { await importZip(from: url) }
             case .failure(let error):
-                statusBanner = (false, "选择备份文件失败：\(error.localizedDescription)")
+                statusBanner = (false, l10n.format("data_backup.pick_failed", error.localizedDescription))
             }
         }
-        .alert("确认恢复自动备份？", isPresented: $isRestoreConfirmShown) {
+        .alert(l10n.t("data_backup.restore_confirm_title"), isPresented: $isRestoreConfirmShown) {
             Button(l10n.t("common.cancel"), role: .cancel) {}
             Button(l10n.t("common.confirm")) {
                 Task { await restoreAutoBackup() }
             }
         } message: {
-            Text("将使用 Documents/AutoBackup/latest-backup.zip 原子校验并合并恢复题目与图片。")
+            Text(l10n.t("data_backup.restore_confirm_msg"))
         }
     }
 
@@ -277,10 +265,15 @@ struct DataBackupSettingsView: View {
             isExportPresenterShown = true
             statusBanner = (
                 true,
-                "已打包 \(report.activeQuestions) 道错题、\(report.blobCount) 个图片（\(SettingsByteFormatter.compact(report.sizeBytes))）。"
+                l10n.format(
+                    "data_backup.pack_done",
+                    Int(report.activeQuestions),
+                    Int(report.blobCount),
+                    SettingsByteFormatter.compact(report.sizeBytes)
+                )
             )
         } catch {
-            statusBanner = (false, "导出失败：\(error.localizedDescription)")
+            statusBanner = (false, l10n.format("data_backup.export_failed", error.localizedDescription))
         }
     }
 
@@ -304,10 +297,15 @@ struct DataBackupSettingsView: View {
             let report = try await core.importBackupZip(from: tempURL, allowPartialMissingBlobs: false)
             statusBanner = (
                 true,
-                "导入完成：新增 \(report.addedQuestions) 题，更新 \(report.updatedQuestions) 题，导入图片 \(report.importedBlobs) 张。"
+                l10n.format(
+                    "data_backup.import_done",
+                    Int(report.addedQuestions),
+                    Int(report.updatedQuestions),
+                    Int(report.importedBlobs)
+                )
             )
         } catch {
-            statusBanner = (false, "导入失败：\(error.localizedDescription)")
+            statusBanner = (false, l10n.format("data_backup.import_failed", error.localizedDescription))
         }
     }
 
@@ -321,10 +319,14 @@ struct DataBackupSettingsView: View {
             )
             statusBanner = (
                 true,
-                "自动备份恢复完成：新增 \(report.addedQuestions) 题，更新 \(report.updatedQuestions) 题。"
+                l10n.format(
+                    "data_backup.restore_done",
+                    Int(report.addedQuestions),
+                    Int(report.updatedQuestions)
+                )
             )
         } catch {
-            statusBanner = (false, "恢复失败：\(error.localizedDescription)")
+            statusBanner = (false, l10n.format("data_backup.restore_failed", error.localizedDescription))
         }
     }
 
@@ -335,10 +337,14 @@ struct DataBackupSettingsView: View {
             let report = try await core.gcOrphanBlobs()
             statusBanner = (
                 true,
-                "已清理 \(report.deletedCount) 个冗余图片，释放 \(SettingsByteFormatter.compact(report.freedBytes))。"
+                l10n.format(
+                    "data_backup.gc_done",
+                    Int(report.deletedCount),
+                    SettingsByteFormatter.compact(report.freedBytes)
+                )
             )
         } catch {
-            statusBanner = (false, "清理失败：\(error.localizedDescription)")
+            statusBanner = (false, l10n.format("data_backup.gc_failed", error.localizedDescription))
         }
     }
 }

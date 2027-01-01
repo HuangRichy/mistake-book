@@ -5,6 +5,7 @@ import Observation
 import PhotosUI
 import SwiftUI
 import UIKit
+import UniformTypeIdentifiers
 
 /// Processing state for a single draft page inside the persistent multi-page capture queue.
 enum CapturePageStatus: String, Codable, Sendable {
@@ -14,13 +15,14 @@ enum CapturePageStatus: String, Codable, Sendable {
     case recognized
     case error
 
-    var displayLabel: String {
+    @MainActor
+    func displayLabel(l10n: AppLocalization) -> String {
         switch self {
-        case .queued: return "待处理"
-        case .processing: return "处理中"
-        case .ready: return "已框选"
-        case .recognized: return "已识题"
-        case .error: return "失败"
+        case .queued: return l10n.t("capture.status_queued")
+        case .processing: return l10n.t("capture.status_processing")
+        case .ready: return l10n.t("capture.status_ready")
+        case .recognized: return l10n.t("capture.status_recognized")
+        case .error: return l10n.t("capture.status_error")
         }
     }
 }
@@ -339,7 +341,7 @@ final class CaptureDraftStore {
         let fileURL = imageURL(for: filename)
         try downsampled.write(to: fileURL, options: [.atomic])
 
-        let label = displayName ?? "第 \(pages.count + 1) 页"
+        let label = displayName ?? AppLocalization.shared.format("capture.page_n", pages.count + 1)
         let page = CaptureDraftPage(
             id: id,
             displayName: label,
@@ -364,10 +366,134 @@ final class CaptureDraftStore {
             throw NSError(
                 domain: "CaptureDraftStore",
                 code: -1,
-                userInfo: [NSLocalizedDescriptionKey: "无法编码页面图像"]
+                userInfo: [NSLocalizedDescriptionKey: AppLocalization.shared.t("capture.err_encode_image")]
             )
         }
         return try appendImageData(data, displayName: displayName)
+    }
+
+    /// Imports multiple `NSItemProvider` selections from `PHPickerViewController` in original order
+    /// with bounded concurrency (`<= 2` in-flight exports) to prevent peak RAM spikes on 48MP HEIC/RAW photos.
+    func importPhotoProviders(_ providers: [NSItemProvider], progressFormat: ((Int, Int) -> String)? = nil) async -> Int {
+        guard !providers.isEmpty else { return 0 }
+        let formatProgress: (Int, Int) -> String = progressFormat ?? { done, total in
+            "\(done)/\(total)"
+        }
+        isImporting = true
+        importProgressText = formatProgress(0, providers.count)
+        defer {
+            isImporting = false
+            importProgressText = nil
+        }
+
+        final class UncheckedBox: @unchecked Sendable {
+            let provider: NSItemProvider
+            init(_ provider: NSItemProvider) { self.provider = provider }
+        }
+
+        let indexedProviders = providers.enumerated().map { ($0.offset, UncheckedBox($0.element)) }
+        var nextIndex = 0
+        var importedPayloads: [(Int, Data)] = []
+        var completed = 0
+
+        await withTaskGroup(of: (Int, Data?).self) { group in
+            func enqueueNext() {
+                guard nextIndex < indexedProviders.count else { return }
+                let (idx, box) = indexedProviders[nextIndex]
+                nextIndex += 1
+                group.addTask {
+                    let data = await Self.loadDownsampledJPEG(from: box.provider, maxLongEdge: Self.maxLongEdgePx)
+                    return (idx, data)
+                }
+            }
+
+            let initialCount = min(Self.maxImportConcurrency, indexedProviders.count)
+            for _ in 0..<initialCount {
+                enqueueNext()
+            }
+
+            for await (idx, data) in group {
+                completed += 1
+                importProgressText = formatProgress(completed, providers.count)
+                if let data {
+                    importedPayloads.append((idx, data))
+                }
+                enqueueNext()
+            }
+        }
+
+        importedPayloads.sort { $0.0 < $1.0 }
+        var addedCount = 0
+        for (_, data) in importedPayloads {
+            if (try? appendImageData(data)) != nil {
+                addedCount += 1
+            }
+        }
+        return addedCount
+    }
+
+    private nonisolated static func loadDownsampledJPEG(from provider: NSItemProvider, maxLongEdge: CGFloat) async -> Data? {
+        final class OnceResume {
+            private let lock = NSLock()
+            private var resumed = false
+            func tryResume(_ block: () -> Void) {
+                lock.lock()
+                let shouldRun = !resumed
+                resumed = true
+                lock.unlock()
+                if shouldRun { block() }
+            }
+        }
+
+        if provider.hasItemConformingToTypeIdentifier(UTType.image.identifier) {
+            let fromFile: Data? = await withCheckedContinuation { continuation in
+                let once = OnceResume()
+                provider.loadFileRepresentation(forTypeIdentifier: UTType.image.identifier) { url, _ in
+                    let result: Data? = autoreleasepool {
+                        guard let url else { return nil }
+                        if let downsampled = Self.downsampleImageData(at: url, maxLongEdge: maxLongEdge) {
+                            return downsampled
+                        }
+                        if let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
+                           let size = attrs[.size] as? NSNumber,
+                           size.int64Value <= 25 * 1024 * 1024,
+                           let raw = try? Data(contentsOf: url) {
+                            return raw
+                        }
+                        return nil
+                    }
+                    once.tryResume { continuation.resume(returning: result) }
+                }
+            }
+            if let fromFile {
+                return fromFile
+            }
+        }
+
+        guard provider.canLoadObject(ofClass: UIImage.self) else {
+            return nil
+        }
+        return await withCheckedContinuation { continuation in
+            let once = OnceResume()
+            provider.loadObject(ofClass: UIImage.self) { object, _ in
+                let result: Data? = autoreleasepool {
+                    guard let image = object as? UIImage else { return nil }
+                    if let raw = image.jpegData(compressionQuality: 0.90),
+                       let downsampled = Self.downsampleToJPEGData(raw, maxLongEdge: maxLongEdge) {
+                        return downsampled
+                    }
+                    return image.jpegData(compressionQuality: 0.85)
+                }
+                once.tryResume { continuation.resume(returning: result) }
+            }
+        }
+    }
+
+    nonisolated static func downsampleImageData(at url: URL, maxLongEdge: CGFloat) -> Data? {
+        guard let image = downsampleImage(at: url, maxLongEdge: maxLongEdge) else {
+            return nil
+        }
+        return image.jpegData(compressionQuality: 0.90)
     }
 
     /// Imports multiple `PhotosPickerItem` selections with bounded concurrency (`<= 2` in-flight decodes)
@@ -375,7 +501,7 @@ final class CaptureDraftStore {
     func importPhotos(items: [PhotosPickerItem]) async -> Int {
         guard !items.isEmpty else { return 0 }
         isImporting = true
-        importProgressText = "正在导入 0/\(items.count)…"
+        importProgressText = AppLocalization.shared.format("capture.importing_progress", 0, items.count)
         defer {
             isImporting = false
             importProgressText = nil
@@ -407,7 +533,7 @@ final class CaptureDraftStore {
 
             for await (idx, data) in group {
                 completed += 1
-                importProgressText = "正在导入 \(completed)/\(items.count)…"
+                importProgressText = AppLocalization.shared.format("capture.importing_progress", completed, items.count)
                 if let data {
                     importedPayloads.append((idx, data))
                 }

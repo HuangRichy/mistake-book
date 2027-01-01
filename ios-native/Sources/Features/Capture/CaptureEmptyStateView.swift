@@ -1,4 +1,3 @@
-import PhotosUI
 import SwiftUI
 
 /// Quiet Glass focal empty state for the Capture tab aligned 1:1 with `CaptureEmptyState.tsx` and `IMG_2667.heic`.
@@ -7,9 +6,9 @@ struct CaptureEmptyStateView: View {
     let draftCount: Int
     let isImporting: Bool
     let importProgressText: String?
-    @Binding var selectedPhotoItems: [PhotosPickerItem]
     let onTapConfigureApiKey: () -> Void
     let onTapCamera: () -> Void
+    let onTapPickPhotos: () -> Void
     let onTapResumeDrafts: () -> Void
 
     @Environment(\.colorScheme) private var colorScheme
@@ -85,6 +84,7 @@ struct CaptureEmptyStateView: View {
             .padding(.bottom, 32)
         }
         .background(QuietGlassColors.pageBackground.ignoresSafeArea())
+        .topScrollEdgeOverlay(style: .rootTab)
     }
 
     private var heroCard: some View {
@@ -114,28 +114,17 @@ struct CaptureEmptyStateView: View {
                         Text(l10n.t("capture.take_photo"))
                             .font(.system(size: 16.5, weight: .semibold))
                     }
-                    .foregroundStyle(Color.white)
-                    .frame(maxWidth: .infinity)
-                    .frame(height: 52)
-                    .background(Capsule().fill(QuietGlassColors.accentBlue))
-                    .contentShape(Capsule())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(QuietGlassActionButtonStyle(.primary, height: 52))
                 .disabled(isImporting)
 
-                PhotosPicker(
-                    selection: $selectedPhotoItems,
-                    maxSelectionCount: 20,
-                    matching: .images
-                ) {
+                Button(action: onTapPickPhotos) {
                     HStack(spacing: 8) {
                         if isImporting {
                             ProgressView()
                                 .controlSize(.small)
-                                .tint(QuietGlassColors.accentText)
                             Text(importProgressText ?? l10n.t("capture.importing"))
                                 .font(.system(size: 16, weight: .semibold))
-                                .foregroundStyle(QuietGlassColors.accentText)
                         } else {
                             Image(systemName: "photo.fill")
                                 .font(.system(size: 16, weight: .semibold))
@@ -145,16 +134,8 @@ struct CaptureEmptyStateView: View {
                                 .foregroundStyle(QuietGlassColors.accentText)
                         }
                     }
-                    .frame(maxWidth: .infinity)
-                    .frame(height: 52)
-                    .background(Capsule().fill(QuietGlassColors.secondaryButtonFill))
-                    .overlay(
-                        Capsule()
-                            .strokeBorder(QuietGlassColors.hairline, lineWidth: 0.75)
-                    )
-                    .contentShape(Capsule())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(QuietGlassActionButtonStyle(.secondary, height: 52))
                 .disabled(isImporting)
             }
             .padding(.top, 24)

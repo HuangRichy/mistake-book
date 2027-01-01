@@ -284,18 +284,13 @@ private struct PendingRestoreSheet: View {
                         HStack {
                             if isRestoring {
                                 ProgressView()
-                                    .tint(.white)
                                     .padding(.trailing, 4)
                             }
                             Text(l10n.t("restore.import_now"))
                                 .fontWeight(.semibold)
                         }
-                        .frame(maxWidth: .infinity)
-                        .frame(height: 50)
-                        .background(QuietGlassColors.accentBlue)
-                        .foregroundStyle(.white)
-                        .clipShape(Capsule())
                     }
+                    .buttonStyle(QuietGlassActionButtonStyle(.primary, height: 50))
                     .disabled(isRestoring)
 
                     if errorMessage != nil {
@@ -304,12 +299,8 @@ private struct PendingRestoreSheet: View {
                         } label: {
                             Text(l10n.t("restore.import_partial"))
                                 .font(.subheadline.weight(.medium))
-                                .frame(maxWidth: .infinity)
-                                .frame(height: 44)
-                                .background(QuietGlassColors.secondaryButtonFill)
-                                .foregroundStyle(QuietGlassColors.inkPrimary)
-                                .clipShape(Capsule())
                         }
+                        .buttonStyle(QuietGlassActionButtonStyle(.secondary, height: 44))
                         .disabled(isRestoring)
                     }
 
