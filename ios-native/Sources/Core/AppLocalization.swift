@@ -29,7 +29,8 @@ public final class AppLocalization {
     public var languageCode: String
 
     private init() {
-        // Purge any stale in-app override from earlier builds so `Locale.preferredLanguages` reflects the OS.
+        // Purge any stale per-app `"AppleLanguages"` override written by earlier builds
+        // so `Locale.preferredLanguages` strictly reflects iOS System Settings.
         UserDefaults.standard.removeObject(forKey: "AppleLanguages")
         let saved = UserDefaults.standard.string(forKey: AppPreferenceKeys.appLocale)
         let normalizedPref = Self.normalizePreference(saved)
@@ -55,46 +56,28 @@ public final class AppLocalization {
               !trimmed.isEmpty else {
             return "zh-Hans"
         }
-        return matchSupportedCode(trimmed) ?? "zh-Hans"
+        return matchSupportedCode(trimmed) ?? "en"
     }
 
-    /// Reads the OS-level preferred language list first (unaffected by stale per-app defaults),
-    /// followed by `Locale.preferredLanguages`, `Bundle.main.preferredLocalizations`, and `Locale.autoupdatingCurrent`.
+    /// Reads strictly from `Locale.preferredLanguages` (in user-configured OS priority order),
+    /// only falling back to `Locale.autoupdatingCurrent.identifier` when `preferredLanguages` is empty.
+    /// Intentionally avoids `CFPreferencesCopyValue` and `Bundle.main.preferredLocalizations`
+    /// because sandboxed `knownRegions` ordering can return `zh-Hant` ahead of `zh-Hans`.
     public static func systemPreferredLanguageIdentifiers() -> [String] {
-        var candidates: [String] = []
-        var seen = Set<String>()
-
-        func appendUnique(_ raw: String?) {
-            guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines),
-                  !trimmed.isEmpty else { return }
-            let key = trimmed.lowercased()
-            if seen.insert(key).inserted {
-                candidates.append(trimmed)
-            }
+        let preferred = Locale.preferredLanguages
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        if !preferred.isEmpty {
+            return preferred
         }
-
-        if let globalList = CFPreferencesCopyValue(
-            "AppleLanguages" as CFString,
-            kCFPreferencesAnyApplication,
-            kCFPreferencesCurrentUser,
-            kCFPreferencesAnyHost
-        ) as? [String] {
-            for entry in globalList {
-                appendUnique(entry)
-            }
-        }
-        for entry in Locale.preferredLanguages {
-            appendUnique(entry)
-        }
-        for entry in Bundle.main.preferredLocalizations {
-            appendUnique(entry)
-        }
-        appendUnique(Locale.autoupdatingCurrent.identifier)
-        return candidates
+        let fallback = Locale.autoupdatingCurrent.identifier.trimmingCharacters(in: .whitespacesAndNewlines)
+        return fallback.isEmpty ? [] : [fallback]
     }
 
-    private static func matchSupportedCode(_ raw: String) -> String? {
-        let normalized = raw
+    /// Maps a single BCP-47 / ICU locale identifier to one of `supportedCodes`, or `nil` if unsupported.
+    public static func matchSupportedCode(_ raw: String) -> String? {
+        let withoutKeywords = raw.split(separator: "@", maxSplits: 1).first.map(String.init) ?? raw
+        let normalized = withoutKeywords
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .lowercased()
             .replacingOccurrences(of: "_", with: "-")
@@ -103,13 +86,24 @@ public final class AppLocalization {
 
         if primary == "zh" || primary == "cmn" || primary == "yue" {
             let tagSet = Set(subtags.dropFirst())
-            if tagSet.contains("hans") || tagSet.contains("cn") || tagSet.contains("sg") {
+            // Explicit script always wins over region (e.g. `zh-Hans-TW`, `zh-Hans-US`, `zh-Hans-JP`).
+            if tagSet.contains("hans") {
+                return "zh-Hans"
+            }
+            if tagSet.contains("hant") {
+                if tagSet.contains("hk") || tagSet.contains("mo") {
+                    return "zh-HK"
+                }
+                return "zh-Hant"
+            }
+            // No explicit script subtag: resolve by region / primary language.
+            if tagSet.contains("cn") || tagSet.contains("sg") {
                 return "zh-Hans"
             }
             if tagSet.contains("hk") || tagSet.contains("mo") {
                 return "zh-HK"
             }
-            if tagSet.contains("hant") || tagSet.contains("tw") {
+            if tagSet.contains("tw") {
                 return "zh-Hant"
             }
             if primary == "yue" {
@@ -124,8 +118,8 @@ public final class AppLocalization {
         return nil
     }
 
-    /// Resolves the device's preferred language from OS settings without ever falling through
-    /// from `zh-Hans-CN` / `zh-CN` into `zh-Hant` / `zh-TW`.
+    /// Resolves the device's preferred language in strict BCP-47 priority order.
+    /// Defaults to `"en"` when none of the candidate identifiers match Chinese or English.
     public static func resolveSystemLanguage(
         from candidates: [String]? = nil
     ) -> String {
@@ -135,7 +129,7 @@ public final class AppLocalization {
                 return matched
             }
         }
-        return "zh-Hans"
+        return "en"
     }
 
     public func refreshSystemLanguageIfNeeded() {
@@ -173,13 +167,13 @@ public final class AppLocalization {
         case "zh-HK": return "繁體中文（香港）"
         case "zh-Hant": return "繁體中文（台灣）"
         case "en": return "English"
-        default: return "简体中文"
+        default: return "English"
         }
     }
 
     public func t(_ key: String) -> String {
         // Touch `languageCode` so SwiftUI `@Observable` tracks language changes everywhere.
-        let code = languageCode
+        let code = Self.normalize(languageCode)
         let bundle = Self.bundle(for: code)
         let localized = bundle.localizedString(forKey: key, value: "__MISSING__", table: nil)
         if localized != "__MISSING__" {
@@ -198,9 +192,15 @@ public final class AppLocalization {
     }
 
     private static func bundle(for languageCode: String) -> Bundle {
-        if let path = Bundle.main.path(forResource: languageCode, ofType: "lproj"),
+        let canonical = Self.normalize(languageCode)
+        if let path = Bundle.main.path(forResource: canonical, ofType: "lproj"),
            let bundle = Bundle(path: path) {
             return bundle
+        }
+        if canonical != "zh-Hans",
+           let zhHansPath = Bundle.main.path(forResource: "zh-Hans", ofType: "lproj"),
+           let zhHansBundle = Bundle(path: zhHansPath) {
+            return zhHansBundle
         }
         return Bundle.main
     }

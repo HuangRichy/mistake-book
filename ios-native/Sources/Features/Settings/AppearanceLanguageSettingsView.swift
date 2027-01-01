@@ -1,7 +1,7 @@
 import SwiftUI
 
-/// Appearance (System / Light / Dark with SF Symbols icons), Follow-System + 4-locale picker
-/// (zero raw locale codes exposed), and Liquid Glass surface style toggle aligned 1:1 with `AppearanceSubpage.tsx`.
+/// Native SwiftUI Appearance & Language subpage using `Form`, native segmented `Picker`,
+/// and Follow-System + 4-locale picker (zero raw locale codes exposed).
 struct AppearanceLanguageSettingsView: View {
     @Environment(AppLocalization.self) private var l10n
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
@@ -12,105 +12,83 @@ struct AppearanceLanguageSettingsView: View {
     private var glassStyleRaw: String = "clear"
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: QuietGlassTokens.Spacing.sectionGap) {
-                // 1. 主题外观（带 SF Symbols 图标的分段控制器）
-                SettingsGroupCard(title: l10n.t("appearance.theme_header")) {
-                    QuietGlassSegmentedControl(
-                        options: AppearanceMode.allCases.map { mode in
-                            QuietGlassSegmentOption(
-                                value: mode.rawValue,
-                                title: mode.localizedName(l10n),
-                                systemImage: mode.systemIcon
-                            )
-                        },
-                        selection: $appearanceModeRaw
-                    )
-                    .padding(14)
+        Form {
+            Section(l10n.t("appearance.theme_header")) {
+                Picker(l10n.t("appearance.theme_header"), selection: $appearanceModeRaw) {
+                    ForEach(AppearanceMode.allCases) { mode in
+                        Text(mode.localizedName(l10n)).tag(mode.rawValue)
+                    }
+                }
+                .pickerStyle(.segmented)
+            }
+
+            Section {
+                Button {
+                    l10n.setPreference(AppLocalization.autoPreference)
+                } label: {
+                    HStack(spacing: 12) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(l10n.t("appearance.language_auto"))
+                                .foregroundStyle(.primary)
+                            Text(l10n.format("appearance.language_auto_desc", l10n.shortLabel(for: resolvedSystemDisplayCode)))
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        if l10n.preference == AppLocalization.autoPreference {
+                            Image(systemName: "checkmark")
+                                .font(.body.weight(.semibold))
+                                .foregroundStyle(Color(uiColor: .systemBlue))
+                        }
+                    }
                 }
 
-                // 2. 语言 · Language（跟随系统 + 四语，不暴露技术语言代码）
-                SettingsGroupCard(title: l10n.t("appearance.language_header")) {
+                ForEach(AppLocaleOption.allCases) { locale in
                     Button {
-                        l10n.setPreference(AppLocalization.autoPreference)
+                        l10n.setPreference(locale.rawValue)
                     } label: {
-                        HStack(spacing: QuietGlassTokens.Spacing.rowGap) {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(l10n.t("appearance.language_auto"))
-                                    .font(.system(size: QuietGlassTokens.Typography.rowTitle))
-                                    .tracking(QuietGlassTokens.Typography.rowTitleTracking)
-                                    .foregroundStyle(QuietGlassTokens.Colors.textPrimary)
-                                Text(l10n.format("appearance.language_auto_desc", l10n.shortLabel(for: resolvedSystemDisplayCode)))
-                                    .font(.system(size: QuietGlassTokens.Typography.meta))
-                                    .foregroundStyle(QuietGlassTokens.Colors.textSecondary)
-                            }
+                        HStack {
+                            Text(locale.displayName)
+                                .foregroundStyle(.primary)
                             Spacer()
-                            if l10n.preference == AppLocalization.autoPreference {
+                            if l10n.preference == locale.rawValue {
                                 Image(systemName: "checkmark")
-                                    .font(.system(size: 15, weight: .semibold))
-                                    .foregroundStyle(QuietGlassTokens.Colors.accent)
+                                    .font(.body.weight(.semibold))
+                                    .foregroundStyle(Color(uiColor: .systemBlue))
                             }
                         }
-                        .padding(.horizontal, QuietGlassTokens.Spacing.rowHorizontal)
-                        .padding(.vertical, QuietGlassTokens.Spacing.rowVertical)
-                        .frame(minHeight: QuietGlassTokens.Spacing.rowMinHeight)
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-
-                    ForEach(AppLocaleOption.allCases) { locale in
-                        QuietGlassDivider(leadingInset: QuietGlassTokens.Spacing.dividerInsetPlain)
-                        QuietGlassRow(
-                            title: locale.displayName,
-                            isChecked: l10n.preference == locale.rawValue,
-                            showDivider: false,
-                            density: .subpage
-                        ) {
-                            l10n.setPreference(locale.rawValue)
-                        }
                     }
                 }
-                SettingsSectionFooter(text: l10n.t("appearance.language_footer"))
+            } header: {
+                Text(l10n.t("appearance.language_header"))
+            } footer: {
+                Text(l10n.t("appearance.language_footer"))
+            }
 
-                // 3. 液态玻璃质感（带 drop / square.3.layers.3d 图标）
-                VStack(alignment: .leading, spacing: 0) {
-                    QuietGlassSectionHeader(
-                        title: l10n.t("appearance.glass_header"),
-                        trailing: glassStateLabel,
-                        style: .subpage
-                    )
-
-                    SettingsGroupCard {
-                        QuietGlassSegmentedControl(
-                            options: [
-                                QuietGlassSegmentOption(
-                                    value: "clear",
-                                    title: l10n.t("appearance.glass_clear"),
-                                    systemImage: "drop"
-                                ),
-                                QuietGlassSegmentOption(
-                                    value: "regular",
-                                    title: l10n.t("appearance.glass_standard"),
-                                    systemImage: "square.3.layers.3d"
-                                )
-                            ],
-                            selection: $glassStyleRaw,
-                            isDisabled: reduceTransparency
-                        )
-                        .padding(14)
-                    }
+            Section {
+                Picker(l10n.t("appearance.glass_header"), selection: $glassStyleRaw) {
+                    Text(l10n.t("appearance.glass_clear")).tag("clear")
+                    Text(l10n.t("appearance.glass_standard")).tag("regular")
                 }
-                SettingsSectionFooter(
-                    text: reduceTransparency
+                .pickerStyle(.segmented)
+                .disabled(reduceTransparency)
+            } header: {
+                HStack {
+                    Text(l10n.t("appearance.glass_header"))
+                    Spacer()
+                    Text(glassStateLabel)
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .textCase(nil)
+                }
+            } footer: {
+                Text(
+                    reduceTransparency
                         ? l10n.t("appearance.glass_footer_reduced")
                         : l10n.t("appearance.glass_footer")
                 )
             }
-            .padding(.horizontal, QuietGlassTokens.Spacing.pageHorizontal)
-            .padding(.vertical, 12)
         }
-        .background(QuietGlassTokens.Colors.pageBackground.ignoresSafeArea())
-        .topScrollEdgeOverlay(style: .subpage)
         .navigationTitle(l10n.t("settings.appearance_language"))
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(.hidden, for: .tabBar)

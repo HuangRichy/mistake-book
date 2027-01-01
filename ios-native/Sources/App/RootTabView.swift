@@ -116,10 +116,11 @@ struct RootTabView: View {
                     .tag(tab)
             }
             .listStyle(.sidebar)
-            .navigationTitle(l10n.t("app.name"))
+        .navigationTitle(l10n.t("app.name"))
         } detail: {
             activeTabContent(router.selectedTab)
         }
+        .id(l10n.languageCode)
     }
 
     private func sideDockLayout(edge: Edge) -> some View {
@@ -133,6 +134,7 @@ struct RootTabView: View {
                 verticalSideDock
             }
         }
+        .id(l10n.languageCode)
     }
 
     private var verticalSideDock: some View {
@@ -151,15 +153,11 @@ struct RootTabView: View {
                         Text(tabTitle(tab))
                             .font(.system(size: 10, weight: isActive ? .semibold : .medium))
                     }
-                    .foregroundStyle(
-                        isActive
-                            ? QuietGlassTokens.Colors.accent
-                            : QuietGlassTokens.Colors.textSecondary
-                    )
+                    .foregroundStyle(isActive ? QuietGlassColors.accentBlue : QuietGlassColors.inkSecondary)
                     .frame(width: 58, height: 54)
                     .background(
-                        isActive ? QuietGlassTokens.Colors.tabLensBackground : Color.clear,
-                        in: RoundedRectangle(cornerRadius: QuietGlassTokens.Radius.inner, style: .continuous)
+                        isActive ? QuietGlassColors.accentBlueSoft : Color.clear,
+                        in: RoundedRectangle(cornerRadius: 16, style: .continuous)
                     )
                 }
                 .buttonStyle(.plain)
@@ -293,8 +291,10 @@ private struct PendingRestoreSheet: View {
                             Text(l10n.t("restore.import_now"))
                                 .fontWeight(.semibold)
                         }
+                        .frame(maxWidth: .infinity)
                     }
-                    .buttonStyle(QuietGlassActionButtonStyle(.primary, height: 50))
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.large)
                     .disabled(isRestoring)
 
                     if errorMessage != nil {
@@ -302,16 +302,17 @@ private struct PendingRestoreSheet: View {
                             Task { await onImport(true) }
                         } label: {
                             Text(l10n.t("restore.import_partial"))
-                                .font(.subheadline.weight(.medium))
+                                .frame(maxWidth: .infinity)
                         }
-                        .buttonStyle(QuietGlassActionButtonStyle(.secondary, height: 44))
+                        .buttonStyle(.bordered)
+                        .controlSize(.large)
                         .disabled(isRestoring)
                     }
 
                     Button(action: onSkip) {
                         Text(l10n.t("restore.skip"))
                             .font(.subheadline)
-                            .foregroundStyle(QuietGlassColors.inkSecondary)
+                            .foregroundStyle(.secondary)
                             .frame(maxWidth: .infinity)
                             .frame(height: 44)
                     }
@@ -319,7 +320,7 @@ private struct PendingRestoreSheet: View {
                 }
             }
             .padding(22)
-            .background(QuietGlassColors.pageBackground.ignoresSafeArea())
+            .background(Color(uiColor: .systemGroupedBackground).ignoresSafeArea())
         }
     }
 }

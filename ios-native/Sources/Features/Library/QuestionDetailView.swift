@@ -53,11 +53,11 @@ struct QuestionDetailView: View {
                             infoCard(
                                 title: l10n.t("library.user_note"),
                                 icon: "note.text",
-                                surface: QuietGlassColors.noteSurface
+                                surface: Color(uiColor: .tertiarySystemFill)
                             ) {
                                 Text(note)
                                     .font(.body)
-                                    .foregroundStyle(QuietGlassColors.inkPrimary)
+                                    .foregroundStyle(.primary)
                                     .frame(maxWidth: .infinity, alignment: .leading)
                             }
                         }
@@ -67,11 +67,11 @@ struct QuestionDetailView: View {
                             infoCard(
                                 title: l10n.t("library.ai_analysis"),
                                 icon: "sparkles",
-                                surface: QuietGlassColors.cardBackground
+                                surface: Color(uiColor: .secondarySystemGroupedBackground)
                             ) {
                                 Text(analysis)
                                     .font(.body)
-                                    .foregroundStyle(QuietGlassColors.inkPrimary)
+                                    .foregroundStyle(.primary)
                                     .frame(maxWidth: .infinity, alignment: .leading)
                             }
                         }
@@ -81,8 +81,7 @@ struct QuestionDetailView: View {
                     .padding(16)
                     .padding(.bottom, 28)
                 }
-                .background(QuietGlassColors.pageBackground.ignoresSafeArea())
-                .topScrollEdgeOverlay(style: .subpage)
+                .background(Color(uiColor: .systemGroupedBackground))
                 .task(id: question.id) {
                     await loadOriginalImage(for: question)
                 }
@@ -127,27 +126,26 @@ struct QuestionDetailView: View {
             HStack(spacing: 8) {
                 Text(question.subject)
                     .font(.caption.weight(.semibold))
-                    .foregroundStyle(QuietGlassColors.activePillForeground)
+                    .foregroundStyle(Color(uiColor: .systemBackground))
                     .padding(.horizontal, 10)
                     .padding(.vertical, 5)
-                    .background(QuietGlassColors.activePillBackground, in: Capsule())
+                    .background(Color.primary, in: Capsule())
 
                 if let folderId = question.folderId,
                    let folder = core.folders.first(where: { $0.id == folderId }) {
                     Label(folder.name, systemImage: "folder")
                         .font(.caption.weight(.medium))
-                        .foregroundStyle(QuietGlassColors.inkSecondary)
+                        .foregroundStyle(.secondary)
                         .padding(.horizontal, 10)
                         .padding(.vertical, 5)
-                        .background(QuietGlassColors.cardBackground, in: Capsule())
-                        .overlay(Capsule().strokeBorder(QuietGlassColors.hairline, lineWidth: 0.75))
+                        .background(Color(uiColor: .secondarySystemGroupedBackground), in: Capsule())
                 }
 
                 Spacer()
 
                 Text("\(Int(question.answerSpaceMm.rounded())) mm")
-                    .font(.caption)
-                    .foregroundStyle(QuietGlassColors.inkSecondary)
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.secondary)
             }
 
             if !question.tags.isEmpty {
@@ -156,10 +154,10 @@ struct QuestionDetailView: View {
                         ForEach(question.tags, id: \.self) { tag in
                             Text("#\(tag)")
                                 .font(.caption)
-                                .foregroundStyle(QuietGlassColors.inkSecondary)
+                                .foregroundStyle(.secondary)
                                 .padding(.horizontal, 9)
                                 .padding(.vertical, 4)
-                                .background(QuietGlassColors.noteSurface, in: Capsule())
+                                .background(Color(uiColor: .tertiarySystemFill), in: Capsule())
                         }
                     }
                 }
@@ -189,18 +187,14 @@ struct QuestionDetailView: View {
             } else {
                 Text(l10n.t("common.loading"))
                     .font(.subheadline)
-                    .foregroundStyle(QuietGlassColors.inkSecondary)
+                    .foregroundStyle(.secondary)
             }
         }
         .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(
-            QuietGlassColors.cardBackground,
-            in: RoundedRectangle(cornerRadius: 18, style: .continuous)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .strokeBorder(QuietGlassColors.hairline, lineWidth: 0.75)
+            Color(uiColor: .secondarySystemGroupedBackground),
+            in: RoundedRectangle(cornerRadius: 16, style: .continuous)
         )
     }
 
@@ -226,15 +220,15 @@ struct QuestionDetailView: View {
                             lastZoomScale = zoomScale
                         }
                     }
-                    .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
             } else {
                 VStack(spacing: 8) {
                     Image(systemName: "photo")
                         .font(.title2)
-                        .foregroundStyle(QuietGlassColors.inkSecondary)
+                        .foregroundStyle(.secondary)
                     Text(question.sourceBlobKey)
                         .font(.caption)
-                        .foregroundStyle(QuietGlassColors.inkSecondary)
+                        .foregroundStyle(.secondary)
                 }
                 .frame(maxWidth: .infinity, minHeight: 180)
             }
@@ -242,12 +236,8 @@ struct QuestionDetailView: View {
         .padding(12)
         .frame(maxWidth: .infinity)
         .background(
-            QuietGlassColors.cardBackground,
-            in: RoundedRectangle(cornerRadius: 18, style: .continuous)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .strokeBorder(QuietGlassColors.hairline, lineWidth: 0.75)
+            Color(uiColor: .secondarySystemGroupedBackground),
+            in: RoundedRectangle(cornerRadius: 16, style: .continuous)
         )
     }
 
@@ -260,14 +250,14 @@ struct QuestionDetailView: View {
         VStack(alignment: .leading, spacing: 8) {
             Label(title, systemImage: icon)
                 .font(.caption.weight(.semibold))
-                .foregroundStyle(QuietGlassColors.inkSecondary)
+                .foregroundStyle(.secondary)
             content()
         }
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(
             surface,
-            in: RoundedRectangle(cornerRadius: 16, style: .continuous)
+            in: RoundedRectangle(cornerRadius: 14, style: .continuous)
         )
     }
 
@@ -279,22 +269,20 @@ struct QuestionDetailView: View {
                 Label(l10n.t("library.print_this"), systemImage: "printer")
                     .font(.subheadline.weight(.semibold))
                     .frame(maxWidth: .infinity)
-                    .frame(height: 48)
-                    .background(QuietGlassColors.accentBlue)
-                    .foregroundStyle(.white)
-                    .clipShape(Capsule())
             }
+            .buttonStyle(.borderedProminent)
+            .buttonBorderShape(.capsule)
+            .controlSize(.large)
 
             Button(role: .destructive) {
                 showDeleteConfirm = true
             } label: {
                 Image(systemName: "trash")
-                    .font(.system(size: 16, weight: .semibold))
-                    .frame(width: 48, height: 48)
-                    .background(QuietGlassColors.dangerSoft)
-                    .foregroundStyle(QuietGlassColors.danger)
-                    .clipShape(Circle())
+                    .frame(width: 24, height: 24)
             }
+            .buttonStyle(.bordered)
+            .buttonBorderShape(.circle)
+            .controlSize(.large)
         }
     }
 
@@ -338,121 +326,44 @@ private struct QuestionEditSheet: View {
 
     var body: some View {
         NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: QuietGlassTokens.Spacing.sectionGap) {
-                    VStack(alignment: .leading, spacing: 0) {
-                        QuietGlassSectionHeader(title: l10n.t("library.subject"), style: .subpage)
-                        QuietGlassCard {
-                            TextField(l10n.t("library.subject"), text: $subject)
-                                .font(.system(size: QuietGlassTokens.Typography.rowTitle))
-                                .foregroundStyle(QuietGlassTokens.Colors.textPrimary)
-                                .padding(.horizontal, QuietGlassTokens.Spacing.rowHorizontal)
-                                .frame(minHeight: QuietGlassTokens.Spacing.rowMinHeight)
-
-                            QuietGlassDivider(leadingInset: QuietGlassTokens.Spacing.dividerInsetPlain)
-
-                            Menu {
-                                Button {
-                                    selectedFolderId = nil
-                                } label: {
-                                    if selectedFolderId == nil {
-                                        Label(l10n.t("library.unfiled"), systemImage: "checkmark")
-                                    } else {
-                                        Text(l10n.t("library.unfiled"))
-                                    }
-                                }
-                                ForEach(core.folders, id: \.id) { folder in
-                                    Button {
-                                        selectedFolderId = folder.id
-                                    } label: {
-                                        if selectedFolderId == folder.id {
-                                            Label(folder.name, systemImage: "checkmark")
-                                        } else {
-                                            Text(folder.name)
-                                        }
-                                    }
-                                }
-                            } label: {
-                                HStack(spacing: QuietGlassTokens.Spacing.rowGap) {
-                                    Text(l10n.t("library.move_to_folder"))
-                                        .font(.system(size: QuietGlassTokens.Typography.rowTitle))
-                                        .foregroundStyle(QuietGlassTokens.Colors.textPrimary)
-                                    Spacer(minLength: 8)
-                                    Text(selectedFolderLabel)
-                                        .font(.system(size: QuietGlassTokens.Typography.rowValue))
-                                        .foregroundStyle(QuietGlassTokens.Colors.textSecondary)
-                                        .lineLimit(1)
-                                    Image(systemName: "chevron.up.chevron.down")
-                                        .font(.system(size: 12, weight: .semibold))
-                                        .foregroundStyle(QuietGlassTokens.Colors.textTertiary)
-                                }
-                                .padding(.horizontal, QuietGlassTokens.Spacing.rowHorizontal)
-                                .frame(minHeight: QuietGlassTokens.Spacing.rowMinHeight)
-                                .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
-
-                            QuietGlassDivider(leadingInset: QuietGlassTokens.Spacing.dividerInsetPlain)
-
-                            TextField(l10n.t("library.tags_placeholder"), text: $tagsText)
-                                .font(.system(size: QuietGlassTokens.Typography.rowTitle))
-                                .foregroundStyle(QuietGlassTokens.Colors.textPrimary)
-                                .padding(.horizontal, QuietGlassTokens.Spacing.rowHorizontal)
-                                .frame(minHeight: QuietGlassTokens.Spacing.rowMinHeight)
+            Form {
+                Section(l10n.t("library.subject")) {
+                    TextField(l10n.t("library.subject"), text: $subject)
+                    Picker(l10n.t("library.move_to_folder"), selection: $selectedFolderId) {
+                        Text(l10n.t("library.unfiled"))
+                            .tag(Optional<String>.none)
+                        ForEach(core.folders, id: \.id) { folder in
+                            Text(folder.name).tag(Optional(folder.id))
                         }
                     }
+                    TextField(l10n.t("library.tags_placeholder"), text: $tagsText)
+                }
 
-                    VStack(alignment: .leading, spacing: 0) {
-                        QuietGlassSectionHeader(title: l10n.t("library.user_note"), style: .subpage)
-                        QuietGlassCard {
-                            TextField(
-                                l10n.t("library.add_note_placeholder"),
-                                text: $userNote,
-                                axis: .vertical
-                            )
-                            .font(.system(size: QuietGlassTokens.Typography.rowValue))
-                            .foregroundStyle(QuietGlassTokens.Colors.textPrimary)
-                            .lineLimit(3...6)
-                            .padding(.horizontal, QuietGlassTokens.Spacing.rowHorizontal)
-                            .padding(.vertical, 12)
-                        }
-                    }
+                Section(l10n.t("library.user_note")) {
+                    TextField(
+                        l10n.t("library.add_note_placeholder"),
+                        text: $userNote,
+                        axis: .vertical
+                    )
+                    .lineLimit(3...6)
+                }
 
-                    VStack(alignment: .leading, spacing: 0) {
-                        QuietGlassSectionHeader(title: l10n.t("library.answer_space"), style: .subpage)
-                        QuietGlassCard {
-                            HStack(spacing: 12) {
-                                Slider(value: $answerSpaceMm, in: 0...120, step: 5)
-                                    .tint(QuietGlassTokens.Colors.accentFill)
-                                Text("\(Int(answerSpaceMm.rounded())) mm")
-                                    .font(.system(size: QuietGlassTokens.Typography.rowValue).monospacedDigit())
-                                    .foregroundStyle(QuietGlassTokens.Colors.textSecondary)
-                                    .frame(width: 60, alignment: .trailing)
-                            }
-                            .padding(.horizontal, QuietGlassTokens.Spacing.rowHorizontal)
-                            .padding(.vertical, 12)
-                            .frame(minHeight: QuietGlassTokens.Spacing.rowMinHeight)
-                        }
-                    }
-
-                    VStack(alignment: .leading, spacing: 0) {
-                        QuietGlassSectionHeader(title: l10n.t("library.rendered_content"), style: .subpage)
-                        QuietGlassCard {
-                            TextEditor(text: $markdownContent)
-                                .font(.system(.footnote, design: .monospaced))
-                                .foregroundStyle(QuietGlassTokens.Colors.textPrimary)
-                                .scrollContentBackground(.hidden)
-                                .frame(minHeight: 160)
-                                .padding(12)
-                        }
+                Section(l10n.t("library.answer_space")) {
+                    HStack {
+                        Slider(value: $answerSpaceMm, in: 0...120, step: 5)
+                        Text("\(Int(answerSpaceMm.rounded())) mm")
+                            .monospacedDigit()
+                            .foregroundStyle(.secondary)
+                            .frame(width: 60, alignment: .trailing)
                     }
                 }
-                .padding(.horizontal, QuietGlassTokens.Spacing.pageHorizontal)
-                .padding(.top, 12)
-                .padding(.bottom, 28)
+
+                Section(l10n.t("library.rendered_content")) {
+                    TextEditor(text: $markdownContent)
+                        .font(.system(.footnote, design: .monospaced))
+                        .frame(minHeight: 160)
+                }
             }
-            .background(QuietGlassTokens.Colors.pageBackground.ignoresSafeArea())
-            .topScrollEdgeOverlay(style: .subpage)
             .navigationTitle(l10n.t("common.edit"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -469,14 +380,6 @@ private struct QuestionEditSheet: View {
                 }
             }
         }
-    }
-
-    private var selectedFolderLabel: String {
-        if let selectedFolderId,
-           let folder = core.folders.first(where: { $0.id == selectedFolderId }) {
-            return folder.name
-        }
-        return l10n.t("library.unfiled")
     }
 
     private func saveChanges() {

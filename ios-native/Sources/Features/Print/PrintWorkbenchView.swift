@@ -53,7 +53,7 @@ public struct PrintWorkbenchView: View {
             } else if let pdfData {
                 PDFPreviewView(
                     pdfData: pdfData,
-                    backgroundColor: QuietGlassTokens.Colors.printStageUIColor
+                    backgroundColor: QuietGlassColors.printStageUIColor
                 ) { page, count in
                     currentPage = page
                     totalPages = count
@@ -132,7 +132,7 @@ public struct PrintWorkbenchView: View {
     }
 
     private var previewBackground: Color {
-        QuietGlassTokens.Colors.printStageBackground
+        QuietGlassColors.printStageBackground
     }
 
     // MARK: - Top Circular Glass Bar

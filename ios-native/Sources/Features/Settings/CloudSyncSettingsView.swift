@@ -1,7 +1,7 @@
 import SwiftUI
 
-/// Cloud sync settings supporting None / WebDAV / Supabase with Keychain-only secrets,
-/// full 4-locale strings, crisp disabled button states, and TopScrollEdgeOverlay.
+/// Native SwiftUI Cloud Sync settings subpage supporting None / WebDAV / Supabase
+/// with Keychain-only secrets, segmented `Picker`, and bordered system buttons.
 struct CloudSyncSettingsView: View {
     @Environment(AppLocalization.self) private var l10n
     @State private var core = MistakeCoreService.shared
@@ -22,106 +22,145 @@ struct CloudSyncSettingsView: View {
     @State private var statusBanner: (ok: Bool, message: String)?
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: QuietGlassTokens.Spacing.sectionGap) {
-                // Provider Picker
-                SettingsGroupCard(title: l10n.t("sync.provider_header")) {
-                    VStack(alignment: .leading, spacing: 12) {
-                        QuietGlassSegmentedControl(
-                            options: [
-                                QuietGlassSegmentOption(value: SyncProviderKind.none, title: l10n.t("sync.provider_off")),
-                                QuietGlassSegmentOption(value: SyncProviderKind.webDav, title: "WebDAV"),
-                                QuietGlassSegmentOption(value: SyncProviderKind.supabase, title: "Supabase")
-                            ],
-                            selection: $providerKind
-                        )
-
-                        HStack {
-                            Text(l10n.t("sync.last_sync"))
-                                .font(.footnote)
-                                .foregroundStyle(QuietGlassColors.inkSecondary)
-                            Spacer()
-                            Text(formattedLastSync(core.lastSyncAt))
-                                .font(.footnote.monospacedDigit())
-                                .foregroundStyle(QuietGlassColors.inkPrimary)
-                        }
-                    }
-                    .padding(14)
+        Form {
+            Section(l10n.t("sync.provider_header")) {
+                Picker(l10n.t("sync.provider_header"), selection: $providerKind) {
+                    Text(l10n.t("sync.provider_off")).tag(SyncProviderKind.none)
+                    Text("WebDAV").tag(SyncProviderKind.webDav)
+                    Text("Supabase").tag(SyncProviderKind.supabase)
                 }
+                .pickerStyle(.segmented)
 
-                if providerKind == .webDav {
-                    webdavSection
-                } else if providerKind == .supabase {
-                    supabaseSection
-                }
-
-                // Actions
-                SettingsGroupCard {
-                    VStack(spacing: 10) {
-                        Button {
-                            saveSettings()
-                        } label: {
-                            Text(l10n.t("sync.save_btn"))
-                                .font(.subheadline.weight(.semibold))
-                        }
-                        .buttonStyle(QuietGlassActionButtonStyle(.primary, height: 44, cornerShape: .rounded(12)))
-
-                        if providerKind != .none {
-                            HStack(spacing: 10) {
-                                Button {
-                                    Task { await runConnectionTest() }
-                                } label: {
-                                    HStack(spacing: 6) {
-                                        if isTesting {
-                                            ProgressView().controlSize(.small)
-                                        }
-                                        Text(isTesting ? l10n.t("sync.testing_btn") : l10n.t("sync.test_btn"))
-                                            .font(.subheadline.weight(.medium))
-                                    }
-                                }
-                                .buttonStyle(QuietGlassActionButtonStyle(.secondary, height: 42, cornerShape: .rounded(12)))
-                                .disabled(isTesting || core.isSyncing)
-
-                                Button {
-                                    Task { await runSyncNow() }
-                                } label: {
-                                    HStack(spacing: 6) {
-                                        if core.isSyncing {
-                                            ProgressView().controlSize(.small)
-                                        }
-                                        Text(core.isSyncing ? l10n.t("sync.syncing_btn") : l10n.t("sync.sync_now_btn"))
-                                            .font(.subheadline.weight(.medium))
-                                    }
-                                }
-                                .buttonStyle(QuietGlassActionButtonStyle(.accentSoft, height: 42, cornerShape: .rounded(12)))
-                                .disabled(isTesting || core.isSyncing)
-                            }
-                        }
-                    }
-                    .padding(14)
-                }
-
-                if let statusBanner {
-                    HStack(spacing: 8) {
-                        Image(systemName: statusBanner.ok ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
-                            .foregroundStyle(statusBanner.ok ? QuietGlassColors.success : QuietGlassColors.amberBannerText)
-                        Text(statusBanner.message)
-                            .font(.footnote)
-                            .foregroundStyle(QuietGlassColors.inkPrimary)
-                    }
-                    .padding(12)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(
-                        RoundedRectangle(cornerRadius: 14, style: .continuous)
-                            .fill(statusBanner.ok ? QuietGlassColors.success.opacity(0.10) : QuietGlassColors.amberBannerBg)
-                    )
+                LabeledContent(l10n.t("sync.last_sync")) {
+                    Text(formattedLastSync(core.lastSyncAt))
+                        .monospacedDigit()
+                        .foregroundStyle(.secondary)
                 }
             }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 12)
+
+            if providerKind == .webDav {
+                Section(l10n.t("sync.webdav_header")) {
+                    labeledField(title: l10n.t("sync.webdav_url"), placeholder: "https://dav.example.com/dav", text: $webdavURL, isURL: true)
+                    labeledField(title: l10n.t("sync.webdav_user"), placeholder: "username", text: $webdavUsername)
+                    labeledField(title: l10n.t("sync.webdav_dir"), placeholder: "/mistake-book", text: $webdavRemoteDir)
+
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack {
+                            Text(l10n.t("sync.webdav_pass_label"))
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            Spacer()
+                            if hasSavedWebdavPassword {
+                                Text(l10n.t("sync.saved_badge"))
+                                    .font(.caption2.weight(.semibold))
+                                    .foregroundStyle(Color(uiColor: .systemGreen))
+                                Button(l10n.t("ai.key_clear"), role: .destructive) {
+                                    _ = KeychainVault.shared.delete(.webdavPassword)
+                                    hasSavedWebdavPassword = false
+                                }
+                                .font(.caption)
+                            }
+                        }
+                        SecureField(
+                            hasSavedWebdavPassword ? l10n.t("sync.webdav_pass_keep") : l10n.t("sync.webdav_pass_placeholder"),
+                            text: $webdavPasswordInput
+                        )
+                        .font(.subheadline.monospaced())
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                    }
+                }
+            } else if providerKind == .supabase {
+                Section(l10n.t("sync.supabase_header")) {
+                    labeledField(title: l10n.t("sync.supabase_url"), placeholder: "https://xxx.supabase.co", text: $supabaseURL, isURL: true)
+                    labeledField(title: l10n.t("sync.supabase_bucket"), placeholder: "mistake-book", text: $supabaseBucket)
+
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack {
+                            Text(l10n.t("sync.supabase_key_label"))
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            Spacer()
+                            if hasSavedSupabaseKey {
+                                Text(l10n.t("sync.saved_badge"))
+                                    .font(.caption2.weight(.semibold))
+                                    .foregroundStyle(Color(uiColor: .systemGreen))
+                                Button(l10n.t("ai.key_clear"), role: .destructive) {
+                                    _ = KeychainVault.shared.delete(.supabaseAnonKey)
+                                    hasSavedSupabaseKey = false
+                                }
+                                .font(.caption)
+                            }
+                        }
+                        SecureField(
+                            hasSavedSupabaseKey ? l10n.t("sync.supabase_key_keep") : l10n.t("sync.supabase_key_placeholder"),
+                            text: $supabaseAnonKeyInput
+                        )
+                        .font(.subheadline.monospaced())
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                    }
+                }
+            }
+
+            Section {
+                Button {
+                    saveSettings()
+                } label: {
+                    Text(l10n.t("sync.save_btn"))
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.large)
+
+                if providerKind != .none {
+                    HStack(spacing: 10) {
+                        Button {
+                            Task { await runConnectionTest() }
+                        } label: {
+                            HStack(spacing: 6) {
+                                if isTesting {
+                                    ProgressView().controlSize(.small)
+                                }
+                                Text(isTesting ? l10n.t("sync.testing_btn") : l10n.t("sync.test_btn"))
+                            }
+                            .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.regular)
+                        .disabled(isTesting || core.isSyncing)
+
+                        Button {
+                            Task { await runSyncNow() }
+                        } label: {
+                            HStack(spacing: 6) {
+                                if core.isSyncing {
+                                    ProgressView().controlSize(.small)
+                                }
+                                Text(core.isSyncing ? l10n.t("sync.syncing_btn") : l10n.t("sync.sync_now_btn"))
+                            }
+                            .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.regular)
+                        .disabled(isTesting || core.isSyncing)
+                    }
+                }
+            }
+
+            if let statusBanner {
+                Section {
+                    Label {
+                        Text(statusBanner.message)
+                            .font(.footnote)
+                            .foregroundStyle(.primary)
+                    } icon: {
+                        Image(systemName: statusBanner.ok ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+                            .foregroundStyle(statusBanner.ok ? Color(uiColor: .systemGreen) : Color(uiColor: .systemOrange))
+                    }
+                }
+            }
         }
-        .background(QuietGlassColors.pageBackground.ignoresSafeArea())
-        .topScrollEdgeOverlay(style: .subpage)
         .navigationTitle(l10n.t("settings.cloud_sync"))
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(.hidden, for: .tabBar)
@@ -130,92 +169,16 @@ struct CloudSyncSettingsView: View {
         }
     }
 
-    private var webdavSection: some View {
-        SettingsGroupCard(title: l10n.t("sync.webdav_header")) {
-            VStack(alignment: .leading, spacing: 12) {
-                labeledField(title: l10n.t("sync.webdav_url"), placeholder: "https://dav.example.com/dav", text: $webdavURL, isURL: true)
-                labeledField(title: l10n.t("sync.webdav_user"), placeholder: "username", text: $webdavUsername)
-                labeledField(title: l10n.t("sync.webdav_dir"), placeholder: "/mistake-book", text: $webdavRemoteDir)
-
-                VStack(alignment: .leading, spacing: 6) {
-                    HStack {
-                        Text(l10n.t("sync.webdav_pass_label"))
-                            .font(.caption.weight(.medium))
-                            .foregroundStyle(QuietGlassColors.inkSecondary)
-                        Spacer()
-                        if hasSavedWebdavPassword {
-                            Text(l10n.t("sync.saved_badge"))
-                                .font(.caption2.weight(.semibold))
-                                .foregroundStyle(QuietGlassColors.success)
-                            Button(l10n.t("ai.key_clear"), role: .destructive) {
-                                _ = KeychainVault.shared.delete(.webdavPassword)
-                                hasSavedWebdavPassword = false
-                            }
-                            .font(.caption)
-                        }
-                    }
-                    SecureField(hasSavedWebdavPassword ? l10n.t("sync.webdav_pass_keep") : l10n.t("sync.webdav_pass_placeholder"), text: $webdavPasswordInput)
-                        .font(.subheadline.monospaced())
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 10)
-                        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(QuietGlassColors.noteSurface))
-                }
-            }
-            .padding(14)
-        }
-    }
-
-    private var supabaseSection: some View {
-        SettingsGroupCard(title: l10n.t("sync.supabase_header")) {
-            VStack(alignment: .leading, spacing: 12) {
-                labeledField(title: l10n.t("sync.supabase_url"), placeholder: "https://xxx.supabase.co", text: $supabaseURL, isURL: true)
-                labeledField(title: l10n.t("sync.supabase_bucket"), placeholder: "mistake-book", text: $supabaseBucket)
-
-                VStack(alignment: .leading, spacing: 6) {
-                    HStack {
-                        Text(l10n.t("sync.supabase_key_label"))
-                            .font(.caption.weight(.medium))
-                            .foregroundStyle(QuietGlassColors.inkSecondary)
-                        Spacer()
-                        if hasSavedSupabaseKey {
-                            Text(l10n.t("sync.saved_badge"))
-                                .font(.caption2.weight(.semibold))
-                                .foregroundStyle(QuietGlassColors.success)
-                            Button(l10n.t("ai.key_clear"), role: .destructive) {
-                                _ = KeychainVault.shared.delete(.supabaseAnonKey)
-                                hasSavedSupabaseKey = false
-                            }
-                            .font(.caption)
-                        }
-                    }
-                    SecureField(hasSavedSupabaseKey ? l10n.t("sync.supabase_key_keep") : l10n.t("sync.supabase_key_placeholder"), text: $supabaseAnonKeyInput)
-                        .font(.subheadline.monospaced())
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 10)
-                        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(QuietGlassColors.noteSurface))
-                }
-            }
-            .padding(14)
-        }
-    }
-
     private func labeledField(title: String, placeholder: String, text: Binding<String>, isURL: Bool = false) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: 4) {
             Text(title)
-                .font(.caption.weight(.medium))
-                .foregroundStyle(QuietGlassColors.inkSecondary)
+                .font(.caption)
+                .foregroundStyle(.secondary)
             TextField(placeholder, text: text)
                 .font(.subheadline.monospaced())
                 .keyboardType(isURL ? .URL : .default)
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
-                .padding(.horizontal, 12)
-                .padding(.vertical, 10)
-                .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(QuietGlassColors.noteSurface))
         }
     }
 

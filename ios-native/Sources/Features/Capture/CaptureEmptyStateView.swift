@@ -16,47 +16,31 @@ struct CaptureEmptyStateView: View {
 
     var body: some View {
         ScrollView {
-            VStack(spacing: QuietGlassTokens.Spacing.capturePageGap) {
+            VStack(spacing: 14) {
                 if missingApiKey {
                     Button(action: onTapConfigureApiKey) {
                         HStack(spacing: 8) {
                             Image(systemName: "exclamationmark.triangle.fill")
-                                .font(.system(size: 14, weight: .semibold))
-                                .foregroundStyle(QuietGlassTokens.Colors.captureAmberIcon)
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(Color(uiColor: .systemOrange))
                             Text(l10n.t("capture.missing_key_title"))
-                                .font(.system(size: 14, weight: .medium))
-                                .foregroundStyle(QuietGlassTokens.Colors.captureAmberText)
+                                .font(.subheadline.weight(.medium))
+                                .foregroundStyle(.primary)
                                 .lineLimit(1)
                             Spacer(minLength: 4)
                             Text(l10n.t("capture.go_settings"))
-                                .font(.system(size: 14, weight: .semibold))
-                                .foregroundStyle(QuietGlassTokens.Colors.captureAmberAction)
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(Color(uiColor: .systemOrange))
                             Image(systemName: "chevron.right")
-                                .font(.system(size: 12, weight: .semibold))
-                                .foregroundStyle(QuietGlassTokens.Colors.captureAmberAction)
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(Color(uiColor: .systemOrange))
                         }
-                        .padding(.horizontal, QuietGlassTokens.Spacing.captureAmberPadH)
-                        .padding(.vertical, QuietGlassTokens.Spacing.captureAmberPadV)
-                        .frame(maxWidth: .infinity, minHeight: QuietGlassTokens.Spacing.captureAmberMinHeight, alignment: .leading)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 10)
+                        .frame(maxWidth: .infinity, minHeight: 46, alignment: .leading)
                         .background(
-                            RoundedRectangle(cornerRadius: QuietGlassTokens.Radius.banner, style: .continuous)
-                                .fill(
-                                    LinearGradient(
-                                        colors: [
-                                            QuietGlassTokens.Colors.captureAmberStart,
-                                            QuietGlassTokens.Colors.captureAmberEnd
-                                        ],
-                                        startPoint: .topLeading,
-                                        endPoint: .bottomTrailing
-                                    )
-                                )
-                        )
-                        .overlay(
-                            RoundedRectangle(cornerRadius: QuietGlassTokens.Radius.banner, style: .continuous)
-                                .strokeBorder(
-                                    QuietGlassTokens.Colors.captureAmberBorder,
-                                    lineWidth: QuietGlassTokens.Spacing.dividerWidth
-                                )
+                            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                .fill(Color(uiColor: .systemOrange).opacity(colorScheme == .dark ? 0.16 : 0.12))
                         )
                     }
                     .buttonStyle(.plain)
@@ -69,79 +53,63 @@ struct CaptureEmptyStateView: View {
                     Button(action: onTapResumeDrafts) {
                         HStack(spacing: 10) {
                             Image(systemName: "doc.on.doc")
-                                .font(.system(size: 15, weight: .medium))
-                                .foregroundStyle(QuietGlassTokens.Colors.accent)
+                                .font(.body.weight(.medium))
+                                .foregroundStyle(Color(uiColor: .systemBlue))
                             Text(l10n.format("capture.resume_draft_bar", draftCount))
-                                .font(.system(size: 15, weight: .medium))
-                                .foregroundStyle(QuietGlassTokens.Colors.textPrimary)
+                                .font(.subheadline.weight(.medium))
+                                .foregroundStyle(.primary)
                                 .lineLimit(1)
                             Spacer(minLength: 8)
                             Image(systemName: "chevron.right")
-                                .font(.system(size: 13, weight: .semibold))
-                                .foregroundStyle(QuietGlassTokens.Colors.textTertiary.opacity(0.7))
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.tertiary)
                         }
-                        .padding(.horizontal, QuietGlassTokens.Spacing.captureDraftPadH)
-                        .padding(.vertical, QuietGlassTokens.Spacing.captureDraftPadV)
-                        .frame(maxWidth: .infinity, minHeight: QuietGlassTokens.Spacing.captureDraftMinHeight)
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 12)
+                        .frame(maxWidth: .infinity, minHeight: 50)
                         .background(
-                            RoundedRectangle(cornerRadius: QuietGlassTokens.Radius.draftRow, style: .continuous)
-                                .fill(QuietGlassTokens.Colors.surface)
-                        )
-                        .overlay(
-                            RoundedRectangle(cornerRadius: QuietGlassTokens.Radius.draftRow, style: .continuous)
-                                .strokeBorder(
-                                    QuietGlassTokens.Colors.cardBorder,
-                                    lineWidth: QuietGlassTokens.Spacing.dividerWidth
-                                )
-                        )
-                        .shadow(
-                            color: QuietGlassTokens.Colors.cardShadowColor.opacity(colorScheme == .dark ? 0 : 1),
-                            radius: QuietGlassTokens.Shadow.cardRadius,
-                            x: 0,
-                            y: QuietGlassTokens.Shadow.cardY
+                            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                                .fill(Color(uiColor: .secondarySystemGroupedBackground))
                         )
                     }
                     .buttonStyle(.plain)
                 }
             }
-            .padding(.horizontal, QuietGlassTokens.Spacing.pageHorizontal)
-            .padding(.top, QuietGlassTokens.Spacing.capturePageTop)
-            .padding(.bottom, QuietGlassTokens.Spacing.capturePageBottom)
+            .padding(.horizontal, 16)
+            .padding(.top, 4)
+            .padding(.bottom, 32)
         }
-        .background(QuietGlassTokens.Colors.pageBackground.ignoresSafeArea())
-        .topScrollEdgeOverlay(style: .rootTab)
+        .background(Color(uiColor: .systemGroupedBackground))
     }
 
     private var heroCard: some View {
         VStack(spacing: 0) {
             ExamSheetVectorIllustration(colorScheme: colorScheme)
-                .frame(maxWidth: QuietGlassTokens.Spacing.captureHeroArtMaxWidth)
+                .frame(maxWidth: 206)
                 .aspectRatio(220.0 / 216.0, contentMode: .fit)
-                .padding(.bottom, QuietGlassTokens.Spacing.captureHeroArtBottom)
+                .padding(.bottom, 8)
 
-            VStack(spacing: 8) {
+            VStack(spacing: 6) {
                 Text(l10n.t("capture.hero_title"))
-                    .font(.system(size: QuietGlassTokens.Typography.heroTitle, weight: .bold))
-                    .tracking(QuietGlassTokens.Typography.heroTitleTracking)
-                    .foregroundStyle(QuietGlassTokens.Colors.textPrimary)
+                    .font(.title2.weight(.bold))
+                    .foregroundStyle(.primary)
                 Text(l10n.t("capture.hero_subtitle"))
-                    .font(.system(size: QuietGlassTokens.Typography.heroDesc, weight: .regular))
-                    .foregroundStyle(QuietGlassTokens.Colors.textSecondary)
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
-                    .lineSpacing(2)
                     .frame(maxWidth: 260)
             }
 
-            VStack(spacing: 12) {
+            VStack(spacing: 10) {
                 Button(action: onTapCamera) {
-                    HStack(spacing: 8) {
-                        Image(systemName: "camera.fill")
-                            .font(.system(size: 17, weight: .semibold))
-                        Text(l10n.t("capture.take_photo"))
-                            .font(.system(size: QuietGlassTokens.Typography.primaryButton, weight: .semibold))
-                    }
+                    Label(l10n.t("capture.take_photo"), systemImage: "camera.fill")
+                        .font(.body.weight(.semibold))
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 36)
                 }
-                .buttonStyle(QuietGlassActionButtonStyle(.primary, height: QuietGlassTokens.Spacing.primaryButtonHeight))
+                .buttonStyle(.borderedProminent)
+                .buttonBorderShape(.capsule)
+                .tint(Color(uiColor: .systemBlue))
                 .disabled(isImporting)
 
                 Button(action: onTapPickPhotos) {
@@ -150,42 +118,32 @@ struct CaptureEmptyStateView: View {
                             ProgressView()
                                 .controlSize(.small)
                             Text(importProgressText ?? l10n.t("capture.importing"))
-                                .font(.system(size: QuietGlassTokens.Typography.secondaryButton, weight: .semibold))
+                                .font(.body.weight(.medium))
+                                .foregroundStyle(.secondary)
                         } else {
                             Image(systemName: "photo.fill")
-                                .font(.system(size: 16, weight: .semibold))
-                                .foregroundStyle(QuietGlassTokens.Colors.accent)
+                                .font(.body.weight(.semibold))
+                                .foregroundStyle(Color(uiColor: .systemBlue))
                             Text(l10n.t("capture.pick_photos"))
-                                .font(.system(size: QuietGlassTokens.Typography.secondaryButton, weight: .semibold))
-                                .foregroundStyle(QuietGlassTokens.Colors.textPrimary)
+                                .font(.body.weight(.semibold))
+                                .foregroundStyle(.primary)
                         }
                     }
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 50)
+                    .background(Color(uiColor: .tertiarySystemFill), in: Capsule())
                 }
-                .buttonStyle(QuietGlassActionButtonStyle(.secondary, height: QuietGlassTokens.Spacing.primaryButtonHeight))
+                .buttonStyle(.plain)
                 .disabled(isImporting)
             }
-            .padding(.top, 24)
+            .padding(.top, 20)
         }
-        .padding(.top, QuietGlassTokens.Spacing.captureHeroPadTop)
-        .padding(.horizontal, QuietGlassTokens.Spacing.captureHeroPadH)
-        .padding(.bottom, QuietGlassTokens.Spacing.captureHeroPadBottom)
+        .padding(.horizontal, 20)
+        .padding(.vertical, 20)
         .frame(maxWidth: .infinity)
         .background(
-            RoundedRectangle(cornerRadius: QuietGlassTokens.Radius.captureCard, style: .continuous)
-                .fill(QuietGlassTokens.Colors.surface)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: QuietGlassTokens.Radius.captureCard, style: .continuous)
-                .strokeBorder(
-                    QuietGlassTokens.Colors.cardBorder,
-                    lineWidth: QuietGlassTokens.Spacing.dividerWidth
-                )
-        )
-        .shadow(
-            color: QuietGlassTokens.Colors.cardShadowColor.opacity(colorScheme == .dark ? 0 : 1),
-            radius: QuietGlassTokens.Shadow.cardRadius,
-            x: 0,
-            y: QuietGlassTokens.Shadow.cardY
+            RoundedRectangle(cornerRadius: 24, style: .continuous)
+                .fill(Color(uiColor: .secondarySystemGroupedBackground))
         )
     }
 }

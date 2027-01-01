@@ -13,7 +13,7 @@ struct QuestionCardView: View {
     @State private var islandHeight: CGFloat = 56
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: QuietGlassTokens.Radius.card, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
 
         VStack(alignment: .leading, spacing: 10) {
             headerRow
@@ -28,30 +28,21 @@ struct QuestionCardView: View {
                 noteChip(note)
             }
         }
-        .padding(QuietGlassTokens.Spacing.questionCardPadding)
+        .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(
-            shape.fill(
-                isSelected
-                    ? QuietGlassTokens.Colors.cardSelectedBackground
-                    : QuietGlassTokens.Colors.surface
-            )
+            shape.fill(Color(uiColor: .secondarySystemGroupedBackground))
+                .overlay {
+                    if isSelected {
+                        shape.fill(Color(uiColor: .systemBlue).opacity(colorScheme == .dark ? 0.14 : 0.06))
+                    }
+                }
         )
         .overlay(
             shape.strokeBorder(
-                isSelected
-                    ? QuietGlassTokens.Colors.cardSelectedBorder
-                    : QuietGlassTokens.Colors.cardBorder,
-                lineWidth: isSelected
-                    ? (colorScheme == .dark ? 1.5 : 2.0)
-                    : QuietGlassTokens.Spacing.dividerWidth
+                isSelected ? Color(uiColor: .systemBlue) : Color(uiColor: .separator).opacity(0.35),
+                lineWidth: isSelected ? 2.0 : 0.5
             )
-        )
-        .shadow(
-            color: QuietGlassTokens.Colors.cardShadowColor.opacity(colorScheme == .dark ? 0 : 1),
-            radius: QuietGlassTokens.Shadow.cardRadius,
-            x: 0,
-            y: QuietGlassTokens.Shadow.cardY
         )
         .task(id: imageBlobKey) {
             await loadThumbnailIfNeeded()
@@ -61,37 +52,21 @@ struct QuestionCardView: View {
     // MARK: - Subviews
 
     private var headerRow: some View {
-        HStack(spacing: QuietGlassTokens.Spacing.questionCardMetaGap) {
+        HStack(spacing: 8) {
             if isSelecting {
-                ZStack {
-                    if isSelected {
-                        Circle()
-                            .fill(QuietGlassTokens.Colors.accentFill)
-                        Image(systemName: "checkmark")
-                            .font(.system(size: 12, weight: .bold))
-                            .foregroundStyle(.white)
-                    } else {
-                        Circle()
-                            .strokeBorder(
-                                QuietGlassTokens.Colors.uncheckedCircleBorder,
-                                lineWidth: 1.5
-                            )
-                    }
-                }
-                .frame(
-                    width: QuietGlassTokens.Spacing.questionCardCheckSize,
-                    height: QuietGlassTokens.Spacing.questionCardCheckSize
-                )
+                Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                    .font(.title3)
+                    .foregroundStyle(isSelected ? Color(uiColor: .systemBlue) : Color(uiColor: .tertiaryLabel))
             }
 
             Text(question.subject.isEmpty ? l10n.t("library.unfiled") : question.subject)
-                .font(.system(size: QuietGlassTokens.Typography.tag, weight: .semibold))
-                .foregroundStyle(QuietGlassTokens.Colors.textSecondary)
-                .padding(.horizontal, QuietGlassTokens.Spacing.questionCardTagHorizontal)
-                .frame(height: QuietGlassTokens.Spacing.questionCardTagHeight)
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 8)
+                .frame(height: 22)
                 .background(
-                    QuietGlassTokens.Colors.surfaceSecondary,
-                    in: RoundedRectangle(cornerRadius: QuietGlassTokens.Radius.tag, style: .continuous)
+                    Color(uiColor: .tertiarySystemFill),
+                    in: RoundedRectangle(cornerRadius: 7, style: .continuous)
                 )
 
             if let folderName, !folderName.isEmpty {
@@ -99,23 +74,23 @@ struct QuestionCardView: View {
                     Image(systemName: "folder")
                         .font(.system(size: 10, weight: .medium))
                     Text(folderName)
-                        .font(.system(size: QuietGlassTokens.Typography.tag, weight: .medium))
+                        .font(.caption.weight(.medium))
                         .lineLimit(1)
                 }
-                .foregroundStyle(QuietGlassTokens.Colors.textSecondary)
-                .padding(.horizontal, QuietGlassTokens.Spacing.questionCardTagHorizontal)
-                .frame(height: QuietGlassTokens.Spacing.questionCardTagHeight)
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 8)
+                .frame(height: 22)
                 .background(
-                    QuietGlassTokens.Colors.surfaceSecondary,
-                    in: RoundedRectangle(cornerRadius: QuietGlassTokens.Radius.tag, style: .continuous)
+                    Color(uiColor: .tertiarySystemFill),
+                    in: RoundedRectangle(cornerRadius: 7, style: .continuous)
                 )
             }
 
             Spacer(minLength: 4)
 
             Text(formattedDate)
-                .font(.system(size: 12, weight: .regular).monospacedDigit())
-                .foregroundStyle(QuietGlassTokens.Colors.textTertiary)
+                .font(.caption2.monospacedDigit())
+                .foregroundStyle(Color(uiColor: .tertiaryLabel))
         }
     }
 
@@ -137,9 +112,7 @@ struct QuestionCardView: View {
             .allowsHitTesting(false)
             .overlay(alignment: .bottom) {
                 if islandHeight >= 176 {
-                    let fadeColor = isSelected
-                        ? QuietGlassTokens.Colors.cardSelectedBackground
-                        : QuietGlassTokens.Colors.surface
+                    let fadeColor = Color(uiColor: .secondarySystemGroupedBackground)
                     LinearGradient(
                         colors: [fadeColor.opacity(0), fadeColor],
                         startPoint: .top,
@@ -154,15 +127,15 @@ struct QuestionCardView: View {
                 .resizable()
                 .scaledToFit()
                 .frame(maxWidth: .infinity, maxHeight: 168)
-                .clipShape(RoundedRectangle(cornerRadius: QuietGlassTokens.Radius.control, style: .continuous))
+                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                 .background(
-                    QuietGlassTokens.Colors.surfaceSecondary,
-                    in: RoundedRectangle(cornerRadius: QuietGlassTokens.Radius.control, style: .continuous)
+                    Color(uiColor: .tertiarySystemFill),
+                    in: RoundedRectangle(cornerRadius: 12, style: .continuous)
                 )
         } else {
             Text(question.markdownContent.isEmpty ? "…" : question.markdownContent)
                 .font(.subheadline)
-                .foregroundStyle(QuietGlassTokens.Colors.textPrimary)
+                .foregroundStyle(.primary)
                 .lineLimit(3)
         }
     }
@@ -172,38 +145,37 @@ struct QuestionCardView: View {
             HStack(spacing: 6) {
                 ForEach(question.tags, id: \.self) { tag in
                     Text("#\(tag)")
-                        .font(.system(size: QuietGlassTokens.Typography.tag, weight: .medium))
-                        .foregroundStyle(QuietGlassTokens.Colors.textSecondary)
+                        .font(.caption2.weight(.medium))
+                        .foregroundStyle(.secondary)
                         .padding(.horizontal, 8)
                         .frame(height: 20)
                         .background(
-                            QuietGlassTokens.Colors.surfaceSecondary,
-                            in: RoundedRectangle(cornerRadius: QuietGlassTokens.Radius.tag, style: .continuous)
+                            Color(uiColor: .tertiarySystemFill),
+                            in: RoundedRectangle(cornerRadius: 6, style: .continuous)
                         )
                 }
             }
         }
     }
 
-    /// Rounded gray note box with NO vertical accent bar (1:1 match to `QuestionCard.tsx`).
     private func noteChip(_ note: String) -> some View {
         HStack(alignment: .top, spacing: 6) {
             Image(systemName: "note.text")
-                .font(.system(size: 11.5, weight: .medium))
-                .foregroundStyle(QuietGlassTokens.Colors.textSecondary)
+                .font(.caption.weight(.medium))
+                .foregroundStyle(.secondary)
                 .padding(.top, 2)
             Text(note)
-                .font(.system(size: 13, weight: .regular))
-                .foregroundStyle(QuietGlassTokens.Colors.textSecondary)
+                .font(.footnote)
+                .foregroundStyle(.secondary)
                 .lineLimit(2)
                 .multilineTextAlignment(.leading)
         }
-        .padding(.horizontal, QuietGlassTokens.Spacing.questionCardNotePadH)
-        .padding(.vertical, QuietGlassTokens.Spacing.questionCardNotePadV)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 9)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(
-            QuietGlassTokens.Colors.surfaceSecondary,
-            in: RoundedRectangle(cornerRadius: QuietGlassTokens.Radius.noteBox, style: .continuous)
+            Color(uiColor: .tertiarySystemFill),
+            in: RoundedRectangle(cornerRadius: 10, style: .continuous)
         )
     }
 

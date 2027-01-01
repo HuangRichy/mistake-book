@@ -89,22 +89,61 @@ jobs:
           command -v xcodegen || brew install xcodegen
           xcodegen --version
 
-      - name: Sync iOS version from package.json
+      - name: Sync iOS version from rust/mistake-core/Cargo.toml
         run: |
           set -euo pipefail
-          VERSION_PAIR="$(node scripts/version-code.mjs --format=ios)"
-          read -r MARKETING_VERSION CURRENT_PROJECT_VERSION <<< "${VERSION_PAIR}"
-          if [ -z "${MARKETING_VERSION:-}" ] || [ -z "${CURRENT_PROJECT_VERSION:-}" ]; then
-            echo "::error::Failed to parse MARKETING_VERSION and CURRENT_PROJECT_VERSION from: ${VERSION_PAIR}"
+          CORE_VERSION="$(python3 - <<'PY'
+          import re, pathlib
+          text = pathlib.Path("rust/mistake-core/Cargo.toml").read_text(encoding="utf-8")
+          m = re.search(r'^version\s*=\s*"([^"]+)"', text, re.M)
+          if not m:
+              raise SystemExit("::error::Failed to parse version from rust/mistake-core/Cargo.toml")
+          print(m.group(1))
+          PY
+          )"
+          CURRENT_PROJECT_VERSION="$(node scripts/version-code.mjs --format=android "${CORE_VERSION}")"
+          if [ -z "${CORE_VERSION:-}" ] || [ -z "${CURRENT_PROJECT_VERSION:-}" ]; then
+            echo "::error::Failed to resolve version pair: CORE_VERSION=${CORE_VERSION:-}, BUILD=${CURRENT_PROJECT_VERSION:-}"
             exit 1
           fi
-          echo "MARKETING_VERSION=${MARKETING_VERSION}" >> "${GITHUB_ENV}"
+          echo "MARKETING_VERSION=${CORE_VERSION}" >> "${GITHUB_ENV}"
           echo "CURRENT_PROJECT_VERSION=${CURRENT_PROJECT_VERSION}" >> "${GITHUB_ENV}"
-          echo "Synced iOS version: MARKETING_VERSION=${MARKETING_VERSION}, CURRENT_PROJECT_VERSION=${CURRENT_PROJECT_VERSION}"
+          echo "Synced iOS native version: MARKETING_VERSION=${CORE_VERSION}, CURRENT_PROJECT_VERSION=${CURRENT_PROJECT_VERSION}"
 
       - name: Generate Xcode project via xcodegen
         working-directory: ios-native
-        run: xcodegen generate
+        run: |
+          set -euo pipefail
+          xcodegen generate
+          python3 - <<'PY'
+          import pathlib, re
+          pbx_path = pathlib.Path("MistakeBookNative.xcodeproj/project.pbxproj")
+          content = pbx_path.read_text(encoding="utf-8")
+          replacement = (
+              "\t\t\tknownRegions = (\n"
+              "\t\t\t\t\"zh-Hans\",\n"
+              "\t\t\t\t\"zh-HK\",\n"
+              "\t\t\t\t\"zh-Hant\",\n"
+              "\t\t\t\ten,\n"
+              "\t\t\t);"
+          )
+          updated, count = re.subn(r'\t\t\tknownRegions = \([\s\S]*?\t\t\t\);', replacement, content, count=1)
+          if count != 1:
+              raise SystemExit("::error::Failed to normalize knownRegions in project.pbxproj")
+          pbx_path.write_text(updated, encoding="utf-8")
+          print("Normalized knownRegions with zh-Hans first.")
+          PY
+
+      - name: Run Swift localization resolution assertions
+        run: |
+          set -euo pipefail
+          TEST_BIN="${RUNNER_TEMP}/test-localization"
+          swiftc \
+            -sdk "$(xcrun --show-sdk-path --sdk macosx)" \
+            ios-native/Sources/Core/AppLocalization.swift \
+            scripts/ios-native/test-localization.swift \
+            -o "${TEST_BIN}"
+          "${TEST_BIN}" ios-native/Resources
 
       - name: Prepare official ONNX Runtime 1.30.0 local pods (NuGet + GitHub v1.30.0)
         run: |
@@ -162,18 +201,20 @@ jobs:
           fi
 
           echo "=== Localization & Info.plist Verification ==="
-          grep -E "developmentRegion|knownRegions" ios-native/MistakeBookNative.xcodeproj/project.pbxproj | head -n 10
+          grep -A6 -E "developmentRegion|knownRegions" ios-native/MistakeBookNative.xcodeproj/project.pbxproj | head -n 12
           grep -qE 'developmentRegion = "?zh-Hans"?' ios-native/MistakeBookNative.xcodeproj/project.pbxproj \
             || { echo "::error::developmentRegion is not zh-Hans"; exit 1; }
-          plutil -p "${APP_PATH}/Info.plist" | grep -A6 -E "CFBundleDevelopmentRegion|CFBundleLocalizations|CFBundleAllowMixedLocalizations|CFBundleDisplayName|NSCameraUsageDescription|UIFileSharingEnabled|NSSupportsLiveActivities"
-          APP_INFO="${APP_PATH}/Info.plist" EXT_INFO="${EXT_PATH}/Info.plist" python3 - <<'PY'
+          plutil -p "${APP_PATH}/Info.plist" | grep -A6 -E "CFBundleDevelopmentRegion|CFBundleLocalizations|CFBundleAllowMixedLocalizations|CFBundleDisplayName|CFBundleShortVersionString|NSCameraUsageDescription|UIFileSharingEnabled|NSSupportsLiveActivities"
+          APP_INFO="${APP_PATH}/Info.plist" EXT_INFO="${EXT_PATH}/Info.plist" EXPECTED_VERSION="${MARKETING_VERSION}" python3 - <<'PY'
           import os, plistlib, sys
           with open(os.environ["APP_INFO"], "rb") as f:
               app = plistlib.load(f)
+          expected_ver = os.environ["EXPECTED_VERSION"]
           required_app = {
               "CFBundleDevelopmentRegion": "zh-Hans",
               "CFBundleAllowMixedLocalizations": True,
               "CFBundleDisplayName": "错题本",
+              "CFBundleShortVersionString": expected_ver,
               "UIFileSharingEnabled": True,
               "LSSupportsOpeningDocumentsInPlace": True,
               "NSSupportsLiveActivities": True,
@@ -182,10 +223,12 @@ jobs:
               actual = app.get(k)
               if actual != expected:
                   sys.exit(f"::error::App Info.plist {k}={actual!r}, expected {expected!r}")
-          locs = set(app.get("CFBundleLocalizations") or [])
+          locs = list(app.get("CFBundleLocalizations") or [])
+          if not locs or locs[0] != "zh-Hans":
+              sys.exit(f"::error::App Info.plist CFBundleLocalizations must list zh-Hans first: {locs}")
           for loc in ("zh-Hans", "zh-HK", "zh-Hant", "en"):
               if loc not in locs:
-                  sys.exit(f"::error::App Info.plist missing {loc} in CFBundleLocalizations: {sorted(locs)}")
+                  sys.exit(f"::error::App Info.plist missing {loc} in CFBundleLocalizations: {locs}")
           for usage in ("NSCameraUsageDescription", "NSPhotoLibraryUsageDescription", "NSPhotoLibraryAddUsageDescription", "NSLocalNetworkUsageDescription"):
               if not app.get(usage):
                   sys.exit(f"::error::App Info.plist missing {usage}")
@@ -198,8 +241,9 @@ jobs:
           ext_point = (ext.get("NSExtension") or {}).get("NSExtensionPointIdentifier")
           if ext_point != "com.apple.widgetkit-extension":
               sys.exit(f"::error::Extension Info.plist NSExtensionPointIdentifier={ext_point!r}")
-          print("App and Extension Info.plist assertions passed.")
+          print(f"App and Extension Info.plist assertions passed (version={expected_ver}).")
           PY
+          "${RUNNER_TEMP}/test-localization" "${APP_PATH}"
           for loc in zh-Hans zh-HK zh-Hant en; do
             test -f "${APP_PATH}/${loc}.lproj/Localizable.strings" \
               || { echo "::error::Missing ${loc}.lproj/Localizable.strings in app bundle"; exit 1; }

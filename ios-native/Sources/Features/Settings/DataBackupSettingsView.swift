@@ -1,7 +1,8 @@
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// Clean Data & Offline Backup subpage aligned 1:1 with `DataBackupSubpage.tsx`.
+/// Native SwiftUI Data & Offline Backup settings subpage using `Form`, `LabeledContent`,
+/// and native bordered system buttons.
 struct DataBackupSettingsView: View {
     @Environment(AppLocalization.self) private var l10n
     @State private var core = MistakeCoreService.shared
@@ -19,151 +20,110 @@ struct DataBackupSettingsView: View {
     }
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: QuietGlassTokens.Spacing.sectionGap) {
-                // Section 1: 本机存储 (single-line key/value rows)
-                SettingsGroupCard(title: l10n.t("data_backup.local_storage_header")) {
-                    QuietGlassRow(
-                        title: l10n.t("data_backup.local_questions"),
-                        value: localQuestionsValue,
-                        showDivider: true,
-                        density: .subpage
-                    )
+        Form {
+            Section(l10n.t("data_backup.local_storage_header")) {
+                LabeledContent(l10n.t("data_backup.local_questions")) {
+                    Text(localQuestionsValue)
+                        .monospacedDigit()
+                        .foregroundStyle(.secondary)
+                }
 
-                    QuietGlassRow(
-                        title: l10n.t("data_backup.image_cache"),
-                        value: l10n.format(
+                LabeledContent(l10n.t("data_backup.image_cache")) {
+                    Text(
+                        l10n.format(
                             "data_backup.image_cache_val",
                             SettingsByteFormatter.compact(core.storageStats.totalBlobBytes),
                             core.storageStats.blobCount
-                        ),
-                        showDivider: false,
-                        density: .subpage
+                        )
                     )
+                    .monospacedDigit()
+                    .foregroundStyle(.secondary)
+                }
+            }
+
+            Section {
+                if core.isSyncing {
+                    Label {
+                        Text(l10n.t("data_backup.syncing_warning"))
+                            .font(.footnote)
+                    } icon: {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .foregroundStyle(Color(uiColor: .systemOrange))
+                    }
                 }
 
-                // Section 2: 离线备份 (side-by-side Export / Import + clean button)
-                SettingsGroupCard(title: l10n.t("data_backup.offline_header")) {
-                    if core.isSyncing {
-                        HStack(spacing: 8) {
-                            Image(systemName: "exclamationmark.triangle.fill")
-                                .foregroundStyle(QuietGlassColors.amberBannerText)
-                            Text(l10n.t("data_backup.syncing_warning"))
-                                .font(.footnote)
-                                .foregroundStyle(QuietGlassColors.amberBannerText)
-                        }
-                        .padding(12)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(
-                            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                .fill(QuietGlassColors.amberBannerBg)
-                        )
-                        .padding(.horizontal, 14)
-                        .padding(.top, 12)
-                    }
-
-                    HStack(spacing: 10) {
-                        Button {
-                            Task { await prepareExportZip() }
-                        } label: {
-                            HStack(spacing: 6) {
-                                if isWorking {
-                                    ProgressView().controlSize(.small)
-                                } else {
-                                    Image(systemName: "arrow.down.circle")
-                                        .font(.system(size: 15, weight: .semibold))
-                                }
-                                Text(isWorking ? l10n.t("data_backup.packing") : l10n.t("data_backup.export_short"))
-                                    .font(.system(size: 14.5, weight: .semibold))
-                                    .lineLimit(1)
-                            }
-                        }
-                        .buttonStyle(QuietGlassActionButtonStyle(.primary, height: 44))
-                        .disabled(actionDisabled)
-
-                        Button {
-                            isImportPresenterShown = true
-                        } label: {
-                            HStack(spacing: 6) {
-                                Image(systemName: "arrow.up.circle")
-                                    .font(.system(size: 15, weight: .semibold))
-                                    .foregroundStyle(actionDisabled ? QuietGlassColors.disabledButtonForeground : QuietGlassColors.accentText)
-                                Text(l10n.t("data_backup.import_short"))
-                                    .font(.system(size: 14.5, weight: .medium))
-                                    .lineLimit(1)
-                            }
-                        }
-                        .buttonStyle(QuietGlassActionButtonStyle(.secondary, height: 44))
-                        .disabled(actionDisabled)
-                    }
-                    .padding(14)
-
-                    SettingsRowDivider(leadingInset: 0)
-
+                HStack(spacing: 10) {
                     Button {
-                        Task { await runOrphanGC() }
+                        Task { await prepareExportZip() }
                     } label: {
                         HStack(spacing: 6) {
                             if isWorking {
                                 ProgressView().controlSize(.small)
                             } else {
-                                Image(systemName: "trash")
-                                    .font(.system(size: 15, weight: .medium))
+                                Image(systemName: "arrow.down.circle")
                             }
-                            Text(isWorking ? l10n.t("data_backup.cleaning") : l10n.t("data_backup.clean_redundant"))
-                                .font(.system(size: 15, weight: .medium))
+                            Text(isWorking ? l10n.t("data_backup.packing") : l10n.t("data_backup.export_short"))
+                                .lineLimit(1)
                         }
-                        .foregroundStyle(actionDisabled ? QuietGlassColors.disabledButtonForeground : QuietGlassColors.accentText)
                         .frame(maxWidth: .infinity)
-                        .frame(minHeight: 48)
-                        .contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.large)
                     .disabled(actionDisabled)
 
-                    if FileManager.default.fileExists(atPath: core.latestAutoBackupURL.path) {
-                        SettingsRowDivider(leadingInset: 0)
-                        Button {
-                            isRestoreConfirmShown = true
-                        } label: {
-                            HStack(spacing: 6) {
-                                Image(systemName: "clock.arrow.circlepath")
-                                    .font(.system(size: 14, weight: .medium))
-                                Text(l10n.t("data_backup.restore_auto"))
-                                    .font(.system(size: 14.5, weight: .medium))
-                            }
-                            .foregroundStyle(actionDisabled ? QuietGlassColors.disabledButtonForeground : QuietGlassColors.inkSecondary)
-                            .frame(maxWidth: .infinity)
-                            .frame(minHeight: 46)
-                            .contentShape(Rectangle())
+                    Button {
+                        isImportPresenterShown = true
+                    } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: "arrow.up.circle")
+                            Text(l10n.t("data_backup.import_short"))
+                                .lineLimit(1)
                         }
-                        .buttonStyle(.plain)
-                        .disabled(actionDisabled)
+                        .frame(maxWidth: .infinity)
                     }
+                    .buttonStyle(.bordered)
+                    .controlSize(.large)
+                    .disabled(actionDisabled)
                 }
-                SettingsSectionFooter(text: l10n.t("data_backup.hint_ios"))
+                .padding(.vertical, 4)
 
-                if let statusBanner {
-                    HStack(spacing: 8) {
-                        Image(systemName: statusBanner.ok ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
-                            .foregroundStyle(statusBanner.ok ? QuietGlassColors.success : QuietGlassColors.amberBannerText)
-                        Text(statusBanner.message)
-                            .font(.footnote)
-                            .foregroundStyle(QuietGlassColors.inkPrimary)
-                    }
-                    .padding(12)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(
-                        RoundedRectangle(cornerRadius: 14, style: .continuous)
-                            .fill(statusBanner.ok ? QuietGlassColors.success.opacity(0.10) : QuietGlassColors.amberBannerBg)
+                Button {
+                    Task { await runOrphanGC() }
+                } label: {
+                    Label(
+                        isWorking ? l10n.t("data_backup.cleaning") : l10n.t("data_backup.clean_redundant"),
+                        systemImage: "trash"
                     )
                 }
+                .disabled(actionDisabled)
+
+                if FileManager.default.fileExists(atPath: core.latestAutoBackupURL.path) {
+                    Button {
+                        isRestoreConfirmShown = true
+                    } label: {
+                        Label(l10n.t("data_backup.restore_auto"), systemImage: "clock.arrow.circlepath")
+                    }
+                    .disabled(actionDisabled)
+                }
+            } header: {
+                Text(l10n.t("data_backup.offline_header"))
+            } footer: {
+                Text(l10n.t("data_backup.hint_ios"))
             }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 12)
+
+            if let statusBanner {
+                Section {
+                    Label {
+                        Text(statusBanner.message)
+                            .font(.footnote)
+                            .foregroundStyle(.primary)
+                    } icon: {
+                        Image(systemName: statusBanner.ok ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+                            .foregroundStyle(statusBanner.ok ? Color(uiColor: .systemGreen) : Color(uiColor: .systemOrange))
+                    }
+                }
+            }
         }
-        .background(QuietGlassColors.pageBackground.ignoresSafeArea())
-        .topScrollEdgeOverlay(style: .subpage)
         .navigationTitle(l10n.t("settings.data_backup"))
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(.hidden, for: .tabBar)

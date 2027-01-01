@@ -1,10 +1,9 @@
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// Self-signing & Update subpage aligned 1:1 with `SigningUpdateSubpage.tsx`.
-/// Includes update channel toggle (Stable / Snapshot), silent launch update check toggle,
-/// official SHA-256 verification status badge, high-contrast disabled button states,
-/// full 4-locale strings, and collapsed-by-default Advanced disclosure section.
+/// Native SwiftUI Self-signing & Update subpage using `Form`, `LabeledContent`,
+/// native segmented `Picker`, native `Toggle`, `.buttonStyle(.borderedProminent)` / `.bordered`,
+/// and collapsed-by-default `DisclosureGroup` for advanced pairing/loopback/Anisette controls.
 struct SigningUpdateView: View {
     @Environment(AppLocalization.self) private var l10n
     @State private var signer = IosSignerService.shared
@@ -65,52 +64,41 @@ struct SigningUpdateView: View {
     }
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: QuietGlassTokens.Spacing.sectionGap) {
-                if !signer.isSignerLinked {
-                    bannerView(ok: false, text: l10n.t("signing.unlinked_banner"))
-                }
-
-                if let error = signer.lastError {
-                    bannerView(ok: false, text: error)
-                } else if let status = signer.statusMessage {
-                    bannerView(ok: true, text: status)
-                }
-
-                // 组 1：版本与签名状态（含更新通道、官方 SHA-256 校验状态与启动静默检查开关）
-                statusSection
-
-                // 组 2：更新与续签
-                actionsSection
-
-                // 组 3：账号与高级（Anisette / 配对 / 回环探测默认折叠）
-                accountAndAdvancedSection
-
-                // 实时进度条
-                if let progress = signer.progress, signer.isBusy || progress.percent > 0 {
-                    SettingsGroupCard {
-                        VStack(alignment: .leading, spacing: 6) {
-                            HStack {
-                                Text(progress.message)
-                                    .font(.footnote.weight(.medium))
-                                    .foregroundStyle(QuietGlassColors.inkPrimary)
-                                Spacer()
-                                Text("\(progress.percent)%")
-                                    .font(.caption.monospacedDigit())
-                                    .foregroundStyle(QuietGlassColors.accentText)
-                            }
-                            ProgressView(value: Double(progress.percent), total: 100.0)
-                                .tint(QuietGlassColors.accentBlue)
-                        }
-                        .padding(14)
+        Form {
+            if !signer.isSignerLinked || signer.lastError != nil || signer.statusMessage != nil {
+                Section {
+                    if !signer.isSignerLinked {
+                        bannerLabel(ok: false, text: l10n.t("signing.unlinked_banner"))
+                    }
+                    if let error = signer.lastError {
+                        bannerLabel(ok: false, text: error)
+                    } else if let status = signer.statusMessage {
+                        bannerLabel(ok: true, text: status)
                     }
                 }
             }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 12)
+
+            statusSection
+            actionsSection
+            accountAndAdvancedSection
+
+            if let progress = signer.progress, signer.isBusy || progress.percent > 0 {
+                Section {
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack {
+                            Text(progress.message)
+                                .font(.footnote.weight(.medium))
+                            Spacer()
+                            Text("\(progress.percent)%")
+                                .font(.caption.monospacedDigit())
+                                .foregroundStyle(.secondary)
+                        }
+                        ProgressView(value: Double(progress.percent), total: 100.0)
+                    }
+                    .padding(.vertical, 2)
+                }
+            }
         }
-        .background(QuietGlassColors.pageBackground.ignoresSafeArea())
-        .topScrollEdgeOverlay(style: .subpage)
         .navigationTitle(l10n.t("settings.signing_update"))
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(.hidden, for: .tabBar)
@@ -196,125 +184,63 @@ struct SigningUpdateView: View {
     // MARK: - Section 1: 版本与签名状态
 
     private var statusSection: some View {
-        SettingsGroupCard(title: l10n.t("signing.section_status")) {
-            // 当前版本
-            HStack {
-                HStack(spacing: 6) {
-                    Text(l10n.t("signing.row_version"))
-                        .font(.system(size: 16))
-                        .foregroundStyle(QuietGlassColors.inkPrimary)
-                    if isInstalledPrerelease {
-                        Text(l10n.t("signing.snapshot_badge"))
-                            .font(.caption2.weight(.semibold))
-                            .foregroundStyle(QuietGlassColors.amberBannerText)
-                            .padding(.horizontal, 7)
-                            .padding(.vertical, 2)
-                            .background(Capsule().fill(QuietGlassColors.amberBannerBg))
-                    }
-                }
-                Spacer()
+        Section(l10n.t("signing.section_status")) {
+            LabeledContent {
                 VStack(alignment: .trailing, spacing: 2) {
                     Text("v\(IosSignerService.currentAppVersion)")
-                        .font(.system(size: 15).monospaced())
-                        .foregroundStyle(QuietGlassColors.inkPrimary)
+                        .font(.subheadline.monospaced())
                     if let team = signer.accountStatus?.teamName, !team.isEmpty {
                         Text(team)
                             .font(.caption)
-                            .foregroundStyle(QuietGlassColors.inkSecondary)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            } label: {
+                HStack(spacing: 6) {
+                    Text(l10n.t("signing.row_version"))
+                    if isInstalledPrerelease {
+                        statusBadge(
+                            l10n.t("signing.snapshot_badge"),
+                            color: Color(uiColor: .systemOrange)
+                        )
                     }
                 }
             }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 11)
-            .frame(minHeight: 50)
 
-            SettingsRowDivider(leadingInset: QuietGlassTokens.Spacing.dividerInsetPlain)
-
-            // 更新通道：正式版 / 快照版
             VStack(alignment: .leading, spacing: 8) {
                 Text(l10n.t("signing.channel_label"))
-                    .font(.system(size: 15, weight: .medium))
-                    .foregroundStyle(QuietGlassColors.inkPrimary)
-
-                QuietGlassSegmentedControl(
-                    options: [
-                        QuietGlassSegmentOption(
-                            value: UpdateChannel.stable,
-                            title: l10n.t("signing.channel_stable"),
-                            systemImage: "checkmark.seal"
-                        ),
-                        QuietGlassSegmentOption(
-                            value: UpdateChannel.snapshot,
-                            title: l10n.t("signing.channel_snapshot"),
-                            systemImage: "flask"
-                        )
-                    ],
-                    selection: updateChannelBinding,
-                    isDisabled: signer.isCheckingUpdate
-                )
+                    .font(.subheadline.weight(.medium))
+                Picker(l10n.t("signing.channel_label"), selection: updateChannelBinding) {
+                    Text(l10n.t("signing.channel_stable")).tag(UpdateChannel.stable)
+                    Text(l10n.t("signing.channel_snapshot")).tag(UpdateChannel.snapshot)
+                }
+                .pickerStyle(.segmented)
+                .disabled(signer.isCheckingUpdate)
 
                 Text(l10n.t("signing.channel_desc"))
                     .font(.caption)
-                    .foregroundStyle(QuietGlassColors.inkSecondary)
-                    .fixedSize(horizontal: false, vertical: true)
+                    .foregroundStyle(.secondary)
             }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 12)
+            .padding(.vertical, 2)
 
-            SettingsRowDivider(leadingInset: QuietGlassTokens.Spacing.dividerInsetPlain)
-
-            // 最新版本 + 官方 SHA-256 校验状态标签
-            HStack(alignment: .center) {
-                HStack(spacing: 6) {
-                    Text(l10n.t("signing.row_latest"))
-                        .font(.system(size: 16))
-                        .foregroundStyle(QuietGlassColors.inkPrimary)
-                    if signer.hasOfficialUpdate {
-                        Text(l10n.t("signing.tag_new"))
-                            .font(.caption2.weight(.semibold))
-                            .foregroundStyle(QuietGlassColors.accentText)
-                            .padding(.horizontal, 7)
-                            .padding(.vertical, 2)
-                            .background(Capsule().fill(QuietGlassColors.accentBlueSoft))
-                    }
-                    if signer.latestRelease?.isPrerelease == true {
-                        Text(l10n.t("signing.snapshot_badge"))
-                            .font(.caption2.weight(.semibold))
-                            .foregroundStyle(QuietGlassColors.amberBannerText)
-                            .padding(.horizontal, 7)
-                            .padding(.vertical, 2)
-                            .background(Capsule().fill(QuietGlassColors.amberBannerBg))
-                    }
-                }
-                Spacer(minLength: 8)
+            LabeledContent {
                 if signer.isCheckingUpdate {
                     HStack(spacing: 6) {
                         ProgressView().controlSize(.small)
                         Text(l10n.t("signing.checking"))
                             .font(.footnote)
-                            .foregroundStyle(QuietGlassColors.inkSecondary)
+                            .foregroundStyle(.secondary)
                     }
                 } else if let rel = signer.latestRelease {
                     VStack(alignment: .trailing, spacing: 4) {
                         Text(rel.tagName)
-                            .font(.system(size: 15, weight: .medium).monospaced())
-                            .foregroundStyle(QuietGlassColors.inkPrimary)
-                        HStack(spacing: 4) {
-                            Image(systemName: rel.sha256Official ? "checkmark.shield.fill" : "exclamationmark.shield")
-                                .font(.system(size: 11, weight: .semibold))
-                            Text(rel.sha256Official ? l10n.t("signing.sha_official_ready") : l10n.t("signing.sha_missing"))
-                                .font(.caption2.weight(.semibold))
-                        }
-                        .foregroundStyle(rel.sha256Official ? QuietGlassColors.success : QuietGlassColors.amberBannerText)
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 2)
-                        .background(
-                            Capsule().fill(
-                                rel.sha256Official
-                                    ? QuietGlassColors.success.opacity(0.12)
-                                    : QuietGlassColors.amberBannerBg
-                            )
+                            .font(.subheadline.weight(.medium).monospaced())
+                        Label(
+                            rel.sha256Official ? l10n.t("signing.sha_official_ready") : l10n.t("signing.sha_missing"),
+                            systemImage: rel.sha256Official ? "checkmark.shield.fill" : "exclamationmark.shield"
                         )
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(rel.sha256Official ? Color(uiColor: .systemGreen) : Color(uiColor: .systemOrange))
                     }
                 } else {
                     Button(l10n.t("signing.check_now")) {
@@ -326,160 +252,104 @@ struct SigningUpdateView: View {
                             }
                         }
                     }
-                    .font(.system(size: 14, weight: .medium))
-                    .foregroundStyle(QuietGlassColors.accentText)
+                    .font(.subheadline.weight(.medium))
+                }
+            } label: {
+                HStack(spacing: 6) {
+                    Text(l10n.t("signing.row_latest"))
+                    if signer.hasOfficialUpdate {
+                        statusBadge(l10n.t("signing.tag_new"), color: Color(uiColor: .systemBlue))
+                    }
+                    if signer.latestRelease?.isPrerelease == true {
+                        statusBadge(l10n.t("signing.snapshot_badge"), color: Color(uiColor: .systemOrange))
+                    }
                 }
             }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 11)
-            .frame(minHeight: 54)
 
             if signer.isSnapshotWaitingForStable {
-                SettingsRowDivider(leadingInset: QuietGlassTokens.Spacing.dividerInsetPlain)
                 Text(l10n.format("signing.snapshot_waiting_stable", IosSignerService.currentAppVersion))
                     .font(.caption)
-                    .foregroundStyle(QuietGlassColors.inkSecondary)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 10)
+                    .foregroundStyle(.secondary)
             }
 
-            SettingsRowDivider(leadingInset: QuietGlassTokens.Spacing.dividerInsetPlain)
-
-            // 启动时自动静默检查更新开关
             Toggle(l10n.t("signing.auto_check_launch"), isOn: $signer.autoCheckOnLaunch)
-                .font(.system(size: 16))
-                .foregroundStyle(QuietGlassColors.inkPrimary)
-                .tint(QuietGlassColors.accentBlue)
-                .padding(.horizontal, 14)
-                .padding(.vertical, 11)
-                .frame(minHeight: 50)
 
-            SettingsRowDivider(leadingInset: QuietGlassTokens.Spacing.dividerInsetPlain)
-
-            // 安装签名有效期至
-            HStack {
-                Text(l10n.t("signing.row_expiry"))
-                    .font(.system(size: 16))
-                    .foregroundStyle(QuietGlassColors.inkPrimary)
-                Spacer()
+            LabeledContent(l10n.t("signing.row_expiry")) {
                 if let exp = signer.certExpiresAtUnix, exp > 0, let days = signer.certDaysRemaining {
                     VStack(alignment: .trailing, spacing: 2) {
                         Text(signer.formattedExpiry(exp))
-                            .font(.system(size: 14).monospaced())
-                            .foregroundStyle(signer.needsAutoRenew ? QuietGlassColors.danger : QuietGlassColors.inkPrimary)
+                            .font(.subheadline.monospaced())
+                            .foregroundStyle(signer.needsAutoRenew ? Color(uiColor: .systemRed) : .primary)
                         Text(l10n.format("settings.signing_remaining_days", days))
                             .font(.caption.weight(.medium))
-                            .foregroundStyle(signer.needsAutoRenew ? QuietGlassColors.danger : QuietGlassColors.inkSecondary)
+                            .foregroundStyle(signer.needsAutoRenew ? Color(uiColor: .systemRed) : .secondary)
                     }
                 } else {
                     Text(l10n.t("signing.not_provisioned"))
-                        .font(.system(size: 15))
-                        .foregroundStyle(QuietGlassColors.inkSecondary)
+                        .foregroundStyle(.secondary)
                 }
             }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 11)
-            .frame(minHeight: 50)
         }
     }
 
     // MARK: - Section 2: 更新与续签
 
     private var actionsSection: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            SettingsGroupCard(title: l10n.t("signing.section_actions")) {
-                VStack(spacing: 10) {
-                    // 主按钮：下载并准备更新 / 当前已是最新版本（高对比度禁用态）
-                    Button {
-                        Task { await handlePrimaryUpdateButton() }
-                    } label: {
-                        HStack(spacing: 6) {
-                            if signer.isDownloadingUpdate || signer.isPreparingPackage {
-                                ProgressView().controlSize(.small)
-                            } else {
-                                Image(systemName: "arrow.down.circle")
-                                    .font(.system(size: 15, weight: .semibold))
-                            }
-                            Text(primaryUpdateButtonLabel)
-                                .font(.system(size: 15, weight: .semibold))
-                                .lineLimit(1)
-                        }
-                    }
-                    .buttonStyle(QuietGlassActionButtonStyle(.primary, height: 44))
-                    .disabled(!signer.hasOfficialUpdate || signer.isBusy || signer.isCheckingUpdate || signer.latestRelease?.sha256Official != true)
-
-                    // 已有就绪包时展示绿色就绪卡；否则展示「立即准备续期」次按钮
-                    if let prepared = signer.preparedPackage {
-                        VStack(alignment: .leading, spacing: 10) {
-                            HStack(alignment: .top) {
-                                VStack(alignment: .leading, spacing: 2) {
-                                    HStack(spacing: 5) {
-                                        Image(systemName: "checkmark.circle.fill")
-                                            .foregroundStyle(QuietGlassColors.success)
-                                        Text(l10n.format("signing.prepared_ready", prepared.version))
-                                            .font(.subheadline.weight(.semibold))
-                                            .foregroundStyle(QuietGlassColors.success)
-                                    }
-                                    if let exp = prepared.expiresAt {
-                                        Text(l10n.format("signing.new_expiry", signer.formattedExpiry(exp)))
-                                            .font(.caption.monospacedDigit())
-                                            .foregroundStyle(QuietGlassColors.inkSecondary)
-                                    }
-                                }
-                                Spacer()
-                                Button {
-                                    Task { await signer.clearPreparedPackage() }
-                                } label: {
-                                    Image(systemName: "trash")
-                                        .font(.system(size: 14))
-                                        .foregroundStyle(QuietGlassColors.inkSecondary)
-                                        .frame(width: 32, height: 32)
-                                }
-                                .buttonStyle(.plain)
-                                .disabled(signer.isBusy)
-                            }
-
-                            HStack(spacing: 8) {
-                                Button {
-                                    isInstallConfirmShown = true
-                                } label: {
-                                    HStack(spacing: 5) {
-                                        Image(systemName: "checkmark.shield")
-                                        Text(l10n.t("signing.install_prepared_renew"))
-                                            .lineLimit(1)
-                                    }
-                                    .font(.system(size: 13.5, weight: .semibold))
-                                }
-                                .buttonStyle(QuietGlassActionButtonStyle(.success, height: 40))
-                                .disabled(signer.isBusy || !signer.hasPairingFile)
-
-                                Button {
-                                    Task {
-                                        do {
-                                            _ = try await signer.prepareSelfRenewal()
-                                        } catch {
-                                            signer.lastError = error.localizedDescription
-                                        }
-                                    }
-                                } label: {
-                                    HStack(spacing: 5) {
-                                        Image(systemName: "arrow.clockwise")
-                                        Text(l10n.t("signing.reprepare"))
-                                            .lineLimit(1)
-                                    }
-                                    .font(.system(size: 13.5, weight: .medium))
-                                }
-                                .buttonStyle(QuietGlassActionButtonStyle(.secondary, height: 40))
-                                .disabled(signer.isBusy || !signer.hasPairingFile)
-                            }
-                        }
-                        .padding(12)
-                        .background(
-                            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                                .fill(QuietGlassColors.success.opacity(0.10))
-                        )
+        Section {
+            Button {
+                Task { await handlePrimaryUpdateButton() }
+            } label: {
+                HStack(spacing: 6) {
+                    if signer.isDownloadingUpdate || signer.isPreparingPackage {
+                        ProgressView().controlSize(.small)
                     } else {
+                        Image(systemName: "arrow.down.circle")
+                    }
+                    Text(primaryUpdateButtonLabel)
+                        .lineLimit(1)
+                }
+                .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.borderedProminent)
+            .controlSize(.large)
+            .disabled(!signer.hasOfficialUpdate || signer.isBusy || signer.isCheckingUpdate || signer.latestRelease?.sha256Official != true)
+
+            if let prepared = signer.preparedPackage {
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack(alignment: .top) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Label(
+                                l10n.format("signing.prepared_ready", prepared.version),
+                                systemImage: "checkmark.circle.fill"
+                            )
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(Color(uiColor: .systemGreen))
+                            if let exp = prepared.expiresAt {
+                                Text(l10n.format("signing.new_expiry", signer.formattedExpiry(exp)))
+                                    .font(.caption.monospacedDigit())
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                        Spacer()
+                        Button(role: .destructive) {
+                            Task { await signer.clearPreparedPackage() }
+                        } label: {
+                            Image(systemName: "trash")
+                        }
+                        .disabled(signer.isBusy)
+                    }
+
+                    HStack(spacing: 8) {
+                        Button {
+                            isInstallConfirmShown = true
+                        } label: {
+                            Label(l10n.t("signing.install_prepared_renew"), systemImage: "checkmark.shield")
+                                .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(Color(uiColor: .systemGreen))
+                        .disabled(signer.isBusy || !signer.hasPairingFile)
+
                         Button {
                             Task {
                                 do {
@@ -489,336 +359,285 @@ struct SigningUpdateView: View {
                                 }
                             }
                         } label: {
-                            HStack(spacing: 6) {
-                                Image(systemName: "arrow.clockwise")
-                                    .font(.system(size: 15, weight: .semibold))
-                                Text(l10n.t("signing.prepare_renew_now"))
-                                    .font(.system(size: 15, weight: .semibold))
-                            }
-                            .foregroundStyle(signer.isBusy ? QuietGlassColors.disabledButtonForeground : QuietGlassColors.accentText)
+                            Label(l10n.t("signing.reprepare"), systemImage: "arrow.clockwise")
+                                .frame(maxWidth: .infinity)
                         }
-                        .buttonStyle(QuietGlassActionButtonStyle(.secondary, height: 44))
-                        .disabled(signer.isBusy)
+                        .buttonStyle(.bordered)
+                        .disabled(signer.isBusy || !signer.hasPairingFile)
                     }
                 }
-                .padding(14)
-
-                SettingsRowDivider(leadingInset: QuietGlassTokens.Spacing.dividerInsetWithIcon)
-
-                // 从文件选择 IPA 更新 / 安装
+                .padding(.vertical, 4)
+            } else {
                 Button {
-                    isLocalIpaImporterShown = true
+                    Task {
+                        do {
+                            _ = try await signer.prepareSelfRenewal()
+                        } catch {
+                            signer.lastError = error.localizedDescription
+                        }
+                    }
                 } label: {
-                    HStack(spacing: 12) {
-                        SettingsTintedIcon(systemName: "folder", tint: QuietGlassColors.accentBlue)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(l10n.t("signing.pick_local_title"))
-                                .font(.system(size: 15.5, weight: .medium))
-                                .foregroundStyle(QuietGlassColors.inkPrimary)
-                                .lineLimit(1)
-                            Text(l10n.t("signing.pick_local_desc"))
-                                .font(.caption)
-                                .foregroundStyle(QuietGlassColors.inkSecondary)
-                                .lineLimit(1)
-                        }
-                        Spacer(minLength: 8)
-                        Image(systemName: "chevron.right")
-                            .font(.system(size: 13, weight: .semibold))
-                            .foregroundStyle(QuietGlassColors.inkSecondary.opacity(0.55))
-                    }
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 12)
-                    .frame(minHeight: 54)
-                    .contentShape(Rectangle())
+                    Label(l10n.t("signing.prepare_renew_now"), systemImage: "arrow.clockwise")
+                        .frame(maxWidth: .infinity)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.bordered)
+                .controlSize(.large)
                 .disabled(signer.isBusy)
+            }
 
-                // 选定本地 IPA 后展开预览
-                if let insp = localInspection, let localURL = selectedLocalIpaURL {
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text("\(insp.appName) \(insp.version) (\(insp.buildNumber))")
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(QuietGlassColors.inkPrimary)
-                        Text("\(insp.bundleId) · \(insp.isSelfUpdate ? l10n.t("signing.local_self_update") : l10n.t("signing.local_other_app"))")
-                            .font(.caption.monospaced())
-                            .foregroundStyle(QuietGlassColors.inkSecondary)
-                        Text(l10n.format("signing.local_meta", SettingsByteFormatter.compact(insp.fileSizeBytes), insp.extensions.count))
+            Button {
+                isLocalIpaImporterShown = true
+            } label: {
+                HStack(spacing: 12) {
+                    SettingsTintedIcon(systemName: "folder", tint: QuietGlassColors.iconBlue)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(l10n.t("signing.pick_local_title"))
+                            .foregroundStyle(.primary)
+                        Text(l10n.t("signing.pick_local_desc"))
                             .font(.caption)
-                            .foregroundStyle(QuietGlassColors.inkSecondary)
-
-                        HStack(spacing: 8) {
-                            Button(l10n.t("common.cancel")) {
-                                localInspection = nil
-                                selectedLocalIpaURL = nil
-                            }
-                            .font(.subheadline.weight(.medium))
-                            .buttonStyle(QuietGlassActionButtonStyle(.secondary, height: 40))
-
-                            Button {
-                                Task {
-                                    do {
-                                        _ = try await signer.signAndInstallLocalIPA(
-                                            at: localURL,
-                                            removeExtensions: signer.removeExtensionsForLocal
-                                        )
-                                    } catch {
-                                        signer.lastError = error.localizedDescription
-                                    }
-                                }
-                            } label: {
-                                Text(insp.isSelfUpdate ? l10n.t("signing.resign_stage_btn") : l10n.t("signing.sign_install_btn"))
-                                    .font(.subheadline.weight(.semibold))
-                            }
-                            .buttonStyle(QuietGlassActionButtonStyle(.primary, height: 40))
-                            .disabled(signer.isBusy || !signer.hasPairingFile)
-                        }
+                            .foregroundStyle(.secondary)
                     }
-                    .padding(12)
-                    .background(
-                        RoundedRectangle(cornerRadius: 14, style: .continuous)
-                            .fill(QuietGlassColors.noteSurface)
-                    )
-                    .padding(.horizontal, 14)
-                    .padding(.bottom, 14)
+                    Spacer()
+                    Image(systemName: "chevron.right")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.tertiary)
                 }
             }
-            SettingsSectionFooter(text: l10n.t("signing.actions_footer"))
-                .padding(.top, 10)
+            .disabled(signer.isBusy)
+
+            if let insp = localInspection, let localURL = selectedLocalIpaURL {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("\(insp.appName) \(insp.version) (\(insp.buildNumber))")
+                        .font(.subheadline.weight(.semibold))
+                    Text("\(insp.bundleId) · \(insp.isSelfUpdate ? l10n.t("signing.local_self_update") : l10n.t("signing.local_other_app"))")
+                        .font(.caption.monospaced())
+                        .foregroundStyle(.secondary)
+                    Text(l10n.format("signing.local_meta", SettingsByteFormatter.compact(insp.fileSizeBytes), insp.extensions.count))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+
+                    HStack(spacing: 8) {
+                        Button(l10n.t("common.cancel")) {
+                            localInspection = nil
+                            selectedLocalIpaURL = nil
+                        }
+                        .buttonStyle(.bordered)
+                        .frame(maxWidth: .infinity)
+
+                        Button {
+                            Task {
+                                do {
+                                    _ = try await signer.signAndInstallLocalIPA(
+                                        at: localURL,
+                                        removeExtensions: signer.removeExtensionsForLocal
+                                    )
+                                } catch {
+                                    signer.lastError = error.localizedDescription
+                                }
+                            }
+                        } label: {
+                            Text(insp.isSelfUpdate ? l10n.t("signing.resign_stage_btn") : l10n.t("signing.sign_install_btn"))
+                                .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(signer.isBusy || !signer.hasPairingFile)
+                    }
+                }
+                .padding(.vertical, 4)
+            }
+        } header: {
+            Text(l10n.t("signing.section_actions"))
+        } footer: {
+            Text(l10n.t("signing.actions_footer"))
         }
     }
 
     // MARK: - Section 3: 账号与高级
 
     private var accountAndAdvancedSection: some View {
-        SettingsGroupCard(title: l10n.t("signing.section_account")) {
-            VStack(alignment: .leading, spacing: 12) {
-                HStack {
-                    HStack(spacing: 6) {
-                        Image(systemName: "key")
-                            .font(.system(size: 14, weight: .semibold))
-                            .foregroundStyle(QuietGlassColors.accentText)
-                        Text(l10n.t("signing.apple_account"))
-                            .font(.system(size: 16, weight: .medium))
-                            .foregroundStyle(QuietGlassColors.inkPrimary)
-                    }
-                    Spacer()
-                    if let status = signer.accountStatus, status.signedIn {
-                        Button(l10n.t("signing.sign_out"), role: .destructive) {
-                            Task { await signer.signOut() }
-                        }
-                        .font(.subheadline.weight(.medium))
-                        .disabled(signer.isBusy)
-                    }
-                }
-
+        Section(l10n.t("signing.section_account")) {
+            HStack {
+                Label(l10n.t("signing.apple_account"), systemImage: "key")
+                Spacer()
                 if let status = signer.accountStatus, status.signedIn {
-                    HStack(spacing: 8) {
-                        Image(systemName: "checkmark.circle.fill")
-                            .foregroundStyle(QuietGlassColors.success)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(status.appleId ?? l10n.t("signing.signed_in_fallback"))
-                                .font(.subheadline.weight(.medium))
-                                .foregroundStyle(QuietGlassColors.inkPrimary)
-                            Text(status.teamName ?? (status.paidTeam ? l10n.t("signing.dev_team") : l10n.t("signing.keychain_saved_note")))
-                                .font(.caption)
-                                .foregroundStyle(QuietGlassColors.inkSecondary)
-                        }
+                    Button(l10n.t("signing.sign_out"), role: .destructive) {
+                        Task { await signer.signOut() }
                     }
-                    .padding(12)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(
-                        RoundedRectangle(cornerRadius: 12, style: .continuous)
-                            .fill(QuietGlassColors.success.opacity(0.10))
-                    )
-                } else {
-                    TextField(l10n.t("signing.apple_id_placeholder"), text: $appleIdDraft)
-                        .font(.subheadline)
-                        .keyboardType(.emailAddress)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 10)
-                        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(QuietGlassColors.noteSurface))
-
-                    SecureField(l10n.t("signing.apple_pass_placeholder"), text: $passwordDraft)
-                        .font(.subheadline)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 10)
-                        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(QuietGlassColors.noteSurface))
-
-                    Button {
-                        Task {
-                            var localPassword = passwordDraft
-                            passwordDraft = ""
-                            do {
-                                try await signer.signIn(appleId: appleIdDraft, password: &localPassword)
-                            } catch {
-                                signer.lastError = error.localizedDescription
-                            }
-                        }
-                    } label: {
-                        HStack(spacing: 6) {
-                            if signer.isSigningIn {
-                                ProgressView().controlSize(.small)
-                            }
-                            Text(signer.isSigningIn ? l10n.t("signing.signing_in_btn") : l10n.t("signing.sign_in_btn"))
-                                .font(.system(size: 15, weight: .semibold))
-                        }
-                    }
-                    .buttonStyle(QuietGlassActionButtonStyle(.primary, height: 44))
-                    .disabled(signer.isBusy || appleIdDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || passwordDraft.isEmpty)
-
-                    Text(l10n.t("signing.gsa_privacy_note"))
-                        .font(.caption)
-                        .foregroundStyle(QuietGlassColors.inkSecondary)
+                    .font(.subheadline.weight(.medium))
+                    .disabled(signer.isBusy)
                 }
             }
-            .padding(14)
 
-            SettingsRowDivider(leadingInset: QuietGlassTokens.Spacing.dividerInsetPlain)
+            if let status = signer.accountStatus, status.signedIn {
+                Label {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(status.appleId ?? l10n.t("signing.signed_in_fallback"))
+                            .font(.subheadline.weight(.medium))
+                        Text(status.teamName ?? (status.paidTeam ? l10n.t("signing.dev_team") : l10n.t("signing.keychain_saved_note")))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                } icon: {
+                    Image(systemName: "checkmark.circle.fill")
+                        .foregroundStyle(Color(uiColor: .systemGreen))
+                }
+            } else {
+                TextField(l10n.t("signing.apple_id_placeholder"), text: $appleIdDraft)
+                    .keyboardType(.emailAddress)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+
+                SecureField(l10n.t("signing.apple_pass_placeholder"), text: $passwordDraft)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+
+                Button {
+                    Task {
+                        var localPassword = passwordDraft
+                        passwordDraft = ""
+                        do {
+                            try await signer.signIn(appleId: appleIdDraft, password: &localPassword)
+                        } catch {
+                            signer.lastError = error.localizedDescription
+                        }
+                    }
+                } label: {
+                    HStack(spacing: 6) {
+                        if signer.isSigningIn {
+                            ProgressView().controlSize(.small)
+                        }
+                        Text(signer.isSigningIn ? l10n.t("signing.signing_in_btn") : l10n.t("signing.sign_in_btn"))
+                    }
+                    .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.large)
+                .disabled(signer.isBusy || appleIdDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || passwordDraft.isEmpty)
+
+                Text(l10n.t("signing.gsa_privacy_note"))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
 
             // 高级参数披露区（默认折叠）
             DisclosureGroup(isExpanded: $isAdvancedExpanded) {
-                VStack(alignment: .leading, spacing: 14) {
-                    Toggle(l10n.t("signing.adv_auto_renew"), isOn: $signer.autoRenewBefore3Days)
-                        .font(.subheadline)
-                        .tint(QuietGlassColors.accentBlue)
+                Toggle(l10n.t("signing.adv_auto_renew"), isOn: $signer.autoRenewBefore3Days)
+                Toggle(l10n.t("signing.adv_remove_ext"), isOn: $signer.removeExtensionsForLocal)
 
-                    Toggle(l10n.t("signing.adv_remove_ext"), isOn: $signer.removeExtensionsForLocal)
-                        .font(.subheadline)
-                        .tint(QuietGlassColors.accentBlue)
-
-                    SettingsRowDivider(leadingInset: 0)
-
-                    // 配对文件
-                    VStack(alignment: .leading, spacing: 8) {
-                        HStack {
-                            Text(l10n.t("signing.adv_pairing_title"))
-                                .font(.subheadline.weight(.medium))
-                                .foregroundStyle(QuietGlassColors.inkPrimary)
-                            Spacer()
-                            Text(signer.hasPairingFile ? l10n.t("signing.adv_pairing_ready") : l10n.t("signing.adv_pairing_missing"))
-                                .font(.caption2.weight(.semibold))
-                                .foregroundStyle(signer.hasPairingFile ? QuietGlassColors.success : QuietGlassColors.danger)
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 3)
-                                .background(
-                                    Capsule().fill(
-                                        signer.hasPairingFile
-                                            ? QuietGlassColors.success.opacity(0.12)
-                                            : QuietGlassColors.dangerSoft
-                                    )
-                                )
-                        }
-
-                        HStack(spacing: 8) {
-                            Button {
-                                isPairingImporterShown = true
-                            } label: {
-                                Text(l10n.t("signing.adv_import_pairing"))
-                                    .font(.footnote.weight(.medium))
-                            }
-                            .buttonStyle(QuietGlassActionButtonStyle(.secondary, height: 40))
-
-                            if signer.hasPairingFile {
-                                Button(role: .destructive) {
-                                    signer.removePairingFile()
-                                } label: {
-                                    Text(l10n.t("signing.adv_remove"))
-                                        .font(.footnote.weight(.medium))
-                                        .padding(.horizontal, 14)
-                                }
-                                .buttonStyle(QuietGlassActionButtonStyle(.dangerSoft, height: 40, expandsHorizontally: false))
-                            }
-                        }
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack {
+                        Text(l10n.t("signing.adv_pairing_title"))
+                            .font(.subheadline.weight(.medium))
+                        Spacer()
+                        statusBadge(
+                            signer.hasPairingFile ? l10n.t("signing.adv_pairing_ready") : l10n.t("signing.adv_pairing_missing"),
+                            color: signer.hasPairingFile ? Color(uiColor: .systemGreen) : Color(uiColor: .systemRed)
+                        )
                     }
 
-                    SettingsRowDivider(leadingInset: 0)
-
-                    // 10.7.0.1 本地回环与探测
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text(l10n.format("signing.adv_loopback_title", signer.loopbackIP))
-                            .font(.subheadline.weight(.medium))
-                            .foregroundStyle(QuietGlassColors.inkPrimary)
-
-                        HStack(spacing: 8) {
-                            TextField("10.7.0.1", text: $signer.loopbackIP)
-                                .font(.subheadline.monospaced())
-                                .keyboardType(.numbersAndPunctuation)
-                                .autocorrectionDisabled()
-                                .padding(.horizontal, 12)
-                                .padding(.vertical, 9)
-                                .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(QuietGlassColors.noteSurface))
-
-                            Button {
-                                Task {
-                                    do {
-                                        _ = try await signer.checkLoopbackAndPairing()
-                                    } catch {
-                                        signer.lastError = error.localizedDescription
-                                    }
-                                }
-                            } label: {
-                                HStack(spacing: 5) {
-                                    if signer.isCheckingPairing {
-                                        ProgressView().controlSize(.small)
-                                    }
-                                    Text(signer.isCheckingPairing ? l10n.t("signing.adv_probing_btn") : l10n.t("signing.adv_probe_btn"))
-                                        .font(.footnote.weight(.semibold))
-                                }
-                                .padding(.horizontal, 14)
-                            }
-                            .buttonStyle(QuietGlassActionButtonStyle(.accentSoft, height: 38, expandsHorizontally: false))
-                            .disabled(signer.isCheckingPairing || !signer.hasPairingFile)
+                    HStack(spacing: 8) {
+                        Button(l10n.t("signing.adv_import_pairing")) {
+                            isPairingImporterShown = true
                         }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
 
-                        if let probe = signer.loopbackResult {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(probe.message)
-                                    .font(.caption.weight(.medium))
-                                    .foregroundStyle(probe.installationProxyReachable ? QuietGlassColors.success : QuietGlassColors.amberBannerText)
-                                Text("lockdownd: \(probe.lockdownSessionOk ? "OK" : "—") · misagent: \(probe.misagentReachable ? "OK" : "—") · installProxy: \(probe.installationProxyReachable ? "OK" : "—")")
-                                    .font(.caption2.monospaced())
-                                    .foregroundStyle(QuietGlassColors.inkSecondary)
+                        if signer.hasPairingFile {
+                            Button(l10n.t("signing.adv_remove"), role: .destructive) {
+                                signer.removePairingFile()
                             }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
                         }
-                    }
-
-                    SettingsRowDivider(leadingInset: 0)
-
-                    // Anisette v3 地址
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text(l10n.t("signing.adv_anisette_title"))
-                            .font(.subheadline.weight(.medium))
-                            .foregroundStyle(QuietGlassColors.inkPrimary)
-                        TextField(l10n.t("signing.adv_anisette_placeholder"), text: $signer.anisetteURL)
-                            .font(.caption.monospaced())
-                            .keyboardType(.URL)
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled()
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 9)
-                            .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(QuietGlassColors.noteSurface))
                     }
                 }
-                .padding(.top, 12)
+                .padding(.vertical, 4)
+
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(l10n.format("signing.adv_loopback_title", signer.loopbackIP))
+                        .font(.subheadline.weight(.medium))
+
+                    HStack(spacing: 8) {
+                        TextField("10.7.0.1", text: $signer.loopbackIP)
+                            .font(.subheadline.monospaced())
+                            .keyboardType(.numbersAndPunctuation)
+                            .autocorrectionDisabled()
+
+                        Button {
+                            Task {
+                                do {
+                                    _ = try await signer.checkLoopbackAndPairing()
+                                } catch {
+                                    signer.lastError = error.localizedDescription
+                                }
+                            }
+                        } label: {
+                            HStack(spacing: 4) {
+                                if signer.isCheckingPairing {
+                                    ProgressView().controlSize(.small)
+                                }
+                                Text(signer.isCheckingPairing ? l10n.t("signing.adv_probing_btn") : l10n.t("signing.adv_probe_btn"))
+                            }
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .disabled(signer.isCheckingPairing || !signer.hasPairingFile)
+                    }
+
+                    if let probe = signer.loopbackResult {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(probe.message)
+                                .font(.caption.weight(.medium))
+                                .foregroundStyle(probe.installationProxyReachable ? Color(uiColor: .systemGreen) : Color(uiColor: .systemOrange))
+                            Text("lockdownd: \(probe.lockdownSessionOk ? "OK" : "—") · misagent: \(probe.misagentReachable ? "OK" : "—") · installProxy: \(probe.installationProxyReachable ? "OK" : "—")")
+                                .font(.caption2.monospaced())
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                }
+                .padding(.vertical, 4)
+
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(l10n.t("signing.adv_anisette_title"))
+                        .font(.subheadline.weight(.medium))
+                    TextField(l10n.t("signing.adv_anisette_placeholder"), text: $signer.anisetteURL)
+                        .font(.caption.monospaced())
+                        .keyboardType(.URL)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                }
+                .padding(.vertical, 4)
             } label: {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(l10n.t("signing.advanced_title"))
-                        .font(.system(size: 16, weight: .regular))
-                        .foregroundStyle(QuietGlassColors.inkPrimary)
                     Text(l10n.format("signing.advanced_summary", signer.loopbackIP))
                         .font(.caption)
-                        .foregroundStyle(QuietGlassColors.inkSecondary)
+                        .foregroundStyle(.secondary)
                         .lineLimit(1)
                 }
             }
-            .tint(QuietGlassColors.inkSecondary)
-            .padding(.horizontal, 14)
-            .padding(.vertical, 12)
+        }
+    }
+
+    // MARK: - Helpers
+
+    private func statusBadge(_ text: String, color: Color) -> some View {
+        Text(text)
+            .font(.caption2.weight(.semibold))
+            .foregroundStyle(color)
+            .padding(.horizontal, 7)
+            .padding(.vertical, 2)
+            .background(Capsule().fill(color.opacity(0.14)))
+    }
+
+    private func bannerLabel(ok: Bool, text: String) -> some View {
+        Label {
+            Text(text)
+                .font(.footnote)
+                .foregroundStyle(.primary)
+        } icon: {
+            Image(systemName: ok ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+                .foregroundStyle(ok ? Color(uiColor: .systemGreen) : Color(uiColor: .systemOrange))
         }
     }
 
@@ -870,22 +689,6 @@ struct SigningUpdateView: View {
             signer.lastError = error.localizedDescription
         }
     }
-
-    private func bannerView(ok: Bool, text: String) -> some View {
-        HStack(spacing: 8) {
-            Image(systemName: ok ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
-                .foregroundStyle(ok ? QuietGlassColors.success : QuietGlassColors.amberBannerText)
-            Text(text)
-                .font(.footnote)
-                .foregroundStyle(QuietGlassColors.inkPrimary)
-        }
-        .padding(12)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .fill(ok ? QuietGlassColors.success.opacity(0.10) : QuietGlassColors.amberBannerBg)
-        )
-    }
 }
 
 // MARK: - 2FA Challenge Sheet (All interactive touch targets >= 44pt)
@@ -900,19 +703,16 @@ private struct TwoFactorChallengeSheet: View {
 
     var body: some View {
         NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 16) {
+            Form {
+                Section {
                     Text(challenge.hint.isEmpty ? l10n.t("signing.2fa_hint_default") : challenge.hint)
                         .font(.subheadline)
-                        .foregroundStyle(QuietGlassColors.inkSecondary)
+                        .foregroundStyle(.secondary)
 
                     if let lastError = challenge.lastError, !lastError.isEmpty {
                         Text(lastError)
                             .font(.footnote)
-                            .foregroundStyle(QuietGlassColors.danger)
-                            .padding(10)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(QuietGlassColors.dangerSoft))
+                            .foregroundStyle(Color(uiColor: .systemRed))
                     }
 
                     TextField(l10n.t("signing.2fa_code_placeholder"), text: $code)
@@ -920,41 +720,34 @@ private struct TwoFactorChallengeSheet: View {
                         .multilineTextAlignment(.center)
                         .keyboardType(.numberPad)
                         .textContentType(.oneTimeCode)
-                        .frame(minHeight: 50)
-                        .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(QuietGlassColors.noteSurface))
+                        .frame(minHeight: 44)
+                }
 
-                    if !challenge.numbers.isEmpty {
-                        VStack(alignment: .leading, spacing: 8) {
-                            Text(l10n.t("signing.2fa_trusted_numbers"))
-                                .font(.caption.weight(.medium))
-                                .foregroundStyle(QuietGlassColors.inkSecondary)
-                            ForEach(challenge.numbers) { num in
-                                Button {
-                                    selectedNumberId = num.id
-                                } label: {
-                                    HStack {
-                                        Text(num.numberWithDialCode)
-                                            .font(.subheadline.monospaced())
-                                            .foregroundStyle(QuietGlassColors.inkPrimary)
-                                        Spacer()
-                                        if selectedNumberId == num.id {
-                                            Image(systemName: "checkmark.circle.fill")
-                                                .foregroundStyle(QuietGlassColors.accentBlue)
-                                        }
+                if !challenge.numbers.isEmpty {
+                    Section(l10n.t("signing.2fa_trusted_numbers")) {
+                        ForEach(challenge.numbers) { num in
+                            Button {
+                                selectedNumberId = num.id
+                            } label: {
+                                HStack {
+                                    Text(num.numberWithDialCode)
+                                        .font(.subheadline.monospaced())
+                                        .foregroundStyle(.primary)
+                                    Spacer()
+                                    if selectedNumberId == num.id {
+                                        Image(systemName: "checkmark")
+                                            .font(.body.weight(.semibold))
+                                            .foregroundStyle(Color(uiColor: .systemBlue))
                                     }
-                                    .padding(.horizontal, 12)
-                                    .frame(maxWidth: .infinity, minHeight: 44)
-                                    .background(
-                                        RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                            .fill(selectedNumberId == num.id ? QuietGlassColors.accentBlueSoft : QuietGlassColors.noteSurface)
-                                    )
                                 }
-                                .buttonStyle(.plain)
-                                .disabled(signer.isSubmittingTwoFactor)
+                                .frame(minHeight: 44)
                             }
+                            .disabled(signer.isSubmittingTwoFactor)
                         }
                     }
+                }
 
+                Section {
                     Button {
                         Task {
                             try? await signer.submitTwoFactor(nonce: challenge.nonce, action: "submit", code: code)
@@ -965,45 +758,38 @@ private struct TwoFactorChallengeSheet: View {
                                 ProgressView().controlSize(.small)
                             }
                             Text(l10n.t("signing.2fa_submit_btn"))
-                                .font(.body.weight(.semibold))
                         }
+                        .frame(maxWidth: .infinity, minHeight: 36)
                     }
-                    .buttonStyle(QuietGlassActionButtonStyle(.primary, height: 48))
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.large)
                     .disabled(signer.isSubmittingTwoFactor || code.trimmingCharacters(in: .whitespacesAndNewlines).count < 6)
 
                     HStack(spacing: 10) {
-                        Button {
+                        Button(l10n.t("signing.2fa_resend_btn")) {
                             Task { try? await signer.submitTwoFactor(nonce: challenge.nonce, action: "resend") }
-                        } label: {
-                            Text(l10n.t("signing.2fa_resend_btn"))
-                                .font(.footnote.weight(.medium))
                         }
-                        .buttonStyle(QuietGlassActionButtonStyle(.secondary, height: 44))
+                        .buttonStyle(.bordered)
+                        .frame(maxWidth: .infinity, minHeight: 44)
                         .disabled(signer.isSubmittingTwoFactor)
 
-                        Button {
+                        Button(l10n.t("signing.2fa_sms_btn")) {
                             let targetId = selectedNumberId != 0 ? selectedNumberId : (challenge.numbers.first?.id ?? 1)
                             Task { try? await signer.submitTwoFactor(nonce: challenge.nonce, action: "sms", numberId: targetId) }
-                        } label: {
-                            Text(l10n.t("signing.2fa_sms_btn"))
-                                .font(.footnote.weight(.medium))
                         }
-                        .buttonStyle(QuietGlassActionButtonStyle(.secondary, height: 44))
+                        .buttonStyle(.bordered)
+                        .frame(maxWidth: .infinity, minHeight: 44)
                         .disabled(signer.isSubmittingTwoFactor)
 
-                        Button(role: .destructive) {
+                        Button(l10n.t("common.cancel"), role: .destructive) {
                             Task { try? await signer.submitTwoFactor(nonce: challenge.nonce, action: "cancel") }
-                        } label: {
-                            Text(l10n.t("common.cancel"))
-                                .font(.footnote.weight(.medium))
                         }
-                        .buttonStyle(QuietGlassActionButtonStyle(.dangerSoft, height: 44))
+                        .buttonStyle(.bordered)
+                        .frame(maxWidth: .infinity, minHeight: 44)
                         .disabled(signer.isSubmittingTwoFactor)
                     }
                 }
-                .padding(16)
             }
-            .background(QuietGlassColors.pageBackground.ignoresSafeArea())
             .navigationTitle(l10n.t("signing.two_factor_title"))
             .navigationBarTitleDisplayMode(.inline)
             .onAppear {

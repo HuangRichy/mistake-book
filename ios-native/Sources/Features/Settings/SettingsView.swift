@@ -1,7 +1,7 @@
 import SwiftUI
 
-/// Top-level Quiet Glass Settings hub aligned 1:1 with `SettingsPage.tsx`.
-/// Uses 3 native grouped section headers with single-line left/right rows and low-saturation tinted icons.
+/// Native Apple SwiftUI Settings hub using `List(.insetGrouped)`, `NavigationLink`,
+/// `LabeledContent`, and `28×28pt` low-saturation tinted SF Symbol icon tiles.
 struct SettingsView: View {
     @Environment(AppRouter.self) private var router
     @Environment(AppLocalization.self) private var l10n
@@ -25,100 +25,86 @@ struct SettingsView: View {
 
     var body: some View {
         NavigationStack(path: $navigationPath) {
-            ScrollView {
-                VStack(spacing: QuietGlassTokens.Spacing.sectionGap) {
-                    // Group 1: 外观与语言
-                    SettingsGroupCard(title: l10n.t("settings.group.app_appearance"), style: .overview) {
-                        SettingsRowButton(
+            List {
+                // Group 1: 外观与语言
+                Section(l10n.t("settings.group.app_appearance")) {
+                    NavigationLink(value: AppRouter.SettingsDestination.appearance) {
+                        settingsRowLabel(
                             icon: "paintpalette",
-                            tint: QuietGlassTokens.Colors.iconBlue,
+                            tint: QuietGlassColors.iconBlue,
                             title: l10n.t("settings.appearance_language"),
                             value: appearanceAndLocaleSummary
-                        ) {
-                            navigationPath.append(.appearance)
-                        }
+                        )
+                    }
 
-                        SettingsRowDivider()
-
-                        SettingsRowButton(
+                    NavigationLink(value: AppRouter.SettingsDestination.printExport) {
+                        settingsRowLabel(
                             icon: "printer",
-                            tint: QuietGlassTokens.Colors.iconOrange,
+                            tint: QuietGlassColors.iconOrange,
                             title: l10n.t("settings.print_export"),
                             value: PrintFilenameTemplateHelper.humanReadableSummary(for: printFilenameTemplate, l10n: l10n)
-                        ) {
-                            navigationPath.append(.printExport)
-                        }
+                        )
                     }
+                }
 
-                    // Group 2: 模型与同步
-                    SettingsGroupCard(title: l10n.t("settings.group.ai_sync"), style: .overview) {
-                        SettingsRowButton(
+                // Group 2: 模型与同步
+                Section(l10n.t("settings.group.ai_sync")) {
+                    NavigationLink(value: AppRouter.SettingsDestination.aiModels) {
+                        settingsRowLabel(
                             icon: "sparkles",
-                            tint: QuietGlassTokens.Colors.iconPurple,
+                            tint: QuietGlassColors.iconPurple,
                             title: l10n.t("settings.ai_models"),
                             value: aiSummary
-                        ) {
-                            navigationPath.append(.aiModels)
-                        }
+                        )
+                    }
 
-                        SettingsRowDivider()
-
-                        SettingsRowButton(
+                    NavigationLink(value: AppRouter.SettingsDestination.sync) {
+                        settingsRowLabel(
                             icon: "cloud",
-                            tint: QuietGlassTokens.Colors.iconTeal,
+                            tint: QuietGlassColors.iconTeal,
                             title: l10n.t("settings.cloud_sync"),
                             value: syncSummary
-                        ) {
-                            navigationPath.append(.sync)
-                        }
+                        )
                     }
+                }
 
-                    // Group 3: 数据与系统
-                    SettingsGroupCard(title: l10n.t("settings.group.data_system"), style: .overview) {
-                        SettingsRowButton(
+                // Group 3: 数据与系统
+                Section {
+                    NavigationLink(value: AppRouter.SettingsDestination.backup) {
+                        settingsRowLabel(
                             icon: "archivebox",
-                            tint: QuietGlassTokens.Colors.iconGreen,
+                            tint: QuietGlassColors.iconGreen,
                             title: l10n.t("settings.data_backup"),
                             value: backupSummary
-                        ) {
-                            navigationPath.append(.backup)
-                        }
-
-                        SettingsRowDivider()
-
-                        SettingsRowButton(
-                            icon: "wrench",
-                            tint: QuietGlassTokens.Colors.iconGray,
-                            title: l10n.t("settings.diagnostics"),
-                            value: diagnosticsSummary
-                        ) {
-                            navigationPath.append(.diagnostics)
-                        }
-
-                        SettingsRowDivider()
-
-                        SettingsRowButton(
-                            icon: "checkmark.shield",
-                            tint: QuietGlassTokens.Colors.iconIndigo,
-                            title: l10n.t("settings.signing_update"),
-                            value: signingSummary
-                        ) {
-                            navigationPath.append(.signing)
-                        }
+                        )
                     }
 
-                    // Quiet version footer
+                    NavigationLink(value: AppRouter.SettingsDestination.diagnostics) {
+                        settingsRowLabel(
+                            icon: "wrench",
+                            tint: QuietGlassColors.iconGray,
+                            title: l10n.t("settings.diagnostics"),
+                            value: diagnosticsSummary
+                        )
+                    }
+
+                    NavigationLink(value: AppRouter.SettingsDestination.signing) {
+                        settingsRowLabel(
+                            icon: "checkmark.shield",
+                            tint: QuietGlassColors.iconIndigo,
+                            title: l10n.t("settings.signing_update"),
+                            value: signingSummary
+                        )
+                    }
+                } header: {
+                    Text(l10n.t("settings.group.data_system"))
+                } footer: {
                     Text("\(l10n.t("app.name")) · v\(IosSignerService.currentAppVersion)")
-                        .font(.system(size: QuietGlassTokens.Typography.meta))
-                        .foregroundStyle(QuietGlassTokens.Colors.textTertiary)
-                        .padding(.top, 2)
-                        .padding(.bottom, 24)
+                        .frame(maxWidth: .infinity, alignment: .center)
+                        .padding(.top, 12)
                 }
-                .padding(.horizontal, QuietGlassTokens.Spacing.pageHorizontal)
-                .padding(.top, 8)
             }
-            .background(QuietGlassTokens.Colors.pageBackground.ignoresSafeArea())
-            .topScrollEdgeOverlay(style: .rootTab)
+            .listStyle(.insetGrouped)
             .navigationTitle(l10n.t("settings.title"))
             .navigationBarTitleDisplayMode(.large)
             .navigationDestination(for: AppRouter.SettingsDestination.self) { destination in
@@ -145,6 +131,23 @@ struct SettingsView: View {
             }
             .onChange(of: router.pendingSettingsDestination) { _, _ in
                 consumePendingDestination()
+            }
+        }
+    }
+
+    private func settingsRowLabel(icon: String, tint: Color, title: String, value: String) -> some View {
+        LabeledContent {
+            Text(value)
+                .foregroundStyle(.secondary)
+                .monospacedDigit()
+                .lineLimit(1)
+                .truncationMode(.tail)
+        } label: {
+            HStack(spacing: 12) {
+                SettingsTintedIcon(systemName: icon, tint: tint)
+                Text(title)
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
             }
         }
     }
@@ -308,15 +311,6 @@ enum AppLocaleOption: String, CaseIterable, Identifiable {
         case .en: return "English"
         }
     }
-
-    var shortLabel: String {
-        switch self {
-        case .zhHans: return "简体中文"
-        case .zhHK: return "繁體中文（香港）"
-        case .zhHant: return "繁體中文（台灣）"
-        case .en: return "English"
-        }
-    }
 }
 
 enum PrintFilenameTemplateHelper {
@@ -384,95 +378,11 @@ enum PrintFilenameTemplateHelper {
     }
 }
 
-// MARK: - Quiet Glass Reusable Settings Components (Delegating to Canonical Primitives)
-
-struct SettingsGroupCard<Content: View>: View {
-    let title: String?
-    let style: QuietGlassSectionHeader.Style
-    @ViewBuilder let content: Content
-
-    init(
-        title: String? = nil,
-        style: QuietGlassSectionHeader.Style = .subpage,
-        @ViewBuilder content: () -> Content
-    ) {
-        self.title = title
-        self.style = style
-        self.content = content()
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            if let title, !title.isEmpty {
-                QuietGlassSectionHeader(title: title, style: style)
-            }
-
-            QuietGlassCard {
-                content
-            }
-        }
-    }
-}
-
-struct SettingsRowDivider: View {
-    var leadingInset: CGFloat = QuietGlassTokens.Spacing.dividerInsetWithIcon
-
-    var body: some View {
-        QuietGlassDivider(leadingInset: leadingInset)
-    }
-}
-
 struct SettingsTintedIcon: View {
     let systemName: String
     let tint: Color
 
     var body: some View {
         QuietGlassIconTile(systemName: systemName, tint: tint)
-    }
-}
-
-/// Standard iOS single-line left/right index row aligned with `SettingsPage.tsx`.
-struct SettingsRowButton: View {
-    let icon: String
-    let tint: Color
-    let title: String
-    let value: String?
-    let action: () -> Void
-
-    init(
-        icon: String,
-        tint: Color,
-        title: String,
-        value: String? = nil,
-        action: @escaping () -> Void
-    ) {
-        self.icon = icon
-        self.tint = tint
-        self.title = title
-        self.value = value
-        self.action = action
-    }
-
-    var body: some View {
-        QuietGlassRow(
-            icon: icon,
-            iconTint: tint,
-            title: title,
-            value: value,
-            showsChevron: true,
-            showDivider: false,
-            density: .index,
-            action: action
-        )
-    }
-}
-
-struct SettingsSectionFooter: View {
-    let text: String
-    var style: QuietGlassSectionHeader.Style = .subpage
-
-    var body: some View {
-        QuietGlassSectionFooter(text: text, style: style)
-            .padding(.top, -QuietGlassTokens.Spacing.sectionGap)
     }
 }
