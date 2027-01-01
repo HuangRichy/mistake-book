@@ -161,11 +161,45 @@ jobs:
             lipo -info "${EXT_BIN}"
           fi
 
-          echo "=== Localization Verification ==="
+          echo "=== Localization & Info.plist Verification ==="
           grep -E "developmentRegion|knownRegions" ios-native/MistakeBookNative.xcodeproj/project.pbxproj | head -n 10
           grep -qE 'developmentRegion = "?zh-Hans"?' ios-native/MistakeBookNative.xcodeproj/project.pbxproj \
             || { echo "::error::developmentRegion is not zh-Hans"; exit 1; }
-          plutil -p "${APP_PATH}/Info.plist" | grep -A6 -E "CFBundleDevelopmentRegion|CFBundleLocalizations|CFBundleAllowMixedLocalizations"
+          plutil -p "${APP_PATH}/Info.plist" | grep -A6 -E "CFBundleDevelopmentRegion|CFBundleLocalizations|CFBundleAllowMixedLocalizations|CFBundleDisplayName|NSCameraUsageDescription|UIFileSharingEnabled|NSSupportsLiveActivities"
+          APP_INFO="${APP_PATH}/Info.plist" EXT_INFO="${EXT_PATH}/Info.plist" python3 - <<'PY'
+          import os, plistlib, sys
+          with open(os.environ["APP_INFO"], "rb") as f:
+              app = plistlib.load(f)
+          required_app = {
+              "CFBundleDevelopmentRegion": "zh-Hans",
+              "CFBundleAllowMixedLocalizations": True,
+              "CFBundleDisplayName": "错题本",
+              "UIFileSharingEnabled": True,
+              "LSSupportsOpeningDocumentsInPlace": True,
+              "NSSupportsLiveActivities": True,
+          }
+          for k, expected in required_app.items():
+              actual = app.get(k)
+              if actual != expected:
+                  sys.exit(f"::error::App Info.plist {k}={actual!r}, expected {expected!r}")
+          locs = set(app.get("CFBundleLocalizations") or [])
+          for loc in ("zh-Hans", "zh-HK", "zh-Hant", "en"):
+              if loc not in locs:
+                  sys.exit(f"::error::App Info.plist missing {loc} in CFBundleLocalizations: {sorted(locs)}")
+          for usage in ("NSCameraUsageDescription", "NSPhotoLibraryUsageDescription", "NSPhotoLibraryAddUsageDescription", "NSLocalNetworkUsageDescription"):
+              if not app.get(usage):
+                  sys.exit(f"::error::App Info.plist missing {usage}")
+          if not app.get("CFBundleDocumentTypes"):
+              sys.exit("::error::App Info.plist missing CFBundleDocumentTypes")
+          with open(os.environ["EXT_INFO"], "rb") as f:
+              ext = plistlib.load(f)
+          if ext.get("CFBundleDevelopmentRegion") != "zh-Hans":
+              sys.exit(f"::error::Extension Info.plist CFBundleDevelopmentRegion={ext.get('CFBundleDevelopmentRegion')!r}")
+          ext_point = (ext.get("NSExtension") or {}).get("NSExtensionPointIdentifier")
+          if ext_point != "com.apple.widgetkit-extension":
+              sys.exit(f"::error::Extension Info.plist NSExtensionPointIdentifier={ext_point!r}")
+          print("App and Extension Info.plist assertions passed.")
+          PY
           for loc in zh-Hans zh-HK zh-Hant en; do
             test -f "${APP_PATH}/${loc}.lproj/Localizable.strings" \
               || { echo "::error::Missing ${loc}.lproj/Localizable.strings in app bundle"; exit 1; }

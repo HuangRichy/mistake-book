@@ -39,8 +39,6 @@ targets:
     type: application
     platform: iOS
     deploymentTarget: "17.0"
-    info:
-      path: Resources/Info.plist
     sources:
       - path: Sources/App
       - path: Sources/Core
@@ -99,8 +97,6 @@ targets:
     type: app-extension
     platform: iOS
     deploymentTarget: "17.0"
-    info:
-      path: Widgets/CaptureLiveActivity/Info.plist
     sources:
       - path: Sources/Shared/CaptureActivityAttributes.swift
       - path: Widgets/CaptureLiveActivity
