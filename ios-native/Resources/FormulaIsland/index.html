@@ -1,0 +1,365 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; font-src 'self' data:; img-src 'self' data: blob:;" />
+  <title>Formula Island</title>
+  <link rel="stylesheet" href="katex.min.css" />
+  <style>
+    :root {
+      --mb-ink: #14171F;
+      --mb-muted: #5A6270;
+      --mb-code-bg: #F2F4F8;
+      --mb-border: rgba(20, 23, 31, 0.12);
+      --mb-accent: #0066CC;
+      --mb-placeholder-bg: rgba(20, 23, 31, 0.04);
+      color-scheme: light;
+    }
+
+    :root[data-theme="dark"] {
+      --mb-ink: #F2F4F8;
+      --mb-muted: #9BA3B4;
+      --mb-code-bg: rgba(255, 255, 255, 0.08);
+      --mb-border: rgba(255, 255, 255, 0.14);
+      --mb-accent: #3B82F6;
+      --mb-placeholder-bg: rgba(255, 255, 255, 0.05);
+      color-scheme: dark;
+    }
+
+    *, *::before, *::after {
+      box-sizing: border-box;
+    }
+
+    html, body {
+      margin: 0;
+      padding: 0;
+      background: transparent;
+      color: var(--mb-ink);
+      font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Noto Sans SC", sans-serif;
+      font-size: 15px;
+      line-height: 1.62;
+      -webkit-text-size-adjust: 100%;
+      -webkit-user-select: none;
+      user-select: none;
+      -webkit-touch-callout: none;
+      overflow: hidden;
+      width: 100%;
+    }
+
+    #mb-root {
+      width: 100%;
+      padding: 2px 0;
+      word-break: break-word;
+      overflow-wrap: anywhere;
+    }
+
+    #mb-root p {
+      margin: 0 0 8px 0;
+    }
+
+    #mb-root p:last-child {
+      margin-bottom: 0;
+    }
+
+    #mb-root h1, #mb-root h2, #mb-root h3, #mb-root h4 {
+      margin: 10px 0 6px 0;
+      font-weight: 600;
+      line-height: 1.35;
+      color: var(--mb-ink);
+    }
+
+    #mb-root h1 { font-size: 1.25em; }
+    #mb-root h2 { font-size: 1.15em; }
+    #mb-root h3 { font-size: 1.06em; }
+    #mb-root h4 { font-size: 1em; }
+
+    #mb-root ul, #mb-root ol {
+      margin: 4px 0 8px 0;
+      padding-left: 20px;
+    }
+
+    #mb-root li {
+      margin-bottom: 3px;
+    }
+
+    #mb-root blockquote {
+      margin: 6px 0;
+      padding: 4px 10px;
+      border-left: 2.5px solid var(--mb-accent);
+      color: var(--mb-muted);
+    }
+
+    #mb-root hr {
+      border: 0;
+      border-top: 0.5px solid var(--mb-border);
+      margin: 10px 0;
+    }
+
+    #mb-root code {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 0.88em;
+      padding: 1px 4px;
+      border-radius: 4px;
+      background: var(--mb-code-bg);
+    }
+
+    #mb-root pre {
+      margin: 6px 0;
+      padding: 8px 10px;
+      border-radius: 8px;
+      background: var(--mb-code-bg);
+      overflow-x: hidden;
+      white-space: pre-wrap;
+      word-break: break-all;
+    }
+
+    #mb-root pre code {
+      background: transparent;
+      padding: 0;
+    }
+
+    #mb-root table {
+      width: 100%;
+      border-collapse: collapse;
+      margin: 6px 0;
+      font-size: 0.92em;
+    }
+
+    #mb-root th, #mb-root td {
+      border: 0.5px solid var(--mb-border);
+      padding: 5px 8px;
+      text-align: left;
+    }
+
+    #mb-root th {
+      font-weight: 600;
+      background: var(--mb-code-bg);
+    }
+
+    .mistake-math-block {
+      display: block;
+      margin: 6px 0;
+      max-width: 100%;
+      overflow: hidden;
+    }
+
+    .mistake-math-block .katex-display {
+      margin: 0;
+      text-align: left;
+    }
+
+    .mistake-math-inline {
+      display: inline;
+      vertical-align: baseline;
+    }
+
+    .mistake-choice-item,
+    .mistake-subq-item {
+      display: grid;
+      grid-template-columns: auto minmax(0, 1fr);
+      column-gap: 6px;
+      align-items: baseline;
+      margin: 4px 0;
+    }
+
+    .mistake-choice-label,
+    .mistake-subq-label {
+      font-weight: 500;
+      white-space: nowrap;
+      color: var(--mb-ink);
+    }
+
+    .mistake-blank {
+      display: inline-block;
+      min-width: 36px;
+      height: 1em;
+      border-bottom: 1px solid currentColor;
+      vertical-align: -2px;
+      margin: 0 2px;
+      opacity: 0.72;
+    }
+
+    .mistake-fig {
+      margin: 8px 0;
+      text-align: center;
+    }
+
+    .mistake-fig img {
+      display: block;
+      max-width: 100%;
+      max-height: 240px;
+      width: auto;
+      height: auto;
+      margin: 0 auto;
+      border-radius: 6px;
+    }
+
+    .mistake-fig-vector-card {
+      display: inline-flex;
+      justify-content: center;
+      max-width: 100%;
+    }
+
+    .mistake-smiles-svg {
+      display: block;
+      max-width: 100%;
+      max-height: 160px;
+      height: auto;
+    }
+
+    .mistake-fig-placeholder {
+      display: inline-block;
+      padding: 6px 12px;
+      border-radius: 8px;
+      background: var(--mb-placeholder-bg);
+      color: var(--mb-muted);
+      font-size: 0.85em;
+    }
+
+    .katex {
+      font-size: 1.06em;
+      color: var(--mb-ink);
+    }
+
+    .katex-error {
+      color: #DC2626;
+      font-size: 0.92em;
+    }
+  </style>
+</head>
+<body>
+  <div id="mb-root"></div>
+  <script src="katex.min.js"></script>
+  <script src="mhchem.min.js"></script>
+  <script src="auto-render.min.js"></script>
+  <script src="smiles-drawer.min.js"></script>
+  <script src="formula-island.js"></script>
+  <script>
+    (function () {
+      'use strict';
+
+      var root = document.getElementById('mb-root');
+      var lastHeight = -1;
+      var lastPayload = { markdown: '', isDark: false, figures: null, fontScale: 1 };
+      var rafPending = false;
+
+      function measureHeight() {
+        if (!root) return 24;
+        var rect = root.getBoundingClientRect();
+        var h = Math.max(rect.height, root.scrollHeight, document.documentElement.scrollHeight);
+        if (!isFinite(h) || h < 24) return 24;
+        return Math.ceil(h);
+      }
+
+      function postHeight(force) {
+        var h = measureHeight();
+        if (!force && Math.abs(h - lastHeight) < 1) return;
+        lastHeight = h;
+        try {
+          if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.heightChanged) {
+            window.webkit.messageHandlers.heightChanged.postMessage(h);
+          }
+        } catch (_err) {
+          // ignore bridge errors outside WKWebView
+        }
+      }
+
+      function runFitAndPost(force) {
+        if (window.FormulaIsland) {
+          window.FormulaIsland.fitOverflowingKatex(root, 0.72);
+        }
+        postHeight(force);
+      }
+
+      function scheduleResize() {
+        if (rafPending) return;
+        rafPending = true;
+        requestAnimationFrame(function () {
+          rafPending = false;
+          runFitAndPost(false);
+        });
+      }
+
+      window.__mbScheduleResize = scheduleResize;
+
+      window.__mbSetTheme = function (isDark) {
+        var dark = Boolean(isDark);
+        document.documentElement.setAttribute('data-theme', dark ? 'dark' : 'light');
+        if (lastPayload.isDark !== dark) {
+          lastPayload.isDark = dark;
+          if (lastPayload.markdown) {
+            window.__mbRender(lastPayload);
+          }
+        }
+      };
+
+      window.__mbGetHeight = measureHeight;
+
+      window.__mbRender = function (payload) {
+        var p = payload || {};
+        var markdown = typeof p.markdown === 'string' ? p.markdown : '';
+        var isDark = Boolean(p.isDark);
+        var figures = p.figures && typeof p.figures === 'object' ? p.figures : null;
+        var fontScale = typeof p.fontScale === 'number' && isFinite(p.fontScale)
+          ? Math.max(0.75, Math.min(1.5, p.fontScale))
+          : 1;
+
+        lastPayload = { markdown: markdown, isDark: isDark, figures: figures, fontScale: fontScale };
+        document.documentElement.setAttribute('data-theme', isDark ? 'dark' : 'light');
+        document.body.style.fontSize = (15 * fontScale).toFixed(2) + 'px';
+
+        if (window.FormulaIsland) {
+          window.FormulaIsland.renderMarkdownToElement(markdown, root, {
+            isDark: isDark,
+            figures: figures,
+          });
+        } else {
+          root.textContent = markdown;
+        }
+
+        runFitAndPost(true);
+        requestAnimationFrame(function () { runFitAndPost(false); });
+
+        // Re-measure once KaTeX web fonts finish loading
+        if (document.fonts && document.fonts.ready) {
+          document.fonts.ready.then(function () {
+            runFitAndPost(false);
+          });
+        }
+
+        // Re-measure once embedded images decode
+        var imgs = root.querySelectorAll('img');
+        imgs.forEach(function (img) {
+          if (!img.complete) {
+            img.addEventListener('load', scheduleResize, { once: true });
+            img.addEventListener('error', scheduleResize, { once: true });
+          }
+        });
+
+        return measureHeight();
+      };
+
+      if (typeof ResizeObserver !== 'undefined' && root) {
+        var ro = new ResizeObserver(function () {
+          scheduleResize();
+        });
+        ro.observe(root);
+      }
+
+      if (document.fonts && typeof document.fonts.addEventListener === 'function') {
+        document.fonts.addEventListener('loadingdone', scheduleResize);
+      }
+
+      // Notify native side that the offline bundle is loaded and ready
+      try {
+        if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.islandReady) {
+          window.webkit.messageHandlers.islandReady.postMessage(true);
+        }
+      } catch (_err) {
+        // ignore
+      }
+    })();
+  </script>
+</body>
+</html>

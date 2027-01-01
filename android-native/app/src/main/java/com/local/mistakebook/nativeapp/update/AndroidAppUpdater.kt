@@ -25,12 +25,19 @@ import java.net.HttpURLConnection
 import java.net.Inet4Address
 import java.net.Inet6Address
 import java.net.InetAddress
+import java.net.InetSocketAddress
+import java.net.Socket
 import java.net.URL
 import java.net.URLEncoder
 import java.nio.file.AtomicMoveNotSupportedException
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.security.MessageDigest
+import javax.net.ssl.HostnameVerifier
+import javax.net.ssl.HttpsURLConnection
+import javax.net.ssl.SNIHostName
+import javax.net.ssl.SSLSocket
+import javax.net.ssl.SSLSocketFactory
 import kotlin.math.min
 
 enum class UpdateChannel(val id: String) {
@@ -650,26 +657,57 @@ object AndroidAppUpdater {
             if (!currentUrl.userInfo.isNullOrEmpty()) {
                 throw SecurityException("Blocked URL containing userinfo credentials")
             }
-            val host = currentUrl.host
-            if (host.isNullOrBlank()) {
+            val rawHost = currentUrl.host
+            if (rawHost.isNullOrBlank()) {
                 throw SecurityException("Blocked URL with empty host")
             }
-            if (officialGitHubOnly && !isOfficialGitHubHost(host)) {
-                throw SecurityException("Blocked redirect outside official GitHub hosts: $host")
+            val cleanHost = normalizeHost(rawHost)
+            if (cleanHost.isEmpty()) {
+                throw SecurityException("Blocked URL with empty host")
             }
-            if (!isPublicHost(host)) {
-                throw SecurityException("Blocked private or loopback host: $host")
+            if (officialGitHubOnly && !isOfficialGitHubHost(cleanHost)) {
+                throw SecurityException("Blocked redirect outside official GitHub hosts: $cleanHost")
             }
+            val verifiedAddresses = resolveVerifiedPublicAddresses(cleanHost)
+                ?: throw SecurityException("Blocked private or loopback host: $cleanHost")
+            val pinnedAddress = verifiedAddresses.first()
+            val explicitPort = currentUrl.port
+            val targetPort = if (explicitPort > 0) explicitPort else 443
+            val pinnedUrl = URL(
+                "https",
+                formatUrlHost(pinnedAddress),
+                if (explicitPort > 0) explicitPort else -1,
+                currentUrl.file,
+            )
+            val hostHeader = buildHostHeader(cleanHost, explicitPort)
+            val defaultVerifier = HttpsURLConnection.getDefaultHostnameVerifier()
+            val baseSocketFactory = HttpsURLConnection.getDefaultSSLSocketFactory()
 
-            val conn = (currentUrl.openConnection() as HttpURLConnection).apply {
+            val conn = (pinnedUrl.openConnection() as HttpsURLConnection).apply {
                 instanceFollowRedirects = false
                 connectTimeout = CONNECT_TIMEOUT_MS
                 readTimeout = READ_TIMEOUT_MS
                 requestMethod = "GET"
+                setRequestProperty("Host", hostHeader)
                 setRequestProperty("User-Agent", USER_AGENT)
                 setRequestProperty("Accept", acceptHeader)
+                sslSocketFactory = PinnedSSLSocketFactory(
+                    delegate = baseSocketFactory,
+                    originalHost = cleanHost,
+                    pinnedAddress = pinnedAddress,
+                    defaultPort = targetPort,
+                    connectTimeoutMs = CONNECT_TIMEOUT_MS,
+                )
+                hostnameVerifier = HostnameVerifier { _, session ->
+                    defaultVerifier.verify(cleanHost, session)
+                }
             }
-            val code = conn.responseCode
+            val code = try {
+                conn.responseCode
+            } catch (err: Throwable) {
+                conn.disconnect()
+                throw err
+            }
             if (code in listOf(301, 302, 303, 307, 308)) {
                 val location = conn.getHeaderField("Location")
                 conn.disconnect()
@@ -695,7 +733,7 @@ object AndroidAppUpdater {
     }
 
     private fun isOfficialGitHubHost(rawHost: String): Boolean {
-        val host = rawHost.trim().trimEnd('.').lowercase()
+        val host = normalizeHost(rawHost).lowercase()
         return host in OFFICIAL_GITHUB_HOSTS
     }
 
@@ -706,21 +744,136 @@ object AndroidAppUpdater {
             isOfficialGitHubHost(url.host)
     }
 
+    private fun normalizeHost(rawHost: String): String =
+        rawHost.trim().removePrefix("[").removeSuffix("]").trimEnd('.')
+
+    private fun formatUrlHost(addr: InetAddress): String {
+        val raw = addr.hostAddress?.substringBefore('%')
+            ?: throw SecurityException("Resolved IP address has no hostAddress")
+        return if (addr is Inet6Address) "[$raw]" else raw
+    }
+
+    private fun buildHostHeader(cleanHost: String, explicitPort: Int): String {
+        val hostPart = if (cleanHost.contains(':')) "[$cleanHost]" else cleanHost
+        return if (explicitPort > 0 && explicitPort != 443) "$hostPart:$explicitPort" else hostPart
+    }
+
+    private fun isIpLiteral(host: String): Boolean {
+        if (host.contains(':')) return true
+        return IPV4_LITERAL_REGEX.matches(host)
+    }
+
+    private val IPV4_LITERAL_REGEX = Regex("^\\d{1,3}(?:\\.\\d{1,3}){3}$")
+
+    private class PinnedSSLSocketFactory(
+        private val delegate: SSLSocketFactory,
+        private val originalHost: String,
+        private val pinnedAddress: InetAddress,
+        private val defaultPort: Int,
+        private val connectTimeoutMs: Int,
+    ) : SSLSocketFactory() {
+
+        override fun getDefaultCipherSuites(): Array<String> = delegate.defaultCipherSuites
+
+        override fun getSupportedCipherSuites(): Array<String> = delegate.supportedCipherSuites
+
+        override fun createSocket(): Socket = configureTlsSocket(delegate.createSocket())
+
+        override fun createSocket(s: Socket?, host: String?, port: Int, autoClose: Boolean): Socket {
+            val targetPort = if (port > 0) port else defaultPort
+            val canReuse = s != null && s.isConnected && s.inetAddress == pinnedAddress
+            val wrapped = if (canReuse) {
+                delegate.createSocket(s, originalHost, targetPort, autoClose)
+            } else {
+                if (s != null) {
+                    runCatching { s.close() }
+                }
+                val raw = openPinnedRawSocket(targetPort, null, 0)
+                delegate.createSocket(raw, originalHost, targetPort, true)
+            }
+            return configureTlsSocket(wrapped)
+        }
+
+        override fun createSocket(host: String?, port: Int): Socket {
+            val targetPort = if (port > 0) port else defaultPort
+            val raw = openPinnedRawSocket(targetPort, null, 0)
+            return configureTlsSocket(delegate.createSocket(raw, originalHost, targetPort, true))
+        }
+
+        override fun createSocket(
+            host: String?,
+            port: Int,
+            localHost: InetAddress?,
+            localPort: Int,
+        ): Socket {
+            val targetPort = if (port > 0) port else defaultPort
+            val raw = openPinnedRawSocket(targetPort, localHost, localPort)
+            return configureTlsSocket(delegate.createSocket(raw, originalHost, targetPort, true))
+        }
+
+        override fun createSocket(host: InetAddress?, port: Int): Socket {
+            val targetPort = if (port > 0) port else defaultPort
+            val raw = openPinnedRawSocket(targetPort, null, 0)
+            return configureTlsSocket(delegate.createSocket(raw, originalHost, targetPort, true))
+        }
+
+        override fun createSocket(
+            address: InetAddress?,
+            port: Int,
+            localAddress: InetAddress?,
+            localPort: Int,
+        ): Socket {
+            val targetPort = if (port > 0) port else defaultPort
+            val raw = openPinnedRawSocket(targetPort, localAddress, localPort)
+            return configureTlsSocket(delegate.createSocket(raw, originalHost, targetPort, true))
+        }
+
+        private fun openPinnedRawSocket(
+            port: Int,
+            localAddress: InetAddress?,
+            localPort: Int,
+        ): Socket {
+            val socket = Socket()
+            if (localAddress != null) {
+                socket.bind(InetSocketAddress(localAddress, localPort))
+            }
+            try {
+                socket.connect(InetSocketAddress(pinnedAddress, port), connectTimeoutMs)
+            } catch (err: Throwable) {
+                runCatching { socket.close() }
+                throw err
+            }
+            return socket
+        }
+
+        private fun configureTlsSocket(socket: Socket): Socket {
+            if (socket is SSLSocket && Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && !isIpLiteral(originalHost)) {
+                val params = socket.sslParameters
+                params.serverNames = listOf(SNIHostName(originalHost))
+                socket.sslParameters = params
+            }
+            return socket
+        }
+    }
+
     /**
      * Resolves host and rejects loopback, private RFC1918, link-local, CGNAT, unspecified,
      * multicast, IPv6 ULA, and IPv4-mapped IPv6 private addresses to prevent SSRF.
      */
-    internal fun isPublicHost(rawHost: String): Boolean {
-        val cleaned = rawHost.trim().removePrefix("[").removeSuffix("]").trimEnd('.')
-        if (cleaned.isEmpty()) return false
+    internal fun isPublicHost(rawHost: String): Boolean =
+        resolveVerifiedPublicAddresses(rawHost) != null
+
+    private fun resolveVerifiedPublicAddresses(rawHost: String): Array<InetAddress>? {
+        val cleaned = normalizeHost(rawHost)
+        if (cleaned.isEmpty()) return null
         val lower = cleaned.lowercase()
         if (lower == "localhost" || lower.endsWith(".localhost") || lower.endsWith(".local")) {
-            return false
+            return null
         }
         val addresses = runCatching { InetAddress.getAllByName(cleaned) }.getOrNull()
-            ?: return false
-        if (addresses.isEmpty()) return false
-        return addresses.all { isPublicAddress(it) }
+            ?: return null
+        if (addresses.isEmpty()) return null
+        return if (addresses.all { isPublicAddress(it) }) addresses else null
     }
 
     private fun isPublicAddress(addr: InetAddress): Boolean {

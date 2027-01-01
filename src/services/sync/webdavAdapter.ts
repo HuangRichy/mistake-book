@@ -184,14 +184,14 @@ function isAndroidUnsupportedMethodError(err: unknown): boolean {
  * - 原生环境（iOS / Android）显式走 CapacitorHttp.request 绕过 WebView CORS
  * - 浏览器环境降级使用原生 fetch
  */
-function isPrivateLanOrLoopbackHost(rawHost: string): boolean {
+function isLoopbackHost(rawHost: string): boolean {
   const host = rawHost.toLowerCase().replace(/^\[|\]$/g, '');
-  if (
-    host === 'localhost' ||
-    host === '127.0.0.1' ||
-    host === '::1' ||
-    host.endsWith('.local')
-  ) {
+  return host === 'localhost' || host === '127.0.0.1' || host === '::1';
+}
+
+function isPrivateLanHost(rawHost: string): boolean {
+  const host = rawHost.toLowerCase().replace(/^\[|\]$/g, '');
+  if (host.endsWith('.local')) {
     return true;
   }
   const ipv4Match = host.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
@@ -204,11 +204,17 @@ function isPrivateLanOrLoopbackHost(rawHost: string): boolean {
   if (a === 10) return true;
   if (a === 192 && b === 168) return true;
   if (a === 172 && b >= 16 && b <= 31) return true;
-  if (a === 127) return true;
   return false;
 }
 
-export function isAllowedSyncUrl(rawUrl: string): boolean {
+export interface SyncUrlValidationOptions {
+  allowLanHttp?: boolean;
+}
+
+export function isAllowedSyncUrl(
+  rawUrl: string,
+  options?: SyncUrlValidationOptions,
+): boolean {
   const trimmed = rawUrl.trim();
   if (!trimmed) return false;
   let parsed: URL;
@@ -221,7 +227,13 @@ export function isAllowedSyncUrl(rawUrl: string): boolean {
     return true;
   }
   if (parsed.protocol === 'http:') {
-    return isPrivateLanOrLoopbackHost(parsed.hostname);
+    if (isLoopbackHost(parsed.hostname)) {
+      return true;
+    }
+    if (options?.allowLanHttp === true && isPrivateLanHost(parsed.hostname)) {
+      return true;
+    }
+    return false;
   }
   return false;
 }
@@ -243,11 +255,20 @@ export class WebDavSyncProvider implements ExtendedSyncProvider {
     this.authHeader = `Basic ${utf8ToBase64(credentials)}`;
   }
 
+  private getUrlPolicyMessage(): string {
+    return this.config.allowLanHttp
+      ? '为保护 WebDAV 账密安全，仅允许使用 https://、本机回环（localhost / 127.0.0.1 / [::1]）或局域网私有地址（10.x / 172.16-31.x / 192.168.x / *.local）。'
+      : '为保护 WebDAV 账密安全，默认仅允许使用 https:// 地址（本地调试支持 localhost / 127.0.0.1 / [::1]）；如需连接局域网自建明文 HTTP 服务，请先在同步设置中开启「允许局域网 HTTP」。';
+  }
+
   private assertSecureBaseUrl(): void {
-    if (!this.baseUrl || !isAllowedWebDavUrl(this.baseUrl)) {
-      throw new Error(
-        '为保护 WebDAV 账密安全，仅允许使用 https:// 地址（本地调试支持 localhost / 127.0.0.1）。',
-      );
+    if (
+      !this.baseUrl ||
+      !isAllowedWebDavUrl(this.baseUrl, {
+        allowLanHttp: Boolean(this.config.allowLanHttp),
+      })
+    ) {
+      throw new Error(this.getUrlPolicyMessage());
     }
   }
 
@@ -542,10 +563,14 @@ export class WebDavSyncProvider implements ExtendedSyncProvider {
     if (!this.baseUrl) {
       return { ok: false, message: t('syncAdapter.webdav.missingUrl') };
     }
-    if (!isAllowedWebDavUrl(this.baseUrl)) {
+    if (
+      !isAllowedWebDavUrl(this.baseUrl, {
+        allowLanHttp: Boolean(this.config.allowLanHttp),
+      })
+    ) {
       return {
         ok: false,
-        message: '为保护 WebDAV 账密安全，仅允许使用 https:// 地址（本地调试支持 localhost / 127.0.0.1）。',
+        message: this.getUrlPolicyMessage(),
       };
     }
     if (!this.config.username.trim() || !this.config.password) {

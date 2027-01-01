@@ -8,14 +8,53 @@ const DEFAULT_LOCK_TIMEOUT_MS = 60_000;
 
 let mutexTail: Promise<void> = Promise.resolve();
 
-async function runWithInProcessMutex<T>(task: () => Promise<T>): Promise<T> {
+async function runWithInProcessMutex<T>(
+  task: () => Promise<T>,
+  timeoutMs = DEFAULT_LOCK_TIMEOUT_MS,
+): Promise<T> {
   let release!: () => void;
   const gate = new Promise<void>((resolve) => {
     release = resolve;
   });
   const previous = mutexTail;
   mutexTail = previous.then(() => gate);
-  await previous;
+
+  let timedOut = false;
+  let acquired = false;
+  let timer: ReturnType<typeof setTimeout> | null = null;
+
+  try {
+    if (timeoutMs > 0) {
+      const timeoutPromise = new Promise<never>((_, reject) => {
+        timer = setTimeout(() => {
+          if (!acquired) {
+            timedOut = true;
+            // Release this waiter's gate so subsequent waiters are not wedged behind a skipped task.
+            // Because mutexTail chains previous -> gate, later waiters still wait for `previous` to finish.
+            release();
+            reject(new Error('等待其他同步/备份操作超时，请稍后重试'));
+          }
+        }, timeoutMs);
+      });
+      await Promise.race([
+        previous.then(() => {
+          if (!timedOut) {
+            acquired = true;
+          }
+        }),
+        timeoutPromise,
+      ]);
+    } else {
+      await previous;
+      acquired = true;
+    }
+  } finally {
+    if (timer !== null) {
+      clearTimeout(timer);
+      timer = null;
+    }
+  }
+
   try {
     return await task();
   } finally {
@@ -50,7 +89,7 @@ export async function withSyncOperationLock<T>(
   const locks = getWebLocksApi();
 
   if (!locks) {
-    return runWithInProcessMutex(task);
+    return runWithInProcessMutex(task, timeoutMs);
   }
 
   return new Promise<T>((resolve, reject) => {
@@ -90,7 +129,7 @@ export async function withSyncOperationLock<T>(
             return;
           }
           try {
-            const result = await runWithInProcessMutex(task);
+            const result = await runWithInProcessMutex(task, timeoutMs);
             if (!settled) {
               settled = true;
               resolve(result);
@@ -109,7 +148,7 @@ export async function withSyncOperationLock<T>(
         // 部分 WebView 在隐私模式下可能存在 locks 对象但调用抛 SecurityError/NotSupportedError，安全回退为进程内互斥锁
         const name = err instanceof Error ? err.name : '';
         if (name === 'SecurityError' || name === 'NotSupportedError') {
-          runWithInProcessMutex(task).then(
+          runWithInProcessMutex(task, timeoutMs).then(
             (val) => {
               if (!settled) {
                 settled = true;

@@ -223,6 +223,27 @@ function generateSafeBatchId(): string {
   return `batch-${Date.now()}-${Math.floor(Math.random() * 100000)}`;
 }
 
+let copyBatchSequence: number = 0;
+
+function nextCopyUniquePrefix(index: number): string {
+  copyBatchSequence += 1;
+  let token = '';
+  try {
+    const rawUuid = util.generateRandomUUID(true).replace(/[^a-zA-Z0-9]/g, '');
+    if (rawUuid.length >= 8) {
+      token = rawUuid.slice(0, 8).toLowerCase();
+    }
+  } catch (_e) {
+    token = '';
+  }
+  if (!token) {
+    token = Math.floor(Math.random() * 0xffffffff).toString(16).padStart(8, '0');
+  }
+  const seq = String(copyBatchSequence).padStart(4, '0');
+  const idx = String(Math.max(0, Math.floor(index)) + 1).padStart(2, '0');
+  return `${seq}_${idx}_${token}`;
+}
+
 export function copyImageUriToSandboxSubdir(
   ctx: common.UIAbilityContext,
   subdir: string,
@@ -244,9 +265,14 @@ export function copyImageUriToSandboxSubdir(
   const fallbackName = `photo_${String(index + 1).padStart(2, '0')}.${extensionForImageMime(mimeType)}`;
   const sanitized = sanitizeFileName(rawName, fallbackName);
   const hasImageExt = /\.(jpe?g|png|webp|heic|heif|gif|bmp)$/i.test(sanitized);
-  const finalName = hasImageExt
+  const baseWithExt = hasImageExt
     ? sanitized
     : `${sanitized}.${extensionForImageMime(mimeType)}`;
+  const uniquePrefix = nextCopyUniquePrefix(index);
+  const finalName = sanitizeFileName(
+    `${uniquePrefix}_${baseWithExt}`,
+    `${uniquePrefix}_${fallbackName}`,
+  );
 
   const targetDir = `${ctx.cacheDir}/${safeSubdir}/${safeBatch}`;
   ensureDirectoryExists(targetDir);
@@ -1231,6 +1257,26 @@ function buildPromptButtonsTuple(list: promptAction.Button[]): PromptActionButto
   return [capped[0], capped[1], capped[2], capped[3], capped[4], capped[5]];
 }
 
+let activeHarmonyBridgeInstance: NativeHarmonyBridge | null = null;
+
+export function registerActiveHarmonyBridge(bridge: NativeHarmonyBridge | null): void {
+  activeHarmonyBridgeInstance = bridge;
+}
+
+export function unregisterActiveHarmonyBridge(bridge: NativeHarmonyBridge): void {
+  if (activeHarmonyBridgeInstance === bridge) {
+    activeHarmonyBridgeInstance = null;
+  }
+}
+
+export function disposeActiveHarmonyBridge(): void {
+  if (activeHarmonyBridgeInstance !== null) {
+    const bridge = activeHarmonyBridgeInstance;
+    activeHarmonyBridgeInstance = null;
+    bridge.dispose();
+  }
+}
+
 export class NativeHarmonyBridge {
   private readonly controller: webview.WebviewController;
   private readonly base64Helper: util.Base64Helper = new util.Base64Helper();
@@ -1253,6 +1299,24 @@ export class NativeHarmonyBridge {
 
   setShellHost(host: HarmonyShellHost | null): void {
     this.shellHost = host;
+  }
+
+  dispose(): void {
+    const pendingIds: number[] = [];
+    this.activeSuspendRequests.forEach((id: number) => {
+      pendingIds.push(id);
+    });
+    this.activeSuspendRequests.clear();
+    if (!canIUse('SystemCapability.ResourceSchedule.BackgroundTaskManager.TransientTask')) {
+      return;
+    }
+    for (const id of pendingIds) {
+      try {
+        backgroundTaskManager.cancelSuspendDelay(id);
+      } catch (_cancelErr) {
+        // 忽略销毁阶段取消短时任务异常
+      }
+    }
   }
 
   private getContext(): common.UIAbilityContext | null {
@@ -2240,6 +2304,7 @@ export class NativeHarmonyBridge {
     }
 
     const aliasBytes: Uint8Array = this.textEncoder.encodeInto(key);
+    let rawVal: asset.Value | undefined = undefined;
     let copiedSecret: Uint8Array | null = null;
     try {
       const query: asset.AssetMap = new Map<asset.Tag, asset.Value>();
@@ -2254,7 +2319,7 @@ export class NativeHarmonyBridge {
         };
         return JSON.stringify(missing);
       }
-      const rawVal: asset.Value | undefined = rows[0].get(asset.Tag.SECRET);
+      rawVal = rows[0].get(asset.Tag.SECRET);
       if (!(rawVal instanceof Uint8Array)) {
         const empty: HarmonySecretResponse = {
           supported: true,
@@ -2294,6 +2359,9 @@ export class NativeHarmonyBridge {
       };
       return JSON.stringify(fail);
     } finally {
+      if (rawVal instanceof Uint8Array) {
+        rawVal.fill(0);
+      }
       if (copiedSecret !== null) {
         zeroOutBytes(copiedSecret);
       }

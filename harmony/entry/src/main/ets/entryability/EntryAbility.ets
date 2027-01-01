@@ -14,6 +14,7 @@ import { systemShare } from '@kit.ShareKit';
 import {
   applySystemBarStyle,
   copyImageUriToSandboxSubdir,
+  disposeActiveHarmonyBridge,
   inferImageMimeType,
   PENDING_SYSTEM_BAR_DARK_KEY,
   readCurrentFoldCreaseInfo,
@@ -396,6 +397,7 @@ export default class EntryAbility extends UIAbility {
   }
 
   onDestroy(): void {
+    disposeActiveHarmonyBridge();
     this.unbindFoldStatusListener();
     AppStorage.setOrCreate('isAppForeground', false);
     AppStorage.delete('abilityContext');

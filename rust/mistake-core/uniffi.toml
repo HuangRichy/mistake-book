@@ -2,3 +2,7 @@
 package_name = "com.local.mistakebook.core"
 cdylib_name = "mistake_core"
 java_8_compatible = true
+
+[bindings.swift]
+ffi_module_name = "MistakeCoreFFI"
+ffi_module_filename = "MistakeCoreFFI"

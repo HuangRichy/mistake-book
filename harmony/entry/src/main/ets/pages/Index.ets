@@ -8,7 +8,9 @@ import { hilog } from '@kit.PerformanceAnalysisKit';
 import {
   inferImageMimeType,
   NativeHarmonyBridge,
+  registerActiveHarmonyBridge,
   sliceUint8ArrayBuffer,
+  unregisterActiveHarmonyBridge,
 } from '../bridge/NativeHarmonyBridge';
 import {
   APP_STORAGE_FOLD_CREASE_JSON,
@@ -303,10 +305,13 @@ struct Index {
       (dark: boolean) => this.handleExplicitThemeChange(dark),
     );
     this.bridge.setShellHost(hostAdapter);
+    registerActiveHarmonyBridge(this.bridge);
   }
 
   aboutToDisappear(): void {
     this.bridge.setShellHost(null);
+    unregisterActiveHarmonyBridge(this.bridge);
+    this.bridge.dispose();
     try {
       this.controller.deleteJavaScriptRegister('NativeHarmonyKit');
     } catch (_e) {

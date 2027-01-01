@@ -961,6 +961,9 @@ const zhCN = {
   'sync.webdavPass': '应用密码',
   'sync.webdavPassPlaceholder': '建议使用坚果云/NAS 应用专用密码',
   'sync.webdavDir': '远端目录',
+  'sync.webdavAllowLanHttp': '允许局域网明文 HTTP',
+  'sync.webdavAllowLanHttpAria': '允许连接局域网自建明文 HTTP WebDAV 服务',
+  'sync.webdavAllowLanHttpWarning': '警告：明文 HTTP 会以未加密方式传输 WebDAV 账号密码与错题数据，仅建议在可信家庭局域网自建 NAS/WebDAV（10.x / 172.16-31.x / 192.168.x / *.local）时开启。',
   'sync.supabaseHeader': 'Supabase 存储配置',
   'sync.supabaseUrl': 'Project URL',
   'sync.supabaseKey': 'Anon / Service Key',
@@ -1466,6 +1469,7 @@ const zhCN = {
   'settings.harmonyUpdate.sha256Label': '官方 SHA-256',
   'settings.harmonyUpdate.copySha256': '复制校验值',
   'settings.harmonyUpdate.sha256Copied': '已复制 SHA-256 校验值',
+  'settings.harmonyUpdate.sha256CopyFailed': '复制 SHA-256 校验值失败，请手动复制',
   'settings.harmonyUpdate.releaseNotes': '更新说明',
 
   // ---------------- Android 应用内更新 ----------------

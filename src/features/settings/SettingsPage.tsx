@@ -671,6 +671,7 @@ export function SettingsPage({
         setWebdavForm({
           ...DEFAULT_WEBDAV_FORM,
           ...(loadedSync.webdav ?? {}),
+          allowLanHttp: Boolean(loadedSync.webdav?.allowLanHttp),
         });
         setSupabaseForm({
           ...DEFAULT_SUPABASE_FORM,
@@ -721,6 +722,7 @@ export function SettingsPage({
       username: webdavForm.username.trim(),
       password: webdavForm.password,
       remoteDir: webdavForm.remoteDir.trim() || '/MistakeBook',
+      allowLanHttp: Boolean(webdavForm.allowLanHttp),
     },
     supabase: {
       url: supabaseForm.url.trim(),
@@ -1409,17 +1411,37 @@ export function SettingsPage({
     const cleaned = sha256.trim();
     if (!cleaned) return;
     void haptics.selection();
+    let copied = false;
     try {
-      await navigator.clipboard.writeText(cleaned);
+      if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+        await navigator.clipboard.writeText(cleaned);
+        copied = true;
+      }
     } catch {
-      const ta = document.createElement('textarea');
-      ta.value = cleaned;
-      ta.setAttribute('readonly', '');
-      ta.style.cssText = 'position:fixed;opacity:0;pointer-events:none;';
-      document.body.appendChild(ta);
-      ta.select();
-      document.execCommand('copy');
-      ta.remove();
+      copied = false;
+    }
+    if (!copied) {
+      let ta: HTMLTextAreaElement | null = null;
+      try {
+        ta = document.createElement('textarea');
+        ta.value = cleaned;
+        ta.setAttribute('readonly', '');
+        ta.style.cssText = 'position:fixed;opacity:0;pointer-events:none;';
+        document.body.appendChild(ta);
+        ta.select();
+        copied = document.execCommand('copy') === true;
+      } catch {
+        copied = false;
+      } finally {
+        ta?.remove();
+      }
+    }
+    if (!copied) {
+      setPlatformUpdateNotice({
+        type: 'error',
+        text: i18nT('settings.harmonyUpdate.sha256CopyFailed'),
+      });
+      return;
     }
     const copiedMsg = i18nT('settings.harmonyUpdate.sha256Copied');
     if (!(isNativeHarmonyPlatform() && harmonyShowToast(copiedMsg, 2000))) {

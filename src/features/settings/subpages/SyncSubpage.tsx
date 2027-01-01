@@ -11,6 +11,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import { LiquidSegmented } from '../../../components/LiquidSegmented';
+import { PlatformSwitch } from '../../../components/PlatformSwitch';
 import { useI18n } from '../../../i18n';
 import type { SyncLogEntry } from '../../../services/sync';
 import { hasNativeSecretVault } from '../../../services/security/secureSecretStore';
@@ -31,6 +32,7 @@ export interface WebdavFormState {
   username: string;
   password: string;
   remoteDir: string;
+  allowLanHttp: boolean;
 }
 
 export interface SupabaseFormState {
@@ -253,6 +255,27 @@ export function SyncSubpage({
                   }
                   placeholder="/MistakeBook"
                   className="lg-input h-10 px-3 text-[15px]"
+                />
+              </div>
+
+              <div className="lg-list-row justify-between gap-3 py-3">
+                <div className="min-w-0 flex-1">
+                  <div className="lg-row-title">{t('sync.webdavAllowLanHttp')}</div>
+                  <p className="mt-0.5 text-[13px] leading-snug text-[var(--lg-orange)]">
+                    {t('sync.webdavAllowLanHttpWarning')}
+                  </p>
+                </div>
+                <PlatformSwitch
+                  checked={Boolean(webdavForm.allowLanHttp)}
+                  disabled={providerDisabled}
+                  ariaLabel={t('sync.webdavAllowLanHttpAria')}
+                  onChange={(next) => {
+                    void haptics.selection();
+                    onChangeWebdavForm((prev) => ({
+                      ...prev,
+                      allowLanHttp: next,
+                    }));
+                  }}
                 />
               </div>
             </>

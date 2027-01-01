@@ -963,6 +963,9 @@ const zhTW: Record<TranslationKey, string> = {
   'sync.webdavPass': '應用程式密碼',
   'sync.webdavPassPlaceholder': '建議使用堅果雲／NAS 應用程式專用密碼',
   'sync.webdavDir': '遠端目錄',
+  'sync.webdavAllowLanHttp': '允許區域網路明文 HTTP',
+  'sync.webdavAllowLanHttpAria': '允許連線區域網路自建明文 HTTP WebDAV 服務',
+  'sync.webdavAllowLanHttpWarning': '警告：明文 HTTP 會以未加密方式傳輸 WebDAV 帳號密碼與錯題資料，僅建議在可信家庭區域網路自建 NAS／WebDAV（10.x / 172.16-31.x / 192.168.x / *.local）時開啟。',
   'sync.supabaseHeader': 'Supabase 儲存設定',
   'sync.supabaseUrl': 'Project URL',
   'sync.supabaseKey': 'Anon / Service Key',
@@ -1468,6 +1471,7 @@ const zhTW: Record<TranslationKey, string> = {
   'settings.harmonyUpdate.sha256Label': '官方 SHA-256',
   'settings.harmonyUpdate.copySha256': '複製校驗值',
   'settings.harmonyUpdate.sha256Copied': '已複製 SHA-256 校驗值',
+  'settings.harmonyUpdate.sha256CopyFailed': '複製 SHA-256 校驗值失敗，請手動複製',
   'settings.harmonyUpdate.releaseNotes': '更新說明',
 
   // ---------------- Android 應用程式內更新 ----------------

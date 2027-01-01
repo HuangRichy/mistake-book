@@ -469,13 +469,16 @@ pub fn validate_raster_image_bytes(bytes: &[u8]) -> BlobValidationResult {
         };
     }
 
-    // BMP: BM
-    if bytes.len() >= 2 && &bytes[0..2] == b"BM" {
-        return BlobValidationResult {
-            valid: true,
-            mime_type: Some("image/bmp".to_string()),
-            reason: None,
-        };
+    // BMP: BM magic + valid DIB header size at offset 14..18
+    if bytes.len() >= 18 && &bytes[0..2] == b"BM" {
+        let dib_size = u32::from_le_bytes([bytes[14], bytes[15], bytes[16], bytes[17]]);
+        if matches!(dib_size, 12 | 40 | 52 | 56 | 108 | 124) {
+            return BlobValidationResult {
+                valid: true,
+                mime_type: Some("image/bmp".to_string()),
+                reason: None,
+            };
+        }
     }
 
     // ISO-BMFF (HEIC / HEIF / AVIF): `ftyp` at offset 4 with image brand
