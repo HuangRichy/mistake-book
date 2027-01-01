@@ -94,8 +94,9 @@ struct DiagnosticsSettingsView: View {
             .padding(.vertical, 12)
         }
         .background(QuietGlassColors.pageBackground.ignoresSafeArea())
-        .navigationTitle("诊断与离线模型")
+        .navigationTitle("高级与诊断")
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar(.hidden, for: .tabBar)
     }
 
     private func modelRow(for tier: LayoutModelManager.ModelTier) -> some View {

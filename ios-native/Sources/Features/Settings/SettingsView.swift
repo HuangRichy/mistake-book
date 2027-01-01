@@ -5,16 +5,16 @@ import SwiftUI
 /// and honors `AppRouter.pendingSettingsDestination` for deep-linking.
 struct SettingsView: View {
     @Environment(AppRouter.self) private var router
+    @Environment(AppLocalization.self) private var l10n
+    @Environment(\.colorScheme) private var colorScheme
     @State private var navigationPath: [AppRouter.SettingsDestination] = []
     @State private var core = MistakeCoreService.shared
     @State private var signer = IosSignerService.shared
     @State private var layoutModels = LayoutModelManager.shared
 
-    @AppStorage(SettingsPreferenceKeys.appearanceMode)
+    @AppStorage(AppPreferenceKeys.appearanceMode)
     private var appearanceModeRaw: String = AppearanceMode.system.rawValue
-    @AppStorage(SettingsPreferenceKeys.appLocale)
-    private var appLocaleRaw: String = AppLocaleOption.zhHans.rawValue
-    @AppStorage(SettingsPreferenceKeys.printFilenameTemplate)
+    @AppStorage(AppPreferenceKeys.printFilenameTemplate)
     private var printFilenameTemplate: String = PrintFilenameTemplateHelper.defaultTemplate
     @AppStorage(SettingsPreferenceKeys.useOpenAICompatible)
     private var useOpenAICompatible: Bool = false
@@ -25,12 +25,14 @@ struct SettingsView: View {
         NavigationStack(path: $navigationPath) {
             ScrollView {
                 VStack(spacing: 16) {
-                    // Group 1: Preferences
+                    // Group 1: Appearance & Language, Print & PDF Export
                     SettingsGroupCard {
                         SettingsRowButton(
                             icon: "circle.lefthalf.filled",
-                            tint: Color(red: 0.25, green: 0.45, blue: 0.72),
-                            title: "外观与语言",
+                            tint: colorScheme == .dark
+                                ? Color(red: 0.231, green: 0.510, blue: 0.965) // #3B82F6
+                                : Color(red: 0.102, green: 0.427, blue: 1.000), // #1A6DFF
+                            title: l10n.t("settings.appearance_language"),
                             subtitle: appearanceAndLocaleSummary
                         ) {
                             navigationPath.append(.appearance)
@@ -40,20 +42,24 @@ struct SettingsView: View {
 
                         SettingsRowButton(
                             icon: "printer",
-                            tint: Color(red: 0.36, green: 0.44, blue: 0.56),
-                            title: "打印命名模板",
+                            tint: colorScheme == .dark
+                                ? Color(red: 0.984, green: 0.573, blue: 0.235) // #FB923C
+                                : Color(red: 0.976, green: 0.451, blue: 0.086), // #F97316
+                            title: l10n.t("settings.print_export"),
                             subtitle: PrintFilenameTemplateHelper.humanReadableSummary(for: printFilenameTemplate)
                         ) {
-                            navigationPath.append(.appearance)
+                            navigationPath.append(.printExport)
                         }
                     }
 
-                    // Group 2: AI & Sync
+                    // Group 2: AI Models, Cloud Sync
                     SettingsGroupCard {
                         SettingsRowButton(
                             icon: "sparkles",
-                            tint: Color(red: 0.08, green: 0.44, blue: 0.78),
-                            title: "AI 模型与识别",
+                            tint: colorScheme == .dark
+                                ? Color(red: 0.655, green: 0.545, blue: 0.980) // #A78BFA
+                                : Color(red: 0.545, green: 0.361, blue: 0.965), // #8B5CF6
+                            title: l10n.t("settings.ai_models"),
                             subtitle: aiSummary
                         ) {
                             navigationPath.append(.aiModels)
@@ -63,53 +69,61 @@ struct SettingsView: View {
 
                         SettingsRowButton(
                             icon: "icloud",
-                            tint: Color(red: 0.19, green: 0.53, blue: 0.47),
-                            title: "云同步",
+                            tint: colorScheme == .dark
+                                ? Color(red: 0.133, green: 0.827, blue: 0.933) // #22D3EE
+                                : Color(red: 0.024, green: 0.714, blue: 0.831), // #06B6D4
+                            title: l10n.t("settings.cloud_sync"),
                             subtitle: syncSummary
                         ) {
                             navigationPath.append(.sync)
                         }
-
-                        SettingsRowDivider()
-
-                        SettingsRowButton(
-                            icon: "archivebox",
-                            tint: Color(red: 0.55, green: 0.44, blue: 0.30),
-                            title: "数据与备份",
-                            subtitle: "\(core.questions.count) 道错题 · \(core.folders.count) 个文件夹"
-                        ) {
-                            navigationPath.append(.backup)
-                        }
                     }
 
-                    // Group 3: Signing & Diagnostics
+                    // Group 3: Data & Offline Backup, Advanced & Diagnostics, Signing & Updates
                     SettingsGroupCard {
                         SettingsRowButton(
-                            icon: "signature",
-                            tint: Color(red: 0.43, green: 0.38, blue: 0.68),
-                            title: "自签名与更新",
-                            subtitle: signingSummary,
-                            badgeText: signer.needsAutoRenew ? "即将过期" : nil,
-                            badgeColor: QuietGlassColors.amberBannerText,
-                            badgeBackground: QuietGlassColors.amberBannerBg
+                            icon: "archivebox",
+                            tint: colorScheme == .dark
+                                ? Color(red: 0.204, green: 0.827, blue: 0.600) // #34D399
+                                : Color(red: 0.063, green: 0.725, blue: 0.506), // #10B981
+                            title: l10n.t("settings.data_backup"),
+                            subtitle: l10n.format("settings.data_backup_summary", core.questions.count, core.folders.count)
                         ) {
-                            navigationPath.append(.signing)
+                            navigationPath.append(.backup)
                         }
 
                         SettingsRowDivider()
 
                         SettingsRowButton(
                             icon: "cpu",
-                            tint: Color(red: 0.32, green: 0.48, blue: 0.54),
-                            title: "诊断与离线模型",
+                            tint: colorScheme == .dark
+                                ? Color(red: 0.580, green: 0.639, blue: 0.722) // #94A3B8
+                                : Color(red: 0.392, green: 0.455, blue: 0.545), // #64748B
+                            title: l10n.t("settings.diagnostics"),
                             subtitle: diagnosticsSummary
                         ) {
                             navigationPath.append(.diagnostics)
                         }
+
+                        SettingsRowDivider()
+
+                        SettingsRowButton(
+                            icon: "signature",
+                            tint: colorScheme == .dark
+                                ? Color(red: 0.506, green: 0.549, blue: 0.973) // #818CF8
+                                : Color(red: 0.310, green: 0.275, blue: 0.898), // #4F46E5
+                            title: l10n.t("settings.signing_update"),
+                            subtitle: signingSummary,
+                            badgeText: signer.needsAutoRenew ? l10n.t("settings.signing_expiring_badge") : nil,
+                            badgeColor: QuietGlassColors.amberBannerText,
+                            badgeBackground: QuietGlassColors.amberBannerBg
+                        ) {
+                            navigationPath.append(.signing)
+                        }
                     }
 
                     // Subtle version footer
-                    Text("错题本 Native v\(IosSignerService.currentAppVersion) · Core \(coreVersion())")
+                    Text("\(l10n.t("app.name")) Native v\(IosSignerService.currentAppVersion) · Core \(coreVersion())")
                         .font(.footnote)
                         .foregroundStyle(QuietGlassColors.inkSecondary)
                         .padding(.top, 4)
@@ -119,12 +133,14 @@ struct SettingsView: View {
                 .padding(.top, 8)
             }
             .background(QuietGlassColors.pageBackground.ignoresSafeArea())
-            .navigationTitle("设置")
+            .navigationTitle(l10n.t("settings.title"))
             .navigationBarTitleDisplayMode(.large)
             .navigationDestination(for: AppRouter.SettingsDestination.self) { destination in
                 switch destination {
                 case .appearance:
                     AppearanceLanguageSettingsView()
+                case .printExport:
+                    PrintExportSettingsView()
                 case .aiModels:
                     AiModelsSettingsView()
                 case .sync:
@@ -156,7 +172,7 @@ struct SettingsView: View {
 
     private var appearanceAndLocaleSummary: String {
         let mode = AppearanceMode(rawValue: appearanceModeRaw) ?? .system
-        let locale = AppLocaleOption(rawValue: appLocaleRaw) ?? .zhHans
+        let locale = AppLocaleOption(rawValue: l10n.languageCode) ?? .zhHans
         return "\(mode.displayName) · \(locale.shortLabel)"
     }
 
@@ -164,16 +180,16 @@ struct SettingsView: View {
         let hasGemini = KeychainVault.shared.has(.geminiApiKey)
         let hasOpenAI = KeychainVault.shared.has(.openaiApiKey)
         if useOpenAICompatible {
-            return hasOpenAI ? "OpenAI 兼容 · 密钥已配置" : "OpenAI 兼容 · 未配置密钥"
+            return hasOpenAI ? l10n.t("settings.ai_openai_ok") : l10n.t("settings.ai_openai_missing")
         }
-        return hasGemini ? "Gemini (\(defaultGeminiModel())) · 密钥已配置" : "尚未配置 API Key"
+        return hasGemini ? l10n.format("settings.ai_gemini_ok", defaultGeminiModel()) : l10n.t("settings.ai_key_missing")
     }
 
     private var syncSummary: String {
         let settings = core.getSyncSettings()
         switch settings.activeProvider {
         case .none:
-            return "未启用"
+            return l10n.t("settings.sync_none")
         case .webDav:
             return "WebDAV"
         case .supabase:
@@ -183,27 +199,27 @@ struct SettingsView: View {
 
     private var signingSummary: String {
         if let days = signer.certDaysRemaining {
-            return "证书剩余约 \(days) 天"
+            return l10n.format("settings.signing_days_remaining", days)
         }
         if let id = signer.savedAppleIDHint, !id.isEmpty {
             return id
         }
-        return "7 天免费签名与官方更新"
+        return l10n.t("settings.signing_summary_default")
     }
 
     private var diagnosticsSummary: String {
         let activeTier = layoutModels.selectedTier
-        let state = layoutModels.isDownloaded(activeTier) ? "已下载" : "未下载"
-        return "版面模型 \(activeTier.shortName) · \(state)"
+        let state = layoutModels.isDownloaded(activeTier) ? l10n.t("settings.model_downloaded") : l10n.t("settings.model_not_downloaded")
+        return l10n.format("settings.diagnostics_summary", activeTier.shortName, state)
     }
 }
 
 // MARK: - Shared Non-Secret Preference Keys & Helpers
 
 enum SettingsPreferenceKeys {
-    static let appearanceMode = "mb.settings.appearanceMode"
-    static let appLocale = "mb.settings.appLocale"
-    static let printFilenameTemplate = "mb.settings.printFilenameTemplate"
+    static let appearanceMode = AppPreferenceKeys.appearanceMode
+    static let appLocale = AppPreferenceKeys.appLocale
+    static let printFilenameTemplate = AppPreferenceKeys.printFilenameTemplate
     static let useOpenAICompatible = "mb.settings.useOpenAICompatible"
     static let geminiModelId = "mb.settings.geminiModelId"
     static let gemma4ModelId = "mb.settings.gemma4ModelId"
@@ -375,11 +391,12 @@ struct SettingsRowDivider: View {
 struct SettingsTintedIcon: View {
     let systemName: String
     let tint: Color
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         ZStack {
             RoundedRectangle(cornerRadius: 9, style: .continuous)
-                .fill(tint.opacity(0.11))
+                .fill(tint.opacity(colorScheme == .dark ? 0.18 : 0.12))
                 .frame(width: 32, height: 32)
             Image(systemName: systemName)
                 .font(.system(size: 15, weight: .medium))

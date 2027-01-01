@@ -15,6 +15,7 @@ public final class AppRouter {
 
     public enum SettingsDestination: String, Hashable {
         case appearance
+        case printExport
         case aiModels
         case sync
         case backup

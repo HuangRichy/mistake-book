@@ -3,6 +3,7 @@ import SwiftUI
 struct RootTabView: View {
     @Environment(AppRouter.self) private var router
     @Environment(MistakeCoreService.self) private var core
+    @Environment(AppLocalization.self) private var l10n
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.verticalSizeClass) private var verticalSizeClass
 
@@ -37,6 +38,7 @@ struct RootTabView: View {
             PrintWorkbenchView(questionIds: router.printQuestionIds)
                 .environment(router)
                 .environment(core)
+                .environment(l10n)
         }
         .sheet(
             isPresented: Binding(
@@ -62,16 +64,17 @@ struct RootTabView: View {
                         router.pendingRestoreURL = nil
                     }
                 )
+                .environment(l10n)
                 .presentationDetents([.medium])
                 .presentationDragIndicator(.visible)
                 .interactiveDismissDisabled(isRestoring)
             }
         }
         .alert(
-            NSLocalizedString("restore.title", comment: ""),
+            l10n.t("restore.title"),
             isPresented: $showRestoreResultAlert
         ) {
-            Button(NSLocalizedString("common.confirm", comment: ""), role: .cancel) {}
+            Button(l10n.t("common.confirm"), role: .cancel) {}
         } message: {
             Text(restoreResultMessage ?? "")
         }
@@ -100,6 +103,7 @@ struct RootTabView: View {
                 }
                 .tag(AppRouter.MainTab.settings)
         }
+        .id(l10n.languageCode)
     }
 
     private var iPadSplitLayout: some View {
@@ -112,7 +116,7 @@ struct RootTabView: View {
                     .tag(tab)
             }
             .listStyle(.sidebar)
-            .navigationTitle(NSLocalizedString("app.name", comment: ""))
+            .navigationTitle(l10n.t("app.name"))
         } detail: {
             activeTabContent(router.selectedTab)
         }
@@ -147,7 +151,7 @@ struct RootTabView: View {
                         Text(tabTitle(tab))
                             .font(.system(size: 10, weight: isActive ? .semibold : .medium))
                     }
-                    .foregroundStyle(isActive ? QuietGlassColors.accentBlue : QuietGlassColors.inkSecondary)
+                    .foregroundStyle(isActive ? QuietGlassColors.accentText : QuietGlassColors.inkSecondary)
                     .frame(width: 58, height: 54)
                     .background(
                         isActive ? QuietGlassColors.accentBlueSoft : Color.clear,
@@ -180,11 +184,11 @@ struct RootTabView: View {
     private func tabTitle(_ tab: AppRouter.MainTab) -> String {
         switch tab {
         case .capture:
-            return NSLocalizedString("tab.capture", comment: "")
+            return l10n.t("tab.capture")
         case .library:
-            return NSLocalizedString("tab.library", comment: "")
+            return l10n.t("tab.library")
         case .settings:
-            return NSLocalizedString("tab.settings", comment: "")
+            return l10n.t("tab.settings")
         }
     }
 
@@ -211,8 +215,7 @@ struct RootTabView: View {
                 from: url,
                 allowPartialMissingBlobs: allowPartial
             )
-            let fmt = NSLocalizedString("restore.success", comment: "")
-            restoreResultMessage = String(format: fmt, report.addedQuestions, report.updatedQuestions)
+            restoreResultMessage = l10n.format("restore.success", report.addedQuestions, report.updatedQuestions)
             router.pendingRestoreURL = nil
             router.selectedTab = .library
             showRestoreResultAlert = true
@@ -229,6 +232,8 @@ private struct PendingRestoreSheet: View {
     let onImport: (Bool) async -> Void
     let onSkip: () -> Void
 
+    @Environment(AppLocalization.self) private var l10n
+
     var body: some View {
         NavigationStack {
             VStack(alignment: .leading, spacing: 18) {
@@ -242,7 +247,7 @@ private struct PendingRestoreSheet: View {
                             .foregroundStyle(QuietGlassColors.accentBlue)
                     }
                     VStack(alignment: .leading, spacing: 4) {
-                        Text(NSLocalizedString("restore.title", comment: ""))
+                        Text(l10n.t("restore.title"))
                             .font(.headline)
                             .foregroundStyle(QuietGlassColors.inkPrimary)
                         Text(url.lastPathComponent)
@@ -253,15 +258,10 @@ private struct PendingRestoreSheet: View {
                     }
                 }
 
-                Text(
-                    String(
-                        format: NSLocalizedString("restore.message", comment: ""),
-                        url.lastPathComponent
-                    )
-                )
-                .font(.subheadline)
-                .foregroundStyle(QuietGlassColors.inkSecondary)
-                .fixedSize(horizontal: false, vertical: true)
+                Text(l10n.format("restore.message", url.lastPathComponent))
+                    .font(.subheadline)
+                    .foregroundStyle(QuietGlassColors.inkSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
 
                 if let errorMessage, !errorMessage.isEmpty {
                     Text(errorMessage)
@@ -287,14 +287,14 @@ private struct PendingRestoreSheet: View {
                                     .tint(.white)
                                     .padding(.trailing, 4)
                             }
-                            Text(NSLocalizedString("restore.import_now", comment: ""))
+                            Text(l10n.t("restore.import_now"))
                                 .fontWeight(.semibold)
                         }
                         .frame(maxWidth: .infinity)
                         .frame(height: 50)
                         .background(QuietGlassColors.accentBlue)
                         .foregroundStyle(.white)
-                        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                        .clipShape(Capsule())
                     }
                     .disabled(isRestoring)
 
@@ -302,19 +302,19 @@ private struct PendingRestoreSheet: View {
                         Button {
                             Task { await onImport(true) }
                         } label: {
-                            Text(NSLocalizedString("restore.import_partial", comment: ""))
+                            Text(l10n.t("restore.import_partial"))
                                 .font(.subheadline.weight(.medium))
                                 .frame(maxWidth: .infinity)
                                 .frame(height: 44)
-                                .background(QuietGlassColors.noteSurface)
+                                .background(QuietGlassColors.secondaryButtonFill)
                                 .foregroundStyle(QuietGlassColors.inkPrimary)
-                                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                                .clipShape(Capsule())
                         }
                         .disabled(isRestoring)
                     }
 
                     Button(action: onSkip) {
-                        Text(NSLocalizedString("restore.skip", comment: ""))
+                        Text(l10n.t("restore.skip"))
                             .font(.subheadline)
                             .foregroundStyle(QuietGlassColors.inkSecondary)
                             .frame(maxWidth: .infinity)

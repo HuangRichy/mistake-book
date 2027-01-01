@@ -8,6 +8,7 @@ struct QuestionCardView: View {
     let isSelected: Bool
 
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(AppLocalization.self) private var l10n
     @State private var previewImage: UIImage?
     @State private var islandHeight: CGFloat = 56
 
@@ -65,9 +66,9 @@ struct QuestionCardView: View {
                     .foregroundStyle(isSelected ? QuietGlassColors.accentBlue : QuietGlassColors.inkSecondary)
             }
 
-            Text(question.subject.isEmpty ? NSLocalizedString("library.unfiled", comment: "") : question.subject)
+            Text(question.subject.isEmpty ? l10n.t("library.unfiled") : question.subject)
                 .font(.caption.weight(.semibold))
-                .foregroundStyle(QuietGlassColors.accentBlue)
+                .foregroundStyle(QuietGlassColors.accentText)
                 .padding(.horizontal, 9)
                 .padding(.vertical, 4)
                 .background(QuietGlassColors.accentBlueSoft, in: Capsule())

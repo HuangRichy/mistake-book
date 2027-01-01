@@ -6,6 +6,7 @@ struct QuestionDetailView: View {
 
     @Environment(MistakeCoreService.self) private var core
     @Environment(AppRouter.self) private var router
+    @Environment(AppLocalization.self) private var l10n
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dismiss) private var dismiss
 
@@ -34,9 +35,9 @@ struct QuestionDetailView: View {
                         metaHeader(question)
 
                         Picker("", selection: $activePane) {
-                            Text(NSLocalizedString("library.rendered_content", comment: ""))
+                            Text(l10n.t("library.rendered_content"))
                                 .tag(DetailPane.rendered)
-                            Text(NSLocalizedString("library.original_image", comment: ""))
+                            Text(l10n.t("library.original_image"))
                                 .tag(DetailPane.original)
                         }
                         .pickerStyle(.segmented)
@@ -50,7 +51,7 @@ struct QuestionDetailView: View {
                         if let note = question.userNote?.trimmingCharacters(in: .whitespacesAndNewlines),
                            !note.isEmpty {
                             infoCard(
-                                title: NSLocalizedString("library.user_note", comment: ""),
+                                title: l10n.t("library.user_note"),
                                 icon: "note.text",
                                 surface: QuietGlassColors.noteSurface
                             ) {
@@ -64,7 +65,7 @@ struct QuestionDetailView: View {
                         if let analysis = question.aiAnalysis?.trimmingCharacters(in: .whitespacesAndNewlines),
                            !analysis.isEmpty {
                             infoCard(
-                                title: NSLocalizedString("library.ai_analysis", comment: ""),
+                                title: l10n.t("library.ai_analysis"),
                                 icon: "sparkles",
                                 surface: QuietGlassColors.cardBackground
                             ) {
@@ -86,30 +87,33 @@ struct QuestionDetailView: View {
                 }
                 .sheet(isPresented: $isEditSheetPresented) {
                     QuestionEditSheet(question: question)
+                        .environment(core)
+                        .environment(l10n)
                 }
                 .confirmationDialog(
-                    NSLocalizedString("library.delete_confirm_title", comment: ""),
+                    l10n.t("library.delete_confirm_title"),
                     isPresented: $showDeleteConfirm,
                     titleVisibility: .visible
                 ) {
-                    Button(NSLocalizedString("common.delete", comment: ""), role: .destructive) {
+                    Button(l10n.t("common.delete"), role: .destructive) {
                         try? core.deleteQuestions(ids: [question.id])
                         dismiss()
                     }
-                    Button(NSLocalizedString("common.cancel", comment: ""), role: .cancel) {}
+                    Button(l10n.t("common.cancel"), role: .cancel) {}
                 }
             } else {
                 ContentUnavailableView(
-                    NSLocalizedString("library.empty_title", comment: ""),
+                    l10n.t("library.empty_title"),
                     systemImage: "doc.questionmark"
                 )
             }
         }
-        .navigationTitle(NSLocalizedString("library.detail_title", comment: ""))
+        .navigationTitle(l10n.t("library.detail_title"))
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar(.hidden, for: .tabBar)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
-                Button(NSLocalizedString("common.edit", comment: "")) {
+                Button(l10n.t("common.edit")) {
                     isEditSheetPresented = true
                 }
                 .disabled(question == nil)
@@ -182,7 +186,7 @@ struct QuestionDetailView: View {
                     .scaledToFit()
                     .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
             } else {
-                Text(NSLocalizedString("common.loading", comment: ""))
+                Text(l10n.t("common.loading"))
                     .font(.subheadline)
                     .foregroundStyle(QuietGlassColors.inkSecondary)
             }
@@ -271,13 +275,13 @@ struct QuestionDetailView: View {
             Button {
                 router.openPrintPreview(questionIds: [question.id])
             } label: {
-                Label(NSLocalizedString("library.print_this", comment: ""), systemImage: "printer")
+                Label(l10n.t("library.print_this"), systemImage: "printer")
                     .font(.subheadline.weight(.semibold))
                     .frame(maxWidth: .infinity)
                     .frame(height: 48)
                     .background(QuietGlassColors.accentBlue)
                     .foregroundStyle(.white)
-                    .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    .clipShape(Capsule())
             }
 
             Button(role: .destructive) {
@@ -288,7 +292,7 @@ struct QuestionDetailView: View {
                     .frame(width: 48, height: 48)
                     .background(QuietGlassColors.dangerSoft)
                     .foregroundStyle(QuietGlassColors.danger)
-                    .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    .clipShape(Circle())
             }
         }
     }
@@ -311,6 +315,7 @@ private struct QuestionEditSheet: View {
     let question: MistakeQuestion
 
     @Environment(MistakeCoreService.self) private var core
+    @Environment(AppLocalization.self) private var l10n
     @Environment(\.dismiss) private var dismiss
 
     @State private var subject: String
@@ -333,28 +338,28 @@ private struct QuestionEditSheet: View {
     var body: some View {
         NavigationStack {
             Form {
-                Section(NSLocalizedString("library.subject", comment: "")) {
-                    TextField(NSLocalizedString("library.subject", comment: ""), text: $subject)
-                    Picker(NSLocalizedString("library.move_to_folder", comment: ""), selection: $selectedFolderId) {
-                        Text(NSLocalizedString("library.unfiled", comment: ""))
+                Section(l10n.t("library.subject")) {
+                    TextField(l10n.t("library.subject"), text: $subject)
+                    Picker(l10n.t("library.move_to_folder"), selection: $selectedFolderId) {
+                        Text(l10n.t("library.unfiled"))
                             .tag(Optional<String>.none)
                         ForEach(core.folders, id: \.id) { folder in
                             Text(folder.name).tag(Optional(folder.id))
                         }
                     }
-                    TextField(NSLocalizedString("library.tags_placeholder", comment: ""), text: $tagsText)
+                    TextField(l10n.t("library.tags_placeholder"), text: $tagsText)
                 }
 
-                Section(NSLocalizedString("library.user_note", comment: "")) {
+                Section(l10n.t("library.user_note")) {
                     TextField(
-                        NSLocalizedString("library.add_note_placeholder", comment: ""),
+                        l10n.t("library.add_note_placeholder"),
                         text: $userNote,
                         axis: .vertical
                     )
                     .lineLimit(3...6)
                 }
 
-                Section(NSLocalizedString("library.answer_space", comment: "")) {
+                Section(l10n.t("library.answer_space")) {
                     HStack {
                         Slider(value: $answerSpaceMm, in: 0...120, step: 5)
                         Text("\(Int(answerSpaceMm.rounded())) mm")
@@ -364,22 +369,22 @@ private struct QuestionEditSheet: View {
                     }
                 }
 
-                Section(NSLocalizedString("library.rendered_content", comment: "")) {
+                Section(l10n.t("library.rendered_content")) {
                     TextEditor(text: $markdownContent)
                         .font(.system(.footnote, design: .monospaced))
                         .frame(minHeight: 160)
                 }
             }
-            .navigationTitle(NSLocalizedString("common.edit", comment: ""))
+            .navigationTitle(l10n.t("common.edit"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button(NSLocalizedString("common.cancel", comment: "")) {
+                    Button(l10n.t("common.cancel")) {
                         dismiss()
                     }
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button(NSLocalizedString("common.save", comment: "")) {
+                    Button(l10n.t("common.save")) {
                         saveChanges()
                     }
                     .fontWeight(.semibold)

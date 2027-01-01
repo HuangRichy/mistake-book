@@ -99,6 +99,7 @@ struct MaskEraserView: View {
             }
             .navigationTitle("手写擦除")
             .navigationBarTitleDisplayMode(.inline)
+            .toolbar(.hidden, for: .tabBar)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("取消") { dismiss() }

@@ -91,6 +91,7 @@ public struct PrintWorkbenchView: View {
                 }
             }
         }
+        .toolbar(.hidden, for: .tabBar)
         .onAppear {
             if selectedIds.isEmpty {
                 let validExisting = Set(coreService.questions.map(\.id))

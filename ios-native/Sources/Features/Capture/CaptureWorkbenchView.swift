@@ -6,6 +6,7 @@ import UIKit
 /// Zero-arg `init()` exported to `RootTabView`. NO top-right `⋮` button.
 struct CaptureWorkbenchView: View {
     @Environment(AppRouter.self) private var router
+    @Environment(AppLocalization.self) private var l10n
     @Environment(\.colorScheme) private var colorScheme
 
     @State private var draftStore = CaptureDraftStore.shared
@@ -51,7 +52,7 @@ struct CaptureWorkbenchView: View {
                 }
             }
             .background(QuietGlassColors.pageBackground.ignoresSafeArea())
-            .navigationTitle("拍题")
+            .navigationTitle(l10n.t("capture.title"))
             .navigationBarTitleDisplayMode(.large)
             .toolbar {
                 if showingDraftWorkspace && !draftStore.pages.isEmpty {

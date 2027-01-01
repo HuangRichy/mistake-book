@@ -4,7 +4,7 @@ import UIKit
 /// Quiet Glass design tokens with automatic Light / Dark OLED adaptation.
 ///
 /// Light palette:
-/// - Page: `#F5F6F8`, Card: `#FFFFFF`, Ink: `#14171F`, Blue: `#0066CC`
+/// - Page: `#F5F6F8`, Card: `#FFFFFF`, Ink: `#14171F`, Primary Blue: `#1A6DFF`, Text Blue: `#0066CC`
 /// Dark OLED palette:
 /// - Page: `#000000`, Card: `#15171C`, Ink: `#F5F7FA`, Blue: `#3B82F6`
 public enum QuietGlassColors {
@@ -12,11 +12,13 @@ public enum QuietGlassColors {
     public static let cardBackground = dynamicColor(light: 0xFFFFFF, dark: 0x15171C)
     public static let inkPrimary = dynamicColor(light: 0x14171F, dark: 0xF5F7FA)
     public static let inkSecondary = dynamicColor(light: 0x646B78, dark: 0x9CA3AF)
-    public static let accentBlue = dynamicColor(light: 0x0066CC, dark: 0x3B82F6)
+    public static let accentBlue = dynamicColor(light: 0x1A6DFF, dark: 0x3B82F6)
+    public static let accentText = dynamicColor(light: 0x0066CC, dark: 0x3B82F6)
     public static let accentBlueSoft = dynamicColor(
-        light: 0x0066CC, lightAlpha: 0.10,
+        light: 0x1A6DFF, lightAlpha: 0.11,
         dark: 0x3B82F6, darkAlpha: 0.18
     )
+    public static let secondaryButtonFill = dynamicColor(light: 0xF2F4F7, dark: 0x23262F)
     public static let noteSurface = dynamicColor(light: 0xF1F3F6, dark: 0x1F222A)
     public static let amberBannerBg = dynamicColor(light: 0xFFF6E5, dark: 0x2B200D)
     public static let amberBannerText = dynamicColor(light: 0x9A5B00, dark: 0xFBBF24)

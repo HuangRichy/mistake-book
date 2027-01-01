@@ -3,6 +3,7 @@ import SwiftUI
 struct LibraryView: View {
     @Environment(MistakeCoreService.self) private var core
     @Environment(AppRouter.self) private var router
+    @Environment(AppLocalization.self) private var l10n
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
 
     @State private var searchText: String = ""
@@ -30,7 +31,6 @@ struct LibraryView: View {
                         headerSection
                         searchBar
                         subjectFilterRow
-                        folderFilterRow
 
                         if filteredQuestions.isEmpty {
                             emptyStateCard
@@ -67,33 +67,31 @@ struct LibraryView: View {
                         createFolder(name: name)
                     }
                 )
+                .environment(l10n)
                 .presentationDetents([.medium])
                 .presentationDragIndicator(.visible)
             }
             .confirmationDialog(
-                NSLocalizedString("library.delete_confirm_title", comment: ""),
+                l10n.t("library.delete_confirm_title"),
                 isPresented: $showDeleteConfirm,
                 titleVisibility: .visible
             ) {
                 Button(
-                    String(
-                        format: NSLocalizedString("library.delete_confirm_message", comment: ""),
-                        selectedIds.count
-                    ),
+                    l10n.format("library.delete_confirm_message", selectedIds.count),
                     role: .destructive
                 ) {
                     try? core.deleteQuestions(ids: Array(selectedIds))
                     exitSelectionMode()
                 }
-                Button(NSLocalizedString("common.cancel", comment: ""), role: .cancel) {}
+                Button(l10n.t("common.cancel"), role: .cancel) {}
             }
-            .alert(NSLocalizedString("library.new_folder", comment: ""), isPresented: $showNewFolderAlert) {
-                TextField(NSLocalizedString("library.folder_name", comment: ""), text: $newFolderName)
-                Button(NSLocalizedString("common.save", comment: "")) {
+            .alert(l10n.t("library.new_folder"), isPresented: $showNewFolderAlert) {
+                TextField(l10n.t("library.folder_name"), text: $newFolderName)
+                Button(l10n.t("common.save")) {
                     createFolder(name: newFolderName)
                     newFolderName = ""
                 }
-                Button(NSLocalizedString("common.cancel", comment: ""), role: .cancel) {
+                Button(l10n.t("common.cancel"), role: .cancel) {
                     newFolderName = ""
                 }
             }
@@ -102,47 +100,130 @@ struct LibraryView: View {
 
     // MARK: - Header & Filters (NO top-right ⋮ button)
 
+    private var activeFolderTitle: String {
+        if filterUnfiledOnly {
+            return l10n.t("library.unfiled")
+        }
+        if let selectedFolderId,
+           let folder = core.folders.first(where: { $0.id == selectedFolderId }) {
+            return folder.name
+        }
+        return l10n.t("library.all_mistakes")
+    }
+
     private var headerSection: some View {
-        HStack(alignment: .firstTextBaseline) {
-            Text(NSLocalizedString("library.title", comment: ""))
-                .font(.largeTitle.weight(.bold))
-                .foregroundStyle(QuietGlassColors.inkPrimary)
-
-            Spacer()
-
-            if !filteredQuestions.isEmpty || isSelecting {
-                if isSelecting {
-                    Button(
-                        selectedIds.count == filteredQuestions.count
-                            ? NSLocalizedString("library.deselect_all", comment: "")
-                            : NSLocalizedString("library.select_all", comment: "")
-                    ) {
-                        if selectedIds.count == filteredQuestions.count {
-                            selectedIds.removeAll()
-                        } else {
-                            selectedIds = Set(filteredQuestions.map(\.id))
-                        }
+        HStack(alignment: .center, spacing: 10) {
+            Menu {
+                Button {
+                    selectedFolderId = nil
+                    filterUnfiledOnly = false
+                } label: {
+                    if selectedFolderId == nil && !filterUnfiledOnly {
+                        Label(l10n.t("library.all_mistakes"), systemImage: "checkmark")
+                    } else {
+                        Label(l10n.t("library.all_mistakes"), systemImage: "tray.full")
                     }
-                    .font(.subheadline.weight(.medium))
-                    .foregroundStyle(QuietGlassColors.accentBlue)
-                    .padding(.trailing, 8)
                 }
 
-                Button(
-                    isSelecting
-                        ? NSLocalizedString("common.done", comment: "")
-                        : NSLocalizedString("library.select", comment: "")
-                ) {
-                    withAnimation(.snappy(duration: 0.22)) {
-                        if isSelecting {
-                            exitSelectionMode()
-                        } else {
-                            isSelecting = true
+                Button {
+                    selectedFolderId = nil
+                    filterUnfiledOnly = true
+                } label: {
+                    if filterUnfiledOnly {
+                        Label(l10n.t("library.unfiled"), systemImage: "checkmark")
+                    } else {
+                        Label(l10n.t("library.unfiled"), systemImage: "folder.badge.questionmark")
+                    }
+                }
+
+                if !core.folders.isEmpty {
+                    Divider()
+                    ForEach(core.folders, id: \.id) { folder in
+                        Button {
+                            selectedFolderId = folder.id
+                            filterUnfiledOnly = false
+                        } label: {
+                            if selectedFolderId == folder.id && !filterUnfiledOnly {
+                                Label(folder.name, systemImage: "checkmark")
+                            } else {
+                                Label(folder.name, systemImage: "folder")
+                            }
                         }
+                    }
+                }
+
+                Divider()
+
+                Button {
+                    showNewFolderAlert = true
+                } label: {
+                    Label(l10n.t("library.new_folder"), systemImage: "folder.badge.plus")
+                }
+            } label: {
+                HStack(spacing: 6) {
+                    Text(activeFolderTitle)
+                        .font(.largeTitle.weight(.bold))
+                        .foregroundStyle(QuietGlassColors.inkPrimary)
+                        .lineLimit(1)
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 16, weight: .bold))
+                        .foregroundStyle(QuietGlassColors.inkSecondary)
+                }
+            }
+            .buttonStyle(.plain)
+
+            Spacer(minLength: 8)
+
+            if isSelecting {
+                Button(
+                    selectedIds.count == filteredQuestions.count
+                        ? l10n.t("library.deselect_all")
+                        : l10n.t("library.select_all")
+                ) {
+                    if selectedIds.count == filteredQuestions.count {
+                        selectedIds.removeAll()
+                    } else {
+                        selectedIds = Set(filteredQuestions.map(\.id))
+                    }
+                }
+                .font(.subheadline.weight(.medium))
+                .foregroundStyle(QuietGlassColors.accentText)
+
+                Button(l10n.t("common.done")) {
+                    withAnimation(.snappy(duration: 0.22)) {
+                        exitSelectionMode()
                     }
                 }
                 .font(.subheadline.weight(.semibold))
-                .foregroundStyle(QuietGlassColors.accentBlue)
+                .foregroundStyle(QuietGlassColors.accentText)
+            } else {
+                if !filteredQuestions.isEmpty {
+                    Button(l10n.t("library.select")) {
+                        withAnimation(.snappy(duration: 0.22)) {
+                            isSelecting = true
+                        }
+                    }
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(QuietGlassColors.accentText)
+                }
+
+                Button {
+                    let ids = filteredQuestions.map(\.id)
+                    router.openPrintPreview(questionIds: ids)
+                } label: {
+                    Image(systemName: "printer")
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(
+                            filteredQuestions.isEmpty
+                                ? QuietGlassColors.inkSecondary.opacity(0.45)
+                                : QuietGlassColors.inkPrimary
+                        )
+                        .frame(width: 40, height: 40)
+                        .quietGlassSurface(cornerRadius: 20, interactive: true)
+                }
+                .buttonStyle(.plain)
+                .disabled(filteredQuestions.isEmpty)
+                .accessibilityLabel(l10n.t("library.print_quick"))
             }
         }
         .padding(.top, 6)
@@ -155,7 +236,7 @@ struct LibraryView: View {
                 .foregroundStyle(QuietGlassColors.inkSecondary)
 
             TextField(
-                NSLocalizedString("library.search_placeholder", comment: ""),
+                l10n.t("library.search_placeholder"),
                 text: $searchText
             )
             .font(.subheadline)
@@ -189,7 +270,7 @@ struct LibraryView: View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 8) {
                 subjectPill(
-                    title: NSLocalizedString("common.all", comment: ""),
+                    title: l10n.t("common.all"),
                     isActive: selectedSubject == allSubjectToken
                 ) {
                     selectedSubject = allSubjectToken
@@ -222,72 +303,6 @@ struct LibraryView: View {
                         lineWidth: 0.75
                     )
                 )
-        }
-        .buttonStyle(.plain)
-    }
-
-    private var folderFilterRow: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 8) {
-                folderChip(
-                    title: NSLocalizedString("common.all", comment: ""),
-                    icon: "tray.full",
-                    isActive: selectedFolderId == nil && !filterUnfiledOnly
-                ) {
-                    selectedFolderId = nil
-                    filterUnfiledOnly = false
-                }
-
-                folderChip(
-                    title: NSLocalizedString("library.unfiled", comment: ""),
-                    icon: "folder.badge.questionmark",
-                    isActive: filterUnfiledOnly
-                ) {
-                    selectedFolderId = nil
-                    filterUnfiledOnly = true
-                }
-
-                ForEach(core.folders, id: \.id) { folder in
-                    folderChip(
-                        title: folder.name,
-                        icon: "folder",
-                        isActive: selectedFolderId == folder.id
-                    ) {
-                        selectedFolderId = folder.id
-                        filterUnfiledOnly = false
-                    }
-                }
-
-                Button {
-                    showNewFolderAlert = true
-                } label: {
-                    Image(systemName: "folder.badge.plus")
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(QuietGlassColors.accentBlue)
-                        .padding(.horizontal, 11)
-                        .padding(.vertical, 6)
-                        .background(QuietGlassColors.accentBlueSoft, in: Capsule())
-                }
-                .buttonStyle(.plain)
-            }
-        }
-    }
-
-    private func folderChip(title: String, icon: String, isActive: Bool, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            HStack(spacing: 5) {
-                Image(systemName: icon)
-                    .font(.system(size: 11, weight: .medium))
-                Text(title)
-                    .font(.caption.weight(isActive ? .semibold : .medium))
-            }
-            .foregroundStyle(isActive ? QuietGlassColors.accentBlue : QuietGlassColors.inkSecondary)
-            .padding(.horizontal, 10)
-            .padding(.vertical, 6)
-            .background(
-                isActive ? QuietGlassColors.accentBlueSoft : QuietGlassColors.noteSurface,
-                in: Capsule()
-            )
         }
         .buttonStyle(.plain)
     }
@@ -349,11 +364,11 @@ struct LibraryView: View {
                 .foregroundStyle(QuietGlassColors.accentBlue)
                 .padding(.bottom, 2)
 
-            Text(NSLocalizedString("library.empty_title", comment: ""))
+            Text(l10n.t("library.empty_title"))
                 .font(.title3.weight(.semibold))
                 .foregroundStyle(QuietGlassColors.inkPrimary)
 
-            Text(NSLocalizedString("library.empty_subtitle", comment: ""))
+            Text(l10n.t("library.empty_subtitle"))
                 .font(.subheadline)
                 .foregroundStyle(QuietGlassColors.inkSecondary)
                 .multilineTextAlignment(.center)
@@ -362,7 +377,7 @@ struct LibraryView: View {
             Button {
                 router.selectedTab = .capture
             } label: {
-                Text(NSLocalizedString("library.go_capture", comment: ""))
+                Text(l10n.t("library.go_capture"))
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(.white)
                     .padding(.horizontal, 24)
@@ -388,7 +403,7 @@ struct LibraryView: View {
 
     private var floatingBatchActionBar: some View {
         HStack(spacing: 10) {
-            Text(String(format: NSLocalizedString("common.selected_count", comment: ""), selectedIds.count))
+            Text(l10n.format("common.selected_count", selectedIds.count))
                 .font(.subheadline.weight(.semibold))
                 .foregroundStyle(QuietGlassColors.inkPrimary)
                 .padding(.leading, 6)
@@ -401,7 +416,7 @@ struct LibraryView: View {
                     .map(\.id)
                 router.openPrintPreview(questionIds: ordered)
             } label: {
-                Label(NSLocalizedString("library.batch_print", comment: ""), systemImage: "printer.fill")
+                Label(l10n.t("library.batch_print"), systemImage: "printer.fill")
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(.white)
                     .padding(.horizontal, 14)
@@ -418,7 +433,7 @@ struct LibraryView: View {
                     .frame(width: 40, height: 40)
                     .background(QuietGlassColors.noteSurface, in: Circle())
             }
-            .accessibilityLabel(NSLocalizedString("library.batch_move", comment: ""))
+            .accessibilityLabel(l10n.t("library.batch_move"))
 
             Button {
                 showDeleteConfirm = true
@@ -429,7 +444,7 @@ struct LibraryView: View {
                     .frame(width: 40, height: 40)
                     .background(QuietGlassColors.dangerSoft, in: Circle())
             }
-            .accessibilityLabel(NSLocalizedString("library.batch_delete", comment: ""))
+            .accessibilityLabel(l10n.t("library.batch_delete"))
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 10)
@@ -517,6 +532,7 @@ private struct MoveToFolderSheet: View {
 
     @State private var newName: String = ""
     @Environment(\.dismiss) private var dismiss
+    @Environment(AppLocalization.self) private var l10n
 
     var body: some View {
         NavigationStack {
@@ -524,7 +540,7 @@ private struct MoveToFolderSheet: View {
                 Button {
                     onSelect(nil)
                 } label: {
-                    Label(NSLocalizedString("library.unfiled", comment: ""), systemImage: "folder.badge.questionmark")
+                    Label(l10n.t("library.unfiled"), systemImage: "folder.badge.questionmark")
                         .foregroundStyle(QuietGlassColors.inkPrimary)
                 }
 
@@ -537,10 +553,10 @@ private struct MoveToFolderSheet: View {
                     }
                 }
 
-                Section(NSLocalizedString("library.new_folder", comment: "")) {
+                Section(l10n.t("library.new_folder")) {
                     HStack {
-                        TextField(NSLocalizedString("library.folder_name", comment: ""), text: $newName)
-                        Button(NSLocalizedString("common.save", comment: "")) {
+                        TextField(l10n.t("library.folder_name"), text: $newName)
+                        Button(l10n.t("common.save")) {
                             onCreateFolder(newName)
                             newName = ""
                         }
@@ -548,11 +564,11 @@ private struct MoveToFolderSheet: View {
                     }
                 }
             }
-            .navigationTitle(NSLocalizedString("library.move_to_folder", comment: ""))
+            .navigationTitle(l10n.t("library.move_to_folder"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button(NSLocalizedString("common.cancel", comment: "")) {
+                    Button(l10n.t("common.cancel")) {
                         dismiss()
                     }
                 }

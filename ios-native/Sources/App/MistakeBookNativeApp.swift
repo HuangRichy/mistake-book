@@ -4,17 +4,18 @@ import SwiftUI
 struct MistakeBookNativeApp: App {
     @State private var router = AppRouter()
     @State private var core = MistakeCoreService.shared
+    @State private var localization = AppLocalization.shared
 
-    @AppStorage("appearanceMode") private var appearanceMode: String = "system"
-    @AppStorage("appLanguage") private var appLanguage: String = "auto"
+    @AppStorage(AppPreferenceKeys.appearanceMode) private var appearanceMode: String = "system"
 
     var body: some Scene {
         WindowGroup {
             RootTabView()
                 .environment(router)
                 .environment(core)
+                .environment(localization)
                 .preferredColorScheme(resolvedColorScheme)
-                .environment(\.locale, resolvedLocale)
+                .environment(\.locale, localization.locale)
                 .tint(QuietGlassColors.accentBlue)
                 .onOpenURL { url in
                     handleIncomingURL(url)
@@ -37,21 +38,6 @@ struct MistakeBookNativeApp: App {
             return .dark
         default:
             return nil
-        }
-    }
-
-    private var resolvedLocale: Locale {
-        switch appLanguage {
-        case "zh-Hans", "zh-CN":
-            return Locale(identifier: "zh-Hans")
-        case "zh-HK":
-            return Locale(identifier: "zh-HK")
-        case "zh-Hant", "zh-TW":
-            return Locale(identifier: "zh-Hant")
-        case "en", "en-US":
-            return Locale(identifier: "en")
-        default:
-            return Locale.autoupdatingCurrent
         }
     }
 

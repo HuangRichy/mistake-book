@@ -132,8 +132,9 @@ struct CloudSyncSettingsView: View {
             .padding(.vertical, 12)
         }
         .background(QuietGlassColors.pageBackground.ignoresSafeArea())
-        .navigationTitle("云同步")
+        .navigationTitle("云端同步")
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar(.hidden, for: .tabBar)
         .onAppear {
             loadFromStore()
         }

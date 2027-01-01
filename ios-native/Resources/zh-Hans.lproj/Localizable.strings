@@ -1,7 +1,7 @@
 /* App & Tabs */
 "app.name" = "错题本";
 "tab.capture" = "拍题";
-"tab.library" = "题库";
+"tab.library" = "错题本";
 "tab.settings" = "设置";
 
 /* Common */
@@ -20,20 +20,27 @@
 /* Capture */
 "capture.title" = "拍题";
 "capture.missing_key_banner" = "尚未配置模型 API Key · 去设置 >";
+"capture.missing_key_title" = "尚未配置模型 API Key";
+"capture.go_settings" = "去设置";
+"capture.missing_key_a11y" = "尚未配置模型 API Key，前往设置";
 "capture.hero_title" = "拍下整页试卷";
-"capture.hero_subtitle" = "自动分题、去除手写笔迹，离线排版生成可打印错题本";
+"capture.hero_subtitle" = "自动识别题干、公式与配图，支持多页连拍与手动框选";
 "capture.take_photo" = "拍照";
 "capture.pick_photos" = "从相册选取";
+"capture.importing" = "正在导入…";
 "capture.resume_draft" = "继续上次未完成的 %d 页草稿 >";
+"capture.resume_draft_bar" = "继续上次未完成的 %d 页草稿";
 "capture.recognizing" = "正在识别题目…";
 "capture.recognition_done" = "识题已完成";
 "capture.bbox_editor" = "框选裁剪";
 "capture.mask_eraser" = "笔迹擦除";
 "capture.merge_questions" = "合并题目";
-"capture.save_to_library" = "保存到题库";
+"capture.save_to_library" = "保存到错题本";
 
 /* Library */
-"library.title" = "题库";
+"library.title" = "错题本";
+"library.all_mistakes" = "全部错题";
+"library.print_quick" = "打印";
 "library.search_placeholder" = "搜索题目、学科或标签";
 "library.empty_title" = "还没有错题";
 "library.empty_subtitle" = "在「拍题」中拍摄整页试卷，识别后的错题将自动收录于此。";
@@ -83,11 +90,45 @@
 "settings.section_signing" = "签名与更新";
 "settings.section_diagnostics" = "诊断与模型";
 "settings.appearance" = "外观与语言";
-"settings.ai_models" = "AI 模型配置";
-"settings.cloud_sync" = "云同步";
-"settings.backup" = "备份与恢复";
-"settings.signing" = "自签与更新";
-"settings.diagnostics" = "诊断与本地模型";
+"settings.appearance_language" = "外观与语言";
+"settings.appearance_section" = "外观";
+"settings.appearance_mode" = "外观模式";
+"settings.appearance_dark_desc" = "深色模式采用纯黑 OLED 画布，配合 #15171C 卡片层次。";
+"settings.appearance_light_desc" = "浅色模式采用 Quiet Glass 柔和灰白底与纯白浮层卡片。";
+"settings.language_section" = "语言";
+"settings.language_footer" = "切换语言后将立即应用于应用内界面。";
+"settings.print_export" = "打印与 PDF 导出";
+"settings.print_template_title" = "打印 PDF 命名模板";
+"settings.print_template_current" = "当前格式：%@";
+"settings.print_template_preview" = "预览：%@";
+"settings.print_template_presets" = "常用预设";
+"settings.print_defaults_title" = "默认排版偏好";
+"settings.print_paper_label" = "默认纸张";
+"settings.print_columns_label" = "默认栏数";
+"settings.print_space_label" = "默认作答留白";
+"settings.print_space_none" = "不留白";
+"settings.print_space_compact" = "紧凑";
+"settings.print_space_normal" = "标准";
+"settings.print_space_spacious" = "宽敞";
+"settings.ai_models" = "AI 模型";
+"settings.cloud_sync" = "云端同步";
+"settings.backup" = "数据与离线备份";
+"settings.data_backup" = "数据与离线备份";
+"settings.data_backup_summary" = "%d 道错题 · %d 个文件夹";
+"settings.signing" = "安装签名与更新";
+"settings.signing_update" = "安装签名与更新";
+"settings.signing_expiring_badge" = "即将过期";
+"settings.signing_days_remaining" = "证书剩余约 %d 天";
+"settings.signing_summary_default" = "7 天免费签名与官方更新";
+"settings.diagnostics" = "高级与诊断";
+"settings.diagnostics_summary" = "版面模型 %@ · %@";
+"settings.model_downloaded" = "已下载";
+"settings.model_not_downloaded" = "未下载";
+"settings.ai_openai_ok" = "OpenAI 兼容 · 密钥已配置";
+"settings.ai_openai_missing" = "OpenAI 兼容 · 未配置密钥";
+"settings.ai_gemini_ok" = "Gemini (%@) · 密钥已配置";
+"settings.ai_key_missing" = "尚未配置 API Key";
+"settings.sync_none" = "未启用";
 "settings.keychain_protected" = "密钥已由系统钥匙串加密保存";
 "settings.sync_now" = "立即同步";
 "settings.test_connection" = "测试连接";
@@ -98,7 +139,7 @@
 
 /* Legacy Restore */
 "restore.title" = "发现待恢复备份";
-"restore.message" = "检测到备份文件「%@」，是否立即导入到原生题库？导入过程采用原子校验，失败不会破坏现有数据。";
+"restore.message" = "检测到备份文件「%@」，是否立即导入到原生错题本？导入过程采用原子校验，失败不会破坏现有数据。";
 "restore.import_now" = "立即导入";
 "restore.import_partial" = "允许缺失图片导入";
 "restore.skip" = "暂不导入";

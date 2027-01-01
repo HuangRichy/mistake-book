@@ -246,8 +246,9 @@ struct AiModelsSettingsView: View {
             .padding(.vertical, 12)
         }
         .background(QuietGlassColors.pageBackground.ignoresSafeArea())
-        .navigationTitle("AI 模型与识别")
+        .navigationTitle("AI 模型")
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar(.hidden, for: .tabBar)
         .onAppear {
             if geminiModelId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 geminiModelId = defaultGeminiModel()

@@ -95,8 +95,9 @@ struct SigningUpdateView: View {
             .padding(.vertical, 12)
         }
         .background(QuietGlassColors.pageBackground.ignoresSafeArea())
-        .navigationTitle("自签名与更新")
+        .navigationTitle("安装签名与更新")
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar(.hidden, for: .tabBar)
         .task {
             await signer.refreshAccountStatus()
             await signer.refreshPreparedInfo()

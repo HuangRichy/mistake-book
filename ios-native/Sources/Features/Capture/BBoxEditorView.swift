@@ -72,8 +72,8 @@ struct BBoxEditorView: View {
                             // 120Hz Canvas overlay drawing all boxes, selection fills, labels, and corner handles.
                             Canvas { context, _ in
                                 let accent = colorScheme == .dark
-                                    ? Color(red: 0.231, green: 0.510, blue: 0.965)
-                                    : Color(red: 0.0, green: 0.400, blue: 0.800)
+                                    ? Color(red: 0.231, green: 0.510, blue: 0.965) // #3B82F6
+                                    : Color(red: 0.102, green: 0.427, blue: 1.000) // #1A6DFF
                                 let markedTint = Color.orange
 
                                 for (idx, q) in questions.enumerated() {
@@ -174,6 +174,7 @@ struct BBoxEditorView: View {
             .background(QuietGlassColors.pageBackground.ignoresSafeArea())
             .navigationTitle("框选题目")
             .navigationBarTitleDisplayMode(.inline)
+            .toolbar(.hidden, for: .tabBar)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("取消") { dismiss() }

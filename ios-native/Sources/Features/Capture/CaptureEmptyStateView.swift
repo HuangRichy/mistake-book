@@ -15,6 +15,7 @@ struct CaptureEmptyStateView: View {
     let onTapResumeDrafts: () -> Void
 
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(AppLocalization.self) private var l10n
 
     var body: some View {
         ScrollView {
@@ -24,10 +25,10 @@ struct CaptureEmptyStateView: View {
                         HStack(spacing: 8) {
                             Image(systemName: "exclamationmark.triangle.fill")
                                 .font(.system(size: 14, weight: .semibold))
-                            Text("尚未配置模型 API Key")
+                            Text(l10n.t("capture.missing_key_title"))
                                 .font(.system(size: 14, weight: .medium))
                             Spacer(minLength: 4)
-                            Text("去设置")
+                            Text(l10n.t("capture.go_settings"))
                                 .font(.system(size: 14, weight: .semibold))
                             Image(systemName: "chevron.right")
                                 .font(.system(size: 12, weight: .semibold))
@@ -42,11 +43,11 @@ struct CaptureEmptyStateView: View {
                         )
                         .overlay(
                             RoundedRectangle(cornerRadius: 14, style: .continuous)
-                                .strokeBorder(QuietGlassColors.amberBannerText.opacity(0.18), lineWidth: 0.75)
+                                .strokeBorder(QuietGlassColors.amberBannerText.opacity(0.20), lineWidth: 0.75)
                         )
                     }
                     .buttonStyle(.plain)
-                    .accessibilityLabel("尚未配置模型 API Key，前往设置")
+                    .accessibilityLabel(l10n.t("capture.missing_key_a11y"))
                 }
 
                 heroCard
@@ -56,8 +57,8 @@ struct CaptureEmptyStateView: View {
                         HStack(spacing: 10) {
                             Image(systemName: "doc.on.doc")
                                 .font(.system(size: 15, weight: .medium))
-                                .foregroundStyle(QuietGlassColors.accentBlue)
-                            Text("继续上次未完成的 \(draftCount) 页草稿")
+                                .foregroundStyle(QuietGlassColors.accentText)
+                            Text(l10n.format("capture.resume_draft_bar", draftCount))
                                 .font(.system(size: 15, weight: .medium))
                                 .foregroundStyle(QuietGlassColors.inkPrimary)
                                 .lineLimit(1)
@@ -96,10 +97,10 @@ struct CaptureEmptyStateView: View {
                 .padding(.top, 8)
 
             VStack(spacing: 8) {
-                Text("拍下整页试卷")
+                Text(l10n.t("capture.hero_title"))
                     .font(.system(size: 22, weight: .bold))
                     .foregroundStyle(QuietGlassColors.inkPrimary)
-                Text("自动识别题干、公式与配图，支持多页连拍与手动框选")
+                Text(l10n.t("capture.hero_subtitle"))
                     .font(.system(size: 14, weight: .regular))
                     .foregroundStyle(QuietGlassColors.inkSecondary)
                     .multilineTextAlignment(.center)
@@ -112,16 +113,14 @@ struct CaptureEmptyStateView: View {
                     HStack(spacing: 8) {
                         Image(systemName: "camera.viewfinder")
                             .font(.system(size: 17, weight: .semibold))
-                        Text("拍照")
+                        Text(l10n.t("capture.take_photo"))
                             .font(.system(size: 16, weight: .semibold))
                     }
                     .foregroundStyle(Color.white)
                     .frame(maxWidth: .infinity)
-                    .frame(height: 52)
-                    .background(
-                        RoundedRectangle(cornerRadius: 16, style: .continuous)
-                            .fill(QuietGlassColors.accentBlue)
-                    )
+                    .frame(height: 50)
+                    .background(Capsule().fill(QuietGlassColors.accentBlue))
+                    .contentShape(Capsule())
                 }
                 .buttonStyle(.plain)
                 .disabled(isImporting)
@@ -135,22 +134,27 @@ struct CaptureEmptyStateView: View {
                         if isImporting {
                             ProgressView()
                                 .controlSize(.small)
-                            Text(importProgressText ?? "正在导入…")
+                                .tint(QuietGlassColors.accentBlue)
+                            Text(importProgressText ?? l10n.t("capture.importing"))
                                 .font(.system(size: 16, weight: .medium))
+                                .foregroundStyle(QuietGlassColors.inkPrimary)
                         } else {
                             Image(systemName: "photo.on.rectangle.angled")
+                                .font(.system(size: 16, weight: .semibold))
+                                .foregroundStyle(QuietGlassColors.accentText)
+                            Text(l10n.t("capture.pick_photos"))
                                 .font(.system(size: 16, weight: .medium))
-                            Text("从相册选取")
-                                .font(.system(size: 16, weight: .medium))
+                                .foregroundStyle(QuietGlassColors.inkPrimary)
                         }
                     }
-                    .foregroundStyle(QuietGlassColors.inkPrimary)
                     .frame(maxWidth: .infinity)
-                    .frame(height: 52)
-                    .background(
-                        RoundedRectangle(cornerRadius: 16, style: .continuous)
-                            .fill(QuietGlassColors.noteSurface)
+                    .frame(height: 50)
+                    .background(Capsule().fill(QuietGlassColors.secondaryButtonFill))
+                    .overlay(
+                        Capsule()
+                            .strokeBorder(QuietGlassColors.hairline, lineWidth: 0.75)
                     )
+                    .contentShape(Capsule())
                 }
                 .buttonStyle(.plain)
                 .disabled(isImporting)
@@ -168,7 +172,7 @@ struct CaptureEmptyStateView: View {
                 .strokeBorder(QuietGlassColors.hairline, lineWidth: 0.75)
         )
         .shadow(
-            color: Color.black.opacity(colorScheme == .dark ? 0.45 : 0.045),
+            color: Color.black.opacity(colorScheme == .dark ? 0.45 : 0.05),
             radius: 20,
             x: 0,
             y: 8
@@ -176,8 +180,8 @@ struct CaptureEmptyStateView: View {
     }
 }
 
-/// Native SwiftUI vector illustration: blue viewfinder brackets, tilted exam sheet line art,
-/// hand-drawn blue circle around Q2, and top-right white scan badge.
+/// Native SwiftUI vector illustration: high-contrast bright blue viewfinder brackets,
+/// tilted exam sheet line art, hand-drawn blue circle around Q2, and crisp top-right white scan badge.
 private struct ExamSheetVectorIllustration: View {
     let colorScheme: ColorScheme
 
@@ -188,41 +192,41 @@ private struct ExamSheetVectorIllustration: View {
                 .fill(
                     RadialGradient(
                         colors: [
-                            QuietGlassColors.accentBlue.opacity(colorScheme == .dark ? 0.22 : 0.12),
+                            QuietGlassColors.accentBlue.opacity(colorScheme == .dark ? 0.28 : 0.16),
                             Color.clear
                         ],
                         center: .center,
-                        startRadius: 8,
-                        endRadius: 96
+                        startRadius: 10,
+                        endRadius: 98
                     )
                 )
-                .frame(width: 210, height: 210)
+                .frame(width: 214, height: 214)
 
             Canvas { context, size in
                 let accent = colorScheme == .dark
                     ? Color(red: 0.231, green: 0.510, blue: 0.965) // #3B82F6
-                    : Color(red: 0.0, green: 0.400, blue: 0.800)   // #0066CC
+                    : Color(red: 0.102, green: 0.427, blue: 1.000) // #1A6DFF
                 let sheetFill = colorScheme == .dark
-                    ? Color(red: 0.125, green: 0.141, blue: 0.176)
+                    ? Color(red: 0.133, green: 0.153, blue: 0.196)
                     : Color.white
                 let lineStroke = colorScheme == .dark
-                    ? Color.white.opacity(0.24)
-                    : Color(red: 0.078, green: 0.090, blue: 0.122).opacity(0.16)
+                    ? Color.white.opacity(0.36)
+                    : Color(red: 0.078, green: 0.090, blue: 0.122).opacity(0.28)
                 let sheetBorder = colorScheme == .dark
-                    ? Color.white.opacity(0.16)
-                    : Color.black.opacity(0.08)
+                    ? Color.white.opacity(0.26)
+                    : Color(red: 0.078, green: 0.090, blue: 0.122).opacity(0.16)
 
                 let cx = size.width * 0.5
                 let cy = size.height * 0.52
 
                 // Viewfinder corner brackets
-                let frameW: CGFloat = 178
-                let frameH: CGFloat = 162
+                let frameW: CGFloat = 180
+                let frameH: CGFloat = 164
                 let left = cx - frameW / 2
                 let right = cx + frameW / 2
                 let top = cy - frameH / 2
                 let bottom = cy + frameH / 2
-                let arm: CGFloat = 24
+                let arm: CGFloat = 26
                 let r: CGFloat = 10
 
                 var brackets = Path()
@@ -250,7 +254,7 @@ private struct ExamSheetVectorIllustration: View {
                 context.stroke(
                     brackets,
                     with: .color(accent),
-                    style: StrokeStyle(lineWidth: 3.0, lineCap: .round, lineJoin: .round)
+                    style: StrokeStyle(lineWidth: 3.8, lineCap: .round, lineJoin: .round)
                 )
 
                 // Tilted exam sheet inside viewfinder
@@ -261,16 +265,16 @@ private struct ExamSheetVectorIllustration: View {
                     let sheetRect = CGRect(x: -54, y: -68, width: 108, height: 136)
                     let sheetPath = Path(roundedRect: sheetRect, cornerRadius: 12, style: .continuous)
 
-                    layer.addFilter(.shadow(color: .black.opacity(colorScheme == .dark ? 0.45 : 0.10), radius: 10, x: 0, y: 5))
+                    layer.addFilter(.shadow(color: .black.opacity(colorScheme == .dark ? 0.55 : 0.14), radius: 12, x: 0, y: 6))
                     layer.fill(sheetPath, with: .color(sheetFill))
-                    layer.stroke(sheetPath, with: .color(sheetBorder), lineWidth: 1.0)
+                    layer.stroke(sheetPath, with: .color(sheetBorder), lineWidth: 1.4)
 
-                    // Header line
+                    // Header bar
                     var header = Path()
-                    header.addRoundedRect(in: CGRect(x: -36, y: -50, width: 52, height: 6), cornerSize: CGSize(width: 3, height: 3))
-                    layer.fill(header, with: .color(accent.opacity(0.28)))
+                    header.addRoundedRect(in: CGRect(x: -36, y: -50, width: 52, height: 6.5), cornerSize: CGSize(width: 3.25, height: 3.25))
+                    layer.fill(header, with: .color(accent.opacity(0.42)))
 
-                    // Q1 lines
+                    // Q1 / Q2 / Q3 text lines
                     let rowSpecs: [(CGFloat, CGFloat, CGFloat)] = [
                         (-31, -36, 70),
                         (-20, -24, 54),
@@ -284,11 +288,11 @@ private struct ExamSheetVectorIllustration: View {
                     ]
                     for (y, x, w) in rowSpecs {
                         var row = Path()
-                        row.addRoundedRect(in: CGRect(x: x, y: y, width: w, height: 4.5), cornerSize: CGSize(width: 2.25, height: 2.25))
+                        row.addRoundedRect(in: CGRect(x: x, y: y, width: w, height: 5), cornerSize: CGSize(width: 2.5, height: 2.5))
                         layer.fill(row, with: .color(lineStroke))
                     }
 
-                    // Hand-drawn blue circle around Q2
+                    // Hand-drawn bright blue circle around Q2
                     var circlePath = Path()
                     let ovalRect = CGRect(x: -44, y: -9, width: 88, height: 42)
                     circlePath.move(to: CGPoint(x: ovalRect.minX + 6, y: ovalRect.midY - 6))
@@ -309,29 +313,34 @@ private struct ExamSheetVectorIllustration: View {
                     )
                     layer.fill(
                         Path(ellipseIn: ovalRect),
-                        with: .color(accent.opacity(colorScheme == .dark ? 0.16 : 0.08))
+                        with: .color(accent.opacity(colorScheme == .dark ? 0.22 : 0.14))
                     )
                     layer.stroke(
                         circlePath,
                         with: .color(accent),
-                        style: StrokeStyle(lineWidth: 2.2, lineCap: .round, lineJoin: .round)
+                        style: StrokeStyle(lineWidth: 2.8, lineCap: .round, lineJoin: .round)
                     )
                 }
             }
-            .frame(width: 220, height: 190)
+            .frame(width: 224, height: 194)
 
-            // Top-right white scan badge
+            // Crisp top-right white scan badge
             ZStack {
                 Circle()
-                    .fill(colorScheme == .dark ? Color(red: 0.14, green: 0.16, blue: 0.21) : Color.white)
-                    .frame(width: 40, height: 40)
-                    .shadow(color: Color.black.opacity(colorScheme == .dark ? 0.45 : 0.12), radius: 8, x: 0, y: 3)
+                    .fill(colorScheme == .dark ? Color(red: 0.16, green: 0.18, blue: 0.24) : Color.white)
+                    .frame(width: 44, height: 44)
+                    .shadow(color: Color.black.opacity(colorScheme == .dark ? 0.55 : 0.16), radius: 10, x: 0, y: 4)
                     .overlay(
                         Circle()
-                            .strokeBorder(QuietGlassColors.hairline, lineWidth: 0.75)
+                            .strokeBorder(
+                                colorScheme == .dark
+                                    ? Color.white.opacity(0.22)
+                                    : Color.black.opacity(0.08),
+                                lineWidth: 1.0
+                            )
                     )
                 Image(systemName: "doc.viewfinder")
-                    .font(.system(size: 17, weight: .semibold))
+                    .font(.system(size: 19, weight: .semibold))
                     .foregroundStyle(QuietGlassColors.accentBlue)
             }
             .offset(x: 78, y: -68)

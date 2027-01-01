@@ -203,8 +203,9 @@ struct DataBackupSettingsView: View {
             .padding(.vertical, 12)
         }
         .background(QuietGlassColors.pageBackground.ignoresSafeArea())
-        .navigationTitle("数据与备份")
+        .navigationTitle("数据与离线备份")
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar(.hidden, for: .tabBar)
         .onAppear {
             loadAutoBackupMeta()
         }
