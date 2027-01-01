@@ -127,9 +127,10 @@ public final class AppLocalization {
     /// Resolves the device's preferred language from OS settings without ever falling through
     /// from `zh-Hans-CN` / `zh-CN` into `zh-Hant` / `zh-TW`.
     public static func resolveSystemLanguage(
-        from candidates: [String] = systemPreferredLanguageIdentifiers()
+        from candidates: [String]? = nil
     ) -> String {
-        for entry in candidates {
+        let list = candidates ?? systemPreferredLanguageIdentifiers()
+        for entry in list {
             if let matched = matchSupportedCode(entry) {
                 return matched
             }

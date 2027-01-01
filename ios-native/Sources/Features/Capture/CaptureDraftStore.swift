@@ -433,7 +433,7 @@ final class CaptureDraftStore {
     }
 
     private nonisolated static func loadDownsampledJPEG(from provider: NSItemProvider, maxLongEdge: CGFloat) async -> Data? {
-        final class OnceResume {
+        final class OnceResume: @unchecked Sendable {
             private let lock = NSLock()
             private var resumed = false
             func tryResume(_ block: () -> Void) {
