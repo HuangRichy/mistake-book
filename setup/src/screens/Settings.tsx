@@ -3,15 +3,15 @@ import { api, parseError, type AppInfo, type DualUpdateCheckResult } from '../ap
 import FriendlyErrorBox from '../components/FriendlyErrorBox';
 import { dict, type Lang } from '../i18n';
 import { evaluateSetupDualUpdate } from '../utils/autoUpdatePolicy';
+import { openOfficialReleaseUrl, resolveOfficialReleaseUrl } from '../utils/openReleaseLink';
 
 interface Props {
   lang: Lang;
   onLangChange: (lang: Lang) => void;
   appInfo: AppInfo | null;
+  onMinimizeToTrayChange?: (enabled: boolean) => void;
   onSettingsSaved?: () => void;
 }
-
-const OFFICIAL_RELEASE_PREFIX = 'https://github.com/HuangRichy/mistake-book/releases/';
 
 function isValidHttpsMirror(raw: string): boolean {
   const trimmed = raw.trim();
@@ -50,7 +50,13 @@ function isValidAnisetteUrl(raw: string): boolean {
   }
 }
 
-export default function SettingsScreen({ lang, onLangChange, appInfo, onSettingsSaved }: Props) {
+export default function SettingsScreen({
+  lang,
+  onLangChange,
+  appInfo,
+  onMinimizeToTrayChange,
+  onSettingsSaved,
+}: Props) {
   const t = dict[lang];
   const defaultAnisette = appInfo?.default_anisette_url || 'https://ani.iloader.app';
   const defaultChannel: 'stable' | 'snapshot' = appInfo?.version?.includes('-')
@@ -61,12 +67,15 @@ export default function SettingsScreen({ lang, onLangChange, appInfo, onSettings
   const [anisetteUrl, setAnisetteUrl] = useState(defaultAnisette);
   const [updateChannel, setUpdateChannel] = useState<'stable' | 'snapshot'>(defaultChannel);
   const [autoCheckUpdates, setAutoCheckUpdates] = useState(true);
+  const [minimizeToTray, setMinimizeToTray] = useState(false);
   const [ignoredSetupVersion, setIgnoredSetupVersion] = useState<string | null>(null);
   const [savedMsg, setSavedMsg] = useState<string | null>(null);
   const [errMsg, setErrMsg] = useState<string | null>(null);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [updateCheckResult, setUpdateCheckResult] = useState<DualUpdateCheckResult | null>(null);
+  const [setupDownloadUrl, setSetupDownloadUrl] = useState<string | null>(null);
   const [updateStatusMsg, setUpdateStatusMsg] = useState<{ kind: 'ok' | 'info' | 'err'; text: string } | null>(null);
+  const [updateOpenNotice, setUpdateOpenNotice] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
   const [resettingAnisette, setResettingAnisette] = useState(false);
   const [anisetteResetMsg, setAnisetteResetMsg] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
   const savedTimerRef = useRef<number | null>(null);
@@ -82,6 +91,7 @@ export default function SettingsScreen({ lang, onLangChange, appInfo, onSettings
         setAnisetteUrl(s.anisette_url || defaultAnisette);
         setUpdateChannel(s.update_channel === 'snapshot' ? 'snapshot' : 'stable');
         setAutoCheckUpdates(typeof s.auto_check_updates === 'boolean' ? s.auto_check_updates : true);
+        setMinimizeToTray(Boolean(s.minimize_to_tray));
         setIgnoredSetupVersion(s.ignored_setup_version ?? null);
       })
       .catch(() => {});
@@ -104,14 +114,17 @@ export default function SettingsScreen({ lang, onLangChange, appInfo, onSettings
   const persistSettings = async (overrides?: {
     update_channel?: 'stable' | 'snapshot';
     auto_check_updates?: boolean;
+    minimize_to_tray?: boolean;
   }) => {
     const nextChannel = overrides?.update_channel ?? updateChannel;
     const nextAutoCheck = overrides?.auto_check_updates ?? autoCheckUpdates;
+    const nextMinimizeToTray = overrides?.minimize_to_tray ?? minimizeToTray;
     await api.updateSettings({
       github_mirror: mirror.trim(),
       anisette_url: anisetteUrl.trim() || defaultAnisette,
       update_channel: nextChannel,
       auto_check_updates: nextAutoCheck,
+      minimize_to_tray: nextMinimizeToTray,
       ignored_setup_version: ignoredSetupVersion,
     });
     onSettingsSaved?.();
@@ -171,7 +184,9 @@ export default function SettingsScreen({ lang, onLangChange, appInfo, onSettings
     if (checkingUpdate) return;
     setCheckingUpdate(true);
     setUpdateStatusMsg(null);
+    setUpdateOpenNotice(null);
     setUpdateCheckResult(null);
+    setSetupDownloadUrl(null);
     try {
       const res = await api.checkUpdates(updateChannel, 8000);
       setUpdateCheckResult(res);
@@ -188,6 +203,7 @@ export default function SettingsScreen({ lang, onLangChange, appInfo, onSettings
       const parts: string[] = [];
       if (evalRes.setupUpdate.hasUpdate && res.setup) {
         parts.push(t.autoUpdateSetupFound(res.setup.tag));
+        setSetupDownloadUrl(resolveOfficialReleaseUrl(res.setup.release_url));
       }
       if (evalRes.mobileUpdate.hasUpdate && res.mobile) {
         parts.push(t.autoUpdateMobileFound(res.mobile.tag));
@@ -204,15 +220,33 @@ export default function SettingsScreen({ lang, onLangChange, appInfo, onSettings
     }
   };
 
-  const setupReleaseUrl =
-    updateCheckResult?.setup?.release_url &&
-    updateCheckResult.setup.release_url.startsWith(OFFICIAL_RELEASE_PREFIX)
-      ? updateCheckResult.setup.release_url
-      : null;
+  const handleOpenSetupDownload = async () => {
+    if (!setupDownloadUrl) return;
+    const result = await openOfficialReleaseUrl(setupDownloadUrl);
+    if (result.status === 'opened') {
+      setUpdateOpenNotice(null);
+    } else if (result.status === 'copied') {
+      setUpdateOpenNotice({
+        kind: 'ok',
+        text: t.autoUpdateOpenFallbackCopied(result.url),
+      });
+    } else {
+      setUpdateOpenNotice({
+        kind: 'err',
+        text: t.autoUpdateOpenFallbackFailed(result.url),
+      });
+    }
+  };
+
+  const hasSetupDownload = Boolean(updateCheckResult?.setup && setupDownloadUrl);
 
   return (
     <div className="stack">
-      <h2 style={{ fontSize: 18 }}>{t.settingsTitle}</h2>
+      <section className="card stack-head">
+        <div className="card-head">
+          <h2 className="page-title">{t.settingsTitle}</h2>
+        </div>
+      </section>
 
       <section className="card">
         <div className="between">
@@ -226,6 +260,26 @@ export default function SettingsScreen({ lang, onLangChange, appInfo, onSettings
             </button>
           </div>
         </div>
+
+        <label className="checkbox" style={{ marginTop: 12 }}>
+          <input
+            type="checkbox"
+            checked={minimizeToTray}
+            onChange={(e) => {
+              const checked = e.target.checked;
+              const prev = minimizeToTray;
+              setErrMsg(null);
+              setMinimizeToTray(checked);
+              onMinimizeToTrayChange?.(checked);
+              void persistSettings({ minimize_to_tray: checked }).catch((err) => {
+                setMinimizeToTray(prev);
+                onMinimizeToTrayChange?.(prev);
+                setErrMsg(parseError(err).message);
+              });
+            }}
+          />
+          <span>{t.minimizeToTrayLabel}</span>
+        </label>
       </section>
 
       <section className="card">
@@ -296,21 +350,21 @@ export default function SettingsScreen({ lang, onLangChange, appInfo, onSettings
               {updateStatusMsg.text}
             </span>
           )}
-          {updateStatusMsg?.kind === 'info' && setupReleaseUrl && (
+          {updateStatusMsg?.kind === 'info' && hasSetupDownload && (
             <button
               type="button"
               className="btn btn-primary"
-              onClick={() =>
-                void api.openExternal(setupReleaseUrl).catch(() => {
-                  setUpdateStatusMsg({
-                    kind: 'err',
-                    text: t.autoUpdateCheckFailed,
-                  });
-                })
-              }
+              onClick={() => void handleOpenSetupDownload()}
             >
               {t.autoUpdateDownload}
             </button>
+          )}
+          {updateOpenNotice && (
+            <div
+              className={`update-fallback-note ${updateOpenNotice.kind === 'err' ? 'is-error' : ''}`}
+            >
+              {updateOpenNotice.text}
+            </div>
           )}
         </div>
       </section>

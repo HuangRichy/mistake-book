@@ -70,6 +70,7 @@ export interface AppSettings {
   anisette_url: string;
   update_channel: 'stable' | 'snapshot';
   auto_check_updates: boolean;
+  minimize_to_tray: boolean;
   ignored_setup_version?: string | null;
 }
 

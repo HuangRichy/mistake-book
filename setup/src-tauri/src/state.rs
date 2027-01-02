@@ -6,7 +6,7 @@ use isideload::util::storage::SideloadingStorage;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::AtomicU64;
+use std::sync::atomic::{AtomicBool, AtomicU64};
 use std::sync::{Arc, LazyLock, Mutex as StdMutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::sync::{Mutex, RwLock, oneshot};
@@ -401,6 +401,8 @@ pub struct AppSettings {
     #[serde(default = "default_true")]
     pub auto_check_updates: bool,
     #[serde(default)]
+    pub minimize_to_tray: bool,
+    #[serde(default)]
     pub ignored_setup_version: Option<String>,
     #[serde(default)]
     pub anisette_cache_schema: u32,
@@ -417,15 +419,14 @@ impl Default for AppSettings {
             anisette_url: default_anisette(),
             update_channel: default_update_channel(),
             auto_check_updates: true,
+            minimize_to_tray: false,
             ignored_setup_version: None,
             anisette_cache_schema: CURRENT_ANISETTE_CACHE_SCHEMA,
         }
     }
 }
 
-pub fn load_settings() -> AppSettings {
-    let _guard = STATE_FILE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let path = ensure_dir("state").join("settings.json");
+pub fn load_settings_from_path(path: &Path) -> AppSettings {
     let mut settings: AppSettings = std::fs::read_to_string(path)
         .ok()
         .and_then(|s| serde_json::from_str(&s).ok())
@@ -444,7 +445,13 @@ pub fn load_settings() -> AppSettings {
     settings
 }
 
-pub fn save_settings(settings: &AppSettings) -> Result<(), String> {
+pub fn load_settings() -> AppSettings {
+    let _guard = STATE_FILE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let path = ensure_dir("state").join("settings.json");
+    load_settings_from_path(&path)
+}
+
+pub fn save_settings_to_path(path: &Path, settings: &AppSettings) -> Result<(), String> {
     let validated_mirror = validate_https_mirror(&settings.github_mirror)?;
     let validated_anisette = validate_anisette_url(&settings.anisette_url)?;
     let validated_channel = validate_update_channel(&settings.update_channel);
@@ -455,9 +462,7 @@ pub fn save_settings(settings: &AppSettings) -> Result<(), String> {
         .filter(|s| !s.is_empty())
         .map(ToString::to_string);
 
-    let _guard = STATE_FILE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let path = ensure_dir("state").join("settings.json");
-    let existing_schema = std::fs::read_to_string(&path)
+    let existing_schema = std::fs::read_to_string(path)
         .ok()
         .and_then(|s| serde_json::from_str::<AppSettings>(&s).ok())
         .map(|s| s.anisette_cache_schema)
@@ -467,6 +472,7 @@ pub fn save_settings(settings: &AppSettings) -> Result<(), String> {
         anisette_url: validated_anisette,
         update_channel: validated_channel,
         auto_check_updates: settings.auto_check_updates,
+        minimize_to_tray: settings.minimize_to_tray,
         ignored_setup_version: validated_ignored,
         anisette_cache_schema: settings
             .anisette_cache_schema
@@ -474,7 +480,13 @@ pub fn save_settings(settings: &AppSettings) -> Result<(), String> {
             .max(CURRENT_ANISETTE_CACHE_SCHEMA),
     };
     let data = serde_json::to_vec_pretty(&validated).map_err(|e| e.to_string())?;
-    atomic_write_private(&path, &data)
+    atomic_write_private(path, &data)
+}
+
+pub fn save_settings(settings: &AppSettings) -> Result<(), String> {
+    let _guard = STATE_FILE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let path = ensure_dir("state").join("settings.json");
+    save_settings_to_path(&path, settings)
 }
 
 fn unique_static_strs(items: &[&'static str]) -> Vec<&'static str> {
@@ -735,12 +747,14 @@ pub struct AppState {
     pub clipboard_sync_lock: StdMutex<()>,
     pub clipboard_clear_gen: AtomicU64,
     pub pending_clipboard: StdMutex<Option<(u64, Zeroizing<String>)>>,
+    pub minimize_to_tray: AtomicBool,
+    pub is_exiting: AtomicBool,
     #[cfg(target_os = "linux")]
     pub linux_clipboard: StdMutex<Option<arboard::Clipboard>>,
 }
 
 impl AppState {
-    pub fn new() -> Self {
+    pub fn with_minimize_to_tray(minimize_to_tray: bool) -> Self {
         Self {
             auth: Arc::new(Mutex::new(None)),
             signed_in_apple_id: RwLock::new(None),
@@ -754,9 +768,17 @@ impl AppState {
             clipboard_sync_lock: StdMutex::new(()),
             clipboard_clear_gen: AtomicU64::new(0),
             pending_clipboard: StdMutex::new(None),
+            minimize_to_tray: AtomicBool::new(minimize_to_tray),
+            is_exiting: AtomicBool::new(false),
             #[cfg(target_os = "linux")]
             linux_clipboard: StdMutex::new(None),
         }
+    }
+
+    #[cfg(test)]
+    #[allow(dead_code)]
+    pub fn new() -> Self {
+        Self::with_minimize_to_tray(false)
     }
 }
 
@@ -948,8 +970,15 @@ mod tests {
 
         let is_allowed = |candidate: &str| {
             urls.iter().any(|pat| {
-                if let Some(prefix) = pat.strip_suffix('*') {
-                    candidate.starts_with(prefix)
+                if let Some(prefix) = pat.strip_suffix("/**") {
+                    candidate
+                        .strip_prefix(prefix)
+                        .is_some_and(|rest| rest.starts_with('/'))
+                } else if let Some(prefix) = pat.strip_suffix("/*") {
+                    candidate
+                        .strip_prefix(prefix)
+                        .and_then(|rest| rest.strip_prefix('/'))
+                        .is_some_and(|seg| !seg.is_empty() && !seg.contains('/'))
                 } else {
                     candidate == *pat
                 }
@@ -970,11 +999,68 @@ mod tests {
         assert!(is_allowed(
             "https://github.com/HuangRichy/mistake-book/releases/tag/setup-v0.4.3"
         ));
+        assert!(is_allowed(
+            "https://github.com/HuangRichy/mistake-book/releases/download/v0.4.3/MistakeBook-Setup-v0.4.3-Windows-x64-setup.exe"
+        ));
+        assert!(is_allowed(
+            "https://github.com/HuangRichy/mistake-book/releases/download/setup-v0.4.3/MistakeBook-Setup-v0.4.3-macOS-universal.dmg"
+        ));
+        assert!(is_allowed(
+            "https://github.com/HuangRichy/mistake-book/releases/expanded_assets/v0.4.3"
+        ));
 
         assert!(!is_allowed("https://evil.example.com/"));
         assert!(!is_allowed("file:///etc/passwd"));
+        assert!(!is_allowed("javascript:alert(1)"));
         assert!(!is_allowed(
             "https://github.com/other/repo/releases/tag/v1.0.0"
         ));
+        assert!(!is_allowed(
+            "https://github.com/HuangRichy/mistake-book/releases-evil/foo"
+        ));
+        assert!(!is_allowed(
+            "http://github.com/HuangRichy/mistake-book/releases/latest"
+        ));
+    }
+
+    #[test]
+    fn legacy_settings_without_minimize_to_tray_defaults_to_false() {
+        assert!(!AppSettings::default().minimize_to_tray);
+
+        let legacy_json = r#"{"github_mirror":"","anisette_url":"https://ani.iloader.app","update_channel":"stable","auto_check_updates":true}"#;
+        let parsed: AppSettings = serde_json::from_str(legacy_json).unwrap();
+        assert!(!parsed.minimize_to_tray);
+
+        let base = std::env::temp_dir().join(format!("mb-tray-legacy-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&base).unwrap();
+        let settings_path = base.join("settings.json");
+        std::fs::write(&settings_path, legacy_json).unwrap();
+        let loaded = load_settings_from_path(&settings_path);
+        assert!(!loaded.minimize_to_tray);
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn minimize_to_tray_persists_round_trip() {
+        let base = std::env::temp_dir().join(format!("mb-tray-rw-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&base).unwrap();
+        let settings_path = base.join("settings.json");
+
+        let enabled = AppSettings {
+            minimize_to_tray: true,
+            ..AppSettings::default()
+        };
+        save_settings_to_path(&settings_path, &enabled).unwrap();
+        assert!(load_settings_from_path(&settings_path).minimize_to_tray);
+
+        let disabled = AppSettings {
+            minimize_to_tray: false,
+            ..enabled
+        };
+        save_settings_to_path(&settings_path, &disabled).unwrap();
+        assert!(!load_settings_from_path(&settings_path).minimize_to_tray);
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

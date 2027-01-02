@@ -12,7 +12,8 @@ pub fn run() {
     let _ = isideload::init();
     let _ = state::run_anisette_schema_migration_if_needed();
 
-    let app_state = Arc::new(AppState::new());
+    let initial_minimize_to_tray = state::load_settings().minimize_to_tray;
+    let app_state = Arc::new(AppState::with_minimize_to_tray(initial_minimize_to_tray));
 
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
@@ -64,8 +65,18 @@ pub fn run() {
         })
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
-                let _ = window.hide();
-                api.prevent_close();
+                let app_handle = window.app_handle();
+                let minimize_to_tray = app_handle
+                    .state::<Arc<AppState>>()
+                    .minimize_to_tray
+                    .load(std::sync::atomic::Ordering::SeqCst);
+                if minimize_to_tray {
+                    let _ = window.hide();
+                    api.prevent_close();
+                } else {
+                    cleanup_before_app_exit(app_handle);
+                    app_handle.exit(0);
+                }
             }
         })
         .invoke_handler(tauri::generate_handler![
@@ -94,9 +105,7 @@ pub fn run() {
 
     app.run(|app_handle, event| {
         if let tauri::RunEvent::Exit = event {
-            commands::clear_pending_pairing_clipboard_on_exit(
-                app_handle.state::<Arc<AppState>>().inner(),
-            );
+            cleanup_before_app_exit(app_handle);
         }
         #[cfg(target_os = "macos")]
         if let tauri::RunEvent::Reopen {
@@ -109,6 +118,16 @@ pub fn run() {
             }
         }
     });
+}
+
+fn cleanup_before_app_exit(app_handle: &tauri::AppHandle) {
+    let state = app_handle.state::<Arc<AppState>>();
+    state
+        .is_exiting
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let _ = app_handle.remove_tray_by_id("main");
+    commands::abort_pending_interactive_requests_on_exit(state.inner());
+    commands::clear_pending_pairing_clipboard_on_exit(state.inner());
 }
 
 fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
@@ -142,9 +161,7 @@ fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
                 show_main(app);
             }
             "quit" => {
-                commands::clear_pending_pairing_clipboard_on_exit(
-                    app.state::<Arc<AppState>>().inner(),
-                );
+                cleanup_before_app_exit(app);
                 app.exit(0);
             }
             _ => {}

@@ -13,7 +13,9 @@
         { "url": "https://www.apple.com/itunes/download/win64" },
         { "url": "https://github.com/HuangRichy/mistake-book/releases" },
         { "url": "https://github.com/HuangRichy/mistake-book/releases/latest" },
-        { "url": "https://github.com/HuangRichy/mistake-book/releases/tag/*" }
+        { "url": "https://github.com/HuangRichy/mistake-book/releases/tag/*" },
+        { "url": "https://github.com/HuangRichy/mistake-book/releases/download/**" },
+        { "url": "https://github.com/HuangRichy/mistake-book/releases/**" }
       ]
     },
     "dialog:default"
