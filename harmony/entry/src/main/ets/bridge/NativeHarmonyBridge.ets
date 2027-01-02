@@ -1573,7 +1573,9 @@ export class NativeHarmonyBridge {
     if (parsed === null) {
       return;
     }
-    const clean: HarmonyLocaleConfigPayload = {};
+    const clean: HarmonyLocaleConfigPayload = {
+      locale: '',
+    };
     const loc = clampText(parsed.locale, 32);
     if (loc.length > 0) {
       this.currentLocale = loc;
@@ -1642,6 +1644,9 @@ export class NativeHarmonyBridge {
       }
     }
     clean.cacheOnly = payload.cacheOnly === true;
+    if (typeof payload.animated === 'boolean') {
+      clean.animated = payload.animated;
+    }
     if (Array.isArray(payload.leftItems)) {
       clean.leftItems = sanitizeTopBarItems(payload.leftItems);
     }
@@ -1683,6 +1688,15 @@ export class NativeHarmonyBridge {
     const clean: HarmonyActionBarPayload = {
       visible: payload.visible === true,
     };
+    if (payload.mode === 'save' || payload.mode === 'actions') {
+      clean.mode = payload.mode;
+    }
+    if (typeof payload.disabled === 'boolean') {
+      clean.disabled = payload.disabled;
+    }
+    if (typeof payload.loading === 'boolean') {
+      clean.loading = payload.loading;
+    }
     if (payload.title !== undefined) {
       clean.title = clampText(payload.title, MAX_TITLE_LEN);
     }
