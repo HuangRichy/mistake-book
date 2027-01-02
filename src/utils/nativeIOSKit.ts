@@ -906,6 +906,13 @@ export async function signOutNativeAppleAccount(): Promise<{ signedOut: boolean 
   return NativeIOSKit.appleSignOut();
 }
 
+export async function resetNativeAnisetteCache(): Promise<{
+  cleared: boolean;
+  removedCount?: number;
+}> {
+  return NativeIOSKit.resetAnisetteCache();
+}
+
 export async function prepareNativeRenewalOrUpdate(
   options?: PrepareRenewalOrUpdateOptions,
 ): Promise<PreparedPackageInfo> {

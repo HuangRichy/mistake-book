@@ -411,8 +411,8 @@ export function BBoxEditor({
   const detachWindowDragListeners = useCallback(() => {
     if (!windowDragActiveRef.current) return;
     windowDragActiveRef.current = false;
-    window.removeEventListener('pointerup', onWindowPointerUp, true);
-    window.removeEventListener('pointercancel', onWindowPointerCancel, true);
+    window.removeEventListener('pointerup', onWindowPointerUp, false);
+    window.removeEventListener('pointercancel', onWindowPointerCancel, false);
     window.removeEventListener('blur', onWindowBlur);
   }, []);
 
@@ -429,8 +429,8 @@ export function BBoxEditor({
   const attachWindowDragListeners = useCallback(() => {
     if (windowDragActiveRef.current) return;
     windowDragActiveRef.current = true;
-    window.addEventListener('pointerup', onWindowPointerUp, true);
-    window.addEventListener('pointercancel', onWindowPointerCancel, true);
+    window.addEventListener('pointerup', onWindowPointerUp, false);
+    window.addEventListener('pointercancel', onWindowPointerCancel, false);
     window.addEventListener('blur', onWindowBlur);
   }, []);
 

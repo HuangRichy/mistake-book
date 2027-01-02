@@ -426,8 +426,8 @@ body {
     -webkit-backdrop-filter: var(--lg-glass-sheet-backdrop);
   }
 
-  :root[data-theme='dark'] .lg-sheet,
-  :root.dark .lg-sheet {
+  :root[data-theme='dark']:not([data-platform='android']):not([data-platform='harmony']) .lg-sheet,
+  :root.dark:not([data-platform='android']):not([data-platform='harmony']) .lg-sheet {
     box-shadow:
       var(--lg-glass-highlight, 0 0 #0000),
       0 -6px 32px rgba(0, 0, 0, 0.55),
@@ -613,8 +613,8 @@ body {
     opacity: 0.45;
   }
 
-  :root[data-theme='dark'] .lg-pill-btn:disabled,
-  :root.dark .lg-pill-btn:disabled {
+  :root[data-theme='dark']:not([data-platform='android']):not([data-platform='harmony']) .lg-pill-btn:disabled,
+  :root.dark:not([data-platform='android']):not([data-platform='harmony']) .lg-pill-btn:disabled {
     opacity: 1;
     background: rgba(120, 120, 128, 0.22);
     border-color: rgba(255, 255, 255, 0.08);
@@ -648,8 +648,8 @@ body {
     opacity: 0.42;
   }
 
-  :root[data-theme='dark'] .lg-primary-pill:disabled,
-  :root.dark .lg-primary-pill:disabled {
+  :root[data-theme='dark']:not([data-platform='android']):not([data-platform='harmony']) .lg-primary-pill:disabled,
+  :root.dark:not([data-platform='android']):not([data-platform='harmony']) .lg-primary-pill:disabled {
     opacity: 1;
     background: rgba(120, 120, 128, 0.30);
     border-color: rgba(255, 255, 255, 0.08);

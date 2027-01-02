@@ -436,10 +436,12 @@ function addProtectedBlobKeysForQuestion(
   now: number,
   gracePeriodMs: number,
   lastSyncAt: number,
+  protectUnsyncedDeletions = true,
 ): void {
   if (q.deleted) {
     const updatedAt = typeof q.updatedAt === 'number' ? q.updatedAt : 0;
-    const isUnsyncedDeletion = lastSyncAt > 0 ? updatedAt > lastSyncAt : true;
+    const isUnsyncedDeletion =
+      protectUnsyncedDeletions && (lastSyncAt > 0 ? updatedAt > lastSyncAt : true);
     const isInGracePeriod = now - updatedAt < gracePeriodMs;
     if (!isUnsyncedDeletion && !isInGracePeriod) {
       return;
@@ -462,15 +464,28 @@ export function collectProtectedBlobKeysForGc(
     croppedQuestionBlobKey?: string;
     figures?: Array<{ blobKey?: string }>;
   }>,
-  options?: { now?: number; gracePeriodMs?: number; lastSyncAt?: number },
+  options?: {
+    now?: number;
+    gracePeriodMs?: number;
+    lastSyncAt?: number;
+    protectUnsyncedDeletions?: boolean;
+  },
 ): Set<string> {
   const now = options?.now ?? Date.now();
   const gracePeriodMs = options?.gracePeriodMs ?? DEFAULT_GC_GRACE_PERIOD_MS;
   const lastSyncAt = options?.lastSyncAt ?? 0;
+  const protectUnsyncedDeletions = options?.protectUnsyncedDeletions ?? true;
   const protectedKeys = new Set<string>();
 
   for (const q of questions) {
-    addProtectedBlobKeysForQuestion(protectedKeys, q, now, gracePeriodMs, lastSyncAt);
+    addProtectedBlobKeysForQuestion(
+      protectedKeys,
+      q,
+      now,
+      gracePeriodMs,
+      lastSyncAt,
+      protectUnsyncedDeletions,
+    );
   }
   return protectedKeys;
 }
@@ -524,10 +539,15 @@ export async function gcOrphanBlobs(
     let freedBytes = 0;
     let skippedBecauseBusy = false;
 
+    const syncCfg = await getSyncConfig().catch(() => DEFAULT_SYNC_CONFIG);
     const effectiveLastSyncAt =
       typeof options?.lastSyncAt === 'number'
         ? options.lastSyncAt
-        : (await getSyncConfig().catch(() => DEFAULT_SYNC_CONFIG)).lastSyncAt ?? 0;
+        : syncCfg.lastSyncAt ?? 0;
+    const protectUnsyncedDeletions =
+      typeof options?.lastSyncAt === 'number'
+        ? true
+        : syncCfg.activeProvider !== 'none';
 
     await db.transaction('rw', [db.questions, db.blobs], async () => {
       if (isBlobGcSuspended()) {
@@ -546,6 +566,7 @@ export async function gcOrphanBlobs(
           nowMs,
           effectiveGraceMs,
           effectiveLastSyncAt,
+          protectUnsyncedDeletions,
         );
       });
 

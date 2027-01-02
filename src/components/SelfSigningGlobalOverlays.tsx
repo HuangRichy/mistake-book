@@ -162,6 +162,7 @@ export function SelfSigningGlobalOverlays() {
     numberId?: number,
   ) => {
     if (!twofaEvent || twofaSubmitting || twofaResending) return;
+    const submittingNonce = twofaEvent.nonce;
     const isResendAction = action === 'resend' || action === 'sms' || action === 'devices';
     if (isResendAction) {
       setTwofaResending(true);
@@ -171,18 +172,22 @@ export function SelfSigningGlobalOverlays() {
     setTwofaError(null);
     try {
       await selfSigningService.submit2FA({
-        nonce: twofaEvent.nonce,
+        nonce: submittingNonce,
         action,
         code: action === 'submit' ? twofaCode.trim() : undefined,
         numberId,
       });
-      if (mountedRef.current && (action === 'submit' || action === 'cancel')) {
+      if (
+        mountedRef.current &&
+        twofaNonceRef.current === submittingNonce &&
+        (action === 'submit' || action === 'cancel')
+      ) {
         setTwofaEvent(null);
         setTwofaCode('');
         setTwofaError(null);
       }
     } catch (err) {
-      if (mountedRef.current) {
+      if (mountedRef.current && twofaNonceRef.current === submittingNonce) {
         setTwofaError(
           err instanceof Error
             ? err.message
@@ -192,7 +197,7 @@ export function SelfSigningGlobalOverlays() {
         );
       }
     } finally {
-      if (mountedRef.current) {
+      if (mountedRef.current && twofaNonceRef.current === submittingNonce) {
         setTwofaSubmitting(false);
         setTwofaResending(false);
       }
@@ -217,7 +222,7 @@ export function SelfSigningGlobalOverlays() {
       ariaLabel={t('signingOverlay.twofaTitle')}
       usePortal
       closeOnBackdropClick={false}
-      backdropClassName="fixed inset-0 z-[95] flex items-center justify-center bg-black/50 px-5 backdrop-blur-sm"
+      backdropClassName="no-print fixed inset-0 z-[95] flex items-center justify-center bg-black/50 px-5 backdrop-blur-sm"
       className="lg-popover w-full max-w-sm space-y-3.5 p-5"
     >
       <div className="space-y-1">

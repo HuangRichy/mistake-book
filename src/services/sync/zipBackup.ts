@@ -74,10 +74,7 @@ async function hasValidZipMagicHeader(
 
   if (header.byteLength < 4) return false;
   if (header[0] !== 0x50 || header[1] !== 0x4b) return false;
-  return (
-    (header[2] === 0x03 && header[3] === 0x04) ||
-    (header[2] === 0x05 && header[3] === 0x06)
-  );
+  return header[2] === 0x03 && header[3] === 0x04;
 }
 
 function formatZipLimitLabel(bytes: number): string {
@@ -425,6 +422,7 @@ export function validateBackupQuestion(raw: unknown, index: number): MistakeQues
   if (typeof q.answerSpaceMm !== 'number' || !Number.isFinite(q.answerSpaceMm)) {
     throw new Error(`备份包题目 ${q.id} 的 answerSpaceMm 无效`);
   }
+  const clampedAnswerSpaceMm = Math.max(0, Math.min(300, Math.round(q.answerSpaceMm)));
   if (typeof q.createdAt !== 'number' || !Number.isFinite(q.createdAt)) {
     throw new Error(`备份包题目 ${q.id} 的 createdAt 时间戳无效`);
   }
@@ -458,7 +456,7 @@ export function validateBackupQuestion(raw: unknown, index: number): MistakeQues
     figures: whitelistedFigures,
     subject: q.subject,
     tags: [...(q.tags as string[])],
-    answerSpaceMm: q.answerSpaceMm,
+    answerSpaceMm: clampedAnswerSpaceMm,
     createdAt: q.createdAt,
     updatedAt: q.updatedAt,
   };

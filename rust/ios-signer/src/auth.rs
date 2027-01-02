@@ -17,6 +17,8 @@ use isideload::util::storage::SideloadingStorage;
 use rootcause::prelude::report;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
+use std::collections::HashSet;
+use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex as StdMutex};
 use std::time::Duration;
@@ -29,9 +31,189 @@ pub const DEFAULT_ANISETTE_NODES: &[&str] = &[
     "https://anisette.nabzclan.vip",
 ];
 
+pub const CURRENT_ANISETTE_CACHE_SCHEMA: u32 = 2;
+pub const ANISETTE_CACHE_SCHEMA_KEY: &str = "mb_anisette_cache_schema";
+pub const LAST_ANISETTE_URL_KEY: &str = "mb_last_anisette_url";
+
+pub const ANISETTE_CACHE_KEYS: &[&str] = &[
+    "anisette_state", // isideload 0.5.x
+    "ani_state",      // isideload 0.6.x
+    "ani_state_2",    // isideload 1.0.0-1.0.1
+    "ani_state_3",    // isideload 1.0.2+
+    ANISETTE_STATE_KEY,
+];
+
+pub const ANISETTE_CACHE_FILES: &[&str] = &[
+    "adi.pb",
+    "anisette_state",
+    "ani_state",
+    "ani_state_2",
+    "ani_state_3",
+    ANISETTE_STATE_KEY,
+];
+
 const TWOFA_TIMEOUT_SECS: u64 = 300;
 const ANISETTE_PROBE_TIMEOUT_SECS: u64 = 8;
 pub const APPLE_API_TIMEOUT: Duration = Duration::from_secs(40);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LoginRetryKind {
+    AnisetteDirty,
+    Auth20970,
+}
+
+fn classify_login_retry_reason(err_text: &str) -> Option<LoginRetryKind> {
+    let lower = err_text.to_ascii_lowercase();
+    if lower.contains("-20209")
+        || lower.contains("-22406")
+        || lower.contains("account has been locked")
+        || lower.contains("abort")
+        || lower.contains("cancel")
+        || lower.contains("已取消")
+        || lower.contains("timed out")
+        || lower.contains("timeout")
+        || lower.contains("超时")
+    {
+        return None;
+    }
+    if lower.contains("-22410")
+        || lower.contains("-22421")
+        || lower.contains("provisioning")
+        || lower.contains("adi.pb")
+        || lower.contains("adi_pb")
+        || lower.contains("md-lu")
+        || lower.contains("x-apple-i-md")
+        || lower.contains("hsc == 434")
+        || lower.contains("resync failed")
+        || lower.contains("anisette")
+    {
+        return Some(LoginRetryKind::AnisetteDirty);
+    }
+    if lower.contains("-20970") {
+        return Some(LoginRetryKind::Auth20970);
+    }
+    None
+}
+
+fn normalize_anisette_url_for_compare(url: &str) -> String {
+    url.trim().trim_end_matches('/').to_ascii_lowercase()
+}
+
+fn unique_static_strs(items: &[&'static str]) -> Vec<&'static str> {
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    for &item in items {
+        if seen.insert(item) {
+            out.push(item);
+        }
+    }
+    out
+}
+
+fn is_regular_file(path: &Path) -> bool {
+    std::fs::symlink_metadata(path)
+        .is_ok_and(|meta| !meta.file_type().is_symlink() && meta.file_type().is_file())
+}
+
+pub fn has_anisette_cache_with_storage(
+    storage: &dyn SideloadingStorage,
+    cache_roots: &[&Path],
+) -> bool {
+    for key in unique_static_strs(ANISETTE_CACHE_KEYS) {
+        if storage.retrieve(key).ok().flatten().is_some() {
+            return true;
+        }
+    }
+    for root in cache_roots {
+        for name in unique_static_strs(ANISETTE_CACHE_FILES) {
+            if is_regular_file(&root.join(name)) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+pub fn reset_anisette_cache_with_storage(
+    storage: &dyn SideloadingStorage,
+    cache_roots: &[&Path],
+) -> Result<usize, String> {
+    let mut removed = 0usize;
+    let mut first_err: Option<String> = None;
+
+    for key in unique_static_strs(ANISETTE_CACHE_KEYS) {
+        match storage.delete(key) {
+            Ok(true) => removed += 1,
+            Ok(false) => {}
+            Err(e) => {
+                if first_err.is_none() {
+                    first_err = Some(format!("清理钥匙串缓存键 {key} 失败：{e}"));
+                }
+            }
+        }
+    }
+    let _ = storage.delete(LAST_ANISETTE_URL_KEY);
+
+    for root in cache_roots {
+        for name in unique_static_strs(ANISETTE_CACHE_FILES) {
+            let candidate = root.join(name);
+            if is_regular_file(&candidate) {
+                match std::fs::remove_file(&candidate) {
+                    Ok(()) => removed += 1,
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(e) => {
+                        if first_err.is_none() {
+                            first_err = Some(format!("清理缓存文件 {name} 失败：{e}"));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if let Some(err) = first_err {
+        Err(err)
+    } else {
+        Ok(removed)
+    }
+}
+
+pub fn reset_anisette_cache() -> Result<usize, String> {
+    let storage = KeychainBridgeStorage::new();
+    reset_anisette_cache_with_storage(&storage, &[])
+}
+
+pub fn ensure_anisette_cache_schema_migrated_with_storage(
+    storage: &dyn SideloadingStorage,
+    cache_roots: &[&Path],
+) -> Result<bool, String> {
+    let current_schema = storage
+        .retrieve(ANISETTE_CACHE_SCHEMA_KEY)
+        .ok()
+        .flatten()
+        .and_then(|raw| raw.trim().parse::<u32>().ok())
+        .unwrap_or(0);
+    if current_schema >= CURRENT_ANISETTE_CACHE_SCHEMA {
+        return Ok(false);
+    }
+
+    let has_cache = has_anisette_cache_with_storage(storage, cache_roots);
+    if has_cache {
+        let _ = reset_anisette_cache_with_storage(storage, cache_roots)?;
+    }
+    storage
+        .store(
+            ANISETTE_CACHE_SCHEMA_KEY,
+            &CURRENT_ANISETTE_CACHE_SCHEMA.to_string(),
+        )
+        .map_err(|e| format!("写入 Anisette 缓存版本标记失败：{e}"))?;
+    Ok(has_cache)
+}
+
+pub fn ensure_anisette_cache_schema_migrated() -> bool {
+    let storage = KeychainBridgeStorage::new();
+    ensure_anisette_cache_schema_migrated_with_storage(&storage, &[]).unwrap_or(false)
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ActiveAuthOp {
@@ -202,10 +384,10 @@ pub fn humanize_apple_error(raw: &str) -> String {
         || lower.contains("bad credentials")
         || lower.contains("your apple id or password was incorrect")
     {
-        return "账号或密码有误，请核对主 Apple ID 邮箱（不含多余空格）并确认输入的是主密码而非 App 专用密码。".into();
+        return "账号或密码有误，请核对主 Apple ID 邮箱（不含多余空格）并确认输入的是主密码而非 App 专用密码；若仍报错，可在「高级」中重置 Apple 登录缓存后再试。".into();
     }
-    if lower.contains("-22421") || lower.contains("-20101") {
-        return "Anisette 验证服务异常，请稍后重试或在「高级」中切换 Anisette 节点。".into();
+    if lower.contains("-22410") || lower.contains("-22421") || lower.contains("-20101") {
+        return "Anisette 验证服务异常，请在「高级」中点击「重置 Apple 登录缓存」或切换 Anisette 节点后重试。".into();
     }
     if lower.contains("terms") && (lower.contains("agreement") || lower.contains("accept")) {
         return "请先在浏览器登录 developer.apple.com 同意最新的 Apple 开发者协议后再试。".into();
@@ -228,6 +410,9 @@ pub fn validate_anisette_url(raw: &str) -> Result<String, String> {
     }
     if !parsed.username().is_empty() || parsed.password().is_some() {
         return Err("Anisette 服务器地址不允许包含账号或密码。".into());
+    }
+    if parsed.query().is_some() || parsed.fragment().is_some() {
+        return Err("Anisette 服务器地址不允许携带查询参数（?）或锚点（#）。".into());
     }
     let is_local = matches!(
         parsed.host_str(),
@@ -259,28 +444,57 @@ fn is_valid_anisette_probe_json(val: &serde_json::Value) -> bool {
         || obj.contains_key("name")
 }
 
-pub async fn select_healthy_anisette(configured: Option<&str>) -> String {
-    let mut candidates = Vec::new();
-    if let Some(raw) = configured
-        && let Ok(valid) = validate_anisette_url(raw)
-        && !valid.is_empty()
-    {
-        candidates.push(valid);
+const MAX_ANISETTE_PROBE_BYTES: usize = 64 * 1024;
+
+async fn probe_single_anisette_node(client: &reqwest::Client, url: &str) -> bool {
+    let Ok(mut resp) = client.get(url).send().await else {
+        return false;
+    };
+    if !resp.status().is_success() {
+        return false;
     }
+    if let Some(len) = resp.content_length()
+        && len > MAX_ANISETTE_PROBE_BYTES as u64
+    {
+        return false;
+    }
+    let mut body = Vec::new();
+    while let Ok(Some(chunk)) = resp.chunk().await {
+        if body.len().saturating_add(chunk.len()) > MAX_ANISETTE_PROBE_BYTES {
+            return false;
+        }
+        body.extend_from_slice(&chunk);
+    }
+    let Ok(json) = serde_json::from_slice::<serde_json::Value>(&body) else {
+        return false;
+    };
+    is_valid_anisette_probe_json(&json)
+}
+
+pub async fn select_healthy_anisette(configured: Option<&str>) -> String {
+    let custom_url = configured
+        .and_then(|raw| validate_anisette_url(raw).ok())
+        .filter(|u| !u.is_empty());
+
+    let mut default_candidates = Vec::new();
     for &node in DEFAULT_ANISETTE_NODES {
         let norm = node.trim_end_matches('/');
-        if !candidates.iter().any(|c| c.eq_ignore_ascii_case(norm)) {
-            candidates.push(norm.to_string());
+        if custom_url
+            .as_deref()
+            .is_none_or(|custom| !custom.eq_ignore_ascii_case(norm))
+        {
+            default_candidates.push(norm.to_string());
         }
     }
 
-    let fallback = candidates
-        .first()
-        .cloned()
+    let fallback = custom_url
+        .clone()
+        .or_else(|| default_candidates.first().cloned())
         .unwrap_or_else(|| DEFAULT_ANISETTE_V3_URL.to_string());
 
     let client = match reqwest::Client::builder()
         .user_agent(concat!("MistakeBookSigner/", env!("CARGO_PKG_VERSION")))
+        .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(Duration::from_secs(ANISETTE_PROBE_TIMEOUT_SECS))
         .timeout(Duration::from_secs(ANISETTE_PROBE_TIMEOUT_SECS))
         .build()
@@ -289,16 +503,18 @@ pub async fn select_healthy_anisette(configured: Option<&str>) -> String {
         Err(_) => return fallback,
     };
 
+    // 优先顺序探测用户自定义 Anisette 节点，健康即立即返回，避免竞态切到第三方节点
+    if let Some(ref custom) = custom_url
+        && probe_single_anisette_node(&client, custom).await
+    {
+        return custom.clone();
+    }
+
     let mut probes = tokio::task::JoinSet::new();
-    for url in candidates {
+    for url in default_candidates {
         let client_clone = client.clone();
         probes.spawn(async move {
-            let resp = client_clone.get(&url).send().await.ok()?;
-            if !resp.status().is_success() {
-                return None;
-            }
-            let json = resp.json::<serde_json::Value>().await.ok()?;
-            if is_valid_anisette_probe_json(&json) {
+            if probe_single_anisette_node(&client_clone, &url).await {
                 Some(url)
             } else {
                 None
@@ -340,14 +556,22 @@ where
     };
 
     let _guard = OpGuard::try_acquire(ActiveAuthOp::SigningIn)?;
+    let _ = ensure_anisette_cache_schema_migrated();
 
     let active_anisette = select_healthy_anisette(validated_anisette.as_deref()).await;
-    let anisette = RemoteV3AnisetteProvider::new(
-        &active_anisette,
-        Box::new(KeychainBridgeStorage::new()),
-        "0".to_string(),
-    )
-    .map_err(|e| humanize_apple_error(&format!("初始化 Anisette v3 服务失败：{e}")))?;
+    let storage_for_meta = KeychainBridgeStorage::new();
+    let prev_anisette = storage_for_meta
+        .retrieve(LAST_ANISETTE_URL_KEY)
+        .ok()
+        .flatten()
+        .map(|s| normalize_anisette_url_for_compare(&s));
+    let next_anisette_norm = normalize_anisette_url_for_compare(&active_anisette);
+    if let Some(prev) = prev_anisette
+        && prev != next_anisette_norm
+    {
+        let _ = reset_anisette_cache();
+    }
+    let _ = storage_for_meta.store(LAST_ANISETTE_URL_KEY, &active_anisette);
 
     let on_twofa = Arc::new(on_twofa);
     let get_2fa = move |params: TwoFactorCallbackParams| {
@@ -391,10 +615,51 @@ where
         }
     };
 
-    let login_res = AppleAccount::builder(&email)
-        .anisette_provider(anisette)
-        .login(password.as_str(), get_2fa)
-        .await;
+    let had_existing_cache = has_anisette_cache_with_storage(&storage_for_meta, &[]);
+    let mut retried_after_cache_reset = false;
+    let login_res = loop {
+        let anisette = match RemoteV3AnisetteProvider::new(
+            &active_anisette,
+            Box::new(KeychainBridgeStorage::new()),
+            "0".to_string(),
+        ) {
+            Ok(p) => p,
+            Err(e) => {
+                drop(password);
+                return Err(humanize_apple_error(&format!(
+                    "初始化 Anisette v3 服务失败：{e}"
+                )));
+            }
+        };
+
+        let attempt = AppleAccount::builder(&email)
+            .anisette_provider(anisette)
+            .login(password.as_str(), get_2fa.clone())
+            .await;
+
+        match attempt {
+            Ok(acc) => break Ok(acc),
+            Err(e) => {
+                let err_text = format!("{e}");
+                let should_retry = if retried_after_cache_reset {
+                    false
+                } else {
+                    match classify_login_retry_reason(&err_text) {
+                        Some(LoginRetryKind::AnisetteDirty) => true,
+                        Some(LoginRetryKind::Auth20970) => had_existing_cache,
+                        None => false,
+                    }
+                };
+                if should_retry {
+                    retried_after_cache_reset = true;
+                    let _ = reset_anisette_cache();
+                    let _ = storage_for_meta.store(LAST_ANISETTE_URL_KEY, &active_anisette);
+                    continue;
+                }
+                break Err(e);
+            }
+        }
+    };
     // 登录请求结束后立即擦除并释放内存中的明文密码，缩短驻留窗口
     drop(password);
 
@@ -515,7 +780,7 @@ pub async fn sign_out() -> Result<(), String> {
         let email_hash = hex::encode(hasher.finalize());
         let _ = storage.delete(&format!("{email_hash}/key"));
     }
-    let _ = storage.delete(ANISETTE_STATE_KEY);
+    let _ = reset_anisette_cache();
     Ok(())
 }
 
@@ -558,5 +823,96 @@ mod tests {
         assert!(humanize_apple_error("Auth error -20209").contains("iforgot.apple.com"));
         assert!(humanize_apple_error("Auth error -22421").contains("Anisette"));
         assert!(humanize_apple_error("Auth error -20101").contains("Anisette"));
+    }
+
+    #[test]
+    fn validate_anisette_url_rejects_query_fragment_and_userinfo() {
+        use super::validate_anisette_url;
+        assert!(validate_anisette_url("https://ani.example.com").is_ok());
+        assert!(validate_anisette_url("http://localhost:6969").is_ok());
+        assert!(validate_anisette_url("https://ani.example.com/?token=secret").is_err());
+        assert!(validate_anisette_url("https://ani.example.com/#frag").is_err());
+        assert!(validate_anisette_url("https://user:pass@ani.example.com").is_err());
+        assert!(validate_anisette_url("http://ani.example.com").is_err());
+    }
+
+    #[test]
+    fn reset_anisette_cache_clears_legacy_and_current_only() {
+        use super::{has_anisette_cache_with_storage, reset_anisette_cache_with_storage};
+        use isideload::util::storage::{InMemoryStorage, SideloadingStorage};
+
+        let base = std::env::temp_dir().join(format!("mb-ios-ani-reset-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&base).unwrap();
+        let storage = InMemoryStorage::new();
+        for key in ["anisette_state", "ani_state", "ani_state_2", "ani_state_3"] {
+            storage.store(key, "stale").unwrap();
+        }
+        storage.store("abc123/key", "keep-cert-key").unwrap();
+        std::fs::write(base.join("adi.pb"), b"old-adi").unwrap();
+        let pairing = base.join("pairingFile.plist");
+        std::fs::write(&pairing, b"<plist/>").unwrap();
+
+        assert!(has_anisette_cache_with_storage(&storage, &[base.as_path()]));
+        let removed = reset_anisette_cache_with_storage(&storage, &[base.as_path()]).unwrap();
+        assert!(removed >= 5);
+        assert!(!has_anisette_cache_with_storage(
+            &storage,
+            &[base.as_path()]
+        ));
+        assert_eq!(
+            storage.retrieve("abc123/key").unwrap().as_deref(),
+            Some("keep-cert-key")
+        );
+        assert!(pairing.exists());
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn anisette_cache_schema_migration_runs_once() {
+        use super::{
+            ANISETTE_CACHE_SCHEMA_KEY, CURRENT_ANISETTE_CACHE_SCHEMA,
+            ensure_anisette_cache_schema_migrated_with_storage, has_anisette_cache_with_storage,
+        };
+        use isideload::util::storage::{InMemoryStorage, SideloadingStorage};
+
+        let storage = InMemoryStorage::new();
+        storage.store("anisette_state", "legacy").unwrap();
+
+        assert!(ensure_anisette_cache_schema_migrated_with_storage(&storage, &[]).unwrap());
+        assert!(!has_anisette_cache_with_storage(&storage, &[]));
+        assert_eq!(
+            storage
+                .retrieve(ANISETTE_CACHE_SCHEMA_KEY)
+                .unwrap()
+                .as_deref(),
+            Some(CURRENT_ANISETTE_CACHE_SCHEMA.to_string().as_str())
+        );
+
+        storage.store("ani_state_3", "fresh").unwrap();
+        assert!(!ensure_anisette_cache_schema_migrated_with_storage(&storage, &[]).unwrap());
+        assert_eq!(
+            storage.retrieve("ani_state_3").unwrap().as_deref(),
+            Some("fresh")
+        );
+    }
+
+    #[test]
+    fn classifies_anisette_and_20970_without_retrying_lockout_or_bad_password() {
+        use super::{LoginRetryKind, classify_login_retry_reason};
+        assert_eq!(
+            classify_login_retry_reason("Auth error -22410 provisioning failed"),
+            Some(LoginRetryKind::AnisetteDirty)
+        );
+        assert_eq!(
+            classify_login_retry_reason("GrandSlam error -> Auth error -20970"),
+            Some(LoginRetryKind::Auth20970)
+        );
+        assert_eq!(
+            classify_login_retry_reason("Auth error -20209 locked"),
+            None
+        );
+        assert_eq!(classify_login_retry_reason("Auth error -22406 bad"), None);
+        assert_eq!(classify_login_retry_reason("已取消双重认证"), None);
+        assert_eq!(classify_login_retry_reason("timed out"), None);
     }
 }

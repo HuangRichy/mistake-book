@@ -11,6 +11,7 @@ import {
 } from '../../services/ai/thinkingDialect';
 import { isAllowedSyncUrl } from '../../services/sync/webdavAdapter';
 import { appLogger } from '../../utils/appLogger';
+import { redactSensitiveErrorText } from '../../utils/friendlyError';
 import {
   isSuspiciousStage2NewFigure,
   type NativeOcrLine,
@@ -916,10 +917,17 @@ function normalizeRecognizedQuestion(
     : [];
 
   const rawMarkdown = obj.markdown_content ?? obj.markdownContent ?? obj.content ?? '';
-  const markdownContent = typeof rawMarkdown === 'string' ? rawMarkdown.trim() : '';
+  let markdownContent = typeof rawMarkdown === 'string' ? rawMarkdown.trim() : '';
+
+  const isUnsafePrototypeKey = (key: string): boolean =>
+    key === '__proto__' ||
+    key === 'constructor' ||
+    key === 'prototype' ||
+    Object.prototype.hasOwnProperty.call(Object.prototype, key);
 
   const rawFigures = Array.isArray(obj.figures) ? obj.figures : [];
   const usedFigIds = new Set<string>();
+  const remappedFigIds = new Map<string, string>();
   const figures: VlmRecognizedFigure[] = [];
 
   rawFigures.forEach((fig, figIdx) => {
@@ -928,20 +936,31 @@ function normalizeRecognizedQuestion(
     const figBBox = parseStrictBBox(fObj.bbox, MIN_VALID_BBOX_EDGE, imageSize, coordMode);
     if (!figBBox) return;
 
-    let figId =
+    const rawCleanedId =
       typeof fObj.id === 'string' && fObj.id.trim()
         ? fObj.id.trim().replace(/[^A-Za-z0-9_-]/g, '')
-        : `FIG_${figIdx}`;
-    if (!figId || usedFigIds.has(figId)) {
+        : '';
+    let figId = rawCleanedId || `FIG_${figIdx}`;
+    if (!figId || isUnsafePrototypeKey(figId) || usedFigIds.has(figId)) {
       let suffix = figIdx;
-      while (usedFigIds.has(`FIG_${suffix}`)) {
+      while (usedFigIds.has(`FIG_${suffix}`) || isUnsafePrototypeKey(`FIG_${suffix}`)) {
         suffix += 1;
       }
       figId = `FIG_${suffix}`;
+      if (rawCleanedId && isUnsafePrototypeKey(rawCleanedId)) {
+        remappedFigIds.set(rawCleanedId, figId);
+      }
     }
     usedFigIds.add(figId);
     figures.push({ id: figId, bbox: figBBox });
   });
+
+  if (remappedFigIds.size > 0 && markdownContent) {
+    markdownContent = markdownContent.replace(/\{\{([A-Za-z0-9_-]+)\}\}/g, (match, id: string) => {
+      const mapped = remappedFigIds.get(id);
+      return mapped ? `{{${mapped}}}` : match;
+    });
+  }
 
   const rawDropIds = obj.drop_figure_ids ?? obj.dropFigureIds;
   const dropFigureIds: string[] = [];
@@ -950,9 +969,10 @@ function normalizeRecognizedQuestion(
     for (const rawId of rawDropIds) {
       if (typeof rawId !== 'string') continue;
       const cleanId = rawId.trim().replace(/[^A-Za-z0-9_-]/g, '');
-      if (cleanId && !seenDrop.has(cleanId)) {
-        seenDrop.add(cleanId);
-        dropFigureIds.push(cleanId);
+      const mappedId = remappedFigIds.get(cleanId) ?? cleanId;
+      if (mappedId && !isUnsafePrototypeKey(mappedId) && !seenDrop.has(mappedId)) {
+        seenDrop.add(mappedId);
+        dropFigureIds.push(mappedId);
       }
     }
   }
@@ -960,11 +980,12 @@ function normalizeRecognizedQuestion(
   const rawFigureSmiles = obj.figure_smiles ?? obj.figureSmiles;
   let figureSmiles: Record<string, string> | undefined;
   if (rawFigureSmiles && typeof rawFigureSmiles === 'object' && !Array.isArray(rawFigureSmiles)) {
-    const parsedMap: Record<string, string> = {};
+    const parsedMap = Object.create(null) as Record<string, string>;
     for (const [k, v] of Object.entries(rawFigureSmiles as Record<string, unknown>)) {
       const cleanKey = k.trim().replace(/[^A-Za-z0-9_-]/g, '');
-      if (cleanKey && typeof v === 'string' && v.trim()) {
-        parsedMap[cleanKey] = v.trim();
+      const mappedKey = remappedFigIds.get(cleanKey) ?? cleanKey;
+      if (mappedKey && !isUnsafePrototypeKey(mappedKey) && typeof v === 'string' && v.trim()) {
+        parsedMap[mappedKey] = v.trim();
       }
     }
     if (Object.keys(parsedMap).length > 0) {
@@ -1599,13 +1620,50 @@ function parseDataUrl(dataUrl: string): { mimeType: string; base64Data: string }
  */
 const MAX_RETRY_AFTER_MS = 30_000;
 
-function assertAllowedVlmBaseUrl(rawUrl: string): string {
+export function assertAllowedVlmBaseUrl(rawUrl: string): string {
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    throw new Error(
+      '为保护 API 密钥安全，模型接口地址仅允许使用 https://（本地调试支持 localhost / 127.0.0.1 / 局域网地址）。',
+    );
+  }
+  if (parsed.username || parsed.password) {
+    throw new Error('模型接口地址不能包含内嵌用户名或密码。');
+  }
   if (!isAllowedSyncUrl(rawUrl)) {
     throw new Error(
       '为保护 API 密钥安全，模型接口地址仅允许使用 https://（本地调试支持 localhost / 127.0.0.1 / 局域网地址）。',
     );
   }
   return rawUrl;
+}
+
+function stripGeminiKeyQueryParams(rawUrl: string): string {
+  try {
+    const parsed = new URL(rawUrl);
+    parsed.searchParams.delete('key');
+    parsed.searchParams.delete('api_key');
+    return parsed.toString().replace(/\/+$/, '');
+  } catch {
+    return rawUrl;
+  }
+}
+
+function sanitizeAndEncodeGeminiModelPath(model: string): string {
+  const trimmedModel = (model.trim() || 'gemini-helium')
+    .replace(/^\/+/, '')
+    .replace(/[^A-Za-z0-9._:/-]/g, '');
+  if (!trimmedModel) {
+    throw new Error('模型名称无效');
+  }
+  const rawModelPath = trimmedModel.includes('/') ? trimmedModel : `models/${trimmedModel}`;
+  return rawModelPath
+    .split('/')
+    .filter(Boolean)
+    .map((seg) => encodeURIComponent(seg))
+    .join('/');
 }
 
 /**
@@ -1644,11 +1702,12 @@ function buildOpenAiEndpoint(baseUrl: string): string {
  * 拼接原生 Gemini generateContent 接口地址（鉴权改走 x-goog-api-key 请求头，不在 URL 中暴露密钥）
  */
 function buildGeminiEndpoint(baseUrl: string, model: string): string {
-  const cleanedBase = assertAllowedVlmBaseUrl(
-    (baseUrl.trim() || 'https://generativelanguage.googleapis.com').replace(/\/+$/, ''),
+  const cleanedBase = stripGeminiKeyQueryParams(
+    assertAllowedVlmBaseUrl(
+      (baseUrl.trim() || 'https://generativelanguage.googleapis.com').replace(/\/+$/, ''),
+    ),
   );
-  const trimmedModel = (model.trim() || 'gemini-helium').replace(/^\/+/, '');
-  const modelPath = trimmedModel.includes('/') ? trimmedModel : `models/${trimmedModel}`;
+  const modelPath = sanitizeAndEncodeGeminiModelPath(model);
 
   if (cleanedBase.includes(':generateContent')) {
     return cleanedBase;
@@ -1663,11 +1722,12 @@ function buildGeminiEndpoint(baseUrl: string, model: string): string {
  * 拼接原生 Gemini SSE 流式接口地址（鉴权保留 x-goog-api-key 请求头）
  */
 function buildGeminiStreamEndpoint(baseUrl: string, model: string): string {
-  const cleanedBase = assertAllowedVlmBaseUrl(
-    (baseUrl.trim() || 'https://generativelanguage.googleapis.com').replace(/\/+$/, ''),
+  const cleanedBase = stripGeminiKeyQueryParams(
+    assertAllowedVlmBaseUrl(
+      (baseUrl.trim() || 'https://generativelanguage.googleapis.com').replace(/\/+$/, ''),
+    ),
   );
-  const trimmedModel = (model.trim() || 'gemini-helium').replace(/^\/+/, '');
-  const modelPath = trimmedModel.includes('/') ? trimmedModel : `models/${trimmedModel}`;
+  const modelPath = sanitizeAndEncodeGeminiModelPath(model);
 
   const appendAltSse = (url: string): string => {
     if (/[?&]alt=sse(?:&|$)/i.test(url)) return url;
@@ -1696,18 +1756,29 @@ async function extractHttpErrorDetail(response: Response): Promise<string> {
     if (!text) return `HTTP ${response.status} ${response.statusText}`;
     try {
       const json = JSON.parse(text) as {
-        error?: { message?: string } | string;
-        message?: string;
-      };
-      if (typeof json.error === 'string' && json.error) return json.error;
-      if (json.error && typeof json.error === 'object' && json.error.message) {
-        return json.error.message;
+        error?: { message?: unknown } | string;
+        message?: unknown;
+      } | null;
+      if (json && typeof json === 'object') {
+        if (typeof json.error === 'string' && json.error) {
+          return redactSensitiveErrorText(json.error).slice(0, 260);
+        }
+        if (
+          json.error &&
+          typeof json.error === 'object' &&
+          typeof json.error.message === 'string' &&
+          json.error.message
+        ) {
+          return redactSensitiveErrorText(json.error.message).slice(0, 260);
+        }
+        if (typeof json.message === 'string' && json.message) {
+          return redactSensitiveErrorText(json.message).slice(0, 260);
+        }
       }
-      if (json.message) return json.message;
     } catch {
       // 响应体非 JSON，回退截断文本
     }
-    return text.slice(0, 260);
+    return redactSensitiveErrorText(text).slice(0, 260);
   } catch {
     return `HTTP ${response.status} ${response.statusText}`;
   }
@@ -1905,10 +1976,10 @@ async function requestOpenAiVlm(
     throw new Error('OpenAI 接口返回了非法的 JSON 响应体，请检查 Base URL 配置');
   }
 
-  const firstChoice = data.choices?.[0];
+  const firstChoice = data && typeof data === 'object' ? data.choices?.[0] : undefined;
   const truncated = firstChoice?.finish_reason === 'length';
   const rawText = extractOpenAiMessageText(firstChoice?.message);
-  const usage = extractOpenAiUsage(data);
+  const usage = data && typeof data === 'object' ? extractOpenAiUsage(data) : undefined;
 
   return { rawText, truncated, usage };
 }
@@ -2002,17 +2073,17 @@ async function requestGeminiVlm(
     throw new Error('Gemini 接口返回了非法的 JSON 响应体，请检查 Base URL 配置');
   }
 
-  const candidate = data.candidates?.[0];
+  const candidate = data && typeof data === 'object' ? data.candidates?.[0] : undefined;
   const truncated = candidate?.finishReason === 'MAX_TOKENS';
   const parts = candidate?.content?.parts;
-  const usage = extractGeminiUsage(data);
+  const usage = data && typeof data === 'object' ? extractGeminiUsage(data) : undefined;
 
   if (!Array.isArray(parts)) {
     return { rawText: '', truncated, usage };
   }
 
   const rawText = parts
-    .filter((part) => !part.thought && typeof part.text === 'string')
+    .filter((part) => part && !part.thought && typeof part.text === 'string')
     .map((part) => part.text ?? '')
     .join('\n')
     .trim();
@@ -2898,7 +2969,15 @@ async function requestLayoutStreamOnce(
 
     // 若服务端忽略 stream: true 直接返回 application/json，直接按非流式 JSON 解析
     if (contentType.includes('application/json') && !contentType.includes('text/event-stream')) {
-      const data = (await response.json()) as Record<string, unknown>;
+      let data: Record<string, unknown> | null = null;
+      try {
+        data = (await response.json()) as Record<string, unknown> | null;
+      } catch {
+        throw new Error('模型接口返回了非法的 JSON 响应体，请检查 Base URL 配置');
+      }
+      if (!data || typeof data !== 'object') {
+        throw new Error('模型接口返回了空的 JSON 响应体，请检查 Base URL 配置');
+      }
       if (isGemini) {
         const candidates = data.candidates as
           | Array<{
@@ -2909,7 +2988,7 @@ async function requestLayoutStreamOnce(
         const cand = candidates?.[0];
         const parts = Array.isArray(cand?.content?.parts) ? cand.content.parts : [];
         const rawText = parts
-          .filter((p) => !p.thought && typeof p.text === 'string')
+          .filter((p) => p && !p.thought && typeof p.text === 'string')
           .map((p) => p.text ?? '')
           .join('\n')
           .trim();
@@ -2919,7 +2998,7 @@ async function requestLayoutStreamOnce(
           usage: extractGeminiUsage(data),
           streamedItems: [],
           filteredEdgeCount: 0,
-          sawReasoning: parts.some((p) => Boolean(p.thought)),
+          sawReasoning: parts.some((p) => Boolean(p?.thought)),
           wasNonStreamJson: true,
         };
       } else {
@@ -3282,6 +3361,13 @@ export async function detectPageLayoutFastStream(
         continue;
       }
     }
+  } catch (outerErr) {
+    if (timedOut) {
+      throw new Error(
+        `AI 识别超时（超过 ${Math.round(PAGE_LAYOUT_TIMEOUT_MS / 1000)} 秒），请检查网络或稍后重试。`,
+      );
+    }
+    throw outerErr;
   } finally {
     window.clearTimeout(timer);
     if (signal) {

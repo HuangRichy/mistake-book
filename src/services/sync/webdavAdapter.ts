@@ -425,6 +425,26 @@ export class WebDavSyncProvider implements ExtendedSyncProvider {
     let response: Response;
     try {
       response = await fetch(req.url, init);
+      const resHeaders: Record<string, string> = {};
+      response.headers.forEach((value, key) => {
+        resHeaders[key] = value;
+      });
+
+      if (req.responseType === 'blob') {
+        const blob = await response.blob();
+        return {
+          status: response.status,
+          headers: resHeaders,
+          blob,
+        };
+      }
+
+      const text = await response.text();
+      return {
+        status: response.status,
+        headers: resHeaders,
+        text,
+      };
     } catch (err) {
       if (err instanceof Error && err.name === 'AbortError') {
         throw new Error(
@@ -440,27 +460,6 @@ export class WebDavSyncProvider implements ExtendedSyncProvider {
         clearTimeout(timeoutTimer);
       }
     }
-
-    const resHeaders: Record<string, string> = {};
-    response.headers.forEach((value, key) => {
-      resHeaders[key] = value;
-    });
-
-    if (req.responseType === 'blob') {
-      const blob = await response.blob();
-      return {
-        status: response.status,
-        headers: resHeaders,
-        blob,
-      };
-    }
-
-    const text = await response.text();
-    return {
-      status: response.status,
-      headers: resHeaders,
-      text,
-    };
   }
 
   /**
@@ -675,8 +674,13 @@ export class WebDavSyncProvider implements ExtendedSyncProvider {
       return null;
     }
 
-    const parsed = JSON.parse(rawText) as Partial<SyncManifest>;
-    if (!parsed || !Array.isArray(parsed.questions)) {
+    let parsed: Partial<SyncManifest>;
+    try {
+      parsed = JSON.parse(rawText) as Partial<SyncManifest>;
+    } catch {
+      throw new Error(t('syncAdapter.common.invalidManifestFormat'));
+    }
+    if (!parsed || typeof parsed !== 'object' || !Array.isArray(parsed.questions)) {
       throw new Error(t('syncAdapter.common.invalidManifestFormat'));
     }
 

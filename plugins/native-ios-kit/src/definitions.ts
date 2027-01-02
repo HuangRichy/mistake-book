@@ -613,6 +613,7 @@ export interface NativeIOSKitPlugin {
   appleSignIn(options: AppleSignInOptions): Promise<AppleAccountResult>;
   submit2FA(options: Submit2FAOptions): Promise<{ submitted: boolean }>;
   appleSignOut(): Promise<{ signedOut: boolean }>;
+  resetAnisetteCache(): Promise<{ cleared: boolean; removedCount?: number }>;
   prepareRenewalOrUpdate(options?: PrepareRenewalOrUpdateOptions): Promise<PreparedPackageInfo>;
   installPreparedPackage(options?: InstallPreparedPackageOptions): Promise<PreparedPackageInfo>;
   clearPreparedPackage(): Promise<{ cleared: boolean }>;

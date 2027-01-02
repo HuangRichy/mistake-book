@@ -18,6 +18,7 @@ import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.ActivityCallback;
 import com.getcapacitor.annotation.CapacitorPlugin;
 import java.io.File;
+import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
@@ -32,6 +33,7 @@ import java.security.NoSuchAlgorithmException;
 import java.util.HashSet;
 import java.util.Locale;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
@@ -50,6 +52,7 @@ public class NativeAndroidUpdaterPlugin extends Plugin {
     private static final int COPY_BUFFER_BYTES = 32 * 1024;
     private static final long PROGRESS_THROTTLE_MS = 150L;
     private static final long MAX_APK_BYTES = 500L * 1024L * 1024L;
+    private static final long RECENT_APK_RETENTION_MS = 30L * 60L * 1000L;
     private static final int MAX_FILENAME_CHARS = 100;
     private static final Pattern SHA256_HEX_PATTERN = Pattern.compile("^[0-9a-fA-F]{64}$");
     private static final Pattern SAFE_FILENAME_CHARS = Pattern.compile("[^A-Za-z0-9._-]");
@@ -66,6 +69,7 @@ public class NativeAndroidUpdaterPlugin extends Plugin {
     private final AtomicBoolean cancelRequested = new AtomicBoolean(false);
     private final AtomicBoolean downloadInFlight = new AtomicBoolean(false);
     private final AtomicReference<HttpURLConnection> activeConnection = new AtomicReference<>(null);
+    private final ConcurrentHashMap<String, String> verifiedSha256ByPath = new ConcurrentHashMap<>();
 
     @Override
     public void load() {
@@ -76,7 +80,18 @@ public class NativeAndroidUpdaterPlugin extends Plugin {
     @Override
     protected void handleOnDestroy() {
         cancelRequested.set(true);
-        disconnectActiveConnection();
+        final HttpURLConnection conn = activeConnection.getAndSet(null);
+        if (conn != null) {
+            Thread disconnectThread = new Thread(() -> {
+                try {
+                    conn.disconnect();
+                } catch (Exception ignored) {
+                    // Ignore disconnect errors during teardown
+                }
+            }, "updater-disconnect");
+            disconnectThread.setDaemon(true);
+            disconnectThread.start();
+        }
         executor.shutdownNow();
         super.handleOnDestroy();
     }
@@ -94,14 +109,26 @@ public class NativeAndroidUpdaterPlugin extends Plugin {
         if (files == null) {
             return;
         }
+        long now = System.currentTimeMillis();
         for (File file : files) {
             if (file == null || !file.isFile()) {
                 continue;
             }
             String lower = file.getName().toLowerCase(Locale.US);
-            if (lower.endsWith(APK_SUFFIX) || lower.endsWith(PART_SUFFIX)) {
+            if (lower.endsWith(PART_SUFFIX)) {
                 //noinspection ResultOfMethodCallIgnored
                 file.delete();
+            } else if (lower.endsWith(APK_SUFFIX)) {
+                long ageMs = now - file.lastModified();
+                if (ageMs >= RECENT_APK_RETENTION_MS || ageMs < 0L) {
+                    try {
+                        verifiedSha256ByPath.remove(file.getCanonicalPath());
+                    } catch (IOException ignored) {
+                        // ignore
+                    }
+                    //noinspection ResultOfMethodCallIgnored
+                    file.delete();
+                }
             }
         }
     }
@@ -288,6 +315,11 @@ public class NativeAndroidUpdaterPlugin extends Plugin {
             conn.setRequestProperty("Accept", "application/vnd.android.package-archive,application/octet-stream,*/*");
             conn.setRequestProperty("User-Agent", "MistakeBook-Android-Updater/1.0");
             activeConnection.set(conn);
+            if (cancelRequested.get()) {
+                conn.disconnect();
+                activeConnection.compareAndSet(conn, null);
+                throw new IOException("Cancelled");
+            }
 
             try {
                 int code = conn.getResponseCode();
@@ -316,10 +348,16 @@ public class NativeAndroidUpdaterPlugin extends Plugin {
                     throw new IOException("HTTP " + code);
                 }
                 return conn;
-            } catch (IOException | SecurityException err) {
+            } catch (Exception err) {
                 conn.disconnect();
                 activeConnection.compareAndSet(conn, null);
-                throw err;
+                if (err instanceof IOException) {
+                    throw (IOException) err;
+                }
+                if (err instanceof SecurityException) {
+                    throw (SecurityException) err;
+                }
+                throw new IOException(err.getMessage() != null ? err.getMessage() : "Connection failed", err);
             }
         }
         throw new IOException("Too many redirects");
@@ -336,8 +374,9 @@ public class NativeAndroidUpdaterPlugin extends Plugin {
         }
     }
 
-    private void emitProgress(int percent, long downloadedBytes, long totalBytes, String status) {
+    private void emitProgress(int runId, int percent, long downloadedBytes, long totalBytes, String status) {
         JSObject payload = new JSObject();
+        payload.put("runId", runId);
         payload.put("percent", Math.max(0, Math.min(100, percent)));
         payload.put("downloadedBytes", Math.max(0L, downloadedBytes));
         payload.put("totalBytes", Math.max(0L, totalBytes));
@@ -356,11 +395,24 @@ public class NativeAndroidUpdaterPlugin extends Plugin {
         return new String(out);
     }
 
+    private static String computeFileSha256Hex(File file) throws IOException, NoSuchAlgorithmException {
+        MessageDigest digest = MessageDigest.getInstance("SHA-256");
+        byte[] buf = new byte[COPY_BUFFER_BYTES];
+        try (InputStream in = new FileInputStream(file)) {
+            int read;
+            while ((read = in.read(buf)) != -1) {
+                digest.update(buf, 0, read);
+            }
+        }
+        return toHexLower(digest.digest());
+    }
+
     @PluginMethod
     public void downloadAndVerifyApk(PluginCall call) {
         final String downloadUrl = call.getString("downloadUrl", "").trim();
         final String expectedSha256 = call.getString("expectedSha256", "").trim();
         final String rawFileName = call.getString("fileName", "mistake-book-update.apk");
+        final int runId = call.getInt("runId", 0);
 
         // Fail-Closed: require exact 64-char hex SHA-256 before making any network request
         if (!SHA256_HEX_PATTERN.matcher(expectedSha256).matches()) {
@@ -425,7 +477,7 @@ public class NativeAndroidUpdaterPlugin extends Plugin {
                         partFile.delete();
                     }
 
-                    emitProgress(0, 0L, 0L, "downloading");
+                    emitProgress(runId, 0, 0L, 0L, "downloading");
 
                     conn = openVerifiedHttpsConnection(downloadUrl);
                     long contentLength = conn.getContentLengthLong();
@@ -473,7 +525,7 @@ public class NativeAndroidUpdaterPlugin extends Plugin {
                             ) {
                                 lastPercent = percent;
                                 lastEmitMs = nowMs;
-                                emitProgress(percent, downloadedBytes, totalBytes, "downloading");
+                                emitProgress(runId, percent, downloadedBytes, totalBytes, "downloading");
                             }
                         }
                         fos.getFD().sync();
@@ -486,7 +538,7 @@ public class NativeAndroidUpdaterPlugin extends Plugin {
                         throw new IOException("Downloaded APK file is empty");
                     }
 
-                    emitProgress(100, downloadedBytes, totalBytes > 0L ? totalBytes : downloadedBytes, "verifying");
+                    emitProgress(runId, 100, downloadedBytes, totalBytes > 0L ? totalBytes : downloadedBytes, "verifying");
 
                     String computedHex = toHexLower(digest.digest());
                     boolean matches = MessageDigest.isEqual(
@@ -498,39 +550,42 @@ public class NativeAndroidUpdaterPlugin extends Plugin {
                             //noinspection ResultOfMethodCallIgnored
                             partFile.delete();
                         }
-                        emitProgress(0, downloadedBytes, totalBytes, "error");
+                        emitProgress(runId, 0, downloadedBytes, totalBytes, "error");
                         call.reject("SHA-256 verification failed", ERR_SHA256_MISMATCH);
                         return;
                     }
 
+                    String finalCanonicalPath = finalFile.getCanonicalPath();
+                    verifiedSha256ByPath.remove(finalCanonicalPath);
                     if (finalFile.exists() && !finalFile.delete()) {
                         throw new IOException("Unable to replace previous APK cache");
                     }
                     if (!partFile.renameTo(finalFile)) {
                         throw new IOException("Unable to finalize verified APK file");
                     }
+                    verifiedSha256ByPath.put(finalCanonicalPath, computedHex);
 
                     JSObject result = new JSObject();
-                    result.put("filePath", finalFile.getCanonicalPath());
+                    result.put("filePath", finalCanonicalPath);
                     result.put("fileName", finalApkName);
                     result.put("sha256", computedHex);
                     result.put("sizeBytes", downloadedBytes);
                     call.resolve(result);
                 } catch (InterruptedException ignored) {
                     deleteQuietly(partFile);
-                    emitProgress(Math.max(0, lastPercent), downloadedBytes, totalBytes, "cancelled");
+                    emitProgress(runId, Math.max(0, lastPercent), downloadedBytes, totalBytes, "cancelled");
                     call.reject("Download cancelled", ERR_CANCELLED);
                 } catch (SecurityException err) {
                     deleteQuietly(partFile);
-                    emitProgress(Math.max(0, lastPercent), downloadedBytes, totalBytes, "error");
+                    emitProgress(runId, Math.max(0, lastPercent), downloadedBytes, totalBytes, "error");
                     call.reject(err.getMessage() != null ? err.getMessage() : "Blocked unsafe URL", ERR_INSECURE_URL);
                 } catch (Exception err) {
                     deleteQuietly(partFile);
                     if (cancelRequested.get()) {
-                        emitProgress(Math.max(0, lastPercent), downloadedBytes, totalBytes, "cancelled");
+                        emitProgress(runId, Math.max(0, lastPercent), downloadedBytes, totalBytes, "cancelled");
                         call.reject("Download cancelled", ERR_CANCELLED);
                     } else {
-                        emitProgress(Math.max(0, lastPercent), downloadedBytes, totalBytes, "error");
+                        emitProgress(runId, Math.max(0, lastPercent), downloadedBytes, totalBytes, "error");
                         call.reject(err.getMessage() != null ? err.getMessage() : "Download failed", ERR_DOWNLOAD_FAILED);
                     }
                 } finally {
@@ -638,6 +693,10 @@ public class NativeAndroidUpdaterPlugin extends Plugin {
             call.reject("Context unavailable", ERR_INSTALL_FAILED);
             return;
         }
+        if (downloadInFlight.get()) {
+            call.reject("An update download is still in progress", ERR_INSTALL_FAILED);
+            return;
+        }
         if (!canInstallPackages(ctx)) {
             call.reject("Unknown app sources permission not granted", ERR_PERMISSION_REQUIRED);
             return;
@@ -660,6 +719,22 @@ public class NativeAndroidUpdaterPlugin extends Plugin {
             }
             if (!targetFile.exists() || !targetFile.isFile() || targetFile.length() <= 0L) {
                 call.reject("APK file does not exist or is empty", ERR_INSTALL_FAILED);
+                return;
+            }
+            String canonicalTargetPath = targetFile.getCanonicalPath();
+            String expectedVerifiedSha = verifiedSha256ByPath.get(canonicalTargetPath);
+            if (expectedVerifiedSha == null || !SHA256_HEX_PATTERN.matcher(expectedVerifiedSha).matches()) {
+                call.reject("APK has not passed SHA-256 verification in this session", ERR_SHA256_MISMATCH);
+                return;
+            }
+            String currentSha = computeFileSha256Hex(targetFile);
+            if (!MessageDigest.isEqual(
+                currentSha.getBytes(StandardCharsets.UTF_8),
+                expectedVerifiedSha.toLowerCase(Locale.US).getBytes(StandardCharsets.UTF_8)
+            )) {
+                verifiedSha256ByPath.remove(canonicalTargetPath);
+                deleteQuietly(targetFile);
+                call.reject("APK SHA-256 changed before install; file removed", ERR_SHA256_MISMATCH);
                 return;
             }
             if (!verifyApkArchiveIntegrity(ctx, targetFile)) {

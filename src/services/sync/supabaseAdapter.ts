@@ -110,7 +110,32 @@ export class SupabaseSyncProvider implements ExtendedSyncProvider {
       throw new Error(t('syncAdapter.supabase.missingBucket'));
     }
 
+    const fetchWithTimeout: typeof fetch = async (input, init) => {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 60_000);
+      const upstream = init?.signal;
+      const onUpstreamAbort = () => controller.abort();
+      if (upstream) {
+        if (upstream.aborted) {
+          controller.abort();
+        } else {
+          upstream.addEventListener('abort', onUpstreamAbort, { once: true });
+        }
+      }
+      try {
+        return await fetch(input, { ...init, signal: controller.signal });
+      } finally {
+        clearTimeout(timer);
+        if (upstream) {
+          upstream.removeEventListener('abort', onUpstreamAbort);
+        }
+      }
+    };
+
     this.client = createClient(this.url, this.anonKey, {
+      global: {
+        fetch: fetchWithTimeout,
+      },
       auth: {
         persistSession: false,
         autoRefreshToken: false,
@@ -191,8 +216,13 @@ export class SupabaseSyncProvider implements ExtendedSyncProvider {
       return null;
     }
 
-    const parsed = JSON.parse(text) as Partial<SyncManifest>;
-    if (!parsed || !Array.isArray(parsed.questions)) {
+    let parsed: Partial<SyncManifest>;
+    try {
+      parsed = JSON.parse(text) as Partial<SyncManifest>;
+    } catch {
+      throw new Error(t('syncAdapter.common.invalidManifestFormat'));
+    }
+    if (!parsed || typeof parsed !== 'object' || !Array.isArray(parsed.questions)) {
       throw new Error(t('syncAdapter.common.invalidManifestFormat'));
     }
 

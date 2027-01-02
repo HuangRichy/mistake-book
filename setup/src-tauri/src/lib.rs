@@ -10,6 +10,7 @@ use tauri::{Emitter, Manager};
 pub fn run() {
     let _ = rustls::crypto::ring::default_provider().install_default();
     let _ = isideload::init();
+    let _ = state::run_anisette_schema_migration_if_needed();
 
     let app_state = Arc::new(AppState::new());
 
@@ -76,6 +77,7 @@ pub fn run() {
             commands::submit_2fa,
             commands::submit_cert_revoke,
             commands::sign_out,
+            commands::reset_anisette_cache,
             commands::latest_release,
             commands::check_updates,
             commands::get_settings,

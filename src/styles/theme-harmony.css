@@ -41,6 +41,7 @@
 
   /* 映射公共组件语义变量，确保全站组件零侵入切换 HarmonyOS Design */
   --lg-bg: var(--hm-bg-page);
+  --lg-page-bg: var(--hm-bg-page);
   --lg-bg-ambient: none;
   --lg-surface: var(--hm-bg-card);
   --lg-surface-elevated: var(--hm-bg-elevated);
@@ -150,6 +151,7 @@
   --hm-shadow-float: 0 10px 28px rgba(0, 0, 0, 0.50);
 
   --lg-bg: var(--hm-bg-page);
+  --lg-page-bg: var(--hm-bg-page);
   --lg-surface: var(--hm-bg-card);
   --lg-surface-elevated: var(--hm-bg-elevated);
   --lg-surface-secondary: var(--hm-bg-control);

@@ -5,6 +5,7 @@ import {
   buildBackupZipArchive,
   createDexieZipBackupStore,
   importBackupZipWithStore,
+  MAX_ZIP_ARCHIVE_BYTES,
   type ImportBackupResult,
 } from './zipBackup';
 
@@ -59,6 +60,16 @@ function uint8ArrayToBase64(bytes: Uint8Array): string {
 
 function base64ToUint8Array(base64: string): Uint8Array {
   const clean = base64.replace(/\s+/g, '');
+  if (!clean) {
+    return new Uint8Array(0);
+  }
+  if (clean.length % 4 === 1) {
+    throw new Error('Invalid base64 archive payload');
+  }
+  const estimatedBytes = Math.floor((clean.length * 3) / 4);
+  if (estimatedBytes > MAX_ZIP_ARCHIVE_BYTES) {
+    throw new Error('Backup archive exceeds maximum allowed size');
+  }
   const binary = atob(clean);
   const bytes = new Uint8Array(binary.length);
   for (let i = 0; i < binary.length; i += 1) {
@@ -284,11 +295,17 @@ export async function checkAndPromptPendingRestore(
       createDexieZipBackupStore(),
       { allowPartialMissingBlobs: false },
     );
-    if (result.status === 'completed' && typeof bridge.consumePendingRestore === 'function') {
-      await bridge.consumePendingRestore().catch(() => undefined);
+    if (result.status === 'completed') {
+      if (typeof bridge.consumePendingRestore === 'function') {
+        await bridge.consumePendingRestore().catch(() => undefined);
+      }
+      callbacks.onRestored?.(result);
+      return { checked: true, restored: true, result };
     }
-    callbacks.onRestored?.(result);
-    return { checked: true, restored: result.status === 'completed', result };
+    callbacks.onError?.(
+      new Error('Pending backup archive is missing referenced image assets'),
+    );
+    return { checked: true, restored: false, result };
   } catch (err) {
     callbacks.onError?.(err);
     return { checked: true, restored: false };

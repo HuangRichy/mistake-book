@@ -761,6 +761,82 @@ export function createSyncProvider(
  * - 远端 manifest 写入带 ETag / revision / hash 守卫，412 冲突时最多重试 maxConflictRetries 次
  * - 严格返回 status: 'success' | 'partial' | 'failed'，绝不漏传误报成功
  */
+function sanitizeRemoteQuestions(raw: unknown): MistakeQuestion[] {
+  if (!Array.isArray(raw)) return [];
+  const clean: MistakeQuestion[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+    const q = item as Record<string, unknown>;
+    if (typeof q.id !== 'string' || !q.id.trim()) continue;
+    const now = Date.now();
+    const createdAt = typeof q.createdAt === 'number' && Number.isFinite(q.createdAt) ? q.createdAt : now;
+    const updatedAt = typeof q.updatedAt === 'number' && Number.isFinite(q.updatedAt) ? q.updatedAt : createdAt;
+    const answerSpaceMm =
+      typeof q.answerSpaceMm === 'number' && Number.isFinite(q.answerSpaceMm)
+        ? Math.max(0, Math.min(300, Math.round(q.answerSpaceMm)))
+        : 0;
+    const figures = Array.isArray(q.figures)
+      ? q.figures
+          .filter((f): f is Record<string, unknown> => Boolean(f && typeof f === 'object' && !Array.isArray(f)))
+          .filter(
+            (f) =>
+              typeof f.id === 'string' &&
+              f.id.trim() !== '' &&
+              f.id !== '__proto__' &&
+              f.id !== 'constructor' &&
+              f.id !== 'prototype' &&
+              typeof f.blobKey === 'string' &&
+              f.blobKey.trim() !== '' &&
+              Array.isArray(f.bbox) &&
+              f.bbox.length === 4 &&
+              f.bbox.every((n) => typeof n === 'number' && Number.isFinite(n)),
+          )
+      : [];
+    const tags = Array.isArray(q.tags)
+      ? q.tags.filter((tag): tag is string => typeof tag === 'string')
+      : [];
+    clean.push({
+      ...(q as unknown as MistakeQuestion),
+      id: q.id.trim(),
+      subject: typeof q.subject === 'string' && q.subject.trim() ? q.subject : '未分类',
+      markdownContent: typeof q.markdownContent === 'string' ? q.markdownContent : '',
+      tags,
+      figures: figures as unknown as MistakeQuestion['figures'],
+      answerSpaceMm,
+      renderMode:
+        q.renderMode === 'crop_only' || q.renderMode === 'hybrid'
+          ? q.renderMode
+          : 'hybrid',
+      createdAt,
+      updatedAt,
+      deleted: Boolean(q.deleted),
+    });
+  }
+  return clean;
+}
+
+function sanitizeRemoteFolders(raw: unknown): FolderItem[] {
+  if (!Array.isArray(raw)) return [];
+  const clean: FolderItem[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+    const f = item as Record<string, unknown>;
+    if (typeof f.id !== 'string' || !f.id.trim()) continue;
+    const now = Date.now();
+    const createdAt = typeof f.createdAt === 'number' && Number.isFinite(f.createdAt) ? f.createdAt : now;
+    const updatedAt = typeof f.updatedAt === 'number' && Number.isFinite(f.updatedAt) ? f.updatedAt : createdAt;
+    clean.push({
+      ...(f as unknown as FolderItem),
+      id: f.id.trim(),
+      name: typeof f.name === 'string' ? f.name : '',
+      createdAt,
+      updatedAt,
+      deleted: Boolean(f.deleted),
+    });
+  }
+  return clean;
+}
+
 export async function runIncrementalSyncWithStore(
   provider: SyncProvider,
   localStore: LocalSyncStore,
@@ -779,8 +855,8 @@ export async function runIncrementalSyncWithStore(
     emit('info', `开始同步（提供方：${provider.id}），正在拉取远端清单...`);
     const initialRemoteMeta = await pullManifestWithMetaCompat(provider);
     const remoteManifest = initialRemoteMeta?.manifest ?? null;
-    const remoteQuestions = remoteManifest?.questions ?? [];
-    const remoteFolders = Array.isArray(remoteManifest?.folders) ? remoteManifest.folders : [];
+    const remoteQuestions = sanitizeRemoteQuestions(remoteManifest?.questions);
+    const remoteFolders = sanitizeRemoteFolders(remoteManifest?.folders);
 
     if (!remoteManifest) {
       emit('info', '远端尚无 manifest.json，将作为首次初始化同步。');
@@ -843,7 +919,9 @@ export async function runIncrementalSyncWithStore(
         return { ok: false, reason: magicCheck.reason ?? 'invalid_image_magic' };
       }
       const sha256 = await computeSha256Hex(bytes);
-      const rawExpected = expectedShaMap[key];
+      const rawExpected = Object.prototype.hasOwnProperty.call(expectedShaMap, key)
+        ? expectedShaMap[key]
+        : undefined;
       if (rawExpected !== undefined) {
         if (typeof rawExpected !== 'string') {
           return { ok: false, reason: 'invalid_remote_sha256' };
@@ -1029,10 +1107,8 @@ export async function runIncrementalSyncWithStore(
 
       const latestRemoteMeta = await pullManifestWithMetaCompat(provider);
       const latestRemoteManifest = latestRemoteMeta?.manifest ?? null;
-      const latestRemoteQuestions = latestRemoteManifest?.questions ?? [];
-      const latestRemoteFolders = Array.isArray(latestRemoteManifest?.folders)
-        ? latestRemoteManifest.folders
-        : [];
+      const latestRemoteQuestions = sanitizeRemoteQuestions(latestRemoteManifest?.questions);
+      const latestRemoteFolders = sanitizeRemoteFolders(latestRemoteManifest?.folders);
       const latestRemoteShaMap =
         latestRemoteManifest?.blobSha256 && typeof latestRemoteManifest.blobSha256 === 'object'
           ? latestRemoteManifest.blobSha256
@@ -1065,6 +1141,7 @@ export async function runIncrementalSyncWithStore(
               } else {
                 await localStore.saveBlob(key, blob);
                 localBlobKeySet.add(key);
+                remoteBlobSet?.add(key);
                 computedShaMap.set(key, check.sha256);
                 missingRemoteBlobs.delete(key);
                 failedDownloadKeys.delete(key);
@@ -1106,6 +1183,9 @@ export async function runIncrementalSyncWithStore(
         }
         const wasFailedInRound1 = failedUploadKeys.has(key);
         if (!wasFailedInRound1) {
+          if (!localBlobKeySet.has(key) || failedDownloadKeys.has(key) || missingRemoteBlobs.has(key)) {
+            continue;
+          }
           if (remoteBlobSet !== null) {
             if (remoteBlobSet.has(key)) continue;
           } else if (latestRemoteManifestKeys.has(key)) {
@@ -1222,10 +1302,14 @@ export async function runIncrementalSyncWithStore(
 
       // 组装 blobSha256 映射（排除失败上传键，保留远端已有合法哈希与本次已核验哈希）
       const safeReferencedKeys = collectReferencedBlobKeys(safeQuestionsToPush);
-      const nextBlobSha256: Record<string, string> = {};
+      const nextBlobSha256 = Object.create(null) as Record<string, string>;
       for (const key of safeReferencedKeys) {
+        if (key === '__proto__' || key === 'constructor' || key === 'prototype') continue;
         if (failedUploadKeys.has(key)) continue;
-        const known = computedShaMap.get(key) ?? latestRemoteShaMap[key];
+        const remoteKnown = Object.prototype.hasOwnProperty.call(latestRemoteShaMap, key)
+          ? latestRemoteShaMap[key]
+          : undefined;
+        const known = computedShaMap.get(key) ?? remoteKnown;
         if (typeof known === 'string' && REMOTE_SHA256_REGEX.test(known.trim().toLowerCase())) {
           nextBlobSha256[key] = known.trim().toLowerCase();
           continue;

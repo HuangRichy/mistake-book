@@ -47,7 +47,7 @@ const MAX_SANITIZE_DEPTH = 4;
 
 // 敏感键名匹配：命中任意键即彻底脱敏，绝不落盘或导出明文凭证
 const SENSITIVE_KEY_PATTERN =
-  /api[_-]?key|secret|token|password|passwd|authorization|cookie|anon[_-]?key|access[_-]?key|private[_-]?key|bearer|credential/i;
+  /api[_-]?key|secret|token|password|passwd|authorization|cookie|anon[_-]?key|access[_-]?key|private[_-]?key|bearer|credential|dsid|x-apple-[a-z0-9-]+|x-goog-api-key|email/i;
 
 /**
  * 对任意文本执行强制敏感信息脱敏：
@@ -59,6 +59,9 @@ const SENSITIVE_KEY_PATTERN =
 export function redactSensitiveText(input: string): string {
   if (!input) return input;
   let out = input;
+
+  // 0. Base64 data URL 载荷
+  out = out.replace(/data:[^\s,"'<>]*;base64,[A-Za-z0-9+/=_-]+/gi, '[REDACTED_BASE64]');
 
   // 1. URL 内嵌账密（如 https://user:pass@dav.jianguoyun.com/...）
   out = out.replace(/(\b[a-z][a-z0-9+.-]*:\/\/)([^/\s:@]+):([^/\s@]+)@/gi, '$1***REDACTED***@');
@@ -93,13 +96,13 @@ export function redactSensitiveText(input: string): string {
 
   // 5. JSON 字符串键值对形式的敏感字段（"apiKey":"..."、"secret":"..."、"cookie":"..." 等）
   out = out.replace(
-    /("(?:x-goog-api-key|x-api-key|api[_-]?key|apikey|authorization|proxy-authorization|cookie|set-cookie|secret|password|passwd|token|access_token|refresh_token|anon[_-]?key)"\s*:\s*")[^"]+(")/gi,
+    /("(?:x-goog-api-key|x-api-key|x-apple-[a-z0-9-]+|dsid|api[_-]?key|apikey|authorization|proxy-authorization|cookie|set-cookie|secret|password|passwd|token|access_token|refresh_token|anon[_-]?key)"\s*:\s*")[^"]+(")/gi,
     '$1***REDACTED***$2',
   );
 
-  // 6. 多段 Cookie / Set-Cookie 请求头值（覆盖整段以防分号后键值对泄漏）
+  // 6. 多段 Cookie / Set-Cookie 与 Apple 认证头值（覆盖整段以防分号后键值对泄漏）
   out = out.replace(
-    /(\b(?:set-cookie|cookie)\s*:\s*)[^\r\n"'}]+/gi,
+    /(\b(?:set-cookie|cookie|x-apple-[a-z0-9-]+|dsid)\s*[:=]\s*)[^\r\n"'}]+/gi,
     '$1***REDACTED***',
   );
 
@@ -108,6 +111,9 @@ export function redactSensitiveText(input: string): string {
     /(\b(?:x-goog-api-key|x-api-key|api[_-]?key|apikey|authorization|proxy-authorization|set-cookie|cookie|secret|password|passwd|token|access_token|refresh_token|anon[_-]?key)\s*[:=]\s*["']?)[^\s"',;}]+/gi,
     '$1***REDACTED***',
   );
+
+  // 8. 邮箱地址脱敏（保护 Apple ID / WebDAV 账号）
+  out = out.replace(/\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g, '***@***');
 
   return out;
 }

@@ -49,6 +49,7 @@ public class NativeIOSKitPlugin: CAPPlugin, CAPBridgedPlugin {
         CAPPluginMethod(name: "appleSignIn", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "submit2FA", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "appleSignOut", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "resetAnisetteCache", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "prepareRenewalOrUpdate", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "installPreparedPackage", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "clearPreparedPackage", returnType: CAPPluginReturnPromise),
@@ -85,6 +86,7 @@ public class NativeIOSKitPlugin: CAPPlugin, CAPBridgedPlugin {
     @MainActor private var lastCommittedDocumentFragment: String?
     @MainActor private var activePopoverDelegate: AlertPopoverDismissDelegate?
     @MainActor private weak var activeAlertController: UIAlertController?
+    @MainActor private var activeAlertResolveNil: (() -> Void)?
     @MainActor private var activeShareDismissDelegate: AlertPopoverDismissDelegate?
     @MainActor private var defaultAlertOkTitle: String = "确定"
     @MainActor private var defaultSaveButtonTitle: String = "存入错题本"
@@ -567,11 +569,17 @@ public class NativeIOSKitPlugin: CAPPlugin, CAPBridgedPlugin {
             if let alertVC = activeAlertController {
                 activeAlertController = nil
                 activePopoverDelegate = nil
+                let resolveNil = activeAlertResolveNil
+                activeAlertResolveNil = nil
                 if alertVC.presentingViewController != nil && !alertVC.isBeingDismissed {
                     alertVC.dismiss(animated: false, completion: nil)
                 }
+                resolveNil?()
             } else {
+                let resolveNil = activeAlertResolveNil
+                activeAlertResolveNil = nil
                 activePopoverDelegate = nil
+                resolveNil?()
             }
 
             if let pickerVC = activePhotoPickerController {
@@ -1048,6 +1056,7 @@ public class NativeIOSKitPlugin: CAPPlugin, CAPBridgedPlugin {
                     gate.hasResolved = true
                     self?.activePopoverDelegate = nil
                     self?.activeAlertController = nil
+                    self?.activeAlertResolveNil = nil
                     if let actionId = actionId {
                         call.resolve(["actionId": actionId])
                     } else {
@@ -1107,7 +1116,14 @@ public class NativeIOSKitPlugin: CAPPlugin, CAPBridgedPlugin {
                     popover.delegate = delegate
                 }
 
+                guard presentingVC.presentedViewController == nil, !presentingVC.isBeingDismissed else {
+                    resolveOnce(nil)
+                    return
+                }
                 self.activeAlertController = alert
+                self.activeAlertResolveNil = {
+                    resolveOnce(nil)
+                }
                 presentingVC.present(alert, animated: true, completion: nil)
             }
         }
@@ -1745,8 +1761,8 @@ public class NativeIOSKitPlugin: CAPPlugin, CAPBridgedPlugin {
 
         presentingVC.present(activityVC, animated: true, completion: nil)
 
-        // 延迟安全校验：避免 UIKit 排队展示 Share Sheet 时误判失败并提前删掉临时 PDF；仅在 650ms 后仍未挂入窗口层级时回收锁与目录
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.65) { [weak presentingVC, weak activityVC] in
+        // 延迟安全校验：避免 UIKit 排队展示 Share Sheet 时误判失败并提前删掉临时 PDF；仅在 1500ms 后仍未挂入窗口层级时回收锁与目录
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak presentingVC, weak activityVC] in
             MainActor.assumeIsolated {
                 guard !gate.hasResolved else { return }
                 guard let activityVC else {
@@ -1914,16 +1930,20 @@ public class NativeIOSKitPlugin: CAPPlugin, CAPBridgedPlugin {
 
     private static func parsePageRects(_ raw: [Any]?) -> [CGRect] {
         guard let list = raw else { return [] }
+        let maxRectCount = 200
         var rects: [CGRect] = []
-        rects.reserveCapacity(list.count)
+        rects.reserveCapacity(min(list.count, maxRectCount))
         for item in list {
+            if rects.count >= maxRectCount { break }
             guard let dict = item as? [String: Any] else { continue }
             guard let x = (dict["x"] as? NSNumber)?.doubleValue,
                   let y = (dict["y"] as? NSNumber)?.doubleValue,
                   let width = (dict["width"] as? NSNumber)?.doubleValue,
                   let height = (dict["height"] as? NSNumber)?.doubleValue,
                   x.isFinite, y.isFinite, width.isFinite, height.isFinite,
-                  width > 1.0, height > 1.0 else {
+                  width > 1.0, width <= 10_000.0,
+                  height > 1.0, height <= 100_000.0,
+                  abs(x) <= 100_000.0, abs(y) <= 100_000.0 else {
                 continue
             }
             rects.append(CGRect(x: x, y: y, width: width, height: height))
@@ -1939,37 +1959,43 @@ public class NativeIOSKitPlugin: CAPPlugin, CAPBridgedPlugin {
         guard normalizedPaper != "thermal80" && normalizedPaper != "thermal58" else {
             return (pageRects, false)
         }
+        let maxExpandedRects = 200
         var result: [CGRect] = []
-        result.reserveCapacity(pageRects.count)
+        result.reserveCapacity(min(pageRects.count, maxExpandedRects))
         var didExpand = false
 
         for rect in pageRects {
+            if result.count >= maxExpandedRects { break }
             let targetBox = Self.resolveTargetPageRect(
                 paperSize: normalizedPaper,
                 pageRect: rect,
                 contentHeightMm: nil
             )
             let singlePageHeight = rect.width * (targetBox.height / max(targetBox.width, 1.0))
-            guard singlePageHeight > 1.0, rect.height > singlePageHeight + 2.0 else {
+            guard singlePageHeight.isFinite, singlePageHeight > 1.0, rect.height > singlePageHeight + 2.0 else {
                 result.append(rect)
                 continue
             }
             didExpand = true
             var offsetY: CGFloat = 0
             var sliceCount = 0
-            while offsetY < rect.height {
+            while offsetY < rect.height && result.count < maxExpandedRects {
                 let remaining = rect.height - offsetY
                 if sliceCount > 0 && remaining <= 2.0 {
                     break
                 }
                 let sliceH = min(singlePageHeight, remaining)
+                let nextOffsetY = offsetY + sliceH
+                guard sliceH > 0, nextOffsetY > offsetY else {
+                    break
+                }
                 result.append(CGRect(
                     x: rect.origin.x,
                     y: rect.origin.y + offsetY,
                     width: rect.width,
                     height: sliceH
                 ))
-                offsetY += sliceH
+                offsetY = nextOffsetY
                 sliceCount += 1
             }
         }
@@ -2636,15 +2662,9 @@ private final class NativePhotoPickerDelegate: NSObject, PHPickerViewControllerD
     }
 
     fileprivate static func downsampleIfNeeded(_ image: UIImage, maxPixelSize: CGFloat) -> UIImage {
-        let pixelWidth: CGFloat
-        let pixelHeight: CGFloat
-        if let cg = image.cgImage {
-            pixelWidth = CGFloat(cg.width)
-            pixelHeight = CGFloat(cg.height)
-        } else {
-            pixelWidth = image.size.width * max(image.scale, 1.0)
-            pixelHeight = image.size.height * max(image.scale, 1.0)
-        }
+        let scale = max(image.scale, 1.0)
+        let pixelWidth = image.size.width * scale
+        let pixelHeight = image.size.height * scale
         let maxDim = max(pixelWidth, pixelHeight)
         guard maxDim > maxPixelSize, maxDim > 0 else {
             return image
@@ -2953,13 +2973,18 @@ private enum NativeSecretVault {
                 "error": "invalid_secret_key"
             ]
         }
-        guard let data = value.data(using: .utf8) else {
+        guard var data = value.data(using: .utf8) else {
             return [
                 "supported": true,
                 "ok": false,
                 "osStatus": Int(errSecParam),
                 "error": "invalid_secret_value"
             ]
+        }
+        defer {
+            if !data.isEmpty {
+                data.resetBytes(in: 0..<data.count)
+            }
         }
 
         lock.lock()
@@ -3023,13 +3048,20 @@ private enum NativeSecretVault {
         let status = SecItemCopyMatching(query as CFDictionary, &item)
 
         if status == errSecSuccess {
-            if let data = item as? Data, let decoded = String(data: data, encoding: .utf8) {
-                return [
-                    "supported": true,
-                    "ok": true,
-                    "value": decoded,
-                    "osStatus": 0
-                ]
+            if var data = item as? Data {
+                defer {
+                    if !data.isEmpty {
+                        data.resetBytes(in: 0..<data.count)
+                    }
+                }
+                if let decoded = String(data: data, encoding: .utf8) {
+                    return [
+                        "supported": true,
+                        "ok": true,
+                        "value": decoded,
+                        "osStatus": 0
+                    ]
+                }
             }
             return [
                 "supported": true,
@@ -3350,13 +3382,20 @@ private enum NativeAutoBackupStore {
         let b1 = data[data.index(data.startIndex, offsetBy: 1)]
         let b2 = data[data.index(data.startIndex, offsetBy: 2)]
         let b3 = data[data.index(data.startIndex, offsetBy: 3)]
-        guard b0 == 0x50 && b1 == 0x4B else { return false }
-        return (b2 == 0x03 && b3 == 0x04) || (b2 == 0x05 && b3 == 0x06) || (b2 == 0x07 && b3 == 0x08)
+        return b0 == 0x50 && b1 == 0x4B && b2 == 0x03 && b3 == 0x04
     }
 
     static func writeAutoBackup(zipBase64: String, metaObject: JSObject?, metaJson: String?) -> [String: Any] {
+        let maxBase64Chars = ((maxWriteZipBytes / 3) + 2) * 4 + 1024
         guard !zipBase64.isEmpty,
-              let zipData = Data(base64Encoded: zipBase64, options: .ignoreUnknownCharacters),
+              zipBase64.utf8.count <= maxBase64Chars else {
+            return ["ok": false, "error": "backup_zip_too_large"]
+        }
+        let estimatedDecoded = (zipBase64.utf8.count / 4) * 3
+        guard estimatedDecoded <= maxWriteZipBytes + 1024 else {
+            return ["ok": false, "error": "backup_zip_too_large"]
+        }
+        guard let zipData = Data(base64Encoded: zipBase64, options: .ignoreUnknownCharacters),
               !zipData.isEmpty else {
             return ["ok": false, "error": "invalid_zip_base64"]
         }
@@ -3406,7 +3445,7 @@ private enum NativeAutoBackupStore {
         } catch {
             return [
                 "ok": false,
-                "error": error.localizedDescription
+                "error": "auto_backup_write_failed"
             ]
         }
     }
@@ -3423,7 +3462,10 @@ private enum NativeAutoBackupStore {
                 return ["exists": false, "meta": NSNull()]
             }
             let attrs = try fm.attributesOfItem(atPath: metaURL.path)
-            guard (attrs[.type] as? FileAttributeType) == .typeRegular else {
+            guard (attrs[.type] as? FileAttributeType) == .typeRegular,
+                  let metaFileSize = attrs[.size] as? NSNumber,
+                  metaFileSize.intValue > 0,
+                  metaFileSize.intValue <= 2 * 1024 * 1024 else {
                 return ["exists": false, "meta": NSNull()]
             }
             let data = try Data(contentsOf: metaURL)
@@ -3434,17 +3476,26 @@ private enum NativeAutoBackupStore {
             guard let dict = parsed as? [String: Any] else {
                 return ["exists": false, "meta": NSNull()]
             }
+            let zipURL = try safeChildURL(named: latestZipName, in: dirURL)
+            guard fm.fileExists(atPath: zipURL.path),
+                  let zipAttrs = try? fm.attributesOfItem(atPath: zipURL.path),
+                  (zipAttrs[.type] as? FileAttributeType) == .typeRegular,
+                  let zipSize = zipAttrs[.size] as? NSNumber,
+                  zipSize.intValue > 0 else {
+                return ["exists": false, "meta": NSNull()]
+            }
+            if let expectedSize = (dict["sizeBytes"] as? NSNumber)?.intValue,
+               expectedSize > 0,
+               expectedSize != zipSize.intValue {
+                return ["exists": false, "meta": NSNull()]
+            }
             var response: [String: Any] = [
                 "exists": true,
-                "meta": dict
+                "meta": dict,
+                "sizeBytes": zipSize.intValue
             ]
             if let modified = attrs[.modificationDate] as? Date {
                 response["updatedAt"] = isoFormatter.string(from: modified)
-            }
-            let zipURL = try safeChildURL(named: latestZipName, in: dirURL)
-            if let zipAttrs = try? fm.attributesOfItem(atPath: zipURL.path),
-               let zipSize = zipAttrs[.size] as? NSNumber {
-                response["sizeBytes"] = zipSize.intValue
             }
             return response
         } catch {
@@ -3514,7 +3565,7 @@ private enum NativeAutoBackupStore {
                 "sizeBytes": data.count
             ]
         } catch {
-            return ["ok": false, "exists": false, "error": error.localizedDescription]
+            return ["ok": false, "exists": false, "error": "pending_restore_read_failed"]
         }
     }
 
@@ -3532,7 +3583,7 @@ private enum NativeAutoBackupStore {
             try fm.removeItem(at: restoreURL)
             return ["ok": true, "removed": true]
         } catch {
-            return ["ok": false, "removed": false, "error": error.localizedDescription]
+            return ["ok": false, "removed": false, "error": "pending_restore_consume_failed"]
         }
     }
 }

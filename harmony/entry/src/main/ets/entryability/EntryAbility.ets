@@ -13,10 +13,12 @@ import { hilog } from '@kit.PerformanceAnalysisKit';
 import { systemShare } from '@kit.ShareKit';
 import {
   applySystemBarStyle,
+  cancelAllActiveSuspendDelays,
   copyImageUriToSandboxSubdir,
   inferImageMimeType,
   PENDING_SYSTEM_BAR_DARK_KEY,
   readCurrentFoldCreaseInfo,
+  sweepStaleCacheSubdirs,
 } from '../bridge/NativeHarmonyBridge';
 import {
   APP_STORAGE_FOLD_CREASE_JSON,
@@ -30,6 +32,36 @@ import {
 const LOG_DOMAIN = 0x0000;
 const LOG_TAG = 'MistakeBookAbility';
 const MAX_SHARED_IMAGES_PER_WANT = 20;
+const MAX_PENDING_SHARED_QUEUE = 40;
+
+function isAllowedExternalShareUri(rawUri: string): boolean {
+  if (!rawUri || /[\u0000-\u001f\u007f]/.test(rawUri)) {
+    return false;
+  }
+  const trimmed = rawUri.trim();
+  const lower = trimmed.toLowerCase();
+  if (!lower.startsWith('file://') && !lower.startsWith('datashare://')) {
+    return false;
+  }
+  let decoded = trimmed;
+  try {
+    decoded = decodeURIComponent(trimmed);
+  } catch (_e) {
+    return false;
+  }
+  const decodedLower = decoded.toLowerCase();
+  if (
+    decoded.includes('..') ||
+    decoded.includes('\\') ||
+    decoded.includes('\u0000') ||
+    decodedLower.includes('com.local.mistakebook') ||
+    decodedLower.includes('/data/storage/') ||
+    decodedLower.includes('/data/app/')
+  ) {
+    return false;
+  }
+  return true;
+}
 
 export default class EntryAbility extends UIAbility {
   private mainWindow: window.Window | null = null;
@@ -48,6 +80,7 @@ export default class EntryAbility extends UIAbility {
       const e = err as BusinessError;
       hilog.warn(LOG_DOMAIN, LOG_TAG, 'Init web engine failed: %{public}s', e.message ?? String(err));
     }
+    sweepStaleCacheSubdirs(this.context);
     AppStorage.setOrCreate('abilityContext', this.context);
     AppStorage.setOrCreate('isAppForeground', true);
     AppStorage.setOrCreate(APP_STORAGE_PENDING_SHARED_JSON, '[]');
@@ -227,104 +260,116 @@ export default class EntryAbility extends UIAbility {
   }
 
   private async handleIncomingWant(want: Want): Promise<void> {
-    if (!want) {
-      return;
-    }
-    const action = want.action ?? '';
-    const hasUri = typeof want.uri === 'string' && want.uri.trim().length > 0;
-    if (action !== 'ohos.want.action.sendData' && !hasUri) {
-      return;
-    }
-
-    const collectedUris: string[] = [];
     try {
-      const sharedData: systemShare.SharedData = await systemShare.getSharedData(want);
-      const records: systemShare.SharedRecord[] = sharedData.getRecords();
-      for (const rec of records) {
-        if (collectedUris.length >= MAX_SHARED_IMAGES_PER_WANT) {
-          break;
+      if (!want) {
+        return;
+      }
+      const action = want.action ?? '';
+      if (action !== 'ohos.want.action.sendData') {
+        return;
+      }
+      const hasUri = typeof want.uri === 'string' && want.uri.trim().length > 0;
+
+      const collectedUris: string[] = [];
+      try {
+        const sharedData: systemShare.SharedData = await systemShare.getSharedData(want);
+        const records: systemShare.SharedRecord[] = sharedData.getRecords();
+        for (const rec of records) {
+          if (collectedUris.length >= MAX_SHARED_IMAGES_PER_WANT) {
+            break;
+          }
+          const recUri = rec.uri ?? '';
+          if (!recUri || !isAllowedExternalShareUri(recUri) || !this.isImageUtdOrUri(rec.utd, recUri)) {
+            continue;
+          }
+          collectedUris.push(recUri.trim());
         }
-        const recUri = rec.uri ?? '';
-        if (!recUri || !this.isImageUtdOrUri(rec.utd, recUri)) {
-          continue;
+      } catch (_shareErr) {
+        // 非 ShareKit 封装的普通 sendData Want，回退读取 want.uri
+      }
+
+      if (collectedUris.length === 0 && hasUri && want.uri) {
+        const directUri = want.uri.trim();
+        const wantType = (want.type ?? '').toLowerCase();
+        if (
+          isAllowedExternalShareUri(directUri) &&
+          (wantType.startsWith('image/') || this.isImageUtdOrUri(undefined, directUri))
+        ) {
+          collectedUris.push(directUri);
         }
-        collectedUris.push(recUri);
       }
-    } catch (_shareErr) {
-      // 非 ShareKit 封装的普通 sendData Want，回退读取 want.uri
-    }
 
-    if (collectedUris.length === 0 && hasUri && want.uri) {
-      const directUri = want.uri.trim();
-      const wantType = (want.type ?? '').toLowerCase();
-      if (wantType.startsWith('image/') || this.isImageUtdOrUri(undefined, directUri)) {
-        collectedUris.push(directUri);
+      if (collectedUris.length === 0) {
+        return;
       }
-    }
 
-    if (collectedUris.length === 0) {
-      return;
-    }
-
-    let batchId = `share-${Date.now()}`;
-    try {
-      const uuid = util.generateRandomUUID(true).replace(/[^a-zA-Z0-9-]/g, '');
-      if (uuid.length >= 8) {
-        batchId = uuid;
+      let batchId = `share-${Date.now()}`;
+      try {
+        const uuid = util.generateRandomUUID(true).replace(/[^a-zA-Z0-9-]/g, '');
+        if (uuid.length >= 8) {
+          batchId = uuid;
+        }
+      } catch (_uuidErr) {
+        // 保留时间戳批次 ID
       }
-    } catch (_uuidErr) {
-      // 保留时间戳批次 ID
-    }
 
-    const nowMs = Date.now();
-    const added: HarmonySharedImageItem[] = [];
-    for (let i = 0; i < collectedUris.length; i += 1) {
-      const uri = collectedUris[i];
-      const copied = copyImageUriToSandboxSubdir(
-        this.context,
-        SHARED_INCOMING_SUBDIR,
-        batchId,
-        uri,
-        i,
-        inferImageMimeType(uri),
-      );
-      if (copied !== null) {
-        const sharedItem: HarmonySharedImageItem = {
-          filePath: copied.filePath,
-          mimeType: copied.mimeType,
-          fileName: copied.fileName,
-          receivedAt: nowMs,
-        };
-        added.push(sharedItem);
+      const nowMs = Date.now();
+      const added: HarmonySharedImageItem[] = [];
+      for (let i = 0; i < collectedUris.length; i += 1) {
+        const uri = collectedUris[i];
+        const copied = copyImageUriToSandboxSubdir(
+          this.context,
+          SHARED_INCOMING_SUBDIR,
+          batchId,
+          uri,
+          i,
+          inferImageMimeType(uri),
+        );
+        if (copied !== null) {
+          const sharedItem: HarmonySharedImageItem = {
+            filePath: copied.filePath,
+            mimeType: copied.mimeType,
+            fileName: copied.fileName,
+            receivedAt: nowMs,
+          };
+          added.push(sharedItem);
+        }
       }
-    }
 
-    if (added.length === 0) {
-      return;
-    }
-
-    let existing: HarmonySharedImageItem[] = [];
-    const prevRaw = AppStorage.get<string>(APP_STORAGE_PENDING_SHARED_JSON) ?? '[]';
-    try {
-      const parsed: Object | null = JSON.parse(prevRaw) as Object | null;
-      if (Array.isArray(parsed)) {
-        existing = parsed as HarmonySharedImageItem[];
+      if (added.length === 0) {
+        return;
       }
-    } catch (_parseErr) {
-      existing = [];
-    }
 
-    const merged: HarmonySharedImageItem[] = [];
-    for (const oldItem of existing) {
-      merged.push(oldItem);
+      let existing: HarmonySharedImageItem[] = [];
+      const prevRaw = AppStorage.get<string>(APP_STORAGE_PENDING_SHARED_JSON) ?? '[]';
+      try {
+        const parsed: Object | null = JSON.parse(prevRaw) as Object | null;
+        if (Array.isArray(parsed)) {
+          existing = parsed as HarmonySharedImageItem[];
+        }
+      } catch (_parseErr) {
+        existing = [];
+      }
+
+      const merged: HarmonySharedImageItem[] = [];
+      for (const oldItem of existing) {
+        merged.push(oldItem);
+      }
+      for (const newItem of added) {
+        merged.push(newItem);
+      }
+      const trimmed =
+        merged.length > MAX_PENDING_SHARED_QUEUE
+          ? merged.slice(merged.length - MAX_PENDING_SHARED_QUEUE)
+          : merged;
+      AppStorage.setOrCreate(APP_STORAGE_PENDING_SHARED_JSON, JSON.stringify(trimmed));
+      const prevSeq = AppStorage.get<number>(APP_STORAGE_PENDING_SHARED_SEQ) ?? 0;
+      AppStorage.setOrCreate(APP_STORAGE_PENDING_SHARED_SEQ, prevSeq + 1);
+      hilog.info(LOG_DOMAIN, LOG_TAG, 'Queued %{public}d incoming shared image(s)', added.length);
+    } catch (err) {
+      const e = err as BusinessError;
+      hilog.warn(LOG_DOMAIN, LOG_TAG, 'handleIncomingWant failed: %{public}s', e.message ?? String(err));
     }
-    for (const newItem of added) {
-      merged.push(newItem);
-    }
-    AppStorage.setOrCreate(APP_STORAGE_PENDING_SHARED_JSON, JSON.stringify(merged));
-    const prevSeq = AppStorage.get<number>(APP_STORAGE_PENDING_SHARED_SEQ) ?? 0;
-    AppStorage.setOrCreate(APP_STORAGE_PENDING_SHARED_SEQ, prevSeq + 1);
-    hilog.info(LOG_DOMAIN, LOG_TAG, 'Queued %{public}d incoming shared image(s)', added.length);
   }
 
   private syncAvoidArea(win: window.Window): void {
@@ -396,6 +441,7 @@ export default class EntryAbility extends UIAbility {
   }
 
   onDestroy(): void {
+    cancelAllActiveSuspendDelays();
     this.unbindFoldStatusListener();
     AppStorage.setOrCreate('isAppForeground', false);
     AppStorage.delete('abilityContext');

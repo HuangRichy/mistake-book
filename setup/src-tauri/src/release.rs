@@ -998,6 +998,7 @@ pub async fn latest() -> Result<ReleaseInfo, String> {
     }
 
     let client = metadata_client()?;
+    let official_client = official_github_client(15).ok();
     let api_url = format!("https://api.github.com/repos/{GITHUB_REPO}/releases?per_page=30");
 
     // 优先直连官方 api.github.com 以获得可信的官方 digest；不可用时再尝试镜像代理 API
@@ -1013,7 +1014,15 @@ pub async fn latest() -> Result<ReleaseInfo, String> {
     let mut releases_opt: Option<(Vec<GhRelease>, bool)> = None;
 
     for (url, is_official_source) in candidate_urls {
-        match client
+        let active_client = if is_official_source {
+            match official_client.as_ref() {
+                Some(c) => c,
+                None => &client,
+            }
+        } else {
+            &client
+        };
+        match active_client
             .get(&url)
             .header("Accept", "application/vnd.github+json")
             .send()
@@ -1099,6 +1108,7 @@ pub async fn by_tag(tag: &str) -> Result<ReleaseInfo, String> {
     let settings = load_settings();
     let mirror_key = settings.github_mirror.trim().to_string();
     let client = metadata_client()?;
+    let official_client = official_github_client(15).ok();
     let api_url = format!("https://api.github.com/repos/{GITHUB_REPO}/releases/tags/{clean_tag}");
 
     let mut candidate_urls: Vec<(String, bool)> = vec![(api_url.clone(), true)];
@@ -1111,7 +1121,15 @@ pub async fn by_tag(tag: &str) -> Result<ReleaseInfo, String> {
 
     let mut last_err = String::new();
     for (url, is_official_source) in candidate_urls {
-        match client
+        let active_client = if is_official_source {
+            match official_client.as_ref() {
+                Some(c) => c,
+                None => &client,
+            }
+        } else {
+            &client
+        };
+        match active_client
             .get(&url)
             .header("Accept", "application/vnd.github+json")
             .send()

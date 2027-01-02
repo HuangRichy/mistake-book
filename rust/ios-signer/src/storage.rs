@@ -134,7 +134,7 @@ impl SideloadingStorage for KeychainBridgeStorage {
         Ok(mem.get(key).map(|v| (**v).clone()))
     }
 
-    fn delete(&self, key: &str) -> Result<(), Report> {
+    fn delete(&self, key: &str) -> Result<bool, Report> {
         let guard = REGISTERED_KEYCHAIN
             .read()
             .unwrap_or_else(|e| e.into_inner());
@@ -146,14 +146,13 @@ impl SideloadingStorage for KeychainBridgeStorage {
             // SAFETY: `c_key` is a valid NUL-terminated UTF-8 string, and `guard` keeps `cb` synchronized.
             let ok = unsafe { remove_fn(cb.ctx, c_key.as_ptr()) };
             if ok {
-                return Ok(());
+                return Ok(true);
             }
             return Err(report!("删除 iOS 钥匙串条目失败"));
         }
         drop(guard);
 
         let mut mem = FALLBACK_MEMORY.lock().unwrap_or_else(|e| e.into_inner());
-        mem.remove(key);
-        Ok(())
+        Ok(mem.remove(key).is_some())
     }
 }

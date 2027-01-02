@@ -145,6 +145,7 @@ export function FolderManageSheet({
   return (
     <ModalShell
       open
+      usePortal
       ariaLabel={t('folderSheet.manageTitle')}
       closeOnBackdropClick={!busy}
       onClose={() => {
@@ -155,7 +156,7 @@ export function FolderManageSheet({
       backdropClassName={`no-print lg-animate-backdrop fixed inset-0 z-50 flex items-end justify-center ${
         isAndroidM3
           ? 'm3-sheet-backdrop'
-          : 'bg-black/45 p-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] backdrop-blur-[3px]'
+          : 'bg-black/45 p-2 pb-[max(0.5rem,var(--safe-bottom))] backdrop-blur-[3px]'
       }`}
       className={`lg-sheet lg-animate-sheet flex max-h-[84dvh] w-full flex-col overflow-hidden ${
         isAndroidM3 ? 'm3-sheet-container' : 'max-w-md'
@@ -507,6 +508,7 @@ export function BatchMoveFolderSheet({
   return (
     <ModalShell
       open
+      usePortal
       ariaLabel={t('folderSheet.batchMoveTitle', { count: selectedIds.length })}
       closeOnBackdropClick={!busy}
       onClose={() => {
@@ -517,7 +519,7 @@ export function BatchMoveFolderSheet({
       backdropClassName={`no-print lg-animate-backdrop fixed inset-0 z-50 flex items-end justify-center ${
         isAndroidM3
           ? 'm3-sheet-backdrop'
-          : 'bg-black/45 p-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] backdrop-blur-[3px]'
+          : 'bg-black/45 p-2 pb-[max(0.5rem,var(--safe-bottom))] backdrop-blur-[3px]'
       }`}
       className={`lg-sheet lg-animate-sheet flex max-h-[78dvh] w-full flex-col overflow-hidden ${
         isAndroidM3 ? 'm3-sheet-container' : 'max-w-md'

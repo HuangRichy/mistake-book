@@ -93,6 +93,7 @@
 
   /* ===== 将共享 --lg-* 令牌无损映射至 M3 色彩体系，确保复用组件自动遵循 Material You ===== */
   --lg-bg: var(--md-sys-color-surface);
+  --lg-page-bg: var(--md-sys-color-surface);
   --lg-bg-ambient: none;
   --lg-surface: var(--md-sys-color-surface-container-low);
   --lg-surface-elevated: var(--md-sys-color-surface-container-lowest);
@@ -225,6 +226,7 @@
     0 1px 3px rgba(0, 0, 0, 0.48);
 
   /* 深色端兼容含固定白字（text-white）的既有工具按钮，保证白字对比度 >= 6.0:1 */
+  --lg-page-bg: var(--md-sys-color-surface);
   --lg-accent-hover: #C8D9FF;
   --lg-accent-fill: #144496;
   --lg-red-fill: #B3261E;
@@ -250,6 +252,7 @@
 /* ==========================================================================
    Android M3 响应式布局容器（< 600px 底部 80dp Navigation Bar；>= 600px 左侧 80dp Navigation Rail）
    ========================================================================== */
+@layer components {
 :where(:root[data-platform='android']) .m3-app-shell {
   max-width: none;
   margin-left: 0;
@@ -1170,7 +1173,10 @@
   width: 40px;
   height: 40px;
   border-radius: var(--md-sys-shape-corner-full);
-  background: var(--md-sys-color-secondary-container) !important;
+}
+
+:where(:root[data-platform='android']) .lg-row-icon:not([style*='background']):not([data-tone='tinted']) {
+  background: var(--md-sys-color-secondary-container);
   color: var(--md-sys-color-on-secondary-container);
 }
 
@@ -1387,6 +1393,7 @@
   :where(:root[data-platform='android']) .m3-assist-chip {
     transition-duration: 0.01ms !important;
   }
+}
 }
 
 /* 打印模式彻底清除 M3 导航与非纸张装饰 */

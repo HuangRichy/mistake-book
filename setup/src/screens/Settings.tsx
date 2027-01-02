@@ -67,7 +67,10 @@ export default function SettingsScreen({ lang, onLangChange, appInfo, onSettings
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [updateCheckResult, setUpdateCheckResult] = useState<DualUpdateCheckResult | null>(null);
   const [updateStatusMsg, setUpdateStatusMsg] = useState<{ kind: 'ok' | 'info' | 'err'; text: string } | null>(null);
+  const [resettingAnisette, setResettingAnisette] = useState(false);
+  const [anisetteResetMsg, setAnisetteResetMsg] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
   const savedTimerRef = useRef<number | null>(null);
+  const anisetteTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
     let active = true;
@@ -91,6 +94,9 @@ export default function SettingsScreen({ lang, onLangChange, appInfo, onSettings
     return () => {
       if (savedTimerRef.current !== null) {
         window.clearTimeout(savedTimerRef.current);
+      }
+      if (anisetteTimerRef.current !== null) {
+        window.clearTimeout(anisetteTimerRef.current);
       }
     };
   }, []);
@@ -134,6 +140,30 @@ export default function SettingsScreen({ lang, onLangChange, appInfo, onSettings
       await persistSettings();
     } catch (err) {
       setErrMsg(parseError(err).message);
+    }
+  };
+
+  const handleResetAnisetteCache = async () => {
+    if (resettingAnisette) return;
+    setResettingAnisette(true);
+    setAnisetteResetMsg(null);
+    try {
+      await api.resetAnisetteCache();
+      setAnisetteResetMsg({ kind: 'ok', text: t.resetAnisetteDone });
+    } catch (err) {
+      setAnisetteResetMsg({
+        kind: 'err',
+        text: parseError(err).message || t.resetAnisetteFailed,
+      });
+    } finally {
+      setResettingAnisette(false);
+      if (anisetteTimerRef.current !== null) {
+        window.clearTimeout(anisetteTimerRef.current);
+      }
+      anisetteTimerRef.current = window.setTimeout(() => {
+        setAnisetteResetMsg(null);
+        anisetteTimerRef.current = null;
+      }, 2500);
     }
   };
 
@@ -270,7 +300,14 @@ export default function SettingsScreen({ lang, onLangChange, appInfo, onSettings
             <button
               type="button"
               className="btn btn-primary"
-              onClick={() => void api.openExternal(setupReleaseUrl)}
+              onClick={() =>
+                void api.openExternal(setupReleaseUrl).catch(() => {
+                  setUpdateStatusMsg({
+                    kind: 'err',
+                    text: t.autoUpdateCheckFailed,
+                  });
+                })
+              }
             >
               {t.autoUpdateDownload}
             </button>
@@ -299,6 +336,21 @@ export default function SettingsScreen({ lang, onLangChange, appInfo, onSettings
             value={anisetteUrl}
             onChange={(e) => setAnisetteUrl(e.target.value)}
           />
+          <div className="row" style={{ marginTop: 10 }}>
+            <button
+              type="button"
+              className="btn"
+              disabled={resettingAnisette}
+              onClick={() => void handleResetAnisetteCache()}
+            >
+              {resettingAnisette ? t.resetAnisetteResetting : t.resetAnisetteBtn}
+            </button>
+            {anisetteResetMsg && (
+              <span className={`badge ${anisetteResetMsg.kind === 'ok' ? 'badge-ok' : 'badge-warn'}`}>
+                {anisetteResetMsg.text}
+              </span>
+            )}
+          </div>
         </div>
 
         {errMsg && <FriendlyErrorBox error={errMsg} lang={lang} />}

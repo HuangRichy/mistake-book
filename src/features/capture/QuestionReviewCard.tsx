@@ -23,6 +23,7 @@ import type { CleanMode } from '../../types/schema';
 import { useBackHandler } from '../../utils/androidBack';
 import { useBodyScrollLock } from '../../utils/bodyScrollLock';
 import { formatFigureDisplayLabel } from '../../utils/figureLabel';
+import { redactSensitiveErrorText } from '../../utils/friendlyError';
 import { haptics } from '../../utils/haptics';
 import { cropAndCleanBBox } from '../../utils/imageProcessor';
 import { isCompactFigureBBox } from '../../utils/inkAwareCrop';
@@ -127,7 +128,9 @@ export function QuestionReviewCard({
 }: QuestionReviewCardProps) {
   const { t, locale } = useI18n();
   const isAndroidM3 = useIsAndroidM3();
-  const [figureUrlMap, setFigureUrlMap] = useState<Record<string, string>>({});
+  const [figureUrlMap, setFigureUrlMap] = useState<Record<string, string>>(
+    () => Object.create(null) as Record<string, string>,
+  );
   const [figureLoading, setFigureLoading] = useState(false);
   const [questionCropUrl, setQuestionCropUrl] = useState<string>('');
   const [questionCropLoading, setQuestionCropLoading] = useState(false);
@@ -170,7 +173,9 @@ export function QuestionReviewCard({
   const figureUrlsRef = useRef<string[]>([]);
   const questionCropUrlRef = useRef<string>('');
   // 缓存自动裁剪净化后的基准 Blob，便于打开「擦笔迹」画板和「重置原图」
-  const baseFigureBlobsRef = useRef<Record<string, { sig: string; blob: Blob }>>({});
+  const baseFigureBlobsRef = useRef<Record<string, { sig: string; blob: Blob }>>(
+    Object.create(null) as Record<string, { sig: string; blob: Blob }>,
+  );
   const baseQuestionCropBlobRef = useRef<{ sig: string; blob: Blob } | null>(null);
 
   // 用 Ref 持有最新草稿引用，使裁剪 Effect 仅在坐标/净化模式/自定义图真正变化时触发，编辑文字零闪烁
@@ -226,8 +231,10 @@ export function QuestionReviewCard({
     if (currentFigures.length === 0) {
       figureUrlsRef.current.forEach(deferRevokeUrl);
       figureUrlsRef.current = [];
-      baseFigureBlobsRef.current = {};
-      setFigureUrlMap((prev) => (Object.keys(prev).length === 0 ? prev : {}));
+      baseFigureBlobsRef.current = Object.create(null) as Record<string, { sig: string; blob: Blob }>;
+      setFigureUrlMap((prev) =>
+        Object.keys(prev).length === 0 ? prev : (Object.create(null) as Record<string, string>),
+      );
       setFigureLoading(false);
       return;
     }
@@ -238,7 +245,7 @@ export function QuestionReviewCard({
 
     const timer = window.setTimeout(() => {
       void (async () => {
-        const nextMap: Record<string, string> = {};
+        const nextMap = Object.create(null) as Record<string, string>;
         const createdUrls: string[] = [];
 
         try {
@@ -257,7 +264,9 @@ export function QuestionReviewCard({
             if (fig.customBlob) {
               blob = fig.customBlob;
             } else {
-              const cached = baseFigureBlobsRef.current[fig.id];
+              const cached = Object.prototype.hasOwnProperty.call(baseFigureBlobsRef.current, fig.id)
+                ? baseFigureBlobsRef.current[fig.id]
+                : undefined;
               if (cached && cached.sig === sig) {
                 blob = cached.blob;
               } else {
@@ -289,7 +298,9 @@ export function QuestionReviewCard({
                     : {}),
                   ...(bottomHardStopNormY !== undefined ? { bottomHardStopNormY } : {}),
                 });
-                baseFigureBlobsRef.current[fig.id] = { sig, blob };
+                if (fig.id !== '__proto__' && fig.id !== 'constructor' && fig.id !== 'prototype') {
+                  baseFigureBlobsRef.current[fig.id] = { sig, blob };
+                }
               }
             }
             if (cancelled) {
@@ -387,7 +398,7 @@ export function QuestionReviewCard({
 
   // 切换源图时清空基准 Blob 缓存
   useEffect(() => {
-    baseFigureBlobsRef.current = {};
+    baseFigureBlobsRef.current = Object.create(null) as Record<string, { sig: string; blob: Blob }>;
     baseQuestionCropBlobRef.current = null;
   }, [sourceBlob]);
 
@@ -413,7 +424,7 @@ export function QuestionReviewCard({
   );
 
   const figureLabelMap = useMemo(() => {
-    const map: Record<string, string> = {};
+    const map = Object.create(null) as Record<string, string>;
     const total = question.figures.length;
     question.figures.forEach((fig, idx) => {
       map[fig.id] = formatFigureDisplayLabel(idx, total, t);
@@ -422,19 +433,25 @@ export function QuestionReviewCard({
   }, [question.figures, t]);
 
   const figureMetaMap = useMemo(() => {
-    const map: Record<string, FigureRenderMeta> = {};
+    const map = Object.create(null) as Record<string, FigureRenderMeta>;
     for (const fig of question.figures) {
       const compact = isCompactFigureBBox(fig.bbox);
       const vectorSvg =
-        fig.smiles && fig.renderMode === 'vector' ? smilesSvgMap[fig.id] : undefined;
+        fig.smiles &&
+        fig.renderMode === 'vector' &&
+        Object.prototype.hasOwnProperty.call(smilesSvgMap, fig.id)
+          ? smilesSvgMap[fig.id]
+          : undefined;
       map[fig.id] = {
-        label: figureLabelMap[fig.id],
+        label: Object.prototype.hasOwnProperty.call(figureLabelMap, fig.id)
+          ? figureLabelMap[fig.id]
+          : t('figure.labelSingle'),
         ...(compact ? { compact: true } : {}),
         ...(vectorSvg ? { vectorSvg } : {}),
       };
     }
     return map;
-  }, [question.figures, smilesSvgMap, figureLabelMap]);
+  }, [question.figures, smilesSvgMap, figureLabelMap, t]);
 
   // 使用仓库统一的 renderMistakeHtml 渲染题干（核对卡启用内联插图微栏槽位）
   const renderedHtml = useMemo(() => {
@@ -445,23 +462,25 @@ export function QuestionReviewCard({
   }, [question.renderMode, question.markdownContent, figureUrlMap, figureMetaMap, locale]);
 
   const readingRef = useRef<HTMLDivElement | null>(null);
-  const [inlineSlotEls, setInlineSlotEls] = useState<Record<string, HTMLElement>>({});
+  const [inlineSlotEls, setInlineSlotEls] = useState<Record<string, HTMLElement>>(() => Object.create(null) as Record<string, HTMLElement>);
 
   useEffect(() => {
     if (question.renderMode !== 'hybrid' || !renderedHtml) {
-      setInlineSlotEls({});
+      setInlineSlotEls(Object.create(null) as Record<string, HTMLElement>);
       return;
     }
     const root = readingRef.current;
     if (root) {
-      const next: Record<string, HTMLElement> = {};
+      const next = Object.create(null) as Record<string, HTMLElement>;
       root.querySelectorAll<HTMLElement>('.mistake-fig-microbar-slot[data-fig-slot]').forEach((el) => {
         const fid = el.getAttribute('data-fig-slot');
-        if (fid) next[fid] = el;
+        if (fid && fid !== '__proto__' && fid !== 'constructor' && fid !== 'prototype') {
+          next[fid] = el;
+        }
       });
       setInlineSlotEls(next);
     } else {
-      setInlineSlotEls({});
+      setInlineSlotEls(Object.create(null) as Record<string, HTMLElement>);
     }
     return observeCardOverflowingKatex(root);
   }, [question.renderMode, renderedHtml]);
@@ -939,9 +958,13 @@ export function QuestionReviewCard({
 
               {/* 内联插图边缘微栏（通过 Portal 直接嵌入正文每张插图下方，消除冗余 100px 缩略图嵌套条） */}
               {question.figures.map((fig) => {
-                const slotEl = inlineSlotEls[fig.id];
-                if (!slotEl) return null;
-                const displayLabel = figureLabelMap[fig.id] ?? t('figure.labelSingle');
+                const slotEl = Object.prototype.hasOwnProperty.call(inlineSlotEls, fig.id)
+                  ? inlineSlotEls[fig.id]
+                  : undefined;
+                if (!(slotEl instanceof HTMLElement)) return null;
+                const displayLabel = Object.prototype.hasOwnProperty.call(figureLabelMap, fig.id)
+                  ? figureLabelMap[fig.id]
+                  : t('figure.labelSingle');
                 const isVector = Boolean(fig.smiles) && fig.renderMode === 'vector';
                 const isMulti = question.figures.length > 1;
                 return createPortal(
@@ -1081,15 +1104,19 @@ export function QuestionReviewCard({
           )}
 
           {question.recognizeError && (
-            <div className="lg-banner mt-3 flex-col gap-2" data-tone="error" role="alert">
-              <p className="w-full break-words font-medium">{question.recognizeError}</p>
+            <div className="mt-3 space-y-2">
+              <FriendlyErrorBanner
+                error={question.recognizeError}
+                context="ocr"
+                compact
+              />
               {question.recognizeRawOutput && (
-                <details className="w-full overflow-hidden rounded-[10px] bg-[var(--lg-surface)]">
+                <details className="w-full overflow-hidden rounded-[10px] border border-[var(--lg-separator)] bg-[var(--lg-surface)]">
                   <summary className="cursor-pointer px-3 py-2 text-[12px] font-medium text-[var(--lg-text-secondary)]">
                     {t('capture.status.viewRawOutput')}
                   </summary>
                   <pre className="no-scrollbar max-h-40 overflow-auto whitespace-pre-wrap break-all border-t border-[var(--lg-separator)] bg-[var(--lg-surface-secondary)] p-2.5 font-mono text-[11px] leading-relaxed text-[var(--lg-text)]">
-                    {question.recognizeRawOutput}
+                    {redactSensitiveErrorText(question.recognizeRawOutput)}
                   </pre>
                 </details>
               )}

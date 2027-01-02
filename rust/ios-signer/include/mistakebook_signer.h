@@ -102,6 +102,13 @@ char *mb_signer_submit_2fa(
 char *mb_signer_sign_out(void);
 
 /**
+ * Clears all legacy and current Anisette state entries from Keychain without touching certificates,
+ * pairing files, or saved Apple credentials.
+ * Returns a heap-allocated JSON envelope.
+ */
+char *mb_signer_reset_anisette_cache(void);
+
+/**
  * Returns current in-memory Apple account sign-in status.
  * Returns a heap-allocated JSON envelope.
  */

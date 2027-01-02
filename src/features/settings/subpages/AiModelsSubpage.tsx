@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Check,
   ChevronRight,
@@ -37,6 +37,7 @@ import {
   DEFAULT_GEMINI_BASE_URL,
   DEFAULT_OPENAI_BASE_URL,
   NoticeBanner,
+  SettingsDualPaneContext,
   SubpageShell,
   type StatusNotice,
 } from './shared';
@@ -216,6 +217,7 @@ export function AiModelsSubpage({
   const { t } = useI18n();
   const isAndroidM3 = useIsAndroidM3();
   const isTabActive = useIsTabActive();
+  const isDualPane = useContext(SettingsDualPaneContext);
   const [presetPickerOpen, setPresetPickerOpen] = useState(false);
   const [editingDraft, setEditingDraft] = useState<ProviderDraft | null>(null);
   const [showDraftKey, setShowDraftKey] = useState(false);
@@ -770,6 +772,7 @@ export function AiModelsSubpage({
 
   return (
     <>
+      {!(isDualPane && editingDraft) && (
       <SubpageShell title={t('aiModels.title')} onBack={onBack}>
         {/* 分组 1：使用中（1-Tap 极速切换） */}
         <section>
@@ -1040,6 +1043,7 @@ export function AiModelsSubpage({
           <p className="lg-group-footer">{t('aiModels.gemma4CatalogDesc')}</p>
         </section>
       </SubpageShell>
+      )}
 
       {/* ==================== 三级子页：编辑/新增供应商 ==================== */}
       {editingDraft && (
@@ -1050,6 +1054,7 @@ export function AiModelsSubpage({
               : editingDraft.profile.name.trim() || t('aiModels.editorEditTitle')
           }
           backLabel={t('aiModels.title')}
+          showBackInDualPane={isDualPane}
           zIndexClass={isAndroidM3 ? 'z-[38]' : 'z-[32]'}
           nativeTopBarPriority={30}
           allowNativeTopBarWhileTabBarHidden={!confirmDiscardOpen}
@@ -1548,7 +1553,7 @@ export function AiModelsSubpage({
         role="dialog"
         ariaLabelledBy="provider-discard-dialog-title"
         usePortal
-        backdropClassName={`lg-animate-backdrop fixed inset-0 z-[95] flex items-center justify-center px-6 ${
+        backdropClassName={`no-print lg-animate-backdrop fixed inset-0 z-[95] flex items-center justify-center px-6 ${
           isAndroidM3 ? 'bg-[var(--md-sys-color-scrim)]' : 'bg-black/45 backdrop-blur-[3px]'
         }`}
         className={

@@ -353,7 +353,7 @@ export default function App() {
                 onClick={() => {
                   const url = setupUpdateBanner.target.release_url;
                   if (url.startsWith(OFFICIAL_RELEASE_PREFIX)) {
-                    void api.openExternal(url);
+                    void api.openExternal(url).catch(() => undefined);
                   }
                 }}
               >

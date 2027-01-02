@@ -4,7 +4,7 @@ import { SubpageShell as BaseSubpageShell } from '../../../components/SubpageShe
 import { t } from '../../../i18n';
 import type { NativeTopBarItem } from '../../../utils/nativeIOSKit';
 import { FriendlyErrorBanner } from '../../../components/FriendlyErrorBanner';
-import { formatFriendlyError } from '../../../utils/friendlyError';
+import { formatFriendlyError, redactSensitiveErrorText } from '../../../utils/friendlyError';
 
 export const SettingsDualPaneContext = createContext(false);
 
@@ -101,7 +101,9 @@ export function NoticeBanner({ notice }: { notice: StatusNotice | null }) {
       className="lg-banner"
     >
       <Icon className="lg-banner-icon h-4 w-4" />
-      <span className="min-w-0 flex-1 break-words">{notice.text}</span>
+      <span className="min-w-0 flex-1 break-words">
+        {notice.type === 'error' ? redactSensitiveErrorText(notice.text) : notice.text}
+      </span>
     </div>
   );
 }
@@ -112,6 +114,7 @@ interface SubpageShellProps {
   backLabel?: string;
   zIndexClass?: string;
   rightAction?: ReactNode;
+  showBackInDualPane?: boolean;
   nativeTopBarPriority?: number;
   allowNativeTopBarWhileTabBarHidden?: boolean;
   nativeRightItems?: NativeTopBarItem[];

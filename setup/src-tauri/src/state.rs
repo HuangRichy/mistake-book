@@ -1,7 +1,10 @@
 use isideload::auth::apple_account::TwoFactorCallbackResponse;
 use isideload::sideload::sideloader::Sideloader;
 use isideload::util::callbacks::{ExtensionsBehaviorCallbackBox, MaxCertsCallbackBox};
+use isideload::util::keyring_storage::KeyringStorage;
+use isideload::util::storage::SideloadingStorage;
 use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, LazyLock, Mutex as StdMutex};
@@ -12,6 +15,24 @@ use zeroize::Zeroizing;
 pub const GITHUB_REPO: &str = "HuangRichy/mistake-book";
 pub const BUNDLE_ID: &str = "com.local.mistakebook";
 pub const KEYRING_SERVICE: &str = "com.huangrichy.mistakebook.setup";
+pub const CURRENT_ANISETTE_CACHE_SCHEMA: u32 = 2;
+
+pub const ANISETTE_CACHE_KEYS: &[&str] = &[
+    "anisette_state", // isideload 0.5.x
+    "ani_state",      // isideload 0.6.x
+    "ani_state_2",    // isideload 1.0.0-1.0.1
+    "ani_state_3",    // isideload 1.0.2+
+    isideload::anisette::remote_v3::ANISETTE_STATE_KEY,
+];
+
+pub const ANISETTE_CACHE_FILES: &[&str] = &[
+    "adi.pb",
+    "anisette_state",
+    "ani_state",
+    "ani_state_2",
+    "ani_state_3",
+    isideload::anisette::remote_v3::ANISETTE_STATE_KEY,
+];
 
 pub const DEFAULT_ANISETTE_V3_URL: &str = isideload::anisette::remote_v3::DEFAULT_ANISETTE_V3_URL;
 pub const DEFAULT_ANISETTE_NODES: &[&str] = &[
@@ -171,6 +192,68 @@ pub fn atomic_write_private(path: &Path, data: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
+/// 导出用户选择的配对文件：严禁创建或修改父目录权限，仅校验绝对路径、扩展名与符号链接，并对目标文件设 0o600。
+pub fn atomic_write_exported_file(path: &Path, data: &[u8]) -> Result<(), String> {
+    if !path.is_absolute() {
+        return Err("导出路径必须是绝对路径。".into());
+    }
+    let ext_ok = path
+        .extension()
+        .and_then(|s| s.to_str())
+        .is_some_and(|ext| {
+            ext.eq_ignore_ascii_case("plist") || ext.eq_ignore_ascii_case("mobiledevicepairing")
+        });
+    if !ext_ok {
+        return Err("配对文件仅允许导出为 .plist 或 .mobiledevicepairing 格式。".into());
+    }
+    let parent = path
+        .parent()
+        .ok_or_else(|| "无法定位导出目录。".to_string())?;
+    let parent_meta =
+        std::fs::symlink_metadata(parent).map_err(|e| format!("无法访问导出目录：{e}"))?;
+    if parent_meta.file_type().is_symlink() || !parent_meta.file_type().is_dir() {
+        return Err("导出目录不存在或为不安全的符号链接。".into());
+    }
+    if let Ok(dest_meta) = std::fs::symlink_metadata(path)
+        && dest_meta.file_type().is_symlink()
+    {
+        return Err("导出目标路径不允许为符号链接。".into());
+    }
+
+    let file_name = path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("pairingFile.plist");
+    let tmp = parent.join(format!(".{file_name}.{}.tmp", uuid::Uuid::new_v4()));
+
+    #[cfg(unix)]
+    let write_res: std::io::Result<()> = (|| {
+        use std::io::Write;
+        use std::os::unix::fs::OpenOptionsExt;
+        let mut f = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&tmp)?;
+        f.write_all(data)
+    })();
+    #[cfg(not(unix))]
+    let write_res: std::io::Result<()> = std::fs::write(&tmp, data);
+
+    if let Err(e) = write_res {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(format!("写入临时文件失败：{e}"));
+    }
+    apply_file_permissions(&tmp);
+
+    if let Err(e) = rename_with_retry(&tmp, path) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e);
+    }
+    apply_file_permissions(path);
+    Ok(())
+}
+
 fn is_disallowed_ipv4(v4: std::net::Ipv4Addr) -> bool {
     let oct = v4.octets();
     v4.is_loopback()
@@ -208,12 +291,21 @@ pub(crate) fn is_disallowed_mirror_host(host: &str) -> bool {
         return match ip {
             std::net::IpAddr::V4(v4) => is_disallowed_ipv4(v4),
             std::net::IpAddr::V6(v6) => {
-                let seg0 = v6.segments()[0];
+                let segs = v6.segments();
+                let seg0 = segs[0];
+                let is_nat64 = segs[0] == 0x0064
+                    && segs[1] == 0xff9b
+                    && segs[2] == 0
+                    && segs[3] == 0
+                    && segs[4] == 0
+                    && segs[5] == 0;
                 v6.is_loopback()
                     || v6.is_unspecified()
                     || v6.is_multicast()
                     || (seg0 & 0xfe00) == 0xfc00 // Unique local fc00::/7
                     || (seg0 & 0xffc0) == 0xfe80 // Link-local fe80::/10
+                    || (seg0 & 0xffc0) == 0xfec0 // Site-local fec0::/10
+                    || is_nat64 // NAT64 well-known prefix 64:ff9b::/96
                     || v6.to_ipv4_mapped().is_some_and(is_disallowed_ipv4)
                     || v6.to_ipv4().is_some_and(is_disallowed_ipv4)
             }
@@ -261,6 +353,9 @@ pub fn validate_anisette_url(raw: &str) -> Result<String, String> {
     if !parsed.username().is_empty() || parsed.password().is_some() {
         return Err("Anisette 服务器地址不允许包含账号或密码。".into());
     }
+    if parsed.query().is_some() || parsed.fragment().is_some() {
+        return Err("Anisette 服务器地址不允许携带查询参数（?）或锚点（#）。".into());
+    }
     let is_local = matches!(
         parsed.host_str(),
         Some("localhost") | Some("127.0.0.1") | Some("[::1]") | Some("::1")
@@ -307,6 +402,8 @@ pub struct AppSettings {
     pub auto_check_updates: bool,
     #[serde(default)]
     pub ignored_setup_version: Option<String>,
+    #[serde(default)]
+    pub anisette_cache_schema: u32,
 }
 
 fn default_anisette() -> String {
@@ -321,6 +418,7 @@ impl Default for AppSettings {
             update_channel: default_update_channel(),
             auto_check_updates: true,
             ignored_setup_version: None,
+            anisette_cache_schema: CURRENT_ANISETTE_CACHE_SCHEMA,
         }
     }
 }
@@ -347,22 +445,196 @@ pub fn load_settings() -> AppSettings {
 }
 
 pub fn save_settings(settings: &AppSettings) -> Result<(), String> {
-    let validated = AppSettings {
-        github_mirror: validate_https_mirror(&settings.github_mirror)?,
-        anisette_url: validate_anisette_url(&settings.anisette_url)?,
-        update_channel: validate_update_channel(&settings.update_channel),
-        auto_check_updates: settings.auto_check_updates,
-        ignored_setup_version: settings
-            .ignored_setup_version
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(ToString::to_string),
-    };
+    let validated_mirror = validate_https_mirror(&settings.github_mirror)?;
+    let validated_anisette = validate_anisette_url(&settings.anisette_url)?;
+    let validated_channel = validate_update_channel(&settings.update_channel);
+    let validated_ignored = settings
+        .ignored_setup_version
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string);
+
     let _guard = STATE_FILE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let path = ensure_dir("state").join("settings.json");
+    let existing_schema = std::fs::read_to_string(&path)
+        .ok()
+        .and_then(|s| serde_json::from_str::<AppSettings>(&s).ok())
+        .map(|s| s.anisette_cache_schema)
+        .unwrap_or(0);
+    let validated = AppSettings {
+        github_mirror: validated_mirror,
+        anisette_url: validated_anisette,
+        update_channel: validated_channel,
+        auto_check_updates: settings.auto_check_updates,
+        ignored_setup_version: validated_ignored,
+        anisette_cache_schema: settings
+            .anisette_cache_schema
+            .max(existing_schema)
+            .max(CURRENT_ANISETTE_CACHE_SCHEMA),
+    };
     let data = serde_json::to_vec_pretty(&validated).map_err(|e| e.to_string())?;
     atomic_write_private(&path, &data)
+}
+
+fn unique_static_strs(items: &[&'static str]) -> Vec<&'static str> {
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    for &item in items {
+        if seen.insert(item) {
+            out.push(item);
+        }
+    }
+    out
+}
+
+fn is_regular_file(path: &Path) -> bool {
+    std::fs::symlink_metadata(path)
+        .is_ok_and(|meta| !meta.file_type().is_symlink() && meta.file_type().is_file())
+}
+
+pub fn has_anisette_cache_with_storage(
+    storage: &dyn SideloadingStorage,
+    cache_roots: &[&Path],
+) -> bool {
+    for key in unique_static_strs(ANISETTE_CACHE_KEYS) {
+        if storage.retrieve_data(key).ok().flatten().is_some()
+            || storage.retrieve(key).ok().flatten().is_some()
+        {
+            return true;
+        }
+    }
+    for root in cache_roots {
+        for name in unique_static_strs(ANISETTE_CACHE_FILES) {
+            if is_regular_file(&root.join(name)) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+pub fn has_anisette_cache() -> bool {
+    let storage = KeyringStorage::new(KEYRING_SERVICE.to_string());
+    let base = data_dir();
+    let sub = base.join("anisette");
+    has_anisette_cache_with_storage(&storage, &[base.as_path(), sub.as_path()])
+}
+
+pub fn reset_anisette_cache_with_storage(
+    storage: &dyn SideloadingStorage,
+    cache_roots: &[&Path],
+) -> Result<usize, String> {
+    let mut removed = 0usize;
+    let mut first_err: Option<String> = None;
+
+    for key in unique_static_strs(ANISETTE_CACHE_KEYS) {
+        match storage.delete(key) {
+            Ok(true) => removed += 1,
+            Ok(false) => {}
+            Err(e) => {
+                if first_err.is_none() {
+                    first_err = Some(format!("清理钥匙串缓存键 {key} 失败：{e}"));
+                }
+            }
+        }
+    }
+
+    for root in cache_roots {
+        for name in unique_static_strs(ANISETTE_CACHE_FILES) {
+            let candidate = root.join(name);
+            if is_regular_file(&candidate) {
+                match std::fs::remove_file(&candidate) {
+                    Ok(()) => removed += 1,
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(e) => {
+                        if first_err.is_none() {
+                            first_err = Some(format!("清理缓存文件 {name} 失败：{e}"));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if let Some(err) = first_err {
+        Err(err)
+    } else {
+        Ok(removed)
+    }
+}
+
+pub fn reset_anisette_cache() -> Result<usize, String> {
+    let storage = KeyringStorage::new(KEYRING_SERVICE.to_string());
+    let base = data_dir();
+    let sub = base.join("anisette");
+    reset_anisette_cache_with_storage(&storage, &[base.as_path(), sub.as_path()])
+}
+
+pub fn migrate_anisette_cache_schema_in_dir(
+    state_dir: &Path,
+    storage: &dyn SideloadingStorage,
+    cache_roots: &[&Path],
+) -> Result<bool, String> {
+    let _guard = STATE_FILE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let settings_path = state_dir.join("settings.json");
+    let devices_path = state_dir.join("devices.json");
+    let has_local_data = settings_path.exists()
+        || devices_path.exists()
+        || has_anisette_cache_with_storage(storage, cache_roots);
+    if !has_local_data {
+        return Ok(false);
+    }
+
+    let mut settings: AppSettings = if settings_path.exists() {
+        std::fs::read_to_string(&settings_path)
+            .ok()
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or(AppSettings {
+                anisette_cache_schema: 0,
+                ..AppSettings::default()
+            })
+    } else {
+        AppSettings {
+            anisette_cache_schema: 0,
+            ..AppSettings::default()
+        }
+    };
+
+    if settings.anisette_cache_schema >= CURRENT_ANISETTE_CACHE_SCHEMA {
+        return Ok(false);
+    }
+
+    let _ = reset_anisette_cache_with_storage(storage, cache_roots)?;
+    settings.anisette_cache_schema = CURRENT_ANISETTE_CACHE_SCHEMA;
+    let data = serde_json::to_vec_pretty(&settings).map_err(|e| e.to_string())?;
+    atomic_write_private(&settings_path, &data)?;
+    Ok(true)
+}
+
+pub fn run_anisette_schema_migration_if_needed() -> bool {
+    let state_dir = ensure_dir("state");
+    let base = data_dir();
+    let sub = base.join("anisette");
+    let storage = KeyringStorage::new(KEYRING_SERVICE.to_string());
+    match migrate_anisette_cache_schema_in_dir(
+        &state_dir,
+        &storage,
+        &[base.as_path(), sub.as_path()],
+    ) {
+        Ok(migrated) => {
+            if migrated {
+                log::info!(
+                    "Migrated Anisette cache schema to v{CURRENT_ANISETTE_CACHE_SCHEMA} and cleared stale cache."
+                );
+            }
+            migrated
+        }
+        Err(e) => {
+            log::warn!("Anisette cache schema migration warning: {e}");
+            false
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -438,6 +710,7 @@ pub enum ActiveOperation {
     SigningOut,
     Installing,
     Pairing,
+    Clearing,
 }
 
 pub struct AuthSession {
@@ -517,5 +790,191 @@ mod tests {
         assert!(validate_https_mirror("https://[::127.0.0.1]").is_err());
         assert!(validate_https_mirror("https://0.0.0.1").is_err());
         assert!(validate_https_mirror("https://240.0.0.1").is_err());
+        assert!(validate_https_mirror("https://[64:ff9b::1.2.3.4]").is_err());
+        assert!(validate_https_mirror("https://[fec0::1]").is_err());
+    }
+
+    #[test]
+    fn anisette_url_rejects_query_fragment_and_userinfo() {
+        assert!(validate_anisette_url("https://ani.example.com").is_ok());
+        assert!(validate_anisette_url("http://127.0.0.1:6969").is_ok());
+        assert!(validate_anisette_url("https://ani.example.com/?k=v").is_err());
+        assert!(validate_anisette_url("https://ani.example.com/#x").is_err());
+        assert!(validate_anisette_url("https://a:b@ani.example.com").is_err());
+    }
+
+    #[test]
+    fn atomic_write_exported_file_validates_path_and_preserves_parent_mode() {
+        let base = std::env::temp_dir().join(format!("mb-export-test-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&base).unwrap();
+        #[cfg(unix)]
+        let parent_mode_before = {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&base, std::fs::Permissions::from_mode(0o755)).unwrap();
+            std::fs::metadata(&base).unwrap().permissions().mode() & 0o777
+        };
+
+        assert!(atomic_write_exported_file(Path::new("relative.plist"), b"x").is_err());
+        assert!(atomic_write_exported_file(&base.join("bad.txt"), b"x").is_err());
+        assert!(atomic_write_exported_file(&base.join("missing/a.plist"), b"x").is_err());
+
+        let dest = base.join("pairingFile.plist");
+        atomic_write_exported_file(&dest, b"<plist/>").unwrap();
+        assert_eq!(std::fs::read(&dest).unwrap(), b"<plist/>");
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let file_mode = std::fs::metadata(&dest).unwrap().permissions().mode() & 0o777;
+            assert_eq!(file_mode, 0o600);
+            let parent_mode_after = std::fs::metadata(&base).unwrap().permissions().mode() & 0o777;
+            assert_eq!(parent_mode_after, parent_mode_before);
+
+            let link = base.join("sym.plist");
+            std::os::unix::fs::symlink(&dest, &link).unwrap();
+            assert!(atomic_write_exported_file(&link, b"y").is_err());
+        }
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn reset_anisette_cache_clears_legacy_and_current_only() {
+        use isideload::util::storage::InMemoryStorage;
+
+        let base = std::env::temp_dir().join(format!("mb-ani-reset-{}", uuid::Uuid::new_v4()));
+        let ani_sub = base.join("anisette");
+        let state_dir = base.join("state");
+        let pairing_dir = base.join("pairing");
+        std::fs::create_dir_all(&ani_sub).unwrap();
+        std::fs::create_dir_all(&state_dir).unwrap();
+        std::fs::create_dir_all(&pairing_dir).unwrap();
+
+        let storage = InMemoryStorage::new();
+        for key in ["anisette_state", "ani_state", "ani_state_2", "ani_state_3"] {
+            storage.store_data(key, b"stale").unwrap();
+        }
+        storage.store("abc123/key", "keep-cert-key").unwrap();
+
+        std::fs::write(base.join("adi.pb"), b"old-adi").unwrap();
+        std::fs::write(ani_sub.join("adi.pb"), b"old-adi-sub").unwrap();
+        let settings_path = state_dir.join("settings.json");
+        let devices_path = state_dir.join("devices.json");
+        let pairing_path = pairing_dir.join("pairingFile.plist");
+        std::fs::write(&settings_path, b"{}").unwrap();
+        std::fs::write(&devices_path, b"[]").unwrap();
+        std::fs::write(&pairing_path, b"<plist/>").unwrap();
+
+        assert!(has_anisette_cache_with_storage(
+            &storage,
+            &[base.as_path(), ani_sub.as_path()]
+        ));
+        let removed =
+            reset_anisette_cache_with_storage(&storage, &[base.as_path(), ani_sub.as_path()])
+                .unwrap();
+        assert!(removed >= 6);
+        assert!(!has_anisette_cache_with_storage(
+            &storage,
+            &[base.as_path(), ani_sub.as_path()]
+        ));
+        assert_eq!(
+            storage.retrieve("abc123/key").unwrap().as_deref(),
+            Some("keep-cert-key")
+        );
+        assert!(settings_path.exists());
+        assert!(devices_path.exists());
+        assert!(pairing_path.exists());
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn anisette_cache_schema_migration_runs_once() {
+        use isideload::util::storage::InMemoryStorage;
+
+        let base = std::env::temp_dir().join(format!("mb-ani-mig-{}", uuid::Uuid::new_v4()));
+        let state_dir = base.join("state");
+        std::fs::create_dir_all(&state_dir).unwrap();
+        // Legacy settings without anisette_cache_schema
+        std::fs::write(
+            state_dir.join("settings.json"),
+            r#"{"github_mirror":"","anisette_url":"https://ani.iloader.app"}"#,
+        )
+        .unwrap();
+        let storage = InMemoryStorage::new();
+        storage.store_data("anisette_state", b"legacy").unwrap();
+        std::fs::write(base.join("adi.pb"), b"legacy-adi").unwrap();
+
+        let first =
+            migrate_anisette_cache_schema_in_dir(&state_dir, &storage, &[base.as_path()]).unwrap();
+        assert!(first, "first migration from schema 0 must clear cache");
+        assert!(!has_anisette_cache_with_storage(
+            &storage,
+            &[base.as_path()]
+        ));
+        let saved: AppSettings = serde_json::from_str(
+            &std::fs::read_to_string(state_dir.join("settings.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(saved.anisette_cache_schema, CURRENT_ANISETTE_CACHE_SCHEMA);
+
+        // New cache written after migration must NOT be wiped on subsequent runs
+        storage.store_data("ani_state_3", b"fresh").unwrap();
+        let second =
+            migrate_anisette_cache_schema_in_dir(&state_dir, &storage, &[base.as_path()]).unwrap();
+        assert!(!second, "second run must be a no-op");
+        assert!(
+            storage.retrieve_data("ani_state_3").unwrap().as_deref() == Some(b"fresh".as_slice())
+        );
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn capabilities_allowlist_permits_official_links_and_blocks_others() {
+        let raw = include_str!("../capabilities/default.json");
+        let parsed: serde_json::Value = serde_json::from_str(raw).unwrap();
+        let perms = parsed["permissions"].as_array().unwrap();
+        let opener = perms
+            .iter()
+            .find(|p| p.get("identifier").and_then(|v| v.as_str()) == Some("opener:allow-open-url"))
+            .expect("opener:allow-open-url permission must exist");
+        let urls: Vec<&str> = opener["allow"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|e| e.get("url").and_then(|v| v.as_str()))
+            .collect();
+
+        let is_allowed = |candidate: &str| {
+            urls.iter().any(|pat| {
+                if let Some(prefix) = pat.strip_suffix('*') {
+                    candidate.starts_with(prefix)
+                } else {
+                    candidate == *pat
+                }
+            })
+        };
+
+        assert!(is_allowed("https://apps.microsoft.com/detail/9np83lwlpz9k"));
+        assert!(is_allowed("https://www.apple.com/itunes/download/win64"));
+        assert!(is_allowed(
+            "https://github.com/HuangRichy/mistake-book/releases"
+        ));
+        assert!(is_allowed(
+            "https://github.com/HuangRichy/mistake-book/releases/latest"
+        ));
+        assert!(is_allowed(
+            "https://github.com/HuangRichy/mistake-book/releases/tag/v0.4.3"
+        ));
+        assert!(is_allowed(
+            "https://github.com/HuangRichy/mistake-book/releases/tag/setup-v0.4.3"
+        ));
+
+        assert!(!is_allowed("https://evil.example.com/"));
+        assert!(!is_allowed("file:///etc/passwd"));
+        assert!(!is_allowed(
+            "https://github.com/other/repo/releases/tag/v1.0.0"
+        ));
     }
 }

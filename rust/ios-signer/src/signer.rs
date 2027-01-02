@@ -1,7 +1,8 @@
 use crate::auth::{APPLE_API_TIMEOUT, ActiveAuthOp, OpGuard, SIGNER_STATE, humanize_apple_error};
 use crate::ipa::{
-    IpaInspectionInfo, MAX_LOCAL_IPA_BYTES, extract_ipa_streaming, inspect_ipa,
-    strip_team_id_suffix, validate_single_normal_component,
+    IpaInspectionInfo, MAX_LOCAL_IPA_BYTES, extract_ipa_streaming,
+    extract_ipa_streaming_from_reader, inspect_ipa, strip_team_id_suffix,
+    validate_single_normal_component,
 };
 use crate::loopback::{install_signed_bundle_over_loopback, resolve_device_identity};
 use isideload::dev::devices::DevicesApi;
@@ -115,7 +116,7 @@ fn validate_and_hash_ipa(
     path: &Path,
     expected_sha256: Option<&str>,
     max_bytes: u64,
-) -> Result<String, String> {
+) -> Result<(String, std::fs::File), String> {
     let meta = std::fs::metadata(path)
         .map_err(|e| format!("无法访问待签名安装包 {}：{e}", path.display()))?;
     if !meta.is_file() {
@@ -164,7 +165,8 @@ fn validate_and_hash_ipa(
         }
     }
 
-    Ok(actual)
+    std::io::Seek::rewind(&mut file).map_err(|e| format!("重置安装包读取位置失败：{e}"))?;
+    Ok((actual, file))
 }
 
 const MAX_COPY_DEPTH: u8 = 16;
@@ -372,10 +374,17 @@ fn swap_dir_atomically(staging_dir: &Path, final_dir: &Path) -> Result<(), Strin
 /// 确保 `isideload::Sideloader::sign_app` 不会重复追加 `.{team_id}`，严格保留原应用与扩展的 Bundle ID 与沙盒数据。
 fn normalize_input_for_signing(
     ipa_path: &Path,
+    verified_file: Option<std::fs::File>,
     team_id: &str,
     work_dir: &Path,
     remove_extensions: bool,
 ) -> Result<(PathBuf, Option<PathBuf>), String> {
+    if let Some(file) = verified_file {
+        let extracted = extract_ipa_streaming_from_reader(file, work_dir, remove_extensions)?;
+        let app_dir = resolve_app_bundle_dir(&extracted)?;
+        strip_team_suffix_in_app(&app_dir, team_id)?;
+        return Ok((app_dir, Some(work_dir.to_path_buf())));
+    }
     if ipa_path.is_dir() {
         let app_name = ipa_path
             .file_name()
@@ -994,16 +1003,21 @@ where
     let progress_cb = Arc::new(progress_cb);
 
     progress_cb("verify", "正在校验安装包完整性…", 5);
-    let source_sha256 = if ipa_path.is_file() {
+    let has_expected_sha = expected_sha256.is_some_and(|s| !s.trim().is_empty());
+    let (source_sha256, verified_file) = if ipa_path.is_file() {
         let path_owned = ipa_path.to_path_buf();
         let expected_owned = expected_sha256.map(str::to_string);
-        tokio::task::spawn_blocking(move || {
+        let (sha, file) = tokio::task::spawn_blocking(move || {
             validate_and_hash_ipa(&path_owned, expected_owned.as_deref(), max_ipa_bytes)
         })
         .await
-        .map_err(|e| format!("校验任务异常中断：{e}"))??
+        .map_err(|e| format!("校验任务异常中断：{e}"))??;
+        (sha, Some(file))
     } else if ipa_path.is_dir() {
-        "local-bundle".to_string()
+        if has_expected_sha {
+            return Err("传入官方 SHA-256 校验值时不允许使用目录作为待签名安装包。".into());
+        }
+        ("local-bundle".to_string(), None)
     } else {
         return Err("待签名安装包路径不存在。".into());
     };
@@ -1041,6 +1055,7 @@ where
     let (normalized_input, _cleanup_work_dir) = tokio::task::spawn_blocking(move || {
         normalize_input_for_signing(
             &ipa_for_norm,
+            verified_file,
             &team_id_for_norm,
             &work_for_norm,
             remove_extensions,
@@ -1070,7 +1085,6 @@ where
         session.sideloader.sign_app(
             normalized_input,
             Some(team.clone()),
-            false,
             Some(sign_progress),
             None,
             Some(&udid),
@@ -1361,7 +1375,6 @@ where
         session.sideloader.sign_app(
             app_dir,
             Some(team.clone()),
-            false,
             Some(sign_progress),
             None,
             Some(&udid),
@@ -1574,12 +1587,12 @@ mod tests {
 
         let work_keep = base.join("work-keep");
         let (kept_app, _) =
-            normalize_input_for_signing(&src_app, "TEAM123456", &work_keep, false).unwrap();
+            normalize_input_for_signing(&src_app, None, "TEAM123456", &work_keep, false).unwrap();
         assert!(kept_app.join("PlugIns").join("LiveActivity.appex").is_dir());
 
         let work_drop = base.join("work-drop");
         let (dropped_app, _) =
-            normalize_input_for_signing(&src_app, "TEAM123456", &work_drop, true).unwrap();
+            normalize_input_for_signing(&src_app, None, "TEAM123456", &work_drop, true).unwrap();
         assert!(!dropped_app.join("PlugIns").exists());
 
         let _ = std::fs::remove_dir_all(&base);
@@ -1764,6 +1777,31 @@ mod tests {
         );
         drop(nested_guard);
         assert!(!nested_work.exists());
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn validate_and_hash_ipa_rewinds_file_handle_and_verifies_sha() {
+        use super::{Digest, Sha256, validate_and_hash_ipa};
+        use std::io::Read;
+
+        let base = std::env::temp_dir().join(format!("mb-hash-test-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&base).unwrap();
+        let ipa_path = base.join("sample.ipa");
+        let payload = [0x50u8, 0x4b, 0x03, 0x04, 0x11, 0x22, 0x33, 0x44];
+        std::fs::write(&ipa_path, payload).unwrap();
+
+        let expected = hex::encode(Sha256::digest(payload));
+        let (actual, mut handle) = validate_and_hash_ipa(&ipa_path, Some(&expected), 1024).unwrap();
+        assert_eq!(actual, expected);
+
+        let mut reread = Vec::new();
+        handle.read_to_end(&mut reread).unwrap();
+        assert_eq!(reread, payload, "returned handle must be rewound to byte 0");
+
+        let dir_err = validate_and_hash_ipa(&base, Some(&expected), 1024).unwrap_err();
+        assert!(dir_err.contains("不是有效文件"));
 
         let _ = std::fs::remove_dir_all(&base);
     }

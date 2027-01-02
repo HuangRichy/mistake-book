@@ -33,20 +33,28 @@ const LONG_BASE64_RE =
   /(?<![A-Za-z0-9+/_.-])[A-Za-z0-9+/]{121,}={0,2}(?![A-Za-z0-9+/_.-])/g;
 const URL_CRED_RE = /(https?:\/\/)([^/\s:@]+:[^/\s@]*@)/gi;
 const SK_KEY_RE = /\bsk-[A-Za-z0-9_-]+/gi;
+const GEMINI_KEY_RE = /\bAIza[0-9A-Za-z_-]{10,}\b/g;
+const JWT_RE = /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g;
 const BEARER_RE = /\b(Bearer)\s+(?!\[REDACTED\])[A-Za-z0-9._~+/=-]+/gi;
 const BASIC_RE = /\b(Basic)\s+(?!\[REDACTED\])[A-Za-z0-9+/=]+/gi;
+const AUTH_HEADER_RE =
+  /(\bauthorization\s*[=:]\s*)(?!\[REDACTED\]|Bearer\s+\[REDACTED\]|Basic\s+\[REDACTED\])([^\r\n;]+)/gi;
+const GOOG_API_KEY_HEADER_RE =
+  /(\bx-goog-api-key\s*[=:]\s*)(?!\[REDACTED\])([^\r\n;\s"',}\]]+)/gi;
+const QUERY_SECRET_RE =
+  /([?&](?:api[_-]?key|key|token|access_token|auth|sig)=)(?!\[REDACTED\])([^&#\s"'<>]+)/gi;
 const COOKIE_HEADER_RE =
   /(\b(?:set-cookie|cookie)\s*[=:]\s*)(?!\[REDACTED\])([^\r\n]+)/gi;
 const X_APPLE_HEADER_RE =
   /(\b(?:x-apple-[a-z0-9-]+|dsid)\s*[=:]\s*)(?!\[REDACTED\])([^\r\n;]+)/gi;
 const JSON_SECRET_RE =
-  /("(?:[A-Za-z0-9_-]*(?:api[_-]?key|password|token|secret|cookie|dsid|x-apple-[A-Za-z0-9-]+))"\s*:\s*")((?!\[REDACTED\])[^"]*)(")/gi;
+  /("(?:[A-Za-z0-9_-]*(?:api[_-]?key|anon[_-]?key|password|token|secret|cookie|dsid|authorization|x-goog-api-key|x-apple-[A-Za-z0-9-]+))"\s*:\s*")((?!\[REDACTED\])[^"]*)(")/gi;
 const KV_SECRET_QUOTED_RE =
-  /(\b(?:[A-Za-z0-9_-]*(?:api[_-]?key|password|token|secret|cookie|dsid))\s*[=:]\s*)(["'])(?!\[REDACTED\])([^\r\n"']*)(\2)/gi;
+  /(\b(?:[A-Za-z0-9_-]*(?:api[_-]?key|anon[_-]?key|password|token|secret|cookie|dsid|x-goog-api-key))\s*[=:]\s*)(["'])(?!\[REDACTED\])([^\r\n"']*)(\2)/gi;
 const KV_SECRET_UNQUOTED_PASSWORD_RE =
   /(\b(?:[A-Za-z0-9_-]*password)\s*[=:]\s*)(?!\[REDACTED\]|["'])([^\r\n,;&"'\}\]]+)/gi;
 const KV_SECRET_RE =
-  /(\b(?:[A-Za-z0-9_-]*(?:api[_-]?key|password|token|secret|cookie|dsid))\s*[=:]\s*)(?!\[REDACTED\]|["']\[REDACTED\]["'])(["']?)([^\s&"',;}\]]+)(\2)/gi;
+  /(\b(?:[A-Za-z0-9_-]*(?:api[_-]?key|anon[_-]?key|password|token|secret|cookie|dsid|x-goog-api-key))\s*[=:]\s*)(?!\[REDACTED\]|["']\[REDACTED\]["'])(["']?)([^\s&"',;}\]]+)(\2)/gi;
 const EMAIL_RE = /\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g;
 const HOME_DIR_POSIX_RE = /\/(Users|home)\/[^/\s"'`<>()]+/g;
 const HOME_DIR_WIN_RE = /([A-Za-z]:(?:\\{1,2}|\/)Users(?:\\{1,2}|\/))[^\\/\s"'`<>()]+/gi;
@@ -68,6 +76,7 @@ export function redactSensitiveErrorText(raw: string): string {
 
   text = text.replace(DATA_URL_BASE64_RE, '[REDACTED_BASE64]');
   text = text.replace(URL_CRED_RE, '$1***@');
+  text = text.replace(QUERY_SECRET_RE, '$1[REDACTED]');
   text = text.replace(LONG_BASE64_RE, (segment) => {
     if (/^\/(?:home|Users|usr|var|tmp|opt|root)\//.test(segment)) {
       return segment;
@@ -76,8 +85,12 @@ export function redactSensitiveErrorText(raw: string): string {
   });
 
   text = text.replace(SK_KEY_RE, '[REDACTED]');
+  text = text.replace(GEMINI_KEY_RE, '[REDACTED]');
+  text = text.replace(JWT_RE, '[REDACTED_JWT]');
   text = text.replace(BEARER_RE, '$1 [REDACTED]');
   text = text.replace(BASIC_RE, '$1 [REDACTED]');
+  text = text.replace(AUTH_HEADER_RE, '$1[REDACTED]');
+  text = text.replace(GOOG_API_KEY_HEADER_RE, '$1[REDACTED]');
   text = text.replace(JSON_SECRET_RE, '$1[REDACTED]$3');
   text = text.replace(COOKIE_HEADER_RE, '$1[REDACTED]');
   text = text.replace(X_APPLE_HEADER_RE, '$1[REDACTED]');

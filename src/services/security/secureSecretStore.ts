@@ -182,11 +182,11 @@ export async function setSecureSecret(key: string, value: string): Promise<Vault
       secretHotCache.set(key, value);
     }
     return res ?? { supported: false, ok: false, error: 'empty_vault_response' };
-  } catch (err) {
+  } catch {
     return {
       supported: true,
       ok: false,
-      error: err instanceof Error ? err.message : 'vault_write_failed',
+      error: 'vault_write_failed',
     };
   }
 }
@@ -221,11 +221,11 @@ export async function getSecureSecret(
       secretHotCache.set(key, res.value);
     }
     return res ?? { supported: false, ok: false, error: 'empty_vault_response' };
-  } catch (err) {
+  } catch {
     return {
       supported: true,
       ok: false,
-      error: err instanceof Error ? err.message : 'vault_read_failed',
+      error: 'vault_read_failed',
     };
   }
 }
@@ -247,11 +247,11 @@ export async function deleteSecureSecret(key: string): Promise<VaultResult> {
   try {
     const res = await adapter.deleteSecureSecret({ key });
     return res ?? { supported: false, ok: false, error: 'empty_vault_response' };
-  } catch (err) {
+  } catch {
     return {
       supported: true,
       ok: false,
-      error: err instanceof Error ? err.message : 'vault_delete_failed',
+      error: 'vault_delete_failed',
     };
   }
 }
@@ -308,16 +308,19 @@ export async function migrateSecretVerifyBeforeWipe(
     readBackRes = await adapter.getSecureSecret({ key });
   } catch {
     secretHotCache.delete(key);
+    await deleteSecureSecret(key).catch(() => undefined);
     return { migrated: false, storedInVault: false, reason: 'readback_failed' };
   }
 
   if (!readBackRes?.supported || !readBackRes.ok || typeof readBackRes.value !== 'string') {
     secretHotCache.delete(key);
+    await deleteSecureSecret(key).catch(() => undefined);
     return { migrated: false, storedInVault: false, reason: 'readback_failed' };
   }
 
   if (readBackRes.value !== originalPlaintext) {
     secretHotCache.delete(key);
+    await deleteSecureSecret(key).catch(() => undefined);
     return { migrated: false, storedInVault: false, reason: 'readback_mismatch' };
   }
 

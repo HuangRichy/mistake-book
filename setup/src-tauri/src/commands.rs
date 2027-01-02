@@ -2,9 +2,10 @@ use crate::pairing;
 use crate::release::{self, ReleaseInfo};
 use crate::state::{
     ActiveOperation, AppSettings, AppState, AuthSession, BUNDLE_ID, DEFAULT_ANISETTE_NODES,
-    DEFAULT_ANISETTE_V3_URL, DeviceRecord, GITHUB_REPO, KEYRING_SERVICE, atomic_write_private,
-    data_dir, load_records, load_settings, now_unix, put_record, remove_record, save_settings,
-    update_record_pairing,
+    DEFAULT_ANISETTE_V3_URL, DeviceRecord, GITHUB_REPO, KEYRING_SERVICE,
+    atomic_write_exported_file, data_dir, has_anisette_cache, load_records, load_settings,
+    now_unix, put_record, remove_record, reset_anisette_cache as clear_anisette_cache_store,
+    run_anisette_schema_migration_if_needed, save_settings, update_record_pairing,
 };
 use idevice::amfi::AmfiClient;
 use idevice::lockdown::LockdownClient;
@@ -12,7 +13,7 @@ use idevice::provider::IdeviceProvider;
 use idevice::usbmuxd::{Connection, UsbmuxdAddr, UsbmuxdConnection};
 use idevice::{IdeviceError, IdeviceService};
 use isideload::{
-    anisette::remote_v3::{ANISETTE_STATE_KEY, RemoteV3AnisetteProvider},
+    anisette::remote_v3::RemoteV3AnisetteProvider,
     auth::apple_account::{
         AppleAccount, TrustedNumber, TwoFactorCallbackParams, TwoFactorCallbackResponse,
     },
@@ -70,6 +71,49 @@ impl ApiError {
 
 type CmdResult<T> = Result<T, ApiError>;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LoginRetryKind {
+    AnisetteDirty,
+    Auth20970,
+}
+
+fn classify_login_retry_reason(err_text: &str) -> Option<LoginRetryKind> {
+    let lower = err_text.to_ascii_lowercase();
+    if lower.contains("-20209")
+        || lower.contains("-22406")
+        || lower.contains("account has been locked")
+        || lower.contains("abort")
+        || lower.contains("cancel")
+        || lower.contains("已取消")
+        || lower.contains("timed out")
+        || lower.contains("timeout")
+        || lower.contains("超时")
+    {
+        return None;
+    }
+    if lower.contains("-22410")
+        || lower.contains("-22421")
+        || lower.contains("provisioning")
+        || lower.contains("adi.pb")
+        || lower.contains("adi_pb")
+        || lower.contains("md-lu")
+        || lower.contains("x-apple-i-md")
+        || lower.contains("hsc == 434")
+        || lower.contains("resync failed")
+        || lower.contains("anisette")
+    {
+        return Some(LoginRetryKind::AnisetteDirty);
+    }
+    if lower.contains("-20970") {
+        return Some(LoginRetryKind::Auth20970);
+    }
+    None
+}
+
+fn normalize_anisette_url_for_compare(url: &str) -> String {
+    url.trim().trim_end_matches('/').to_ascii_lowercase()
+}
+
 /// 单一互斥状态机 RAII 守卫：统一互斥 sign_in / sign_out / install，彻底消除双锁 TOCTOU 窗口
 struct ActiveOperationGuard {
     state: Arc<AppState>,
@@ -114,6 +158,7 @@ fn op_busy_error(current: ActiveOperation) -> ApiError {
         }
         ActiveOperation::SigningOut => ApiError::msg("正在切换账户中，请稍后再试。"),
         ActiveOperation::Pairing => ApiError::msg("正在执行设备配对或凭证操作，请等待完成后再试。"),
+        ActiveOperation::Clearing => ApiError::msg("正在重置登录缓存中，请稍后再试。"),
     }
 }
 
@@ -135,15 +180,19 @@ fn humanize_sideload_error(raw: &str) -> String {
     if lower.contains("7460") || lower.contains("maximum number of certificates") {
         return "该 Apple ID 的开发证书数量已达上限（最多 2 个），且未确认撤销旧证书，已取消本次安装。".into();
     }
-    if lower.contains("bad credentials")
+    if lower.contains("account has been locked") || lower.contains("-20209") {
+        return "该 Apple ID 已被苹果临时锁定，请前往 iforgot.apple.com 解锁后再登录。".into();
+    }
+    if lower.contains("-20970")
+        || lower.contains("bad credentials")
         || lower.contains("your apple id or password was incorrect")
         || lower.contains("-20101")
         || lower.contains("-22406")
     {
-        return "Apple ID 或密码不正确，请核对后重新输入。".into();
+        return "Apple ID 或密码不正确，请核对主邮箱与主密码（勿使用 App 专用密码）；若仍报错，可在设置中点击「重置登录缓存」后再试。".into();
     }
-    if lower.contains("account has been locked") || lower.contains("-20209") {
-        return "该 Apple ID 已被苹果临时锁定，请前往 iforgot.apple.com 解锁后再登录。".into();
+    if lower.contains("-22410") || lower.contains("-22421") {
+        return "Anisette 验证服务状态异常，请在设置中点击「重置登录缓存」或切换 Anisette 服务器后重试。".into();
     }
     if lower.contains("terms") && (lower.contains("agreement") || lower.contains("accept")) {
         return "请在网页登录 developer.apple.com 同意最新的 Apple 开发者协议后再试。".into();
@@ -287,14 +336,18 @@ fn connection_priority(conn: &Connection) -> u8 {
     }
 }
 
+const USBMUX_CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+const DEVICE_RPC_TIMEOUT: Duration = Duration::from_secs(15);
+
 #[tauri::command]
 pub async fn phones() -> CmdResult<Vec<PhoneView>> {
-    let mut mux = UsbmuxdConnection::default()
+    let mut mux = tokio::time::timeout(USBMUX_CONNECT_TIMEOUT, UsbmuxdConnection::default())
         .await
+        .map_err(|_| ApiError::usbmuxd(usbmuxd_missing_msg()))?
         .map_err(|_| ApiError::usbmuxd(usbmuxd_missing_msg()))?;
-    let mut devs = mux
-        .get_devices()
+    let mut devs = tokio::time::timeout(DEVICE_RPC_TIMEOUT, mux.get_devices())
         .await
+        .map_err(|_| ApiError::msg("读取设备列表超时，请检查 USB 连接后重试。"))?
         .map_err(|e| ApiError::msg(format!("读取设备列表失败：{e}")))?;
 
     // 优先 USB 连接再按 UDID 去重，避免同一台手机同时有 Wi-Fi 与 USB 时误选不稳定的 Wi-Fi 通道
@@ -320,34 +373,47 @@ pub async fn phones() -> CmdResult<Vec<PhoneView>> {
         let mut paired = false;
         let mut locked = false;
 
-        match LockdownClient::connect(&provider).await {
-            Ok(mut lockdown) => {
-                if let Ok(pairing) = provider.get_pairing_file().await {
-                    match lockdown.start_session(&pairing).await {
-                        Ok(_) => {
+        match tokio::time::timeout(USBMUX_CONNECT_TIMEOUT, LockdownClient::connect(&provider)).await
+        {
+            Ok(Ok(mut lockdown)) => {
+                if let Ok(Ok(pairing)) =
+                    tokio::time::timeout(USBMUX_CONNECT_TIMEOUT, provider.get_pairing_file()).await
+                {
+                    match tokio::time::timeout(DEVICE_RPC_TIMEOUT, lockdown.start_session(&pairing))
+                        .await
+                    {
+                        Ok(Ok(_)) => {
                             paired = true;
                         }
-                        Err(IdeviceError::PasswordProtected) => {
+                        Ok(Err(IdeviceError::PasswordProtected)) => {
                             locked = true;
                         }
-                        Err(_) => {}
+                        _ => {}
                     }
                 }
-                if let Ok(val) = lockdown.get_value(Some("DeviceName"), None).await
+                if let Ok(Ok(val)) = tokio::time::timeout(
+                    USBMUX_CONNECT_TIMEOUT,
+                    lockdown.get_value(Some("DeviceName"), None),
+                )
+                .await
                     && let Some(s) = val.as_string()
                 {
                     name = s.to_string();
                 }
-                if let Ok(val) = lockdown.get_value(Some("ProductVersion"), None).await
+                if let Ok(Ok(val)) = tokio::time::timeout(
+                    USBMUX_CONNECT_TIMEOUT,
+                    lockdown.get_value(Some("ProductVersion"), None),
+                )
+                .await
                     && let Some(s) = val.as_string()
                 {
                     ios = s.to_string();
                 }
             }
-            Err(IdeviceError::PasswordProtected) => {
+            Ok(Err(IdeviceError::PasswordProtected)) => {
                 locked = true;
             }
-            Err(_) => {}
+            _ => {}
         }
 
         out.push(PhoneView {
@@ -367,29 +433,31 @@ pub async fn pair_phone(state: State<'_, Arc<AppState>>, udid: String) -> CmdRes
     let _op_guard =
         ActiveOperationGuard::try_acquire(state.inner().clone(), ActiveOperation::Pairing)
             .map_err(op_busy_error)?;
-    let mut mux = UsbmuxdConnection::default()
+    let mut mux = tokio::time::timeout(USBMUX_CONNECT_TIMEOUT, UsbmuxdConnection::default())
         .await
+        .map_err(|_| ApiError::usbmuxd(usbmuxd_missing_msg()))?
         .map_err(|_| ApiError::usbmuxd(usbmuxd_missing_msg()))?;
-    let mut devs = mux
-        .get_devices()
+    let mut devs = tokio::time::timeout(DEVICE_RPC_TIMEOUT, mux.get_devices())
         .await
+        .map_err(|_| ApiError::msg("读取设备列表超时，请检查 USB 连接后重试。"))?
         .map_err(|e| ApiError::msg(format!("读取设备列表失败：{e}")))?;
     devs.sort_by_key(|d| connection_priority(&d.connection_type));
     let dev = devs
         .into_iter()
         .find(|d| d.udid == udid)
         .ok_or_else(|| ApiError::msg("未找到选中的 iPhone，请检查数据线连接。"))?;
-    let buid = mux
-        .get_buid()
+    let buid = tokio::time::timeout(DEVICE_RPC_TIMEOUT, mux.get_buid())
         .await
+        .map_err(|_| ApiError::msg("读取本机配对标识超时，请重试。"))?
         .map_err(|e| ApiError::msg(format!("读取本机配对标识失败：{e}")))?;
 
     let provider = dev.to_provider(
         UsbmuxdAddr::from_env_var().unwrap_or_default(),
         "mistakebook-setup",
     );
-    let mut lockdown = LockdownClient::connect(&provider)
+    let mut lockdown = tokio::time::timeout(DEVICE_RPC_TIMEOUT, LockdownClient::connect(&provider))
         .await
+        .map_err(|_| ApiError::msg("连接 iPhone 配对服务超时，请解锁屏幕后重试。"))?
         .map_err(|e| ApiError::msg(format!("无法连接 iPhone 配对服务：{e}")))?;
 
     let host_id = uuid::Uuid::new_v4().to_string().to_uppercase();
@@ -412,8 +480,9 @@ pub async fn pair_phone(state: State<'_, Arc<AppState>>, udid: String) -> CmdRes
     let bytes = pairing
         .serialize()
         .map_err(|e| ApiError::msg(format!("序列化配对记录失败：{e}")))?;
-    mux.save_pair_record(&dev.udid, bytes)
+    tokio::time::timeout(DEVICE_RPC_TIMEOUT, mux.save_pair_record(&dev.udid, bytes))
         .await
+        .map_err(|_| ApiError::msg("保存配对记录超时，请重试。"))?
         .map_err(|e| ApiError::msg(format!("保存配对记录失败：{e}")))?;
     Ok(())
 }
@@ -474,12 +543,9 @@ pub async fn sign_in(
         ActiveOperationGuard::try_acquire(state.inner().clone(), ActiveOperation::SigningIn)
             .map_err(op_busy_error)?;
 
+    let _ = run_anisette_schema_migration_if_needed();
     let settings = load_settings();
     let active_anisette_url = select_healthy_anisette(&settings.anisette_url).await;
-    let storage = KeyringStorage::new(KEYRING_SERVICE.to_string());
-    let anisette =
-        RemoteV3AnisetteProvider::new(&active_anisette_url, Box::new(storage), "0".to_string())
-            .map_err(|e| ApiError::msg(format!("初始化 Anisette 认证服务失败：{e}")))?;
 
     let state_for_2fa = state.inner().clone();
     let app_for_2fa = app.clone();
@@ -528,10 +594,52 @@ pub async fn sign_in(
         }
     };
 
-    let login_res = AppleAccount::builder(&email)
-        .anisette_provider(anisette)
-        .login(password.as_str(), get_2fa)
-        .await;
+    let had_existing_cache = has_anisette_cache();
+    let mut retried_after_cache_reset = false;
+    let login_res = loop {
+        let storage = KeyringStorage::new(KEYRING_SERVICE.to_string());
+        let anisette = match RemoteV3AnisetteProvider::new(
+            &active_anisette_url,
+            Box::new(storage),
+            "0".to_string(),
+        ) {
+            Ok(p) => p,
+            Err(e) => {
+                drop(password);
+                return Err(ApiError::msg(format!("初始化 Anisette 认证服务失败：{e}")));
+            }
+        };
+
+        let attempt = AppleAccount::builder(&email)
+            .anisette_provider(anisette)
+            .login(password.as_str(), get_2fa.clone())
+            .await;
+
+        match attempt {
+            Ok(acc) => break Ok(acc),
+            Err(e) => {
+                let err_text = format!("{e}");
+                let should_retry = if retried_after_cache_reset {
+                    false
+                } else {
+                    match classify_login_retry_reason(&err_text) {
+                        Some(LoginRetryKind::AnisetteDirty) => true,
+                        Some(LoginRetryKind::Auth20970) => had_existing_cache,
+                        None => false,
+                    }
+                };
+                if should_retry {
+                    retried_after_cache_reset = true;
+                    log::warn!(
+                        "Apple login hit recoverable state error; clearing Anisette cache and retrying once."
+                    );
+                    let _ = clear_anisette_cache_store();
+                    continue;
+                }
+                break Err(e);
+            }
+        }
+    };
     drop(password);
 
     let mut account = login_res
@@ -734,8 +842,17 @@ pub async fn sign_out(state: State<'_, Arc<AppState>>) -> CmdResult<()> {
         let email_hash = hex::encode(hasher.finalize());
         let _ = storage.delete(&format!("{email_hash}/key"));
     }
-    let _ = storage.delete(ANISETTE_STATE_KEY);
+    let _ = clear_anisette_cache_store();
     Ok(())
+}
+
+#[tauri::command]
+pub async fn reset_anisette_cache(state: State<'_, Arc<AppState>>) -> CmdResult<bool> {
+    let _op_guard =
+        ActiveOperationGuard::try_acquire(state.inner().clone(), ActiveOperation::Clearing)
+            .map_err(op_busy_error)?;
+    let removed = clear_anisette_cache_store().map_err(ApiError::msg)?;
+    Ok(removed > 0)
 }
 
 #[tauri::command]
@@ -760,7 +877,13 @@ pub fn get_settings() -> AppSettings {
 
 #[tauri::command]
 pub async fn update_settings(settings: AppSettings) -> CmdResult<()> {
+    let prev_anisette = normalize_anisette_url_for_compare(&load_settings().anisette_url);
     save_settings(&settings).map_err(ApiError::msg)?;
+    let next_anisette = normalize_anisette_url_for_compare(&load_settings().anisette_url);
+    if prev_anisette != next_anisette {
+        log::info!("Anisette server URL changed; resetting cached Anisette state.");
+        let _ = clear_anisette_cache_store();
+    }
     release::invalidate_cache().await;
     Ok(())
 }
@@ -799,12 +922,13 @@ pub async fn install(
         return Err(ApiError::msg("请先在第 2 步登录你的 Apple 账户。"));
     }
 
-    let mut mux = UsbmuxdConnection::default()
+    let mut mux = tokio::time::timeout(USBMUX_CONNECT_TIMEOUT, UsbmuxdConnection::default())
         .await
+        .map_err(|_| ApiError::usbmuxd(usbmuxd_missing_msg()))?
         .map_err(|_| ApiError::usbmuxd(usbmuxd_missing_msg()))?;
-    let mut devs = mux
-        .get_devices()
+    let mut devs = tokio::time::timeout(DEVICE_RPC_TIMEOUT, mux.get_devices())
         .await
+        .map_err(|_| ApiError::msg("读取设备超时，请检查数据线连接后重试。"))?
         .map_err(|e| ApiError::msg(format!("读取设备失败：{e}")))?;
     devs.sort_by_key(|d| connection_priority(&d.connection_type));
 
@@ -828,28 +952,40 @@ pub async fn install(
     let mut ios = String::new();
     let mut paired = false;
     let mut locked = false;
-    match LockdownClient::connect(&provider).await {
-        Ok(mut lockdown) => {
-            if let Ok(pairing) = provider.get_pairing_file().await {
-                match lockdown.start_session(&pairing).await {
-                    Ok(_) => paired = true,
-                    Err(IdeviceError::PasswordProtected) => locked = true,
-                    Err(_) => {}
+    match tokio::time::timeout(USBMUX_CONNECT_TIMEOUT, LockdownClient::connect(&provider)).await {
+        Ok(Ok(mut lockdown)) => {
+            if let Ok(Ok(pairing)) =
+                tokio::time::timeout(USBMUX_CONNECT_TIMEOUT, provider.get_pairing_file()).await
+            {
+                match tokio::time::timeout(DEVICE_RPC_TIMEOUT, lockdown.start_session(&pairing))
+                    .await
+                {
+                    Ok(Ok(_)) => paired = true,
+                    Ok(Err(IdeviceError::PasswordProtected)) => locked = true,
+                    _ => {}
                 }
             }
-            if let Ok(v) = lockdown.get_value(Some("DeviceName"), None).await
+            if let Ok(Ok(v)) = tokio::time::timeout(
+                USBMUX_CONNECT_TIMEOUT,
+                lockdown.get_value(Some("DeviceName"), None),
+            )
+            .await
                 && let Some(s) = v.as_string()
             {
                 phone_name = s.to_string();
             }
-            if let Ok(v) = lockdown.get_value(Some("ProductVersion"), None).await
+            if let Ok(Ok(v)) = tokio::time::timeout(
+                USBMUX_CONNECT_TIMEOUT,
+                lockdown.get_value(Some("ProductVersion"), None),
+            )
+            .await
                 && let Some(s) = v.as_string()
             {
                 ios = s.to_string();
             }
         }
-        Err(IdeviceError::PasswordProtected) => locked = true,
-        Err(_) => {}
+        Ok(Err(IdeviceError::PasswordProtected)) => locked = true,
+        _ => {}
     }
 
     if locked {
@@ -864,10 +1000,16 @@ pub async fn install(
         ));
     }
 
-    if let Ok(mut amfi) = AmfiClient::connect(&provider).await
-        && let Ok(false) = amfi.get_developer_mode_status().await
+    if let Ok(Ok(mut amfi)) =
+        tokio::time::timeout(USBMUX_CONNECT_TIMEOUT, AmfiClient::connect(&provider)).await
+        && let Ok(Ok(false)) =
+            tokio::time::timeout(DEVICE_RPC_TIMEOUT, amfi.get_developer_mode_status()).await
     {
-        let _ = amfi.reveal_developer_mode_option_in_ui().await;
+        let _ = tokio::time::timeout(
+            USBMUX_CONNECT_TIMEOUT,
+            amfi.reveal_developer_mode_option_in_ui(),
+        )
+        .await;
         return Err(ApiError::msg(
             "iPhone 尚未开启「开发者模式」。已自动在手机上显示开关：请前往「设置 → 隐私与安全性 → 开发者模式」开启并重启手机，重启后点「打开」再回到此处点击安装。",
         ));
@@ -930,7 +1072,7 @@ pub async fn install(
             Duration::from_secs(INSTALL_TIMEOUT_SECS),
             session
                 .sideloader
-                .install_app(&provider, ipa_path, false, Some(progress_cb), None),
+                .install_app(&provider, ipa_path, Some(progress_cb), None),
         )
         .await;
         (
@@ -1044,12 +1186,13 @@ pub struct PairingExportResult {
 async fn connect_device_for_pairing(
     udid: &str,
 ) -> CmdResult<(UsbmuxdConnection, idevice::provider::UsbmuxdProvider)> {
-    let mut mux = UsbmuxdConnection::default()
+    let mut mux = tokio::time::timeout(USBMUX_CONNECT_TIMEOUT, UsbmuxdConnection::default())
         .await
+        .map_err(|_| ApiError::usbmuxd(usbmuxd_missing_msg()))?
         .map_err(|_| ApiError::usbmuxd(usbmuxd_missing_msg()))?;
-    let mut devs = mux
-        .get_devices()
+    let mut devs = tokio::time::timeout(DEVICE_RPC_TIMEOUT, mux.get_devices())
         .await
+        .map_err(|_| ApiError::msg("读取设备列表超时，请检查 USB 数据线连接后重试。"))?
         .map_err(|e| ApiError::msg(format!("读取设备列表失败：{e}")))?;
     devs.sort_by_key(|d| connection_priority(&d.connection_type));
     let dev = devs
@@ -1122,7 +1265,7 @@ pub async fn export_pairing_file(
             .map_err(ApiError::msg)?,
     );
     let dest = PathBuf::from(trimmed_path);
-    atomic_write_private(&dest, &pairing_bytes)
+    atomic_write_exported_file(&dest, &pairing_bytes)
         .map_err(|e| ApiError::msg(format!("导出配对文件失败：{e}")))?;
     Ok(PairingExportResult {
         udid,
@@ -1460,5 +1603,36 @@ mod clipboard_tests {
             &expected_hash
         ));
         assert!(!should_clear_clipboard_for_hash("", &expected_hash));
+    }
+}
+
+#[cfg(test)]
+mod login_retry_tests {
+    use super::{LoginRetryKind, classify_login_retry_reason};
+
+    #[test]
+    fn classifies_anisette_and_20970_without_retrying_lockout_or_bad_password() {
+        assert_eq!(
+            classify_login_retry_reason("Auth error -22410 provisioning failed"),
+            Some(LoginRetryKind::AnisetteDirty)
+        );
+        assert_eq!(
+            classify_login_retry_reason("Anisette -22421 error"),
+            Some(LoginRetryKind::AnisetteDirty)
+        );
+        assert_eq!(
+            classify_login_retry_reason("GrandSlam error -> Auth error -20970"),
+            Some(LoginRetryKind::Auth20970)
+        );
+        assert_eq!(
+            classify_login_retry_reason("Auth error -20209 locked"),
+            None
+        );
+        assert_eq!(
+            classify_login_retry_reason("Auth error -22406 wrong password"),
+            None
+        );
+        assert_eq!(classify_login_retry_reason("已取消双重认证"), None);
+        assert_eq!(classify_login_retry_reason("request timed out"), None);
     }
 }

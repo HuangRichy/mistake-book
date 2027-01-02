@@ -44,6 +44,7 @@ import {
   pickNativeLocalIpa,
   prepareNativeRenewalOrUpdate,
   renewNativeCachedThirdPartyApp,
+  resetNativeAnisetteCache,
   scheduleNativeExpiryReminder,
   signInNativeAppleAccount,
   signOutNativeAppleAccount,
@@ -430,6 +431,21 @@ function summarizeReleaseFetchError(err: unknown): string {
   return t('signingService.errNetwork');
 }
 
+function isAllowedOfficialShaSumsFinalUrl(rawUrl: string): boolean {
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol !== 'https:' || parsed.port !== '') return false;
+    if (parsed.username || parsed.password) return false;
+    const host = parsed.hostname.toLowerCase();
+    return (
+      host === 'github.com' ||
+      host.endsWith('.githubusercontent.com')
+    );
+  } catch {
+    return false;
+  }
+}
+
 /**
  * 严格仅从 GitHub 官方域拉取 SHA256SUMS.txt，绝不信任第三方镜像提供的哈希值；
  * 原生端经 CapacitorHttp 自动跟随 302 重定向到 objects.githubusercontent.com。
@@ -439,6 +455,9 @@ async function fetchOfficialSha256FromSums(sumsUrl: string, assetName: string): 
   try {
     const resp = await httpGetText(sumsUrl, {}, 12000);
     if (!resp.ok) return null;
+    if (resp.finalUrl && !isAllowedOfficialShaSumsFinalUrl(resp.finalUrl)) {
+      return null;
+    }
     return parseSha256Sums(resp.text, assetName);
   } catch {
     return null;
@@ -1135,13 +1154,22 @@ export async function maybeRunAutoPrepareOnForeground(options?: {
       lastAutoPrepareAttemptAt = Date.now();
 
       if (decision.reason === 'update' && decision.targetRelease) {
+        const rel = decision.targetRelease;
+        if (!isOfficialGitHubUrl(rel.downloadUrl)) {
+          return null;
+        }
+        const officialSha =
+          rel.sha256Official && rel.sha256 ? parseSha256Hex(rel.sha256) : null;
+        const mirrorCheck = validateHttpsMirrorUrl(config.githubMirror);
+        const anisetteCheck = validateAnisetteUrl(config.anisetteUrl);
+        const loopbackCheck = validateLoopbackIp(config.loopbackIp);
         return await prepareNativeRenewalOrUpdate({
-          ipaUrl: decision.targetRelease.downloadUrl,
-          expectedSha256: decision.targetRelease.sha256 ?? undefined,
-          targetVersion: decision.targetRelease.tag,
-          mirrorUrl: config.githubMirror || undefined,
-          anisetteUrl: config.anisetteUrl || undefined,
-          loopbackIp: config.loopbackIp || undefined,
+          ipaUrl: rel.downloadUrl,
+          expectedSha256: officialSha ?? undefined,
+          targetVersion: rel.tag,
+          mirrorUrl: officialSha && mirrorCheck.ok && mirrorCheck.value ? mirrorCheck.value : undefined,
+          anisetteUrl: anisetteCheck.ok ? anisetteCheck.value : undefined,
+          loopbackIp: loopbackCheck.ok ? loopbackCheck.value : undefined,
           removeExtensions: config.removeExtensionsOnSelfRenew,
           silent: true,
         });
@@ -1262,8 +1290,14 @@ async function wrapNativeError<T>(fn: () => Promise<T>, fallback: string): Promi
 export const selfSigningService = {
   getConfig: getSelfSigningConfig,
   saveConfig: async (cfg: SelfSigningConfig): Promise<void> => {
+    const prev = await getSelfSigningConfig().catch(() => null);
     await saveSelfSigningConfig(cfg);
     invalidateReleaseCache();
+    const prevAni = (prev?.anisetteUrl ?? '').trim().replace(/\/+$/, '').toLowerCase();
+    const nextAni = (cfg.anisetteUrl ?? '').trim().replace(/\/+$/, '').toLowerCase();
+    if (prev && prevAni !== nextAni) {
+      await resetNativeAnisetteCache().catch(() => undefined);
+    }
   },
   getUpdateChannel,
   saveUpdateChannel: async (channel: UpdateChannel): Promise<void> => {
@@ -1290,6 +1324,8 @@ export const selfSigningService = {
     wrapNativeError(() => submitNative2FA(options), '提交双重认证失败'),
   signOut: (): Promise<{ signedOut: boolean }> =>
     wrapNativeError(() => signOutNativeAppleAccount(), '退出 Apple 账号失败'),
+  resetAnisetteCache: (): Promise<{ cleared: boolean; removedCount?: number }> =>
+    wrapNativeError(() => resetNativeAnisetteCache(), t('signingService.errResetAnisette')),
   fetchLatestRelease: fetchLatestAppRelease,
   prepareUpdate: (
     release: AppReleaseInfo,
@@ -1297,17 +1333,33 @@ export const selfSigningService = {
     options?: { removeExtensions?: boolean },
   ): Promise<PreparedPackageInfo> =>
     wrapNativeError(
-      () =>
-        prepareNativeRenewalOrUpdate({
+      () => {
+        if (!isOfficialGitHubUrl(release.downloadUrl)) {
+          throw new Error(t('signingService.errInvalidUrl'));
+        }
+        const officialSha =
+          release.sha256Official && release.sha256 ? parseSha256Hex(release.sha256) : null;
+        const mirrorCheck = validateHttpsMirrorUrl(config.githubMirror);
+        const anisetteCheck = validateAnisetteUrl(config.anisetteUrl);
+        const loopbackCheck = validateLoopbackIp(config.loopbackIp);
+        if (!anisetteCheck.ok) {
+          throw new Error(anisetteCheck.error);
+        }
+        if (!loopbackCheck.ok) {
+          throw new Error(loopbackCheck.error);
+        }
+        return prepareNativeRenewalOrUpdate({
           ipaUrl: release.downloadUrl,
-          expectedSha256: release.sha256 ?? undefined,
+          expectedSha256: officialSha ?? undefined,
           targetVersion: release.tag,
-          mirrorUrl: config.githubMirror || undefined,
-          anisetteUrl: config.anisetteUrl || undefined,
-          loopbackIp: config.loopbackIp || undefined,
+          mirrorUrl:
+            officialSha && mirrorCheck.ok && mirrorCheck.value ? mirrorCheck.value : undefined,
+          anisetteUrl: anisetteCheck.value,
+          loopbackIp: loopbackCheck.value,
           removeExtensions: options?.removeExtensions ?? config.removeExtensionsOnSelfRenew,
           silent: false,
-        }),
+        });
+      },
       '下载或离线重签名更新失败',
     ),
   prepareRenewal: (

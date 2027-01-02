@@ -223,10 +223,13 @@ function measureSplittableSpec(
     return undefined;
   }
 
+  const bodyElHeightPx = bodyEl ? measureElementOuterHeightPx(bodyEl) : 0;
   const blockHeightsPx =
     expectedBlockCount > 0
       ? bodyChildren.map((child) => measureElementOuterHeightPx(child))
-      : [];
+      : bodyElHeightPx > 0
+        ? [bodyElHeightPx]
+        : [];
 
   return {
     headHeightPx: measureElementOuterHeightPx(headEl),
@@ -1516,15 +1519,15 @@ export function PrintPage({
       : (rendered?.bodyHtml ?? '');
     const showBodyBlock = slice
       ? q.renderMode === 'crop_only'
-        ? slice.partIndex === 0
+        ? slice.blockStart === 0 && slice.blockEnd > 0
         : slice.blockEnd > slice.blockStart
       : true;
     const cropBlobKey = q.croppedQuestionBlobKey || q.sourceBlobKey;
     const cropUrl = cropBlobKey ? blobUrlMap[cropBlobKey] : undefined;
     const spaceHeightMm =
       spaceMode === 'global'
-        ? globalSpaceMm
-        : Math.max(0, q.answerSpaceMm ?? 0);
+        ? Math.max(0, Math.min(200, globalSpaceMm))
+        : Math.max(0, Math.min(200, Number.isFinite(q.answerSpaceMm) ? q.answerSpaceMm : 0));
 
     // 固定 8.5mm 物理行距（即使留白 < 12mm 也完整保留 min-height 物理空白）
     const useDottedStyle = !paperSpec.isThermal && spaceStyle === 'dotted';

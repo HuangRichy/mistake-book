@@ -142,7 +142,7 @@ function isPrivateOrLoopbackHost(rawHostname: string): boolean {
     return true;
   }
   // IPv6 ULA / link-local / IPv4-mapped IPv6
-  if (/^(fc|fd|fe80:|::ffff:)/i.test(host)) {
+  if (/^(?:fc[0-9a-f]{2}:|fd[0-9a-f]{2}:|fe80:|::ffff:)/i.test(host)) {
     return true;
   }
   const ipv4Match = host.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
