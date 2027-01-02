@@ -1,4 +1,5 @@
 import Foundation
+import Darwin
 import UIKit
 import Security
 import CryptoKit
@@ -292,16 +293,24 @@ private struct EmbeddedProvisioningSummary: Sendable {
 // MARK: - Pairing File Storage & Validation
 
 private enum PairingFileStore {
-    static let defaultRelativeDisplayPath = "Documents/Pairing/pairingFile.plist"
+    static let defaultRelativeDisplayPath = "Application Support/Pairing/pairingFile.plist"
+    private static let maxDropboxPairingBytes = 256 * 1024
+    private static let lock = NSLock()
 
     static var documentsDirectory: URL {
         FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
     }
 
+    static var applicationSupportDirectory: URL {
+        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+    }
+
+    static var canonicalPairingDir: URL {
+        applicationSupportDirectory.appendingPathComponent("Pairing", isDirectory: true)
+    }
+
     static var canonicalPairingURL: URL {
-        documentsDirectory
-            .appendingPathComponent("Pairing", isDirectory: true)
-            .appendingPathComponent("pairingFile.plist", isDirectory: false)
+        canonicalPairingDir.appendingPathComponent("pairingFile.plist", isDirectory: false)
     }
 
     static var cacheDirectory: URL {
@@ -311,19 +320,111 @@ private enum PairingFileStore {
         return dir
     }
 
-    /// Locates an existing pairing file injected by desktop setup or imported manually.
+    private static func isRegularNonSymlinkFile(at url: URL) -> (ok: Bool, size: Int) {
+        let fm = FileManager.default
+        guard fm.fileExists(atPath: url.path),
+              let attrs = try? fm.attributesOfItem(atPath: url.path),
+              (attrs[.type] as? FileAttributeType) == .typeRegular,
+              let sizeNum = attrs[.size] as? NSNumber else {
+            return (false, 0)
+        }
+        return (true, sizeNum.intValue)
+    }
+
+    private static func ensureNonSymlinkDirectory(at dirURL: URL) throws {
+        let fm = FileManager.default
+        if fm.fileExists(atPath: dirURL.path) {
+            let attrs = try fm.attributesOfItem(atPath: dirURL.path)
+            if (attrs[.type] as? FileAttributeType) == .typeSymbolicLink {
+                throw SelfSignerError.invalidInput("配对文件目录异常（检测到符号链接），已拒绝访问。")
+            }
+            guard (attrs[.type] as? FileAttributeType) == .typeDirectory else {
+                throw SelfSignerError.invalidInput("配对文件目录异常，已拒绝访问。")
+            }
+        } else {
+            try fm.createDirectory(at: dirURL, withIntermediateDirectories: true)
+        }
+        var resourceValues = URLResourceValues()
+        resourceValues.isExcludedFromBackup = true
+        var mutableDir = dirURL
+        try? mutableDir.setResourceValues(resourceValues)
+    }
+
+    private static func readBoundedFile(at url: URL, maxBytes: Int) throws -> Data {
+        let handle = try FileHandle(forReadingFrom: url)
+        defer { try? handle.close() }
+        let data = try handle.read(upToCount: maxBytes + 1) ?? Data()
+        guard data.count <= maxBytes else {
+            throw SelfSignerError.invalidInput("配对文件体积异常，已拒绝导入。")
+        }
+        return data
+    }
+
+    private static func writeCanonicalPairingDataLocked(_ rawData: Data) throws -> (path: String, udid: String?) {
+        let udid = try validatePairingData(rawData)
+        let dirURL = canonicalPairingDir
+        try ensureNonSymlinkDirectory(at: dirURL)
+        let targetURL = canonicalPairingURL
+        if let attrs = try? FileManager.default.attributesOfItem(atPath: targetURL.path),
+           (attrs[.type] as? FileAttributeType) == .typeSymbolicLink {
+            throw SelfSignerError.invalidInput("配对文件路径异常（检测到符号链接），已拒绝写入。")
+        }
+        try rawData.write(to: targetURL, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        var resourceValues = URLResourceValues()
+        resourceValues.isExcludedFromBackup = true
+        var mutableTarget = targetURL
+        try? mutableTarget.setResourceValues(resourceValues)
+        return (defaultRelativeDisplayPath, udid)
+    }
+
+    /// Locates the canonical pairing file in Application Support, migrating any one-time AFC dropbox file from Documents first.
     static func resolveExistingPairingURL() -> URL? {
-        let candidates = [
-            canonicalPairingURL,
+        lock.lock()
+        defer { lock.unlock() }
+
+        let fm = FileManager.default
+        let dropboxCandidates = [
+            documentsDirectory
+                .appendingPathComponent("Pairing", isDirectory: true)
+                .appendingPathComponent("pairingFile.plist", isDirectory: false),
             documentsDirectory.appendingPathComponent("pairingFile.plist", isDirectory: false),
             documentsDirectory.appendingPathComponent("ALTPairingFile.mobiledevicepairing", isDirectory: false)
         ]
-        for url in candidates {
-            if FileManager.default.fileExists(atPath: url.path) {
-                return url
+
+        // 优先检测桌面端 AFC 注入到 Documents/ 的一次性投递文件：校验 <=256KB 后原子迁移到 Application Support 并删除源投递文件
+        for candidate in dropboxCandidates {
+            let parentAttrs = try? fm.attributesOfItem(atPath: candidate.deletingLastPathComponent().path)
+            if (parentAttrs?[.type] as? FileAttributeType) == .typeSymbolicLink {
+                continue
+            }
+            let info = isRegularNonSymlinkFile(at: candidate)
+            guard info.ok, info.size > 0, info.size <= maxDropboxPairingBytes else {
+                continue
+            }
+            guard var rawData = try? readBoundedFile(at: candidate, maxBytes: maxDropboxPairingBytes) else {
+                continue
+            }
+            defer {
+                if !rawData.isEmpty {
+                    rawData.resetBytes(in: 0..<rawData.count)
+                }
+            }
+            if (try? writeCanonicalPairingDataLocked(rawData)) != nil {
+                try? fm.removeItem(at: candidate)
+                break
             }
         }
-        return nil
+
+        let canonical = canonicalPairingURL
+        let parentAttrs = try? fm.attributesOfItem(atPath: canonicalPairingDir.path)
+        if (parentAttrs?[.type] as? FileAttributeType) == .typeSymbolicLink {
+            return nil
+        }
+        let info = isRegularNonSymlinkFile(at: canonical)
+        guard info.ok, info.size > 0 else {
+            return nil
+        }
+        return canonical
     }
 
     static func validatePairingData(_ rawData: Data) throws -> String? {
@@ -348,15 +449,9 @@ private enum PairingFileStore {
     }
 
     static func validateAndSavePairingData(_ rawData: Data) throws -> (path: String, udid: String?) {
-        let udid = try validatePairingData(rawData)
-        let targetURL = canonicalPairingURL
-        try FileManager.default.createDirectory(
-            at: targetURL.deletingLastPathComponent(),
-            withIntermediateDirectories: true
-        )
-        try rawData.write(to: targetURL, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
-
-        return (defaultRelativeDisplayPath, udid)
+        lock.lock()
+        defer { lock.unlock() }
+        return try writeCanonicalPairingDataLocked(rawData)
     }
 
     private static let staleTempMaxAge: TimeInterval = 30 * 60
@@ -816,14 +911,19 @@ private final class ProgressThrottler: @unchecked Sendable {
 
 private final class StreamingIpaDownloader: NSObject, URLSessionDownloadDelegate, @unchecked Sendable {
     private static let maxIpaBytes: Int64 = 512 * 1024 * 1024
+    private static let maxRedirects = 5
 
     private let destinationURL: URL
+    private let isMirror: Bool
     private let onProgress: @Sendable (UInt32) -> Void
     private let lock = NSLock()
     private var continuation: CheckedContinuation<URL, Error>?
+    private var isFinished = false
+    private var redirectCount = 0
 
-    init(destinationURL: URL, onProgress: @escaping @Sendable (UInt32) -> Void) {
+    init(destinationURL: URL, isMirror: Bool, onProgress: @escaping @Sendable (UInt32) -> Void) {
         self.destinationURL = destinationURL
+        self.isMirror = isMirror
         self.onProgress = onProgress
     }
 
@@ -844,17 +944,18 @@ private final class StreamingIpaDownloader: NSObject, URLSessionDownloadDelegate
             }
             normalizedExpectedSha = parsedSha
         }
-        let validMirror = validateHttpsMirror(mirrorUrl)
         let officialUrl = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let parsedOfficial = URL(string: officialUrl), parsedOfficial.scheme?.lowercased() == "https" else {
-            throw SelfSignerError.invalidInput("安装包下载地址无效，仅支持 HTTPS 链接。")
+        guard let parsedOfficial = validateOfficialGitHubReleaseUrl(officialUrl) else {
+            throw SelfSignerError.invalidInput("安装包下载地址无效，仅支持官方 GitHub Releases HTTPS 链接。")
         }
+        let validMirror = validateHttpsMirror(mirrorUrl)
 
         // 若启用镜像但未获取官方 SHA-256，绝不走第三方镜像，强制直连 GitHub 官方源防止篡改
         var attempts: [(URL, Bool)] = []
         if let mirror = validMirror, normalizedExpectedSha != nil {
             let prefix = mirror.hasSuffix("/") ? mirror : "\(mirror)/"
-            if let mirrored = URL(string: "\(prefix)\(officialUrl)") {
+            if let mirrored = URL(string: "\(prefix)\(officialUrl)"),
+               isPublicHttpsUrl(mirrored) {
                 attempts.append((mirrored, true))
             }
         }
@@ -862,23 +963,19 @@ private final class StreamingIpaDownloader: NSObject, URLSessionDownloadDelegate
 
         var lastError: Error = SelfSignerError.bridgeFailure("下载安装包失败。")
         for (idx, (attemptURL, isMirror)) in attempts.enumerated() {
+            let targetFile = destinationDir.appendingPathComponent("download-\(UUID().uuidString).ipa")
             do {
                 onProgress("download", isMirror ? "正在通过镜像下载安装包…" : "正在从 GitHub 下载安装包…", 5)
-                let targetFile = destinationDir.appendingPathComponent("download-\(UUID().uuidString).ipa")
-                let downloadedFile = try await performSingleDownload(from: attemptURL, to: targetFile) { dlPct in
+                let downloadedFile = try await performSingleDownload(from: attemptURL, to: targetFile, isMirror: isMirror) { dlPct in
                     let mapped = 5 + (dlPct * 28 / 100)
                     onProgress("download", "正在下载官方安装包… (\(mapped)%)", mapped)
                 }
 
                 onProgress("verify", "正在校验 ZIP 文件头与官方 SHA-256…", 34)
-                do {
-                    try verifyIpaIntegrity(at: downloadedFile, expectedSha256: normalizedExpectedSha)
-                    return downloadedFile
-                } catch {
-                    try? FileManager.default.removeItem(at: downloadedFile)
-                    throw error
-                }
+                try verifyIpaIntegrity(at: downloadedFile, expectedSha256: normalizedExpectedSha)
+                return downloadedFile
             } catch {
+                try? FileManager.default.removeItem(at: targetFile)
                 lastError = error
                 if isMirror && idx + 1 < attempts.count {
                     onProgress("download", "镜像下载或校验失败，正在自动回退 GitHub 官方直连…", 6)
@@ -892,9 +989,10 @@ private final class StreamingIpaDownloader: NSObject, URLSessionDownloadDelegate
     private static func performSingleDownload(
         from url: URL,
         to destination: URL,
+        isMirror: Bool,
         onPercent: @escaping @Sendable (UInt32) -> Void
     ) async throws -> URL {
-        let downloader = StreamingIpaDownloader(destinationURL: destination, onProgress: onPercent)
+        let downloader = StreamingIpaDownloader(destinationURL: destination, isMirror: isMirror, onProgress: onPercent)
         let config = URLSessionConfiguration.ephemeral
         config.timeoutIntervalForRequest = 30
         config.timeoutIntervalForResource = 300
@@ -915,6 +1013,7 @@ private final class StreamingIpaDownloader: NSObject, URLSessionDownloadDelegate
 
     private func finish(with result: Result<URL, Error>) {
         lock.lock()
+        isFinished = true
         let cont = continuation
         continuation = nil
         lock.unlock()
@@ -928,10 +1027,37 @@ private final class StreamingIpaDownloader: NSObject, URLSessionDownloadDelegate
         newRequest request: URLRequest,
         completionHandler: @escaping (URLRequest?) -> Void
     ) {
-        guard request.url?.scheme?.lowercased() == "https" else {
+        lock.lock()
+        redirectCount += 1
+        let hops = redirectCount
+        lock.unlock()
+
+        guard hops <= Self.maxRedirects else {
             completionHandler(nil)
             task.cancel()
-            finish(with: .failure(SelfSignerError.invalidInput("检测到安装包下载重定向降级至非 HTTPS 地址，已中止下载。")))
+            finish(with: .failure(SelfSignerError.invalidInput("安装包下载重定向次数超过安全上限，已中止下载。")))
+            return
+        }
+        guard let nextURL = request.url,
+              nextURL.scheme?.lowercased() == "https",
+              nextURL.user == nil,
+              nextURL.password == nil,
+              (nextURL.port == nil || nextURL.port == 443) else {
+            completionHandler(nil)
+            task.cancel()
+            finish(with: .failure(SelfSignerError.invalidInput("检测到不安全的安装包下载重定向地址，已中止下载。")))
+            return
+        }
+        if !isMirror && !Self.isAllowedOfficialRedirectHost(nextURL.host) {
+            completionHandler(nil)
+            task.cancel()
+            finish(with: .failure(SelfSignerError.invalidInput("官方源下载重定向至非 GitHub 域名，已中止下载。")))
+            return
+        }
+        guard Self.isPublicHttpsUrl(nextURL) else {
+            completionHandler(nil)
+            task.cancel()
+            finish(with: .failure(SelfSignerError.invalidInput("检测到安装包下载重定向指向内网或保留地址，已中止下载。")))
             return
         }
         completionHandler(request)
@@ -944,7 +1070,7 @@ private final class StreamingIpaDownloader: NSObject, URLSessionDownloadDelegate
         totalBytesWritten: Int64,
         totalBytesExpectedToWrite: Int64
     ) {
-        if totalBytesWritten > Self.maxIpaBytes {
+        if totalBytesExpectedToWrite > Self.maxIpaBytes || totalBytesWritten > Self.maxIpaBytes {
             downloadTask.cancel()
             finish(with: .failure(SelfSignerError.invalidInput("远端安装包体积超过 512 MB 安全上限，已中止下载。")))
             return
@@ -976,7 +1102,137 @@ private final class StreamingIpaDownloader: NSObject, URLSessionDownloadDelegate
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
         if let error {
             finish(with: .failure(SelfSignerError.bridgeFailure("下载中断：\(error.localizedDescription)")))
+            return
         }
+        lock.lock()
+        let alreadyFinished = isFinished
+        lock.unlock()
+        if !alreadyFinished {
+            finish(with: .failure(SelfSignerError.bridgeFailure("下载未返回完整文件，请稍后重试。")))
+        }
+    }
+
+    private static func isSafePathSegment(_ segment: String) -> Bool {
+        guard !segment.isEmpty, segment != ".", segment != ".." else { return false }
+        if segment.contains("/") || segment.contains("\\") || segment.contains("\0") { return false }
+        if let decoded = segment.removingPercentEncoding {
+            if decoded.isEmpty || decoded == "." || decoded == ".." || decoded.contains("/") || decoded.contains("\\") || decoded.contains("\0") {
+                return false
+            }
+        } else {
+            return false
+        }
+        return true
+    }
+
+    private static func validateOfficialGitHubReleaseUrl(_ raw: String) -> URL? {
+        guard let url = URL(string: raw),
+              url.scheme?.lowercased() == "https",
+              url.host?.lowercased() == "github.com",
+              url.port == nil,
+              url.user == nil,
+              url.password == nil,
+              url.query == nil,
+              url.fragment == nil else {
+            return nil
+        }
+        let parts = url.path.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
+        guard parts.count == 7,
+              parts[0].isEmpty,
+              parts[1] == "HuangRichy",
+              parts[2] == "mistake-book",
+              parts[3] == "releases",
+              parts[4] == "download",
+              isSafePathSegment(parts[5]),
+              isSafePathSegment(parts[6]) else {
+            return nil
+        }
+        return url
+    }
+
+    private static func isAllowedOfficialRedirectHost(_ rawHost: String?) -> Bool {
+        guard let host = rawHost?.trimmingCharacters(in: CharacterSet(charactersIn: ".")).lowercased(), !host.isEmpty else {
+            return false
+        }
+        return host == "github.com" || host.hasSuffix(".githubusercontent.com")
+    }
+
+    private static func isDisallowedIPv4(_ hostOrderAddr: UInt32) -> Bool {
+        if (hostOrderAddr & 0xFF00_0000) == 0x0000_0000 { return true } // 0.0.0.0/8
+        if (hostOrderAddr & 0xFF00_0000) == 0x0A00_0000 { return true } // 10.0.0.0/8
+        if (hostOrderAddr & 0xFFC0_0000) == 0x6440_0000 { return true } // 100.64.0.0/10 CGNAT
+        if (hostOrderAddr & 0xFF00_0000) == 0x7F00_0000 { return true } // 127.0.0.0/8 loopback
+        if (hostOrderAddr & 0xFFFF_0000) == 0xA9FE_0000 { return true } // 169.254.0.0/16 link-local
+        if (hostOrderAddr & 0xFFF0_0000) == 0xAC10_0000 { return true } // 172.16.0.0/12
+        if (hostOrderAddr & 0xFFFF_FF00) == 0xC000_0000 { return true } // 192.0.0.0/24
+        if (hostOrderAddr & 0xFFFF_0000) == 0xC0A8_0000 { return true } // 192.168.0.0/16
+        if hostOrderAddr >= 0xE000_0000 { return true }                 // multicast & reserved
+        return false
+    }
+
+    private static func isDisallowedIPv6(_ bytes: [UInt8]) -> Bool {
+        guard bytes.count == 16 else { return true }
+        if bytes.allSatisfy({ $0 == 0 }) { return true } // ::
+        if bytes[0..<15].allSatisfy({ $0 == 0 }) && bytes[15] == 1 { return true } // ::1
+        if (bytes[0] & 0xFE) == 0xFC { return true } // fc00::/7 ULA
+        if bytes[0] == 0xFE && (bytes[1] & 0xC0) == 0x80 { return true } // fe80::/10 link-local
+        if bytes[0] == 0xFE && (bytes[1] & 0xC0) == 0xC0 { return true } // fec0::/10 site-local
+        if bytes[0] == 0xFF { return true } // ff00::/8 multicast
+        // 64:ff9b::/96 NAT64
+        if bytes[0] == 0x00 && bytes[1] == 0x64 && bytes[2] == 0xFF && bytes[3] == 0x9B && bytes[4..<12].allSatisfy({ $0 == 0 }) {
+            return true
+        }
+        // ::ffff:0:0/96 IPv4-mapped IPv6
+        if bytes[0..<10].allSatisfy({ $0 == 0 }) && bytes[10] == 0xFF && bytes[11] == 0xFF {
+            let v4 = (UInt32(bytes[12]) << 24) | (UInt32(bytes[13]) << 16) | (UInt32(bytes[14]) << 8) | UInt32(bytes[15])
+            return isDisallowedIPv4(v4)
+        }
+        return false
+    }
+
+    private static func isPublicHttpsUrl(_ url: URL) -> Bool {
+        guard url.scheme?.lowercased() == "https",
+              url.user == nil,
+              url.password == nil,
+              (url.port == nil || url.port == 443),
+              let rawHost = url.host?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !rawHost.isEmpty else {
+            return false
+        }
+        let host = rawHost.trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
+        guard !host.isEmpty, host.lowercased() != "localhost", !host.lowercased().hasSuffix(".localhost") else {
+            return false
+        }
+        var hints = addrinfo()
+        hints.ai_family = AF_UNSPEC
+        hints.ai_socktype = SOCK_STREAM
+        var resultPtr: UnsafeMutablePointer<addrinfo>?
+        let status = getaddrinfo(host, nil, &hints, &resultPtr)
+        guard status == 0, let first = resultPtr else {
+            return false
+        }
+        defer { freeaddrinfo(first) }
+        var resolvedAny = false
+        var cursor: UnsafeMutablePointer<addrinfo>? = first
+        while let info = cursor {
+            if let sa = info.pointee.ai_addr {
+                if info.pointee.ai_family == AF_INET {
+                    let v4 = sa.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { ptr in
+                        UInt32(bigEndian: ptr.pointee.sin_addr.s_addr)
+                    }
+                    if isDisallowedIPv4(v4) { return false }
+                    resolvedAny = true
+                } else if info.pointee.ai_family == AF_INET6 {
+                    let v6Bytes: [UInt8] = sa.withMemoryRebound(to: sockaddr_in6.self, capacity: 1) { ptr in
+                        withUnsafeBytes(of: ptr.pointee.sin6_addr) { Array($0) }
+                    }
+                    if isDisallowedIPv6(v6Bytes) { return false }
+                    resolvedAny = true
+                }
+            }
+            cursor = info.pointee.ai_next
+        }
+        return resolvedAny
     }
 
     private static func normalizeSha256(_ raw: String?) -> String? {
@@ -999,10 +1255,12 @@ private final class StreamingIpaDownloader: NSObject, URLSessionDownloadDelegate
         guard let url = URL(string: trimmed),
               url.scheme?.lowercased() == "https",
               url.host != nil,
+              url.port == nil,
               url.user == nil,
               url.password == nil,
               url.query == nil,
-              url.fragment == nil else {
+              url.fragment == nil,
+              isPublicHttpsUrl(url) else {
             return nil
         }
         return trimmed
@@ -2097,7 +2355,12 @@ private final class PairingDocumentPickerCoordinator: NSObject, UIDocumentPicker
     private var retainedSelf: PairingDocumentPickerCoordinator?
 
     func present(from viewController: UIViewController) async -> URL? {
-        await withCheckedContinuation { continuation in
+        guard continuation == nil,
+              viewController.presentedViewController == nil,
+              !viewController.isBeingDismissed else {
+            return nil
+        }
+        return await withCheckedContinuation { continuation in
             self.continuation = continuation
             self.retainedSelf = self
 
@@ -2109,7 +2372,12 @@ private final class PairingDocumentPickerCoordinator: NSObject, UIDocumentPicker
             picker.allowsMultipleSelection = false
             picker.delegate = self
             picker.presentationController?.delegate = self
-            viewController.present(picker, animated: true)
+            viewController.present(picker, animated: true) { [weak self, weak viewController, weak picker] in
+                guard let self, let picker else { return }
+                if picker.presentingViewController == nil && viewController?.presentedViewController !== picker {
+                    self.finish(nil)
+                }
+            }
         }
     }
 
@@ -2139,7 +2407,12 @@ private final class IpaDocumentPickerCoordinator: NSObject, UIDocumentPickerDele
     private var retainedSelf: IpaDocumentPickerCoordinator?
 
     func present(from viewController: UIViewController) async -> URL? {
-        await withCheckedContinuation { continuation in
+        guard continuation == nil,
+              viewController.presentedViewController == nil,
+              !viewController.isBeingDismissed else {
+            return nil
+        }
+        return await withCheckedContinuation { continuation in
             self.continuation = continuation
             self.retainedSelf = self
 
@@ -2153,7 +2426,12 @@ private final class IpaDocumentPickerCoordinator: NSObject, UIDocumentPickerDele
             picker.allowsMultipleSelection = false
             picker.delegate = self
             picker.presentationController?.delegate = self
-            viewController.present(picker, animated: true)
+            viewController.present(picker, animated: true) { [weak self, weak viewController, weak picker] in
+                guard let self, let picker else { return }
+                if picker.presentingViewController == nil && viewController?.presentedViewController !== picker {
+                    self.finish(nil)
+                }
+            }
         }
     }
 
@@ -2312,7 +2590,12 @@ extension NativeIOSKitPlugin {
         }
         let action = call.getString("action") ?? "submit"
         let code = call.getString("code")
-        let numberId = UInt32(max(0, call.getInt("numberId") ?? 0))
+        let rawNumberId = call.getInt("numberId") ?? 0
+        guard rawNumberId >= 0, rawNumberId <= Int(UInt32.max) else {
+            call.reject("双重认证号码编号超出有效范围。", "invalid_input")
+            return
+        }
+        let numberId = UInt32(rawNumberId)
 
         Task {
             do {
@@ -2492,14 +2775,21 @@ extension NativeIOSKitPlugin {
                         call.resolve(["imported": false, "cancelled": true])
                         return
                     }
-                    // 在后台工作线程校验体积（<= 2 MB）并读盘，读完立即清理 asCopy 临时副本
+                    // 在后台工作线程校验体积（<= 2 MB）并受限读盘，读完立即清理 asCopy 临时副本
                     rawData = try await SelfSignerRuntime.shared.runOnWorker { () -> Data in
                         defer { try? FileManager.default.removeItem(at: pickedURL) }
+                        let maxPairingBytes = 2 * 1024 * 1024
                         let values = try? pickedURL.resourceValues(forKeys: [.fileSizeKey])
-                        if let fileSize = values?.fileSize, fileSize > 2 * 1024 * 1024 {
+                        if let fileSize = values?.fileSize, fileSize > maxPairingBytes {
                             throw SelfSignerError.invalidInput("配对文件体积异常（超过 2 MB），已拒绝导入。")
                         }
-                        return try Data(contentsOf: pickedURL)
+                        let handle = try FileHandle(forReadingFrom: pickedURL)
+                        defer { try? handle.close() }
+                        let data = try handle.read(upToCount: maxPairingBytes + 1) ?? Data()
+                        guard data.count <= maxPairingBytes else {
+                            throw SelfSignerError.invalidInput("配对文件体积异常（超过 2 MB），已拒绝导入。")
+                        }
+                        return data
                     }
                 }
 

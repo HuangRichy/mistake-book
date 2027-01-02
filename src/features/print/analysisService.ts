@@ -8,7 +8,12 @@ import {
   type VlmUsageSummary,
 } from '../../services/ai/thinkingDialect';
 import type { MistakeQuestion } from '../../types/schema';
+import {
+  assertAllowedVlmBaseUrl,
+  parseRetryAfterHeaderMs,
+} from '../capture/vlmService';
 import { appLogger } from '../../utils/appLogger';
+import { redactSensitiveErrorText } from '../../utils/friendlyError';
 
 const ANALYSIS_TIMEOUT_MS = 60_000;
 const ANALYSIS_MAX_OUTPUT_TOKENS = 8192;
@@ -42,6 +47,7 @@ class RetryableHttpError extends Error {
   constructor(
     message: string,
     readonly status: number,
+    readonly retryAfterMs: number | null = null,
   ) {
     super(message);
     this.name = 'RetryableHttpError';
@@ -263,11 +269,24 @@ function parseDataUrl(dataUrl: string): { mimeType: string; base64Data: string }
   };
 }
 
+function stripGeminiKeyQueryParams(rawUrl: string): string {
+  try {
+    const parsed = new URL(rawUrl);
+    parsed.searchParams.delete('key');
+    parsed.searchParams.delete('api_key');
+    return parsed.toString().replace(/\/+$/, '');
+  } catch {
+    return rawUrl;
+  }
+}
+
 /**
  * 拼接 OpenAI 兼容接口地址
  */
 function buildOpenAiEndpoint(baseUrl: string): string {
-  const cleaned = (baseUrl.trim() || 'https://api.openai.com/v1').replace(/\/+$/, '');
+  const cleaned = assertAllowedVlmBaseUrl(
+    (baseUrl.trim() || 'https://api.openai.com/v1').replace(/\/+$/, ''),
+  );
   if (cleaned.endsWith('/chat/completions')) {
     return cleaned;
   }
@@ -278,11 +297,23 @@ function buildOpenAiEndpoint(baseUrl: string): string {
  * 拼接 Gemini Native generateContent 接口地址（密钥走 x-goog-api-key 请求头）
  */
 function buildGeminiEndpoint(baseUrl: string, model: string): string {
-  const cleanedBase = (
-    baseUrl.trim() || 'https://generativelanguage.googleapis.com'
-  ).replace(/\/+$/, '');
-  const trimmedModel = (model.trim() || 'gemini-helium').replace(/^\/+/, '');
-  const modelPath = trimmedModel.includes('/') ? trimmedModel : `models/${trimmedModel}`;
+  const cleanedBase = stripGeminiKeyQueryParams(
+    assertAllowedVlmBaseUrl(
+      (baseUrl.trim() || 'https://generativelanguage.googleapis.com').replace(/\/+$/, ''),
+    ),
+  );
+  const trimmedModel = (model.trim() || 'gemini-helium')
+    .replace(/^\/+/, '')
+    .replace(/[^A-Za-z0-9._:/-]/g, '');
+  if (!trimmedModel) {
+    throw new Error('模型名称无效');
+  }
+  const rawModelPath = trimmedModel.includes('/') ? trimmedModel : `models/${trimmedModel}`;
+  const modelPath = rawModelPath
+    .split('/')
+    .filter(Boolean)
+    .map((seg) => encodeURIComponent(seg))
+    .join('/');
 
   if (cleanedBase.includes(':generateContent')) {
     return cleanedBase;
@@ -302,18 +333,33 @@ async function extractHttpErrorDetail(response: Response): Promise<string> {
     if (!text) return `HTTP ${response.status} ${response.statusText}`;
     try {
       const json = JSON.parse(text) as {
-        error?: { message?: string } | string;
-        message?: string;
-      };
-      if (typeof json.error === 'string' && json.error) return json.error;
-      if (json.error && typeof json.error === 'object' && json.error.message) {
-        return json.error.message;
+        error?: { message?: unknown } | string;
+        message?: unknown;
+      } | null;
+      if (json && typeof json === 'object') {
+        if (typeof json.error === 'string' && json.error) {
+          const redacted = redactSensitiveErrorText(json.error).trim();
+          return redacted.length > 220 ? `${redacted.slice(0, 220)}...` : redacted;
+        }
+        if (
+          json.error &&
+          typeof json.error === 'object' &&
+          typeof json.error.message === 'string' &&
+          json.error.message
+        ) {
+          const redacted = redactSensitiveErrorText(json.error.message).trim();
+          return redacted.length > 220 ? `${redacted.slice(0, 220)}...` : redacted;
+        }
+        if (typeof json.message === 'string' && json.message) {
+          const redacted = redactSensitiveErrorText(json.message).trim();
+          return redacted.length > 220 ? `${redacted.slice(0, 220)}...` : redacted;
+        }
       }
-      if (json.message) return json.message;
     } catch {
       // 非 JSON 文本直接截断返回
     }
-    return text.length > 220 ? `${text.slice(0, 220)}...` : text;
+    const redacted = redactSensitiveErrorText(text).trim();
+    return redacted.length > 220 ? `${redacted.slice(0, 220)}...` : redacted;
   } catch {
     return `HTTP ${response.status} ${response.statusText}`;
   }
@@ -425,7 +471,11 @@ async function requestOpenAiAnalysis(
     if (!response.ok) {
       const msg = `模型接口请求失败（HTTP ${response.status}）：${detail}`;
       if (isRetryableStatus(response.status)) {
-        throw new RetryableHttpError(msg, response.status);
+        throw new RetryableHttpError(
+          msg,
+          response.status,
+          parseRetryAfterHeaderMs(response.headers.get('retry-after')),
+        );
       }
       throw new Error(msg);
     }
@@ -512,7 +562,11 @@ async function requestGeminiAnalysis(
     const detail = await extractHttpErrorDetail(response);
     const msg = `Gemini 接口请求失败（HTTP ${response.status}）：${detail}`;
     if (isRetryableStatus(response.status)) {
-      throw new RetryableHttpError(msg, response.status);
+      throw new RetryableHttpError(
+        msg,
+        response.status,
+        parseRetryAfterHeaderMs(response.headers.get('retry-after')),
+      );
     }
     throw new Error(msg);
   }
@@ -757,7 +811,7 @@ export async function generateQuestionAnalysis(
           throw err;
         }
         if (err instanceof RetryableHttpError && attempt < MAX_RETRY_ATTEMPTS) {
-          const delayMs = RETRY_BACKOFF_MS[attempt] ?? 2500;
+          const delayMs = err.retryAfterMs ?? RETRY_BACKOFF_MS[attempt] ?? 2500;
           await sleepWithAbort(delayMs, controller.signal);
           continue;
         }

@@ -171,6 +171,68 @@ pub fn atomic_write_private(path: &Path, data: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
+/// 导出用户选择的配对文件：严禁创建或修改父目录权限，仅校验绝对路径、扩展名与符号链接，并对目标文件设 0o600。
+pub fn atomic_write_exported_file(path: &Path, data: &[u8]) -> Result<(), String> {
+    if !path.is_absolute() {
+        return Err("导出路径必须是绝对路径。".into());
+    }
+    let ext_ok = path
+        .extension()
+        .and_then(|s| s.to_str())
+        .is_some_and(|ext| {
+            ext.eq_ignore_ascii_case("plist") || ext.eq_ignore_ascii_case("mobiledevicepairing")
+        });
+    if !ext_ok {
+        return Err("配对文件仅允许导出为 .plist 或 .mobiledevicepairing 格式。".into());
+    }
+    let parent = path
+        .parent()
+        .ok_or_else(|| "无法定位导出目录。".to_string())?;
+    let parent_meta =
+        std::fs::symlink_metadata(parent).map_err(|e| format!("无法访问导出目录：{e}"))?;
+    if parent_meta.file_type().is_symlink() || !parent_meta.file_type().is_dir() {
+        return Err("导出目录不存在或为不安全的符号链接。".into());
+    }
+    if let Ok(dest_meta) = std::fs::symlink_metadata(path)
+        && dest_meta.file_type().is_symlink()
+    {
+        return Err("导出目标路径不允许为符号链接。".into());
+    }
+
+    let file_name = path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("pairingFile.plist");
+    let tmp = parent.join(format!(".{file_name}.{}.tmp", uuid::Uuid::new_v4()));
+
+    #[cfg(unix)]
+    let write_res: std::io::Result<()> = (|| {
+        use std::io::Write;
+        use std::os::unix::fs::OpenOptionsExt;
+        let mut f = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&tmp)?;
+        f.write_all(data)
+    })();
+    #[cfg(not(unix))]
+    let write_res: std::io::Result<()> = std::fs::write(&tmp, data);
+
+    if let Err(e) = write_res {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(format!("写入临时文件失败：{e}"));
+    }
+    apply_file_permissions(&tmp);
+
+    if let Err(e) = rename_with_retry(&tmp, path) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e);
+    }
+    apply_file_permissions(path);
+    Ok(())
+}
+
 fn is_disallowed_ipv4(v4: std::net::Ipv4Addr) -> bool {
     let oct = v4.octets();
     v4.is_loopback()
@@ -208,12 +270,21 @@ pub(crate) fn is_disallowed_mirror_host(host: &str) -> bool {
         return match ip {
             std::net::IpAddr::V4(v4) => is_disallowed_ipv4(v4),
             std::net::IpAddr::V6(v6) => {
-                let seg0 = v6.segments()[0];
+                let segs = v6.segments();
+                let seg0 = segs[0];
+                let is_nat64 = segs[0] == 0x0064
+                    && segs[1] == 0xff9b
+                    && segs[2] == 0
+                    && segs[3] == 0
+                    && segs[4] == 0
+                    && segs[5] == 0;
                 v6.is_loopback()
                     || v6.is_unspecified()
                     || v6.is_multicast()
                     || (seg0 & 0xfe00) == 0xfc00 // Unique local fc00::/7
                     || (seg0 & 0xffc0) == 0xfe80 // Link-local fe80::/10
+                    || (seg0 & 0xffc0) == 0xfec0 // Site-local fec0::/10
+                    || is_nat64 // NAT64 well-known prefix 64:ff9b::/96
                     || v6.to_ipv4_mapped().is_some_and(is_disallowed_ipv4)
                     || v6.to_ipv4().is_some_and(is_disallowed_ipv4)
             }
@@ -260,6 +331,9 @@ pub fn validate_anisette_url(raw: &str) -> Result<String, String> {
     }
     if !parsed.username().is_empty() || parsed.password().is_some() {
         return Err("Anisette 服务器地址不允许包含账号或密码。".into());
+    }
+    if parsed.query().is_some() || parsed.fragment().is_some() {
+        return Err("Anisette 服务器地址不允许携带查询参数（?）或锚点（#）。".into());
     }
     let is_local = matches!(
         parsed.host_str(),
@@ -517,5 +591,51 @@ mod tests {
         assert!(validate_https_mirror("https://[::127.0.0.1]").is_err());
         assert!(validate_https_mirror("https://0.0.0.1").is_err());
         assert!(validate_https_mirror("https://240.0.0.1").is_err());
+        assert!(validate_https_mirror("https://[64:ff9b::1.2.3.4]").is_err());
+        assert!(validate_https_mirror("https://[fec0::1]").is_err());
+    }
+
+    #[test]
+    fn anisette_url_rejects_query_fragment_and_userinfo() {
+        assert!(validate_anisette_url("https://ani.example.com").is_ok());
+        assert!(validate_anisette_url("http://127.0.0.1:6969").is_ok());
+        assert!(validate_anisette_url("https://ani.example.com/?k=v").is_err());
+        assert!(validate_anisette_url("https://ani.example.com/#x").is_err());
+        assert!(validate_anisette_url("https://a:b@ani.example.com").is_err());
+    }
+
+    #[test]
+    fn atomic_write_exported_file_validates_path_and_preserves_parent_mode() {
+        let base = std::env::temp_dir().join(format!("mb-export-test-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&base).unwrap();
+        #[cfg(unix)]
+        let parent_mode_before = {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&base, std::fs::Permissions::from_mode(0o755)).unwrap();
+            std::fs::metadata(&base).unwrap().permissions().mode() & 0o777
+        };
+
+        assert!(atomic_write_exported_file(Path::new("relative.plist"), b"x").is_err());
+        assert!(atomic_write_exported_file(&base.join("bad.txt"), b"x").is_err());
+        assert!(atomic_write_exported_file(&base.join("missing/a.plist"), b"x").is_err());
+
+        let dest = base.join("pairingFile.plist");
+        atomic_write_exported_file(&dest, b"<plist/>").unwrap();
+        assert_eq!(std::fs::read(&dest).unwrap(), b"<plist/>");
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let file_mode = std::fs::metadata(&dest).unwrap().permissions().mode() & 0o777;
+            assert_eq!(file_mode, 0o600);
+            let parent_mode_after = std::fs::metadata(&base).unwrap().permissions().mode() & 0o777;
+            assert_eq!(parent_mode_after, parent_mode_before);
+
+            let link = base.join("sym.plist");
+            std::os::unix::fs::symlink(&dest, &link).unwrap();
+            assert!(atomic_write_exported_file(&link, b"y").is_err());
+        }
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

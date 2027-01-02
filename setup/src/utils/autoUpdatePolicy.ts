@@ -66,7 +66,8 @@ const PRERELEASE_STAGE_RANK: Readonly<Record<string, number>> = {
 
 function parseSemver(version: string): ParsedSemver | null {
   if (typeof version !== 'string') return null;
-  const match = SEMVER_RE.exec(version);
+  const normalized = version.trim().replace(/^setup-/i, '');
+  const match = SEMVER_RE.exec(normalized);
   if (!match) return null;
 
   const major = Number(match[1]);

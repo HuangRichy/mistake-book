@@ -23,6 +23,7 @@ export interface SubpageShellProps {
   nativeRightItems?: NativeTopBarItem[];
   onNativeRightItemPress?: (itemId: string) => void;
   isDualPane?: boolean;
+  showBackInDualPane?: boolean;
   enableSwipeBack?: boolean;
   underlayLayerRef?: RefObject<HTMLDivElement | null>;
   scrimLayerRef?: RefObject<HTMLDivElement | null>;
@@ -46,6 +47,7 @@ export function SubpageShell({
   nativeRightItems,
   onNativeRightItemPress,
   isDualPane = false,
+  showBackInDualPane = false,
   enableSwipeBack = true,
   underlayLayerRef,
   scrimLayerRef,
@@ -70,7 +72,7 @@ export function SubpageShell({
     if (subpageTopEdgeRef.current) {
       subpageTopEdgeRef.current.style.opacity = '0';
     }
-  }, [title]);
+  }, []);
 
   const nativeTopBarConfig = useMemo(() => {
     if (!hasNativeChrome || isDualPane) return null;
@@ -109,9 +111,21 @@ export function SubpageShell({
         aria-label={title}
       >
         <div className="flex items-center justify-between gap-2 border-b border-[var(--lg-separator)] px-4 py-3">
-          <h2 className="text-[17px] font-semibold tracking-[-0.015em] text-[var(--lg-text)]">
-            {title}
-          </h2>
+          <div className="flex min-w-0 items-center gap-2">
+            {showBackInDualPane && (
+              <button
+                type="button"
+                onClick={onBack}
+                aria-label={tr('common.back')}
+                className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-[var(--lg-accent)] transition hover:bg-[var(--lg-surface-secondary)] active:opacity-70"
+              >
+                <ChevronLeft className="h-5 w-5" strokeWidth={2.2} />
+              </button>
+            )}
+            <h2 className="truncate text-[17px] font-semibold tracking-[-0.015em] text-[var(--lg-text)]">
+              {title}
+            </h2>
+          </div>
           {rightAction && <div className="flex shrink-0 items-center">{rightAction}</div>}
         </div>
         <div className="space-y-6 px-4 pt-4">{children}</div>
@@ -164,7 +178,7 @@ export function SubpageShell({
   return (
     <div
       className={`settings-detail absolute inset-0 ${resolvedZIndexClass} mx-auto w-full overflow-hidden bg-transparent ${
-        isHarmonyDesign ? 'hm-subpage-shell' : 'max-w-md'
+        isHarmonyDesign ? 'hm-subpage-shell' : 'max-w-md md:max-w-[720px]'
       }`}
       role="region"
       aria-label={title}

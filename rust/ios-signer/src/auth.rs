@@ -229,6 +229,9 @@ pub fn validate_anisette_url(raw: &str) -> Result<String, String> {
     if !parsed.username().is_empty() || parsed.password().is_some() {
         return Err("Anisette 服务器地址不允许包含账号或密码。".into());
     }
+    if parsed.query().is_some() || parsed.fragment().is_some() {
+        return Err("Anisette 服务器地址不允许携带查询参数（?）或锚点（#）。".into());
+    }
     let is_local = matches!(
         parsed.host_str(),
         Some("localhost") | Some("127.0.0.1") | Some("[::1]") | Some("::1")
@@ -259,28 +262,57 @@ fn is_valid_anisette_probe_json(val: &serde_json::Value) -> bool {
         || obj.contains_key("name")
 }
 
-pub async fn select_healthy_anisette(configured: Option<&str>) -> String {
-    let mut candidates = Vec::new();
-    if let Some(raw) = configured
-        && let Ok(valid) = validate_anisette_url(raw)
-        && !valid.is_empty()
-    {
-        candidates.push(valid);
+const MAX_ANISETTE_PROBE_BYTES: usize = 64 * 1024;
+
+async fn probe_single_anisette_node(client: &reqwest::Client, url: &str) -> bool {
+    let Ok(mut resp) = client.get(url).send().await else {
+        return false;
+    };
+    if !resp.status().is_success() {
+        return false;
     }
+    if let Some(len) = resp.content_length()
+        && len > MAX_ANISETTE_PROBE_BYTES as u64
+    {
+        return false;
+    }
+    let mut body = Vec::new();
+    while let Ok(Some(chunk)) = resp.chunk().await {
+        if body.len().saturating_add(chunk.len()) > MAX_ANISETTE_PROBE_BYTES {
+            return false;
+        }
+        body.extend_from_slice(&chunk);
+    }
+    let Ok(json) = serde_json::from_slice::<serde_json::Value>(&body) else {
+        return false;
+    };
+    is_valid_anisette_probe_json(&json)
+}
+
+pub async fn select_healthy_anisette(configured: Option<&str>) -> String {
+    let custom_url = configured
+        .and_then(|raw| validate_anisette_url(raw).ok())
+        .filter(|u| !u.is_empty());
+
+    let mut default_candidates = Vec::new();
     for &node in DEFAULT_ANISETTE_NODES {
         let norm = node.trim_end_matches('/');
-        if !candidates.iter().any(|c| c.eq_ignore_ascii_case(norm)) {
-            candidates.push(norm.to_string());
+        if custom_url
+            .as_deref()
+            .is_none_or(|custom| !custom.eq_ignore_ascii_case(norm))
+        {
+            default_candidates.push(norm.to_string());
         }
     }
 
-    let fallback = candidates
-        .first()
-        .cloned()
+    let fallback = custom_url
+        .clone()
+        .or_else(|| default_candidates.first().cloned())
         .unwrap_or_else(|| DEFAULT_ANISETTE_V3_URL.to_string());
 
     let client = match reqwest::Client::builder()
         .user_agent(concat!("MistakeBookSigner/", env!("CARGO_PKG_VERSION")))
+        .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(Duration::from_secs(ANISETTE_PROBE_TIMEOUT_SECS))
         .timeout(Duration::from_secs(ANISETTE_PROBE_TIMEOUT_SECS))
         .build()
@@ -289,16 +321,18 @@ pub async fn select_healthy_anisette(configured: Option<&str>) -> String {
         Err(_) => return fallback,
     };
 
+    // 优先顺序探测用户自定义 Anisette 节点，健康即立即返回，避免竞态切到第三方节点
+    if let Some(ref custom) = custom_url
+        && probe_single_anisette_node(&client, custom).await
+    {
+        return custom.clone();
+    }
+
     let mut probes = tokio::task::JoinSet::new();
-    for url in candidates {
+    for url in default_candidates {
         let client_clone = client.clone();
         probes.spawn(async move {
-            let resp = client_clone.get(&url).send().await.ok()?;
-            if !resp.status().is_success() {
-                return None;
-            }
-            let json = resp.json::<serde_json::Value>().await.ok()?;
-            if is_valid_anisette_probe_json(&json) {
+            if probe_single_anisette_node(&client_clone, &url).await {
                 Some(url)
             } else {
                 None
@@ -558,5 +592,16 @@ mod tests {
         assert!(humanize_apple_error("Auth error -20209").contains("iforgot.apple.com"));
         assert!(humanize_apple_error("Auth error -22421").contains("Anisette"));
         assert!(humanize_apple_error("Auth error -20101").contains("Anisette"));
+    }
+
+    #[test]
+    fn validate_anisette_url_rejects_query_fragment_and_userinfo() {
+        use super::validate_anisette_url;
+        assert!(validate_anisette_url("https://ani.example.com").is_ok());
+        assert!(validate_anisette_url("http://localhost:6969").is_ok());
+        assert!(validate_anisette_url("https://ani.example.com/?token=secret").is_err());
+        assert!(validate_anisette_url("https://ani.example.com/#frag").is_err());
+        assert!(validate_anisette_url("https://user:pass@ani.example.com").is_err());
+        assert!(validate_anisette_url("http://ani.example.com").is_err());
     }
 }

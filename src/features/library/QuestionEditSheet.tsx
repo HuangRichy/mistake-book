@@ -1035,10 +1035,7 @@ export function QuestionEditSheet({
                           <span
                             className="h-2 w-2 shrink-0 rounded-full"
                             style={{
-                              backgroundColor:
-                                active && !isAndroidM3
-                                  ? '#ffffff'
-                                  : folder.color || FOLDER_COLOR_PRESETS[0],
+                              backgroundColor: folder.color || FOLDER_COLOR_PRESETS[0],
                             }}
                           />
                         )}
@@ -1580,7 +1577,7 @@ export function QuestionEditSheet({
                     void haptics.impactLight();
                     onClose();
                   }}
-                  className="h-9 rounded-full bg-[var(--lg-icon-orange)] px-3.5 text-[12px] font-semibold text-white active:opacity-85 disabled:opacity-45"
+                  className="h-9 rounded-full bg-[var(--lg-red-fill)] px-3.5 text-[12px] font-semibold text-white active:opacity-85 disabled:opacity-45"
                 >
                   {t('common.discard')}
                 </button>
@@ -1640,6 +1637,7 @@ export function QuestionEditSheet({
   return (
     <ModalShell
       open
+      usePortal
       ariaLabel={t('editSheet.title')}
       closeOnBackdropClick={!isBusy}
       onClose={() => {
@@ -1650,7 +1648,7 @@ export function QuestionEditSheet({
       backdropClassName={`no-print lg-animate-backdrop fixed inset-0 z-50 flex items-end justify-center ${
         isAndroidM3
           ? 'm3-sheet-backdrop'
-          : 'bg-black/45 p-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] backdrop-blur-[3px]'
+          : 'bg-black/45 p-2 pb-[max(0.5rem,var(--safe-bottom))] backdrop-blur-[3px]'
       }`}
       className="flex w-full justify-center"
     >

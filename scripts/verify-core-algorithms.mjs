@@ -3132,8 +3132,147 @@ try {
     assert.equal(getAndroidUpdateState().phase, 'idle');
   }
 
+  // 46. v0.4.3 回归：原型键插图 ID 重映射、未闭合数学定界符线性时间、answerSpaceMm 钳制与 setup- 前缀 SemVer 解析
+  {
+    const { recognizeSingleQuestionCrop } = await loadTsModule('src/features/capture/vlmService.ts');
+    const { validateBackupQuestion } = await loadTsModule('src/services/sync/zipBackup.ts');
+    const { isValidSemver, compareSemver } = await loadTsModule(
+      'setup/src/utils/autoUpdatePolicy.ts',
+    );
+
+    // 46a. NEW-P1-18: 原型键 figure.id 重映射且同步改写 {{id}} 占位符
+    const originalFetch = globalThis.fetch;
+    const hadWindow = 'window' in globalThis;
+    const originalWindow = globalThis.window;
+    let parsedResult;
+    if (!hadWindow || !globalThis.window) {
+      globalThis.window = {
+        setTimeout: globalThis.setTimeout.bind(globalThis),
+        clearTimeout: globalThis.clearTimeout.bind(globalThis),
+      };
+    }
+    globalThis.fetch = async () =>
+      new globalThis.Response(
+        JSON.stringify({
+          choices: [
+            {
+              message: {
+                content: JSON.stringify({
+                  subject: '数学',
+                  markdown_content: '见 {{__proto__}} 与 {{constructor}} 以及 {{prototype}}。',
+                  figures: [
+                    { id: '__proto__', bbox: [100, 100, 260, 400] },
+                    { id: 'constructor', bbox: [300, 100, 460, 400] },
+                    { id: 'prototype', bbox: [300, 450, 460, 750] },
+                  ],
+                }),
+              },
+            },
+          ],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    try {
+      parsedResult = await recognizeSingleQuestionCrop(
+        'data:image/png;base64,iVBORw0KGgo=',
+        [0, 0, 1000, 1000],
+        {
+          provider: 'openai',
+          baseUrl: 'https://mock.example.com/v1',
+          apiKey: 'sk-test',
+          model: 'gpt-4o-mini',
+        },
+      );
+    } finally {
+      globalThis.fetch = originalFetch;
+      if (hadWindow) {
+        globalThis.window = originalWindow;
+      } else {
+        delete globalThis.window;
+      }
+    }
+    assert.equal(parsedResult.ok, true, parsedResult.ok ? '' : parsedResult.error);
+    assert.ok(parsedResult.questions.length >= 1);
+    const unsafeIds = new Set(['__proto__', 'constructor', 'prototype']);
+    for (const fig of parsedResult.questions[0].figures) {
+      assert.ok(!unsafeIds.has(fig.id), `unsafe figure id leaked: ${fig.id}`);
+    }
+    assert.ok(!parsedResult.questions[0].markdown_content.includes('{{__proto__}}'));
+    assert.ok(!parsedResult.questions[0].markdown_content.includes('{{constructor}}'));
+    assert.ok(!parsedResult.questions[0].markdown_content.includes('{{prototype}}'));
+
+    // 46b. NEW-P2-13: 未闭合 \[ 与 \( 在 20k 文本上必须保持线性时间 (< 250ms)
+    const mdAbs = path.join(rootDir, 'src/utils/markdown.ts');
+    const mdSrc = fs.readFileSync(mdAbs, 'utf8') + '\nexport { extractAndRenderMath };\n';
+    const mdTranspiled = ts
+      .transpileModule(mdSrc, {
+        fileName: mdAbs,
+        compilerOptions: {
+          module: ts.ModuleKind.ESNext,
+          target: ts.ScriptTarget.ES2022,
+          moduleResolution: ts.ModuleResolutionKind.Bundler,
+          esModuleInterop: true,
+        },
+      })
+      .outputText.replace(/^\s*import\s+['"][^'"]+\.css['"];?\s*$/gm, '')
+      .replace(/from\s+['"]\.\.\/i18n['"]/g, `from '${pathToFileURL(transpileGraph(path.join(rootDir, 'src/i18n/index.ts'))).href}'`);
+    const mdTestOut = path.join(tmpDir, 'src_out', 'markdown_math_bench.mjs');
+    fs.mkdirSync(path.dirname(mdTestOut), { recursive: true });
+    fs.writeFileSync(mdTestOut, mdTranspiled, 'utf8');
+    const { extractAndRenderMath } = await import(pathToFileURL(mdTestOut).href);
+    const nastyUnclosed = '\\[' + 'x '.repeat(5000) + '\\(' + 'y '.repeat(5000);
+    const t0 = Date.now();
+    const mathOut = extractAndRenderMath(nastyUnclosed, 'bench');
+    const elapsedMs = Date.now() - t0;
+    assert.ok(mathOut.protectedText.length >= nastyUnclosed.length);
+    assert.equal(mathOut.blockMathMap.size, 0);
+    assert.equal(mathOut.inlineMathMap.size, 0);
+    assert.ok(elapsedMs < 250, `unclosed math delimiters took too long: ${elapsedMs}ms`);
+
+    // 46c. NEW-P2-09: answerSpaceMm 导入钳制 0..300
+    const clampedHigh = validateBackupQuestion(
+      {
+        id: 'q_clamp_hi',
+        sourceBlobKey: 'src.png',
+        renderMode: 'hybrid',
+        questionBBox: [0, 0, 100, 100],
+        markdownContent: 'hi',
+        figures: [],
+        subject: '数学',
+        tags: [],
+        answerSpaceMm: 9999,
+        createdAt: 1000,
+        updatedAt: 1000,
+      },
+      0,
+    );
+    assert.equal(clampedHigh.answerSpaceMm, 300);
+    const clampedLow = validateBackupQuestion(
+      {
+        id: 'q_clamp_lo',
+        sourceBlobKey: 'src.png',
+        renderMode: 'hybrid',
+        questionBBox: [0, 0, 100, 100],
+        markdownContent: 'lo',
+        figures: [],
+        subject: '数学',
+        tags: [],
+        answerSpaceMm: -50,
+        createdAt: 1000,
+        updatedAt: 1000,
+      },
+      0,
+    );
+    assert.equal(clampedLow.answerSpaceMm, 0);
+
+    // 46d. NEW-P2-35: setup- 前缀 SemVer 解析与比较
+    assert.equal(isValidSemver('setup-v0.4.3'), true);
+    assert.equal(compareSemver('setup-v0.4.3', '0.4.2'), 1);
+    assert.equal(compareSemver('setup-v0.4.3', 'v0.4.3'), 0);
+  }
+
   console.log(
-    '✅ Core algorithm verification passed (filename template/UTF-8/Windows, Markdown prototype guard, Seeded CC Grouping ROI-whitened crop/Otsu/bridge/ruled-line/white-gap wall/inward option trim/heteroatom & reaction-arrow hard-stop/2-hop cap, local background division white-paper cleaner & bw_enhance color diagram guard, print layout anti-collapse & oversized page vertical slicing, Stage-1/2 non-overlapping figures merge protection, choice anti-split, i18n ICU plural, question bbox ink snap & dangling digit 1 rescue, XY-Cut sort & edge-stub filter, dual-page seam split & merge, SemVer 2.0 prerelease & channel selection, ONNX PP-DocLayout decode/NMS/fusion, hard exclusion zone & anti-self-whitening guardrail, stream reconcile ONNX preserve, SHA-256 Fail-Closed & redirect guard, official GitHub URL/port guard, staged prerelease versionCode slots, same-col overlap capstone fusion, guarded dropFigureIds, cross-page question merge & undo, continuation heuristic, wide synthesis-route diagram protection, Vision coord convert, native OCR snap/CJK edge trim, pure diagram+subquestion fusion, Stage-2 thin edge-stub fake FIG rejection, removeFigureFromQuestion renumber/undo, smiles-drawer SVG validation, wide diagram anti-truncation & (1) bottom hard-stop, Stage-2 ID collision sentinel rename, 4-tier ONNX plus-L/L-INT8 decode & hardware recommend, tri-state viewport & fold crease protection, nativePhotoPicker routing/ordering/cancel/fallback, SSE finalizeStreamReader ordering, Cookie/Windows path redaction & Keychain locked rule, KaTeX batched read/write phases, v0.4.2 Gemma 4 catalog/verticalBarEdge/foldCreaseRect/Verify-Before-Wipe vault, Capacitor Android APK selection & Fail-Closed SHA-256 updater).',
+    '✅ Core algorithm verification passed (filename template/UTF-8/Windows, Markdown prototype guard, Seeded CC Grouping ROI-whitened crop/Otsu/bridge/ruled-line/white-gap wall/inward option trim/heteroatom & reaction-arrow hard-stop/2-hop cap, local background division white-paper cleaner & bw_enhance color diagram guard, print layout anti-collapse & oversized page vertical slicing, Stage-1/2 non-overlapping figures merge protection, choice anti-split, i18n ICU plural, question bbox ink snap & dangling digit 1 rescue, XY-Cut sort & edge-stub filter, dual-page seam split & merge, SemVer 2.0 prerelease & channel selection, ONNX PP-DocLayout decode/NMS/fusion, hard exclusion zone & anti-self-whitening guardrail, stream reconcile ONNX preserve, SHA-256 Fail-Closed & redirect guard, official GitHub URL/port guard, staged prerelease versionCode slots, same-col overlap capstone fusion, guarded dropFigureIds, cross-page question merge & undo, continuation heuristic, wide synthesis-route diagram protection, Vision coord convert, native OCR snap/CJK edge trim, pure diagram+subquestion fusion, Stage-2 thin edge-stub fake FIG rejection, removeFigureFromQuestion renumber/undo, smiles-drawer SVG validation, wide diagram anti-truncation & (1) bottom hard-stop, Stage-2 ID collision sentinel rename, 4-tier ONNX plus-L/L-INT8 decode & hardware recommend, tri-state viewport & fold crease protection, nativePhotoPicker routing/ordering/cancel/fallback, SSE finalizeStreamReader ordering, Cookie/Windows path redaction & Keychain locked rule, KaTeX batched read/write phases, v0.4.2 Gemma 4 catalog/verticalBarEdge/foldCreaseRect/Verify-Before-Wipe vault, Capacitor Android APK selection & Fail-Closed SHA-256 updater, v0.4.3 proto-key remap/linear math/answerSpaceMm clamp/setup SemVer).',
   );
 } finally {
   fs.rmSync(tmpDir, { recursive: true, force: true });

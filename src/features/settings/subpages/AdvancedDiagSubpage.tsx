@@ -11,6 +11,7 @@ import {
   X,
 } from 'lucide-react';
 import { LiquidSegmented } from '../../../components/LiquidSegmented';
+import { ModalShell } from '../../../components/ModalShell';
 import { PlatformSwitch } from '../../../components/PlatformSwitch';
 import { useI18n } from '../../../i18n';
 import {
@@ -121,6 +122,7 @@ export function AdvancedDiagSubpage({
   const [onnxNotice, setOnnxNotice] = useState<StatusNotice | null>(null);
   const [onnxDetailsOpen, setOnnxDetailsOpen] = useState(false);
   const [clearingOnnxCache, setClearingOnnxCache] = useState(false);
+  const [pendingConfirm, setPendingConfirm] = useState<'onnx' | 'logs' | null>(null);
   const [customUrlInput, setCustomUrlInput] = useState(
     () => advancedConfig.onnxLayoutCustomUrl ?? '',
   );
@@ -212,21 +214,8 @@ export function AdvancedDiagSubpage({
     void haptics.impactLight();
   };
 
-  const handleClearOnnxCache = async () => {
+  const performClearOnnxCache = async () => {
     if (clearingOnnxCache || onnxDownloading || onnxStorage.totalBytes <= 0) return;
-    if (hasNativeShellChrome()) {
-      const actionId = await presentNativeAlert({
-        title: t('advanced.onnx.clearConfirmTitle'),
-        message: t('advanced.onnx.clearConfirmMsg', {
-          size: formatBytesMb(onnxStorage.totalBytes),
-        }),
-        actions: [
-          { id: 'cancel', title: t('common.cancel'), style: 'cancel' },
-          { id: 'clear', title: t('common.clear'), style: 'destructive' },
-        ],
-      });
-      if (actionId !== 'clear' || !mountedRef.current) return;
-    }
     setClearingOnnxCache(true);
     setOnnxNotice(null);
     try {
@@ -251,6 +240,26 @@ export function AdvancedDiagSubpage({
     }
   };
 
+  const handleClearOnnxCache = async () => {
+    if (clearingOnnxCache || onnxDownloading || onnxStorage.totalBytes <= 0) return;
+    if (hasNativeShellChrome()) {
+      const actionId = await presentNativeAlert({
+        title: t('advanced.onnx.clearConfirmTitle'),
+        message: t('advanced.onnx.clearConfirmMsg', {
+          size: formatBytesMb(onnxStorage.totalBytes),
+        }),
+        actions: [
+          { id: 'cancel', title: t('common.cancel'), style: 'cancel' },
+          { id: 'clear', title: t('common.clear'), style: 'destructive' },
+        ],
+      });
+      if (actionId !== 'clear' || !mountedRef.current) return;
+      await performClearOnnxCache();
+      return;
+    }
+    setPendingConfirm('onnx');
+  };
+
   const handleRequestClearLogs = async () => {
     if (hasNativeShellChrome()) {
       const actionId = await presentNativeAlert({
@@ -266,7 +275,7 @@ export function AdvancedDiagSubpage({
       }
       return;
     }
-    onClearLogs();
+    setPendingConfirm('logs');
   };
 
   return (
@@ -864,6 +873,104 @@ export function AdvancedDiagSubpage({
           </div>
         )}
       </section>
+
+      <ModalShell
+        open={pendingConfirm !== null}
+        role="alertdialog"
+        ariaLabelledBy="advanced-diag-confirm-title"
+        usePortal
+        backdropClassName={`no-print fixed inset-0 z-[70] flex items-center justify-center p-4 ${
+          isAndroidM3 ? 'bg-[var(--md-sys-color-scrim)]' : 'bg-black/45 backdrop-blur-sm'
+        }`}
+        className={
+          isAndroidM3
+            ? 'lg-popover w-full max-w-[340px] overflow-hidden p-6'
+            : 'lg-popover lg-alert w-full max-w-[320px] overflow-hidden'
+        }
+        onClose={() => setPendingConfirm(null)}
+      >
+        {pendingConfirm && (
+          <div className={isAndroidM3 ? '' : 'px-5 pb-4 pt-5 text-center'}>
+            <h3
+              id="advanced-diag-confirm-title"
+              className={
+                isAndroidM3
+                  ? 'text-[20px] font-medium leading-7 text-[var(--md-sys-color-on-surface)]'
+                  : 'text-[17px] font-semibold text-[var(--lg-text)]'
+              }
+            >
+              {pendingConfirm === 'onnx'
+                ? t('advanced.onnx.clearConfirmTitle')
+                : t('advanced.clearLogsConfirmTitle')}
+            </h3>
+            <p
+              className={
+                isAndroidM3
+                  ? 'mt-3 text-[14px] leading-5 text-[var(--md-sys-color-on-surface-variant)]'
+                  : 'mt-2 text-[13.5px] leading-relaxed text-[var(--lg-text-secondary)]'
+              }
+            >
+              {pendingConfirm === 'onnx'
+                ? t('advanced.onnx.clearConfirmMsg', {
+                    size: formatBytesMb(onnxStorage.totalBytes),
+                  })
+                : t('advanced.clearLogsConfirmMsg', { count: logEntries.length })}
+            </p>
+            {isAndroidM3 ? (
+              <div className="mt-6 flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setPendingConfirm(null)}
+                  className="m3-text-btn"
+                >
+                  {t('common.cancel')}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const kind = pendingConfirm;
+                    setPendingConfirm(null);
+                    if (kind === 'onnx') {
+                      void performClearOnnxCache();
+                    } else {
+                      onClearLogs();
+                    }
+                  }}
+                  className="m3-filled-btn bg-[var(--md-sys-color-error)] text-[var(--md-sys-color-on-error)]"
+                >
+                  {t('common.clear')}
+                </button>
+              </div>
+            ) : (
+              <div className="lg-alert-actions -mx-5 -mb-4 mt-5">
+                <button
+                  type="button"
+                  onClick={() => setPendingConfirm(null)}
+                  className="lg-alert-btn"
+                >
+                  {t('common.cancel')}
+                </button>
+                <button
+                  type="button"
+                  data-tone="destructive"
+                  onClick={() => {
+                    const kind = pendingConfirm;
+                    setPendingConfirm(null);
+                    if (kind === 'onnx') {
+                      void performClearOnnxCache();
+                    } else {
+                      onClearLogs();
+                    }
+                  }}
+                  className="lg-alert-btn"
+                >
+                  {t('common.clear')}
+                </button>
+              </div>
+            )}
+          </div>
+        )}
+      </ModalShell>
     </SubpageShell>
   );
 }

@@ -26,6 +26,7 @@ export function isOfficialGitHubUrl(raw: string): boolean {
     if (parsed.port !== '') return false;
     if (parsed.username || parsed.password) return false;
     if (parsed.hostname !== 'github.com') return false;
+    if (parsed.search || parsed.hash) return false;
     const expectedPrefix = `/${GITHUB_REPO}/releases/download/`;
     if (!parsed.pathname.startsWith(expectedPrefix)) return false;
     const lowerRaw = raw.toLowerCase();
@@ -38,7 +39,17 @@ export function isOfficialGitHubUrl(raw: string): boolean {
     ) {
       return false;
     }
-    return true;
+    const rest = parsed.pathname.slice(expectedPrefix.length);
+    const segments = rest.split('/');
+    if (segments.length !== 2) return false;
+    return segments.every((seg) => {
+      if (!seg) return false;
+      try {
+        return isSafePathSegment(decodeURIComponent(seg));
+      } catch {
+        return false;
+      }
+    });
   } catch {
     return false;
   }

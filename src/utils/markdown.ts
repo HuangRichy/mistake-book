@@ -63,6 +63,9 @@ function extractAndRenderMath(
   let i = 0;
   let tokenIndex = 0;
   const len = markdown.length;
+  let blockCloseIdx = 0;
+  let inlineCloseIdx = 0;
+  let inlineParaBreakIdx = 0;
 
   const pushBlockMath = (tex: string) => {
     const token = `MKB${nonce}BLK${tokenIndex++}E`;
@@ -114,18 +117,23 @@ function extractAndRenderMath(
 
     // 3. 匹配块级公式 \[...\]
     if (markdown[i] === '\\' && markdown[i + 1] === '[') {
-      let j = i + 2;
+      if (blockCloseIdx !== -1 && blockCloseIdx < i + 2) {
+        blockCloseIdx = markdown.indexOf('\\]', i + 2);
+      }
       let found = -1;
-      while (j < len - 1) {
-        if (markdown[j] === '\\') {
-          if (markdown[j + 1] === ']') {
-            found = j;
-            break;
+      if (blockCloseIdx !== -1) {
+        let j = i + 2;
+        while (j < len - 1) {
+          if (markdown[j] === '\\') {
+            if (markdown[j + 1] === ']') {
+              found = j;
+              break;
+            }
+            j += 2;
+            continue;
           }
-          j += 2;
-          continue;
+          j++;
         }
-        j++;
       }
 
       if (found !== -1) {
@@ -140,21 +148,32 @@ function extractAndRenderMath(
 
     // 4. 匹配行内公式 \(...\)
     if (markdown[i] === '\\' && markdown[i + 1] === '(') {
-      let j = i + 2;
+      if (inlineCloseIdx !== -1 && inlineCloseIdx < i + 2) {
+        inlineCloseIdx = markdown.indexOf('\\)', i + 2);
+      }
+      if (inlineCloseIdx !== -1 && inlineParaBreakIdx !== -1 && inlineParaBreakIdx < i + 2) {
+        inlineParaBreakIdx = markdown.indexOf('\n\n', i + 2);
+      }
       let found = -1;
-      while (j < len - 1) {
-        if (markdown[j] === '\n' && markdown[j + 1] === '\n') {
-          break;
-        }
-        if (markdown[j] === '\\') {
-          if (markdown[j + 1] === ')') {
-            found = j;
+      if (
+        inlineCloseIdx !== -1 &&
+        (inlineParaBreakIdx === -1 || inlineCloseIdx < inlineParaBreakIdx)
+      ) {
+        let j = i + 2;
+        while (j < len - 1) {
+          if (markdown[j] === '\n' && markdown[j + 1] === '\n') {
             break;
           }
-          j += 2;
-          continue;
+          if (markdown[j] === '\\') {
+            if (markdown[j + 1] === ')') {
+              found = j;
+              break;
+            }
+            j += 2;
+            continue;
+          }
+          j++;
         }
-        j++;
       }
 
       if (found !== -1) {

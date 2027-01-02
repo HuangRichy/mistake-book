@@ -243,7 +243,7 @@ export function PdfFilenameTemplateEditor({
                     ? 'm3-filter-chip min-h-[34px] px-2.5 text-[12px]'
                     : `inline-flex items-center rounded-full px-2.5 py-1 text-[12px] font-medium transition-colors ${
                         active
-                          ? 'bg-[var(--lg-accent)] text-white'
+                          ? 'bg-[var(--lg-accent-fill)] text-white'
                           : 'bg-[var(--lg-surface-secondary)] text-[var(--lg-text-secondary)] active:opacity-75'
                       }`
                 }

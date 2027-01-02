@@ -69,16 +69,65 @@ fn is_lookup_failed(err: &str) -> bool {
     err.contains("InstallationLookupFailed") || err.contains("ApplicationLookupFailed")
 }
 
+fn is_matching_mistakebook_bundle_id(bundle_id: &str) -> bool {
+    if bundle_id == BUNDLE_ID {
+        return true;
+    }
+    let Some(suffix) = bundle_id
+        .strip_prefix(BUNDLE_ID)
+        .and_then(|rest| rest.strip_prefix('.'))
+    else {
+        return false;
+    };
+    suffix.len() == 10
+        && suffix
+            .bytes()
+            .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
+}
+
+fn select_mistakebook_bundle_id(
+    bundle_ids: impl IntoIterator<Item = String>,
+    preferred_team_id: Option<&str>,
+) -> Result<String, String> {
+    let preferred = preferred_team_id
+        .map(str::trim)
+        .filter(|s| {
+            s.len() == 10
+                && s.bytes()
+                    .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
+        })
+        .map(|tid| format!("{BUNDLE_ID}.{tid}"));
+
+    let mut matches: Vec<String> = bundle_ids
+        .into_iter()
+        .filter(|bid| is_matching_mistakebook_bundle_id(bid))
+        .collect();
+    matches.sort();
+    matches.dedup();
+
+    if let Some(ref target) = preferred
+        && matches.iter().any(|bid| bid == target)
+    {
+        return Ok(target.clone());
+    }
+    if matches.len() == 1 {
+        return Ok(matches.remove(0));
+    }
+    if matches.len() > 1 {
+        return Err(
+            "检测到多个「错题本」签名包名，无法唯一确定目标应用，请先指定开发者团队或保留单一版本后重试。"
+                .into(),
+        );
+    }
+
+    Err("未在 iPhone 已安装的用户应用中找到「错题本」（InstallationLookupFailed），请确认应用已安装完成并解锁屏幕后重试。".into())
+}
+
 /// 在已安装的用户应用中定位当前设备上的 MistakeBook 真实 `CFBundleIdentifier`（绝不猜测拼接未验证包名）。
 pub async fn resolve_installed_mistakebook_bundle_id(
     provider: &dyn IdeviceProvider,
     preferred_team_id: Option<&str>,
 ) -> Result<String, String> {
-    let preferred = preferred_team_id
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(|tid| format!("{BUNDLE_ID}.{tid}"));
-
     let mut instproxy =
         tokio::time::timeout(RPC_TIMEOUT, InstallationProxyClient::connect(provider))
             .await
@@ -90,31 +139,7 @@ pub async fn resolve_installed_mistakebook_bundle_id(
         .map_err(|_| "查询 iPhone 已安装应用超时，请稍后重试。".to_string())?
         .map_err(|e| format!("查询 iPhone 已安装应用失败：{e}"))?;
 
-    if let Some(ref target) = preferred
-        && apps.contains_key(target)
-    {
-        return Ok(target.clone());
-    }
-
-    let prefix_with_dot = format!("{BUNDLE_ID}.");
-    if let Some((bundle_id, _)) = apps
-        .iter()
-        .find(|(bid, _)| bid.as_str() == BUNDLE_ID || bid.starts_with(&prefix_with_dot))
-    {
-        return Ok(bundle_id.clone());
-    }
-
-    // 大小写不敏感兜底匹配基础前缀
-    let base_lower = BUNDLE_ID.to_ascii_lowercase();
-    let prefix_lower = format!("{base_lower}.");
-    if let Some((bundle_id, _)) = apps.iter().find(|(bid, _)| {
-        let lower = bid.to_ascii_lowercase();
-        lower == base_lower || lower.starts_with(&prefix_lower)
-    }) {
-        return Ok(bundle_id.clone());
-    }
-
-    Err("未在 iPhone 已安装的用户应用中找到「错题本」（InstallationLookupFailed），请确认应用已安装完成并解锁屏幕后重试。".into())
+    select_mistakebook_bundle_id(apps.into_keys(), preferred_team_id)
 }
 
 async fn resolve_with_retries(
@@ -334,4 +359,45 @@ pub fn build_pairing_scheme_url(pairing_bytes: &[u8]) -> String {
     }
     let encoded = URL_SAFE_NO_PAD.encode(pairing_bytes);
     format!("{PAIRING_SCHEME_PREFIX}{encoded}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::select_mistakebook_bundle_id;
+    use crate::state::BUNDLE_ID;
+
+    #[test]
+    fn selects_exact_or_strict_team_id_suffix_and_fails_closed_when_ambiguous() {
+        assert_eq!(
+            select_mistakebook_bundle_id(vec![BUNDLE_ID.to_string()], None).unwrap(),
+            BUNDLE_ID
+        );
+        let team_a = format!("{BUNDLE_ID}.AB12CD34EF");
+        let team_b = format!("{BUNDLE_ID}.ZX98YW76VU");
+        assert_eq!(
+            select_mistakebook_bundle_id(
+                vec![
+                    format!("{BUNDLE_ID}.evilapp"),
+                    format!("{BUNDLE_ID}.lower12345"),
+                    team_a.clone(),
+                ],
+                None
+            )
+            .unwrap(),
+            team_a
+        );
+        assert_eq!(
+            select_mistakebook_bundle_id(vec![team_b.clone(), team_a.clone()], Some("AB12CD34EF"))
+                .unwrap(),
+            team_a
+        );
+        assert!(
+            select_mistakebook_bundle_id(vec![team_b, team_a], None).is_err(),
+            "multiple valid bundle IDs without preferred_team_id must fail closed"
+        );
+        assert!(
+            select_mistakebook_bundle_id(vec![format!("{BUNDLE_ID}.evilapp")], None).is_err(),
+            "non-TeamID suffixes must be ignored"
+        );
+    }
 }

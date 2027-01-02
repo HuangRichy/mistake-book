@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from 'react';
+import { App as CapacitorApp } from '@capacitor/app';
 import { Capacitor, registerPlugin, type PluginListenerHandle } from '@capacitor/core';
 import { t } from '../../i18n';
 import { appLogger } from '../../utils/appLogger';
@@ -28,6 +29,7 @@ export interface AndroidUpdateState {
 }
 
 interface AndroidDownloadProgressEvent {
+  runId?: number;
   percent: number;
   downloadedBytes: number;
   totalBytes: number;
@@ -39,6 +41,7 @@ interface NativeAndroidUpdaterPluginInterface {
     downloadUrl: string;
     expectedSha256: string;
     fileName: string;
+    runId?: number;
   }): Promise<{
     filePath: string;
     fileName: string;
@@ -73,7 +76,9 @@ const INITIAL_STATE: AndroidUpdateState = {
 let state: AndroidUpdateState = { ...INITIAL_STATE };
 const listeners = new Set<() => void>();
 let progressListenerPromise: Promise<PluginListenerHandle | null> | null = null;
+let appStateListenerPromise: Promise<PluginListenerHandle | null> | null = null;
 let runGeneration = 0;
+let activeDownloadRunId = 0;
 let userCancelled = false;
 
 function emit(patch: Partial<AndroidUpdateState>): void {
@@ -147,14 +152,32 @@ function extractErrorCode(err: unknown): string {
   return '';
 }
 
+function ensureAppStateListener(): void {
+  if (!isNativeAndroidUpdaterAvailable() || appStateListenerPromise) {
+    return;
+  }
+  appStateListenerPromise = CapacitorApp.addListener('appStateChange', ({ isActive }) => {
+    if (isActive && state.phase === 'installing') {
+      emit({ phase: 'idle', errorMessage: null });
+    }
+  }).catch(() => {
+    appStateListenerPromise = null;
+    return null;
+  });
+}
+
 function ensureProgressListener(): Promise<PluginListenerHandle | null> {
   if (!isNativeAndroidUpdaterAvailable()) {
     return Promise.resolve(null);
   }
+  ensureAppStateListener();
   if (!progressListenerPromise) {
     progressListenerPromise = NativeAndroidUpdater.addListener(
       'downloadProgress',
       (ev) => {
+        if (activeDownloadRunId === 0 || (typeof ev.runId === 'number' && ev.runId !== activeDownloadRunId)) {
+          return;
+        }
         if (userCancelled && state.phase === 'cancelled') {
           return;
         }
@@ -276,6 +299,7 @@ export async function startAndroidInAppUpdate(release: AppReleaseInfo): Promise<
   }
 
   const gen = ++runGeneration;
+  activeDownloadRunId = gen;
   userCancelled = false;
   emit({
     phase: 'downloading',
@@ -297,6 +321,7 @@ export async function startAndroidInAppUpdate(release: AppReleaseInfo): Promise<
       downloadUrl: release.downloadUrl,
       expectedSha256: release.sha256!.trim().toLowerCase(),
       fileName: release.assetName,
+      runId: gen,
     });
     if (gen !== runGeneration || userCancelled) {
       return;
@@ -368,6 +393,7 @@ export async function startAndroidInAppUpdate(release: AppReleaseInfo): Promise<
 
 export async function cancelAndroidUpdate(): Promise<void> {
   userCancelled = true;
+  activeDownloadRunId = 0;
   runGeneration += 1;
   if (state.phase === 'downloading' || state.phase === 'verifying') {
     emit({
@@ -436,6 +462,7 @@ export async function requestUnknownSourcesAndInstall(): Promise<void> {
 
 export function resetAndroidUpdateState(): void {
   userCancelled = false;
+  activeDownloadRunId = 0;
   runGeneration += 1;
   emit({ ...INITIAL_STATE });
 }

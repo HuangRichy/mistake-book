@@ -316,33 +316,43 @@ pub fn inspect_ipa(
         .unwrap_or("")
         .to_string();
 
-    // 为每个发现的扩展优先提取可读名称或 Bundle ID
+    // 为每个发现的扩展优先提取可读名称或 Bundle ID（限制数量与总字节防止 ZIP 膨胀）
+    const MAX_EXT_PLISTS: usize = 128;
+    const MAX_EXT_PLIST_TOTAL_BYTES: u64 = 16 * 1024 * 1024;
     let mut resolved_extensions: BTreeSet<String> = BTreeSet::new();
     let mut handled_ext_dirs: BTreeSet<String> = BTreeSet::new();
-    for (ext_dir, idx) in extension_plist_indices {
+    let mut total_ext_plist_bytes: u64 = 0;
+    for (ext_dir, idx) in extension_plist_indices.into_iter().take(MAX_EXT_PLISTS) {
+        if total_ext_plist_bytes >= MAX_EXT_PLIST_TOTAL_BYTES {
+            break;
+        }
+        let remaining_budget = MAX_EXT_PLIST_TOTAL_BYTES.saturating_sub(total_ext_plist_bytes);
+        let entry_cap = MAX_INFO_PLIST_BYTES.min(remaining_budget);
         if let Ok(mut entry) = archive.by_index(idx)
-            && let Ok(bytes) = read_bounded_zip_entry(&mut entry, MAX_INFO_PLIST_BYTES)
-            && let Ok(plist::Value::Dictionary(ed)) = plist::from_bytes(&bytes)
+            && let Ok(bytes) = read_bounded_zip_entry(&mut entry, entry_cap)
         {
-            let ext_id = ed
-                .get("CFBundleIdentifier")
-                .and_then(|v| v.as_string())
-                .map(str::trim)
-                .filter(|s| !s.is_empty());
-            let ext_name = ed
-                .get("CFBundleDisplayName")
-                .or_else(|| ed.get("CFBundleName"))
-                .and_then(|v| v.as_string())
-                .map(str::trim)
-                .filter(|s| !s.is_empty());
-            let label = match (ext_name, ext_id) {
-                (Some(n), Some(id)) => format!("{n} ({id})"),
-                (None, Some(id)) => id.to_string(),
-                (Some(n), None) => format!("{n} ({ext_dir})"),
-                (None, None) => ext_dir.clone(),
-            };
-            resolved_extensions.insert(label);
-            handled_ext_dirs.insert(ext_dir);
+            total_ext_plist_bytes = total_ext_plist_bytes.saturating_add(bytes.len() as u64);
+            if let Ok(plist::Value::Dictionary(ed)) = plist::from_bytes(&bytes) {
+                let ext_id = ed
+                    .get("CFBundleIdentifier")
+                    .and_then(|v| v.as_string())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                let ext_name = ed
+                    .get("CFBundleDisplayName")
+                    .or_else(|| ed.get("CFBundleName"))
+                    .and_then(|v| v.as_string())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                let label = match (ext_name, ext_id) {
+                    (Some(n), Some(id)) => format!("{n} ({id})"),
+                    (None, Some(id)) => id.to_string(),
+                    (Some(n), None) => format!("{n} ({ext_dir})"),
+                    (None, None) => ext_dir.clone(),
+                };
+                resolved_extensions.insert(label);
+                handled_ext_dirs.insert(ext_dir);
+            }
         }
     }
     for ext_dir in extension_names {
@@ -371,10 +381,19 @@ pub fn extract_ipa_streaming(
     dest_dir: &Path,
     skip_extensions: bool,
 ) -> Result<PathBuf, String> {
+    let file = File::open(ipa_path).map_err(|e| format!("打开 IPA 压缩包失败：{e}"))?;
+    extract_ipa_streaming_from_reader(file, dest_dir, skip_extensions)
+}
+
+/// 从已校验打开的文件句柄流式解压 IPA，消除校验与打开之间的 TOCTOU 竞态。
+pub fn extract_ipa_streaming_from_reader<R: Read + std::io::Seek>(
+    reader: R,
+    dest_dir: &Path,
+    skip_extensions: bool,
+) -> Result<PathBuf, String> {
     std::fs::create_dir_all(dest_dir).map_err(|e| format!("创建解压工作目录失败：{e}"))?;
 
-    let file = File::open(ipa_path).map_err(|e| format!("打开 IPA 压缩包失败：{e}"))?;
-    let mut archive = ZipArchive::new(file).map_err(|e| format!("解析 IPA ZIP 失败：{e}"))?;
+    let mut archive = ZipArchive::new(reader).map_err(|e| format!("解析 IPA ZIP 失败：{e}"))?;
     if archive.len() > MAX_ZIP_ENTRIES {
         return Err(format!(
             "IPA 压缩包条目数量（{}）超过安全上限（{}），已中止解压。",
@@ -427,15 +446,26 @@ pub fn extract_ipa_streaming(
             std::fs::create_dir_all(&out_path)
                 .map_err(|e| format!("创建目录 {} 失败：{e}", out_path.display()))?;
         } else if entry.is_symlink() {
-            // 仅允许 <= 4 KB 且相对目标不逃逸出工作目录的符号链接
+            // 仅允许 <= 4 KB、合法 UTF-8 且仅由 Component::Normal 组成的相对符号链接目标
             let target_buf = read_bounded_zip_entry(&mut entry, MAX_SYMLINK_TARGET_BYTES)?;
-            let target_str = String::from_utf8_lossy(&target_buf).to_string();
+            let Ok(target_str) = std::str::from_utf8(&target_buf) else {
+                continue;
+            };
             if target_str.is_empty()
                 || target_str.starts_with('/')
                 || target_str.contains("..")
                 || target_str.contains('\\')
                 || target_str.contains('\0')
             {
+                continue;
+            }
+            let target_path = Path::new(target_str);
+            let only_normal = !target_path.is_absolute()
+                && target_path.components().next().is_some()
+                && target_path
+                    .components()
+                    .all(|c| matches!(c, Component::Normal(_)));
+            if !only_normal {
                 continue;
             }
             if let Some(parent) = out_path.parent() {
@@ -446,7 +476,7 @@ pub fn extract_ipa_streaming(
                 if std::fs::symlink_metadata(&out_path).is_ok() {
                     let _ = std::fs::remove_file(&out_path);
                 }
-                std::os::unix::fs::symlink(&target_str, &out_path)
+                std::os::unix::fs::symlink(target_str, &out_path)
                     .map_err(|e| format!("创建符号链接失败：{e}"))?;
             }
         } else {
@@ -474,13 +504,9 @@ pub fn extract_ipa_streaming(
             #[cfg(unix)]
             if let Some(mode) = entry.unix_mode() {
                 use std::os::unix::fs::PermissionsExt;
-                let sanitized = mode & 0o777;
-                if sanitized != 0 {
-                    let _ = std::fs::set_permissions(
-                        &out_path,
-                        std::fs::Permissions::from_mode(sanitized),
-                    );
-                }
+                let sanitized = (mode & 0o755) | 0o600;
+                let _ =
+                    std::fs::set_permissions(&out_path, std::fs::Permissions::from_mode(sanitized));
             }
         }
     }
@@ -490,7 +516,11 @@ pub fn extract_ipa_streaming(
         .map_err(|e| format!("读取解压后的 Payload 目录失败：{e}"))?
         .filter_map(Result::ok)
         .map(|e| e.path())
-        .find(|p| p.is_dir() && p.extension().is_some_and(|ext| ext == "app"))
+        .find(|p| {
+            std::fs::symlink_metadata(p)
+                .is_ok_and(|m| !m.file_type().is_symlink() && m.file_type().is_dir())
+                && p.extension().is_some_and(|ext| ext == "app")
+        })
         .ok_or_else(|| "解压 IPA 后未找到 .app 应用目录。".to_string())?;
 
     if skip_extensions {
@@ -521,4 +551,84 @@ pub fn remove_extensions_from_app_bundle(app_dir: &Path) -> Result<usize, String
         }
     }
     Ok(removed)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+    use zip::write::SimpleFileOptions;
+
+    #[test]
+    fn extract_ipa_filters_bad_symlinks_and_sanitizes_modes() {
+        let base = std::env::temp_dir().join(format!("mb-ipa-sec-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&base).unwrap();
+        let ipa_path = base.join("test.ipa");
+        let out_dir = base.join("out");
+
+        {
+            let f = File::create(&ipa_path).unwrap();
+            let mut zw = zip::ZipWriter::new(f);
+
+            zw.start_file(
+                "Payload/Test.app/Info.plist",
+                SimpleFileOptions::default().unix_permissions(0o777),
+            )
+            .unwrap();
+            zw.write_all(b"plist").unwrap();
+
+            zw.add_symlink(
+                "Payload/Test.app/BadDotDot",
+                "../escape",
+                SimpleFileOptions::default(),
+            )
+            .unwrap();
+
+            let mut bad_bytes = vec![0xffu8, 0xfeu8, b'a'];
+            zw.start_file(
+                "Payload/Test.app/BadUtf8Link",
+                SimpleFileOptions::default()
+                    .compression_method(zip::CompressionMethod::Stored)
+                    .unix_permissions(0o777),
+            )
+            .unwrap();
+            zw.write_all(&bad_bytes).unwrap();
+            bad_bytes.clear();
+
+            zw.finish().unwrap();
+        }
+
+        // zip 9.x 的 start_file 会剥离 S_IFLNK；在中央目录条目中置回 0o120777（不改变内容与 CRC32）
+        let mut raw_zip = std::fs::read(&ipa_path).unwrap();
+        let needle = b"Payload/Test.app/BadUtf8Link";
+        let cd_name_pos = raw_zip
+            .windows(needle.len())
+            .rposition(|w| w == needle)
+            .expect("BadUtf8Link central directory entry must exist");
+        assert_eq!(
+            &raw_zip[cd_name_pos - 46..cd_name_pos - 42],
+            b"PK\x01\x02",
+            "expected central directory header before filename"
+        );
+        raw_zip[cd_name_pos - 8..cd_name_pos - 4]
+            .copy_from_slice(&(0o120777u32 << 16).to_le_bytes());
+        std::fs::write(&ipa_path, raw_zip).unwrap();
+
+        let app_dir = extract_ipa_streaming(&ipa_path, &out_dir, false).unwrap();
+        assert!(std::fs::symlink_metadata(app_dir.join("BadDotDot")).is_err());
+        assert!(std::fs::symlink_metadata(app_dir.join("BadUtf8Link")).is_err());
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(app_dir.join("Info.plist"))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(mode, 0o755, "world-writable bits must be masked off");
+        }
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
 }

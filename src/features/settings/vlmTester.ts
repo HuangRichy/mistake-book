@@ -6,11 +6,29 @@ import {
   isOpenAiReasoningTokenParamModel,
 } from '../../services/ai/thinkingDialect';
 import { appLogger } from '../../utils/appLogger';
+import { redactSensitiveErrorText } from '../../utils/friendlyError';
+import { assertAllowedVlmBaseUrl } from '../capture/vlmService';
 
 export interface VlmTestResult {
   ok: boolean;
   message: string;
   latencyMs?: number;
+}
+
+function sanitizeErrorDetail(text: string, maxLen = 160): string {
+  const redacted = redactSensitiveErrorText(text).trim();
+  return redacted.length > maxLen ? `${redacted.slice(0, maxLen)}...` : redacted;
+}
+
+function stripGeminiKeyQueryParams(rawUrl: string): string {
+  try {
+    const parsed = new URL(rawUrl);
+    parsed.searchParams.delete('key');
+    parsed.searchParams.delete('api_key');
+    return parsed.toString().replace(/\/+$/, '');
+  } catch {
+    return rawUrl;
+  }
 }
 
 /**
@@ -24,22 +42,29 @@ async function extractErrorDetail(response: Response): Promise<string> {
     }
     try {
       const json = JSON.parse(text) as {
-        error?: { message?: string } | string;
-        message?: string;
-      };
-      if (typeof json.error === 'string' && json.error) {
-        return json.error;
-      }
-      if (json.error && typeof json.error === 'object' && json.error.message) {
-        return json.error.message;
-      }
-      if (json.message) {
-        return json.message;
+        error?: { message?: unknown } | string;
+        message?: unknown;
+      } | null;
+      if (json && typeof json === 'object') {
+        if (typeof json.error === 'string' && json.error) {
+          return sanitizeErrorDetail(json.error);
+        }
+        if (
+          json.error &&
+          typeof json.error === 'object' &&
+          typeof json.error.message === 'string' &&
+          json.error.message
+        ) {
+          return sanitizeErrorDetail(json.error.message);
+        }
+        if (typeof json.message === 'string' && json.message) {
+          return sanitizeErrorDetail(json.message);
+        }
       }
     } catch {
       // 非 JSON 文本直接截断返回
     }
-    return text.length > 160 ? `${text.slice(0, 160)}...` : text;
+    return sanitizeErrorDetail(text);
   } catch {
     return `HTTP ${response.status}`;
   }
@@ -49,7 +74,7 @@ async function extractErrorDetail(response: Response): Promise<string> {
  * 构建 OpenAI 兼容接口的 chat/completions 请求地址
  */
 function buildOpenAiChatUrl(baseUrl: string): string {
-  const trimmed = baseUrl.trim().replace(/\/+$/, '');
+  const trimmed = assertAllowedVlmBaseUrl(baseUrl.trim().replace(/\/+$/, ''));
   if (trimmed.endsWith('/chat/completions')) {
     return trimmed;
   }
@@ -64,10 +89,19 @@ function buildGeminiGenerateUrl(baseUrl: string, model: string): string {
   if (!trimmed) {
     trimmed = 'https://generativelanguage.googleapis.com';
   }
+  trimmed = stripGeminiKeyQueryParams(assertAllowedVlmBaseUrl(trimmed));
   const hasVersionSegment = /\/v1(?:beta|alpha)?$/i.test(trimmed);
   const apiBase = hasVersionSegment ? trimmed : `${trimmed}/v1beta`;
-  const cleanModel = model.trim().replace(/^models\//, '');
-  return `${apiBase}/models/${encodeURIComponent(cleanModel)}:generateContent`;
+  const cleanModel = model.trim().replace(/^models\//, '').replace(/[^A-Za-z0-9._:/-]/g, '');
+  if (!cleanModel) {
+    throw new Error('模型名称无效');
+  }
+  const encodedModel = cleanModel
+    .split('/')
+    .filter(Boolean)
+    .map((seg) => encodeURIComponent(seg))
+    .join('/');
+  return `${apiBase}/models/${encodedModel}:generateContent`;
 }
 
 /**
@@ -89,6 +123,14 @@ export async function testVlmConnection(
   }
   if (!model) {
     return { ok: false, message: t('vlmTester.missingModelName') };
+  }
+  try {
+    assertAllowedVlmBaseUrl(baseUrl);
+  } catch (err) {
+    return {
+      ok: false,
+      message: err instanceof Error ? err.message : String(err),
+    };
   }
 
   const dialect = detectThinkingDialect(config.provider, baseUrl, model);
@@ -240,12 +282,15 @@ export async function testVlmConnection(
       }
       const record = parsed as { error?: { message?: string } | string | null };
       if (record.error) {
-        const errText =
+        const rawErrText =
           typeof record.error === 'string'
             ? record.error
-            : typeof record.error === 'object' && record.error.message
+            : typeof record.error === 'object' &&
+                typeof record.error.message === 'string' &&
+                record.error.message
               ? record.error.message
-              : JSON.stringify(record.error).slice(0, 160);
+              : JSON.stringify(record.error);
+        const errText = sanitizeErrorDetail(rawErrText);
         appLogger.error('vlm', '连通性测试收到 HTTP 200 业务错误载荷', {
           provider: config.provider,
           dialect: dialect.dialectId,
@@ -337,7 +382,7 @@ export interface FetchProviderModelsResult {
 }
 
 function buildOpenAiModelsUrl(baseUrl: string): string {
-  const trimmed = baseUrl.trim().replace(/\/+$/, '');
+  const trimmed = assertAllowedVlmBaseUrl(baseUrl.trim().replace(/\/+$/, ''));
   const withoutChat = trimmed.replace(/\/chat\/completions$/i, '');
   if (withoutChat.endsWith('/models')) {
     return withoutChat;
@@ -350,6 +395,7 @@ function buildGeminiModelsUrl(baseUrl: string): string {
   if (!trimmed) {
     trimmed = 'https://generativelanguage.googleapis.com';
   }
+  trimmed = stripGeminiKeyQueryParams(assertAllowedVlmBaseUrl(trimmed));
   const hasVersionSegment = /\/v1(?:beta|alpha)?$/i.test(trimmed);
   const apiBase = hasVersionSegment ? trimmed : `${trimmed}/v1beta`;
   return `${apiBase}/models`;
@@ -371,6 +417,15 @@ export async function fetchProviderModels(
   }
   if (!cleanKey) {
     return { ok: false, models: [], message: t('vlmTester.missingApiKey') };
+  }
+  try {
+    assertAllowedVlmBaseUrl(cleanUrl);
+  } catch (err) {
+    return {
+      ok: false,
+      models: [],
+      message: err instanceof Error ? err.message : String(err),
+    };
   }
 
   const controller = new AbortController();

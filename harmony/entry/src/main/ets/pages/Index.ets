@@ -306,11 +306,21 @@ struct Index {
   }
 
   aboutToDisappear(): void {
+    this.isPageReady = false;
+    this.bridge.dispose();
     this.bridge.setShellHost(null);
     try {
       this.controller.deleteJavaScriptRegister('NativeHarmonyKit');
     } catch (_e) {
       // 忽略页面退出时的清理异常
+    }
+  }
+
+  private safeRunJs(script: string): void {
+    try {
+      this.controller.runJavaScript(script).catch((_e: BusinessError) => undefined);
+    } catch (_syncErr) {
+      // 忽略 WebView 销毁阶段同步异常
     }
   }
 
@@ -346,7 +356,7 @@ struct Index {
       `(function(){try{var d=JSON.parse(${safeArg});` +
       `window.dispatchEvent(new CustomEvent('mistakebook:fold-crease',{detail:d}));` +
       `}catch(_e){}})();`;
-    this.controller.runJavaScript(script).catch((_e: BusinessError) => undefined);
+    this.safeRunJs(script);
   }
 
   private pushPendingSharedImagesEvent(): void {
@@ -360,7 +370,7 @@ struct Index {
       `(function(){try{` +
       `window.dispatchEvent(new CustomEvent('mistakebook:shared-images',{detail:{pending:true}}));` +
       `}catch(_e){}})();`;
-    this.controller.runJavaScript(script).catch((_e: BusinessError) => undefined);
+    this.safeRunJs(script);
   }
 
   private isWideScreen(): boolean {
@@ -461,24 +471,40 @@ struct Index {
 
   private handleLocaleConfig(payload: HarmonyLocaleConfigPayload): void {
     if (Array.isArray(payload.tabTitles) && payload.tabTitles.length === 3) {
-      this.tabTitles = [payload.tabTitles[0], payload.tabTitles[1], payload.tabTitles[2]];
+      this.tabTitles = [
+        typeof payload.tabTitles[0] === 'string' && payload.tabTitles[0].trim()
+          ? payload.tabTitles[0].trim().slice(0, 32)
+          : this.tabTitles[0],
+        typeof payload.tabTitles[1] === 'string' && payload.tabTitles[1].trim()
+          ? payload.tabTitles[1].trim().slice(0, 32)
+          : this.tabTitles[1],
+        typeof payload.tabTitles[2] === 'string' && payload.tabTitles[2].trim()
+          ? payload.tabTitles[2].trim().slice(0, 32)
+          : this.tabTitles[2],
+      ];
     } else if (payload.locale) {
       this.tabTitles = getDefaultTabTitles(payload.locale);
     }
 
-    if (payload.defaultSaveButtonTitle && payload.defaultSaveButtonTitle.trim().length > 0) {
-      this.defaultSaveTitle = payload.defaultSaveButtonTitle.trim();
+    if (
+      typeof payload.defaultSaveButtonTitle === 'string' &&
+      payload.defaultSaveButtonTitle.trim().length > 0
+    ) {
+      this.defaultSaveTitle = payload.defaultSaveButtonTitle.trim().slice(0, 40);
     }
 
-    if (payload.tabTopBarCaches) {
+    if (payload.tabTopBarCaches && typeof payload.tabTopBarCaches === 'object') {
       const cacheKeys = Object.keys(payload.tabTopBarCaches);
       for (const key of cacheKeys) {
+        if (key !== '0' && key !== '1' && key !== '2') {
+          continue;
+        }
         const idx = Number.parseInt(key, 10);
         if (Number.isNaN(idx) || idx < 0 || idx > 2) {
           continue;
         }
         const raw = payload.tabTopBarCaches[key];
-        if (raw === null || isTopBarPayloadEmpty(raw)) {
+        if (raw === null || typeof raw !== 'object' || isTopBarPayloadEmpty(raw)) {
           this.tabTopBarCache.set(idx, null);
           this.readyTabs.add(idx);
           if (this.activeTabIndex === idx) {
@@ -628,23 +654,32 @@ struct Index {
     }
     this.backPressInFlight = true;
     this.backPressInFlightSince = now;
-    this.controller
-      .runJavaScript(
-        'typeof window.__MISTAKE_BOOK_HARMONY_BACK__ === "function" ? String(Boolean(window.__MISTAKE_BOOK_HARMONY_BACK__())) : "false"',
-      )
-      .then((res: string) => {
-        this.backPressInFlight = false;
-        this.backPressInFlightSince = 0;
-        const normalized = (res ?? '').replace(/^"|"$/g, '').trim().toLowerCase();
-        if (normalized !== 'true') {
+    try {
+      this.controller
+        .runJavaScript(
+          'typeof window.__MISTAKE_BOOK_HARMONY_BACK__ === "function" ? String(Boolean(window.__MISTAKE_BOOK_HARMONY_BACK__())) : "false"',
+        )
+        .then((res: string) => {
+          this.backPressInFlight = false;
+          this.backPressInFlightSince = 0;
+          const normalized = (res ?? '').replace(/^"|"$/g, '').trim().toLowerCase();
+          if (normalized !== 'true') {
+            this.bridge.exitApp();
+          }
+        })
+        .catch((err: BusinessError) => {
+          this.backPressInFlight = false;
+          this.backPressInFlightSince = 0;
+          hilog.warn(LOG_DOMAIN, LOG_TAG, 'onBackPress JS eval failed: %{public}s', err.message ?? String(err));
           this.bridge.exitApp();
-        }
-      })
-      .catch((err: BusinessError) => {
-        this.backPressInFlight = false;
-        this.backPressInFlightSince = 0;
-        hilog.warn(LOG_DOMAIN, LOG_TAG, 'onBackPress JS eval failed: %{public}s', err.message ?? String(err));
-      });
+        });
+    } catch (syncErr) {
+      this.backPressInFlight = false;
+      this.backPressInFlightSince = 0;
+      const e = syncErr as BusinessError;
+      hilog.warn(LOG_DOMAIN, LOG_TAG, 'onBackPress JS call threw: %{public}s', e.message ?? String(syncErr));
+      this.bridge.exitApp();
+    }
     return true;
   }
 
@@ -662,7 +697,7 @@ struct Index {
         root.dataset.harmonyBreakpoint = ${JSON.stringify(bp)};
       })();
     `;
-    this.controller.runJavaScript(js).catch((_e: BusinessError) => undefined);
+    this.safeRunJs(js);
 
     const bpEvent: WindowBreakpointEventPayload = {
       widthVp: this.windowWidthVp,
@@ -673,38 +708,69 @@ struct Index {
     this.bridge.emitWebEvent('windowBreakpointChanged', JSON.stringify(bpEvent));
   }
 
-  private handleVirtualCacheRequest(requestUrl: string): WebResourceResponse | null {
+  private createSyntheticErrorResponse(statusCode: number, reason: string): WebResourceResponse {
+    const response = new WebResourceResponse();
+    response.setResponseData('');
+    response.setResponseEncoding('utf-8');
+    response.setResponseMimeType('text/plain');
+    response.setResponseCode(statusCode);
+    response.setReasonMessage(reason);
+    response.setResponseHeader([
+      { headerKey: 'X-Content-Type-Options', headerValue: 'nosniff' },
+      { headerKey: 'Cache-Control', headerValue: 'no-store' },
+    ]);
+    response.setResponseIsReady(true);
+    return response;
+  }
+
+  private handleVirtualCacheRequest(requestUrl: string): WebResourceResponse {
     const relPath = resolveVirtualCacheSubPath(requestUrl);
     if (!relPath) {
-      return null;
+      return this.createSyntheticErrorResponse(403, 'Forbidden');
     }
     const ctx = AppStorage.get<common.UIAbilityContext>('abilityContext');
     if (!ctx) {
-      return null;
+      return this.createSyntheticErrorResponse(404, 'Not Found');
     }
     const fullPath = `${ctx.cacheDir}/${relPath}`;
     let file: fileIo.File | null = null;
     try {
       const lstat = fileIo.lstatSync(fullPath);
       if (!lstat.isFile() || lstat.isSymbolicLink() || lstat.size <= 0 || lstat.size > 30 * 1024 * 1024) {
-        return null;
+        return this.createSyntheticErrorResponse(403, 'Forbidden');
       }
       const buffer = new ArrayBuffer(lstat.size);
       file = fileIo.openSync(fullPath, fileIo.OpenMode.READ_ONLY);
-      const bytesRead = fileIo.readSync(file.fd, buffer);
-      if (bytesRead <= 0) {
-        return null;
+      let totalRead = 0;
+      const chunkBuf = new ArrayBuffer(Math.min(64 * 1024, lstat.size));
+      const outView = new Uint8Array(buffer);
+      while (totalRead < lstat.size) {
+        const remaining = lstat.size - totalRead;
+        const readLen = Math.min(chunkBuf.byteLength, remaining);
+        const bytesRead = fileIo.readSync(file.fd, chunkBuf, { offset: totalRead, length: readLen });
+        if (bytesRead <= 0) {
+          break;
+        }
+        outView.set(new Uint8Array(chunkBuf, 0, bytesRead), totalRead);
+        totalRead += bytesRead;
       }
-      const slice = bytesRead === buffer.byteLength ? buffer : buffer.slice(0, bytesRead);
+      if (totalRead <= 0) {
+        return this.createSyntheticErrorResponse(404, 'Not Found');
+      }
+      const slice = totalRead === buffer.byteLength ? buffer : buffer.slice(0, totalRead);
       const response = new WebResourceResponse();
       response.setResponseData(slice);
       response.setResponseMimeType(inferImageMimeType(relPath));
       response.setResponseCode(200);
       response.setReasonMessage('OK');
+      response.setResponseHeader([
+        { headerKey: 'X-Content-Type-Options', headerValue: 'nosniff' },
+        { headerKey: 'Cache-Control', headerValue: 'no-store' },
+      ]);
       response.setResponseIsReady(true);
       return response;
     } catch (_err) {
-      return null;
+      return this.createSyntheticErrorResponse(404, 'Not Found');
     } finally {
       if (file !== null) {
         try {
@@ -716,8 +782,24 @@ struct Index {
     }
   }
 
+  private isVirtualCachePathname(requestUrl: string): boolean {
+    if (!isVirtualOriginUrl(requestUrl)) {
+      return false;
+    }
+    let rawPath = requestUrl.slice(VIRTUAL_ORIGIN.length);
+    const queryIdx = rawPath.indexOf('?');
+    if (queryIdx >= 0) {
+      rawPath = rawPath.slice(0, queryIdx);
+    }
+    const hashIdx = rawPath.indexOf('#');
+    if (hashIdx >= 0) {
+      rawPath = rawPath.slice(0, hashIdx);
+    }
+    return rawPath.startsWith(VIRTUAL_CACHE_PREFIX);
+  }
+
   private handleInterceptRequest(requestUrl: string): WebResourceResponse | null {
-    if (requestUrl.includes(VIRTUAL_CACHE_PREFIX)) {
+    if (this.isVirtualCachePathname(requestUrl)) {
       return this.handleVirtualCacheRequest(requestUrl);
     }
     const subPath = resolveRawfileSubPath(requestUrl);

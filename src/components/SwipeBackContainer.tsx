@@ -414,6 +414,50 @@ export function SwipeBackContainer({
     setDraggingAttr,
   ]);
 
+  const handleTouchCancel = useCallback(() => {
+    const g = gestureRef.current;
+    if (!g.active && !g.locked) return;
+    const wasLocked = g.locked;
+    g.active = false;
+    g.locked = false;
+    setDraggingAttr(false);
+    nativeSwipeActiveRef.current = false;
+    setNativeSwipeBackProgress(0, false, false);
+    if (!wasLocked) {
+      return;
+    }
+    if (cancelTimerRef.current !== null) {
+      clearTimeout(cancelTimerRef.current);
+      cancelTimerRef.current = null;
+    }
+    if (prefersReducedMotion()) {
+      clearForegroundInlineStyles();
+      clearExternalInlineStyles(true);
+      onDragProgress?.(0);
+      return;
+    }
+    applyTransform(0, true, CANCEL_ANIMATION_MS);
+    cancelTimerRef.current = setTimeout(() => {
+      cancelTimerRef.current = null;
+      clearForegroundInlineStyles();
+      const extUl = latestExternalRefs.current.underlay?.current;
+      const extScrim = latestExternalRefs.current.scrim?.current;
+      if (extUl) {
+        extUl.style.transition = '';
+        extUl.style.transform = '';
+      }
+      if (extScrim) {
+        extScrim.style.transition = '';
+      }
+    }, CANCEL_ANIMATION_MS);
+  }, [
+    applyTransform,
+    clearExternalInlineStyles,
+    clearForegroundInlineStyles,
+    onDragProgress,
+    setDraggingAttr,
+  ]);
+
   return (
     <SwipeBackDisableContext.Provider value={registry}>
       <div
@@ -423,7 +467,7 @@ export function SwipeBackContainer({
         onTouchStart={handleTouchStart}
         onTouchMove={handleTouchMove}
         onTouchEnd={handleTouchEnd}
-        onTouchCancel={handleTouchEnd}
+        onTouchCancel={handleTouchCancel}
       >
         {underlay && (
           <div

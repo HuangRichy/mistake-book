@@ -385,7 +385,7 @@ export function isOpenAiReasoningTokenParamModel(model: string): boolean {
  * 判断 HTTP 400 报错是否源于 max_tokens / temperature 参数不被推理模型支持
  */
 export function isMaxTokensOrTempRejectedError(detail: string): boolean {
-  const lower = (detail || '').toLowerCase();
+  const lower = (typeof detail === 'string' ? detail : '').toLowerCase();
   return (
     (lower.includes('max_tokens') &&
       (lower.includes('max_completion_tokens') ||
@@ -405,7 +405,7 @@ export function isMaxTokensOrTempRejectedError(detail: string): boolean {
  * 命中时应立即终止，绝不重复传大图做无意义的思考参数降级。
  */
 export function isNonParamHttp400Error(detail: string): boolean {
-  const lower = (detail || '').toLowerCase();
+  const lower = (typeof detail === 'string' ? detail : '').toLowerCase();
   return (
     /insufficient[_\s-]?(?:quota|balance|credit|funds)|billing|arrears|overdue|余额不足|欠费|配额/.test(
       lower,

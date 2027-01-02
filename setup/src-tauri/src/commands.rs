@@ -2,9 +2,9 @@ use crate::pairing;
 use crate::release::{self, ReleaseInfo};
 use crate::state::{
     ActiveOperation, AppSettings, AppState, AuthSession, BUNDLE_ID, DEFAULT_ANISETTE_NODES,
-    DEFAULT_ANISETTE_V3_URL, DeviceRecord, GITHUB_REPO, KEYRING_SERVICE, atomic_write_private,
-    data_dir, load_records, load_settings, now_unix, put_record, remove_record, save_settings,
-    update_record_pairing,
+    DEFAULT_ANISETTE_V3_URL, DeviceRecord, GITHUB_REPO, KEYRING_SERVICE,
+    atomic_write_exported_file, data_dir, load_records, load_settings, now_unix, put_record,
+    remove_record, save_settings, update_record_pairing,
 };
 use idevice::amfi::AmfiClient;
 use idevice::lockdown::LockdownClient;
@@ -287,14 +287,18 @@ fn connection_priority(conn: &Connection) -> u8 {
     }
 }
 
+const USBMUX_CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+const DEVICE_RPC_TIMEOUT: Duration = Duration::from_secs(15);
+
 #[tauri::command]
 pub async fn phones() -> CmdResult<Vec<PhoneView>> {
-    let mut mux = UsbmuxdConnection::default()
+    let mut mux = tokio::time::timeout(USBMUX_CONNECT_TIMEOUT, UsbmuxdConnection::default())
         .await
+        .map_err(|_| ApiError::usbmuxd(usbmuxd_missing_msg()))?
         .map_err(|_| ApiError::usbmuxd(usbmuxd_missing_msg()))?;
-    let mut devs = mux
-        .get_devices()
+    let mut devs = tokio::time::timeout(DEVICE_RPC_TIMEOUT, mux.get_devices())
         .await
+        .map_err(|_| ApiError::msg("读取设备列表超时，请检查 USB 连接后重试。"))?
         .map_err(|e| ApiError::msg(format!("读取设备列表失败：{e}")))?;
 
     // 优先 USB 连接再按 UDID 去重，避免同一台手机同时有 Wi-Fi 与 USB 时误选不稳定的 Wi-Fi 通道
@@ -320,34 +324,47 @@ pub async fn phones() -> CmdResult<Vec<PhoneView>> {
         let mut paired = false;
         let mut locked = false;
 
-        match LockdownClient::connect(&provider).await {
-            Ok(mut lockdown) => {
-                if let Ok(pairing) = provider.get_pairing_file().await {
-                    match lockdown.start_session(&pairing).await {
-                        Ok(_) => {
+        match tokio::time::timeout(USBMUX_CONNECT_TIMEOUT, LockdownClient::connect(&provider)).await
+        {
+            Ok(Ok(mut lockdown)) => {
+                if let Ok(Ok(pairing)) =
+                    tokio::time::timeout(USBMUX_CONNECT_TIMEOUT, provider.get_pairing_file()).await
+                {
+                    match tokio::time::timeout(DEVICE_RPC_TIMEOUT, lockdown.start_session(&pairing))
+                        .await
+                    {
+                        Ok(Ok(_)) => {
                             paired = true;
                         }
-                        Err(IdeviceError::PasswordProtected) => {
+                        Ok(Err(IdeviceError::PasswordProtected)) => {
                             locked = true;
                         }
-                        Err(_) => {}
+                        _ => {}
                     }
                 }
-                if let Ok(val) = lockdown.get_value(Some("DeviceName"), None).await
+                if let Ok(Ok(val)) = tokio::time::timeout(
+                    USBMUX_CONNECT_TIMEOUT,
+                    lockdown.get_value(Some("DeviceName"), None),
+                )
+                .await
                     && let Some(s) = val.as_string()
                 {
                     name = s.to_string();
                 }
-                if let Ok(val) = lockdown.get_value(Some("ProductVersion"), None).await
+                if let Ok(Ok(val)) = tokio::time::timeout(
+                    USBMUX_CONNECT_TIMEOUT,
+                    lockdown.get_value(Some("ProductVersion"), None),
+                )
+                .await
                     && let Some(s) = val.as_string()
                 {
                     ios = s.to_string();
                 }
             }
-            Err(IdeviceError::PasswordProtected) => {
+            Ok(Err(IdeviceError::PasswordProtected)) => {
                 locked = true;
             }
-            Err(_) => {}
+            _ => {}
         }
 
         out.push(PhoneView {
@@ -367,29 +384,31 @@ pub async fn pair_phone(state: State<'_, Arc<AppState>>, udid: String) -> CmdRes
     let _op_guard =
         ActiveOperationGuard::try_acquire(state.inner().clone(), ActiveOperation::Pairing)
             .map_err(op_busy_error)?;
-    let mut mux = UsbmuxdConnection::default()
+    let mut mux = tokio::time::timeout(USBMUX_CONNECT_TIMEOUT, UsbmuxdConnection::default())
         .await
+        .map_err(|_| ApiError::usbmuxd(usbmuxd_missing_msg()))?
         .map_err(|_| ApiError::usbmuxd(usbmuxd_missing_msg()))?;
-    let mut devs = mux
-        .get_devices()
+    let mut devs = tokio::time::timeout(DEVICE_RPC_TIMEOUT, mux.get_devices())
         .await
+        .map_err(|_| ApiError::msg("读取设备列表超时，请检查 USB 连接后重试。"))?
         .map_err(|e| ApiError::msg(format!("读取设备列表失败：{e}")))?;
     devs.sort_by_key(|d| connection_priority(&d.connection_type));
     let dev = devs
         .into_iter()
         .find(|d| d.udid == udid)
         .ok_or_else(|| ApiError::msg("未找到选中的 iPhone，请检查数据线连接。"))?;
-    let buid = mux
-        .get_buid()
+    let buid = tokio::time::timeout(DEVICE_RPC_TIMEOUT, mux.get_buid())
         .await
+        .map_err(|_| ApiError::msg("读取本机配对标识超时，请重试。"))?
         .map_err(|e| ApiError::msg(format!("读取本机配对标识失败：{e}")))?;
 
     let provider = dev.to_provider(
         UsbmuxdAddr::from_env_var().unwrap_or_default(),
         "mistakebook-setup",
     );
-    let mut lockdown = LockdownClient::connect(&provider)
+    let mut lockdown = tokio::time::timeout(DEVICE_RPC_TIMEOUT, LockdownClient::connect(&provider))
         .await
+        .map_err(|_| ApiError::msg("连接 iPhone 配对服务超时，请解锁屏幕后重试。"))?
         .map_err(|e| ApiError::msg(format!("无法连接 iPhone 配对服务：{e}")))?;
 
     let host_id = uuid::Uuid::new_v4().to_string().to_uppercase();
@@ -412,8 +431,9 @@ pub async fn pair_phone(state: State<'_, Arc<AppState>>, udid: String) -> CmdRes
     let bytes = pairing
         .serialize()
         .map_err(|e| ApiError::msg(format!("序列化配对记录失败：{e}")))?;
-    mux.save_pair_record(&dev.udid, bytes)
+    tokio::time::timeout(DEVICE_RPC_TIMEOUT, mux.save_pair_record(&dev.udid, bytes))
         .await
+        .map_err(|_| ApiError::msg("保存配对记录超时，请重试。"))?
         .map_err(|e| ApiError::msg(format!("保存配对记录失败：{e}")))?;
     Ok(())
 }
@@ -799,12 +819,13 @@ pub async fn install(
         return Err(ApiError::msg("请先在第 2 步登录你的 Apple 账户。"));
     }
 
-    let mut mux = UsbmuxdConnection::default()
+    let mut mux = tokio::time::timeout(USBMUX_CONNECT_TIMEOUT, UsbmuxdConnection::default())
         .await
+        .map_err(|_| ApiError::usbmuxd(usbmuxd_missing_msg()))?
         .map_err(|_| ApiError::usbmuxd(usbmuxd_missing_msg()))?;
-    let mut devs = mux
-        .get_devices()
+    let mut devs = tokio::time::timeout(DEVICE_RPC_TIMEOUT, mux.get_devices())
         .await
+        .map_err(|_| ApiError::msg("读取设备超时，请检查数据线连接后重试。"))?
         .map_err(|e| ApiError::msg(format!("读取设备失败：{e}")))?;
     devs.sort_by_key(|d| connection_priority(&d.connection_type));
 
@@ -828,28 +849,40 @@ pub async fn install(
     let mut ios = String::new();
     let mut paired = false;
     let mut locked = false;
-    match LockdownClient::connect(&provider).await {
-        Ok(mut lockdown) => {
-            if let Ok(pairing) = provider.get_pairing_file().await {
-                match lockdown.start_session(&pairing).await {
-                    Ok(_) => paired = true,
-                    Err(IdeviceError::PasswordProtected) => locked = true,
-                    Err(_) => {}
+    match tokio::time::timeout(USBMUX_CONNECT_TIMEOUT, LockdownClient::connect(&provider)).await {
+        Ok(Ok(mut lockdown)) => {
+            if let Ok(Ok(pairing)) =
+                tokio::time::timeout(USBMUX_CONNECT_TIMEOUT, provider.get_pairing_file()).await
+            {
+                match tokio::time::timeout(DEVICE_RPC_TIMEOUT, lockdown.start_session(&pairing))
+                    .await
+                {
+                    Ok(Ok(_)) => paired = true,
+                    Ok(Err(IdeviceError::PasswordProtected)) => locked = true,
+                    _ => {}
                 }
             }
-            if let Ok(v) = lockdown.get_value(Some("DeviceName"), None).await
+            if let Ok(Ok(v)) = tokio::time::timeout(
+                USBMUX_CONNECT_TIMEOUT,
+                lockdown.get_value(Some("DeviceName"), None),
+            )
+            .await
                 && let Some(s) = v.as_string()
             {
                 phone_name = s.to_string();
             }
-            if let Ok(v) = lockdown.get_value(Some("ProductVersion"), None).await
+            if let Ok(Ok(v)) = tokio::time::timeout(
+                USBMUX_CONNECT_TIMEOUT,
+                lockdown.get_value(Some("ProductVersion"), None),
+            )
+            .await
                 && let Some(s) = v.as_string()
             {
                 ios = s.to_string();
             }
         }
-        Err(IdeviceError::PasswordProtected) => locked = true,
-        Err(_) => {}
+        Ok(Err(IdeviceError::PasswordProtected)) => locked = true,
+        _ => {}
     }
 
     if locked {
@@ -864,10 +897,16 @@ pub async fn install(
         ));
     }
 
-    if let Ok(mut amfi) = AmfiClient::connect(&provider).await
-        && let Ok(false) = amfi.get_developer_mode_status().await
+    if let Ok(Ok(mut amfi)) =
+        tokio::time::timeout(USBMUX_CONNECT_TIMEOUT, AmfiClient::connect(&provider)).await
+        && let Ok(Ok(false)) =
+            tokio::time::timeout(DEVICE_RPC_TIMEOUT, amfi.get_developer_mode_status()).await
     {
-        let _ = amfi.reveal_developer_mode_option_in_ui().await;
+        let _ = tokio::time::timeout(
+            USBMUX_CONNECT_TIMEOUT,
+            amfi.reveal_developer_mode_option_in_ui(),
+        )
+        .await;
         return Err(ApiError::msg(
             "iPhone 尚未开启「开发者模式」。已自动在手机上显示开关：请前往「设置 → 隐私与安全性 → 开发者模式」开启并重启手机，重启后点「打开」再回到此处点击安装。",
         ));
@@ -1044,12 +1083,13 @@ pub struct PairingExportResult {
 async fn connect_device_for_pairing(
     udid: &str,
 ) -> CmdResult<(UsbmuxdConnection, idevice::provider::UsbmuxdProvider)> {
-    let mut mux = UsbmuxdConnection::default()
+    let mut mux = tokio::time::timeout(USBMUX_CONNECT_TIMEOUT, UsbmuxdConnection::default())
         .await
+        .map_err(|_| ApiError::usbmuxd(usbmuxd_missing_msg()))?
         .map_err(|_| ApiError::usbmuxd(usbmuxd_missing_msg()))?;
-    let mut devs = mux
-        .get_devices()
+    let mut devs = tokio::time::timeout(DEVICE_RPC_TIMEOUT, mux.get_devices())
         .await
+        .map_err(|_| ApiError::msg("读取设备列表超时，请检查 USB 数据线连接后重试。"))?
         .map_err(|e| ApiError::msg(format!("读取设备列表失败：{e}")))?;
     devs.sort_by_key(|d| connection_priority(&d.connection_type));
     let dev = devs
@@ -1122,7 +1162,7 @@ pub async fn export_pairing_file(
             .map_err(ApiError::msg)?,
     );
     let dest = PathBuf::from(trimmed_path);
-    atomic_write_private(&dest, &pairing_bytes)
+    atomic_write_exported_file(&dest, &pairing_bytes)
         .map_err(|e| ApiError::msg(format!("导出配对文件失败：{e}")))?;
     Ok(PairingExportResult {
         udid,

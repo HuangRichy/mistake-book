@@ -166,26 +166,22 @@ export const QuestionCard = memo(function QuestionCard({
 
   return (
     <article
-      role="button"
-      tabIndex={0}
-      onClick={() => onEdit(question)}
-      onKeyDown={(e) => {
-        if (e.target !== e.currentTarget) return;
-        if (e.key === 'Enter' || e.key === ' ') {
-          e.preventDefault();
-          onEdit(question);
-        }
-      }}
       style={m3SelectedStyle}
       data-selected={!isAndroidM3 && selected ? 'true' : undefined}
       className={`${
         isAndroidM3
           ? `${selected ? 'm3-card-elevated ring-2 ring-[var(--md-sys-color-primary)]' : 'lg-card'} m3-state-layer`
           : 'lg-card active:scale-[0.985]'
-      } library-question-card group relative min-w-0 w-full cursor-pointer overflow-hidden p-4 transition-all duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--lg-accent)]`}
+      } library-question-card group relative min-w-0 w-full cursor-pointer overflow-hidden p-4 transition-all duration-200`}
     >
+      <button
+        type="button"
+        aria-label={getSubjectLabel(question.subject || '其他')}
+        onClick={() => onEdit(question)}
+        className="absolute inset-0 z-0 cursor-pointer rounded-[inherit] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--lg-accent)]"
+      />
       {/* 极简元数据单行：勾选圈 + 学科 · 日期 · 文件夹/标签 */}
-      <div className="mb-2.5 flex items-center gap-2.5">
+      <div className="pointer-events-none relative z-[1] mb-2.5 flex items-center gap-2.5">
         <button
           type="button"
           role="checkbox"
@@ -196,7 +192,7 @@ export const QuestionCard = memo(function QuestionCard({
             e.stopPropagation();
             onToggleSelect(question.id);
           }}
-          className="lg-check"
+          className="lg-check pointer-events-auto relative z-10"
         >
           <Check className="h-3.5 w-3.5" strokeWidth={2.75} />
         </button>
@@ -235,7 +231,7 @@ export const QuestionCard = memo(function QuestionCard({
 
       {/* 题目内容主体（两行摘要截断 + 阅读级公式排版） */}
       {question.renderMode === 'crop_only' ? (
-        <div className="overflow-hidden rounded-[10px] border border-[var(--lg-separator)] bg-white p-1.5">
+        <div className="pointer-events-none relative z-[1] overflow-hidden rounded-[10px] border border-[var(--lg-separator)] bg-white p-1.5">
           {cropUrl ? (
             <img
               src={cropUrl}
@@ -250,7 +246,7 @@ export const QuestionCard = memo(function QuestionCard({
           )}
         </div>
       ) : (
-        <div className="min-w-0 w-full">
+        <div className="pointer-events-none relative z-[1] min-w-0 w-full">
           <div ref={contentContainerRef} className="relative min-w-0 w-full max-h-[180px] overflow-hidden">
             {renderedHtml ? (
               <div
@@ -321,7 +317,7 @@ export const QuestionCard = memo(function QuestionCard({
       {/* SMILES 单分子原图 / 矢量双视图切换胶囊 */}
       {question.renderMode === 'hybrid' && hasSmilesFigures && (
         <div
-          className="mt-2.5 flex flex-wrap items-center justify-between gap-2"
+          className="pointer-events-auto relative z-10 mt-2.5 flex flex-wrap items-center justify-between gap-2"
           onClick={(e) => e.stopPropagation()}
         >
           <div className="inline-flex items-center rounded-full bg-[var(--lg-surface-secondary)] p-0.5 text-[11px] font-medium">
@@ -349,7 +345,7 @@ export const QuestionCard = memo(function QuestionCard({
             </button>
           </div>
           {anyVectorMode && (
-            <span className="text-[11px] text-[var(--lg-text-tertiary)]">
+            <span className="pointer-events-none text-[11px] text-[var(--lg-text-tertiary)]">
               {t('reviewCard.smilesVectorDisclaimer')}
             </span>
           )}
@@ -358,7 +354,7 @@ export const QuestionCard = memo(function QuestionCard({
 
       {/* 用户手记（iOS/Web 为灰底圆角笔记条，Android/鸿蒙保留左侧细竖线） */}
       {userNote && (
-        <div className="mt-3">
+        <div className="pointer-events-none relative z-[1] mt-3">
           <p className="lg-note line-clamp-2">{userNote}</p>
         </div>
       )}

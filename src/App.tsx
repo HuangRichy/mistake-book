@@ -1126,11 +1126,7 @@ export function App() {
       <main
         className={
           isPrintPreview
-            ? isWideShell
-              ? showCollapsibleSidebar
-                ? 'min-w-0 flex-1 workbench-main-with-sidebar'
-                : 'min-w-0 flex-1 workbench-main-with-rail'
-              : 'min-w-0 flex-1'
+            ? 'min-w-0 flex-1'
             : isWideShell
               ? showCollapsibleSidebar
                 ? 'relative min-h-0 min-w-0 flex-1 overflow-hidden workbench-main-with-sidebar'
@@ -1272,7 +1268,11 @@ export function App() {
             <button
               type="button"
               onClick={() => setSidebarCollapsed((v) => !v)}
-              aria-label={showCollapsibleSidebar ? 'Collapse sidebar' : 'Expand sidebar'}
+              aria-label={
+                showCollapsibleSidebar
+                  ? t('app.nav.collapseSidebar')
+                  : t('app.nav.expandSidebar')
+              }
               className={`mb-2 flex h-9 items-center justify-center rounded-xl text-[var(--lg-text-secondary)] transition hover:bg-[var(--lg-surface-secondary)] ${
                 showCollapsibleSidebar ? 'self-end px-2' : 'w-9'
               }`}

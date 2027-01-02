@@ -16,6 +16,7 @@ import type {
   VlmConfig,
 } from '../../types/schema';
 import { appLogger } from '../../utils/appLogger';
+import { redactSensitiveErrorText } from '../../utils/friendlyError';
 import { haptics } from '../../utils/haptics';
 import { validateAndRenderSmilesSvg } from '../../utils/smilesRenderer';
 import {
@@ -498,6 +499,20 @@ export interface PersistedCaptureDraftMetadata {
 }
 
 let draftPersistTimer: ReturnType<typeof setTimeout> | null = null;
+let draftPersistEpoch = 0;
+
+function stripDraftFigureForMeta(
+  fig: DraftQuestion['figures'][number],
+): DraftQuestion['figures'][number] {
+  const lite: DraftQuestion['figures'][number] = {
+    id: fig.id,
+    bbox: fig.bbox,
+    cleanMode: fig.cleanMode,
+  };
+  if (fig.smiles) lite.smiles = fig.smiles;
+  if (fig.renderMode) lite.renderMode = fig.renderMode;
+  return lite;
+}
 
 function buildCaptureDraftMetadataSnapshot(): PersistedCaptureDraftMetadata {
   return {
@@ -509,7 +524,9 @@ function buildCaptureDraftMetadataSnapshot(): PersistedCaptureDraftMetadata {
       id: page.id,
       fileName: page.fileName,
       status: page.status,
-      ...(page.errorMessage ? { errorMessage: page.errorMessage } : {}),
+      ...(page.errorMessage
+        ? { errorMessage: redactSensitiveErrorText(page.errorMessage).slice(0, 300) }
+        : {}),
       questions: page.questions.map((q) => ({
         tempId: q.tempId,
         questionBBox: q.questionBBox,
@@ -518,7 +535,7 @@ function buildCaptureDraftMetadataSnapshot(): PersistedCaptureDraftMetadata {
         subject: q.subject,
         tags: q.tags,
         markdownContent: q.markdownContent,
-        figures: q.figures,
+        figures: q.figures.map(stripDraftFigureForMeta),
         answerSpaceMm: q.answerSpaceMm,
         selected: q.selected,
         isMarked: q.isMarked,
@@ -531,16 +548,21 @@ function buildCaptureDraftMetadataSnapshot(): PersistedCaptureDraftMetadata {
 /**
  * 立即将当前多页拍题草稿元数据持久化至 IndexedDB（供进程被回收后恢复元数据）
  */
-export async function persistCaptureDraftMetadata(): Promise<void> {
+export async function persistCaptureDraftMetadata(
+  expectedEpoch: number = draftPersistEpoch,
+): Promise<void> {
   if (typeof indexedDB === 'undefined') return;
+  if (expectedEpoch !== draftPersistEpoch) return;
   try {
     if (state.pages.length === 0) {
       await db.meta.delete(CAPTURE_DRAFT_META_KEY);
       return;
     }
+    const snapshot = buildCaptureDraftMetadataSnapshot();
+    if (expectedEpoch !== draftPersistEpoch) return;
     await db.meta.put({
       key: CAPTURE_DRAFT_META_KEY,
-      value: buildCaptureDraftMetadataSnapshot(),
+      value: snapshot,
       updatedAt: Date.now(),
     });
   } catch {
@@ -552,9 +574,11 @@ function scheduleCaptureDraftMetadataPersist(): void {
   if (draftPersistTimer !== null) {
     clearTimeout(draftPersistTimer);
   }
+  const epoch = draftPersistEpoch;
   draftPersistTimer = setTimeout(() => {
     draftPersistTimer = null;
-    void persistCaptureDraftMetadata();
+    if (epoch !== draftPersistEpoch) return;
+    void persistCaptureDraftMetadata(epoch);
   }, CAPTURE_DRAFT_PERSIST_DEBOUNCE_MS);
 }
 
@@ -585,6 +609,7 @@ export async function loadCaptureDraftMetadata(): Promise<PersistedCaptureDraftM
  * 清除已持久化的多页拍题草稿元数据
  */
 export async function clearCaptureDraftMetadata(): Promise<void> {
+  draftPersistEpoch += 1;
   if (draftPersistTimer !== null) {
     clearTimeout(draftPersistTimer);
     draftPersistTimer = null;
@@ -1473,6 +1498,13 @@ async function executePageTask(pageId: string): Promise<void> {
           ...(seamDecision.metrics ? { metrics: seamDecision.metrics } : {}),
         });
 
+        const dualController = new AbortController();
+        const onOuterAbortForDual = () => dualController.abort();
+        if (controller.signal.aborted) {
+          dualController.abort();
+        } else {
+          controller.signal.addEventListener('abort', onOuterAbortForDual, { once: true });
+        }
         try {
           const halves = await prepareDualPageHalfVlmImages(
             normalized.blob,
@@ -1483,29 +1515,30 @@ async function executePageTask(pageId: string): Promise<void> {
           if (!pageStillExists() || pageAbortControllers.get(pageId) !== controller) return;
 
           const noopStreamItem = () => undefined;
+          const runHalf = (half: typeof halves.left) =>
+            detectPageLayoutFastStream(
+              half.dataUrl,
+              latestCfg,
+              dualController.signal,
+              { width: half.width, height: half.height },
+              {
+                thinkingMode: latestAdv.vlmThinkingMode,
+                imageSizeKb: half.sizeKb,
+              },
+              noopStreamItem,
+            ).then(
+              (res) => {
+                if (!res.ok) dualController.abort();
+                return res;
+              },
+              (err) => {
+                dualController.abort();
+                throw err;
+              },
+            );
           const [leftRes, rightRes] = await Promise.all([
-            detectPageLayoutFastStream(
-              halves.left.dataUrl,
-              latestCfg,
-              controller.signal,
-              { width: halves.left.width, height: halves.left.height },
-              {
-                thinkingMode: latestAdv.vlmThinkingMode,
-                imageSizeKb: halves.left.sizeKb,
-              },
-              noopStreamItem,
-            ),
-            detectPageLayoutFastStream(
-              halves.right.dataUrl,
-              latestCfg,
-              controller.signal,
-              { width: halves.right.width, height: halves.right.height },
-              {
-                thinkingMode: latestAdv.vlmThinkingMode,
-                imageSizeKb: halves.right.sizeKb,
-              },
-              noopStreamItem,
-            ),
+            runHalf(halves.left),
+            runHalf(halves.right),
           ]);
 
           if (pageAbortControllers.get(pageId) !== controller || !pageStillExists()) return;
@@ -1555,6 +1588,9 @@ async function executePageTask(pageId: string): Promise<void> {
           appLogger.warn('vlm', '双页切分并发定位异常，自动安全降级为整页单次定位', {
             error: dualErr instanceof Error ? dualErr.message : String(dualErr),
           });
+        } finally {
+          dualController.abort();
+          controller.signal.removeEventListener('abort', onOuterAbortForDual);
         }
       }
 
@@ -2049,6 +2085,7 @@ export function removeCapturePage(pageId: string): void {
   if (nextPages.length === 0) {
     apiKeyPromptedOnce = false;
     clearNativeTabTopBarCache(0);
+    void clearCaptureDraftMetadata();
   }
 
   const nextUndo =
@@ -2083,6 +2120,7 @@ export function resetAllCapturePages(): void {
   evictDecodedSource();
   apiKeyPromptedOnce = false;
   clearNativeTabTopBarCache(0);
+  void clearCaptureDraftMetadata();
 
   setState({
     pages: [],
@@ -2524,11 +2562,45 @@ export function mergeQuestionIntoPrevious(pageId: string, tempId: string): boole
 export function undoLastQuestionMerge(): boolean {
   const snapshot = state.lastMergeUndo;
   if (!snapshot || state.saving) return false;
+  const affectedIds = snapshot.affectedPages.map((p) => p.pageId);
+  const allAffectedValid = affectedIds.every((id) => {
+    const target = state.pages.find((p) => p.id === id);
+    return Boolean(target && !target.saved && !isPageEditLocked(id));
+  });
+  if (!allAffectedValid) {
+    setState({ lastMergeUndo: null });
+    return false;
+  }
   cancelQuestionOcr(snapshot.mergedTargetPageId, snapshot.mergedTargetTempId, {
     deferSessionSync: true,
   });
   void haptics.impactLight();
-  const restoredPages = restoreMergeUndoSnapshot(state.pages, snapshot);
+  const rawRestoredPages = restoreMergeUndoSnapshot(state.pages, snapshot);
+  const restoredPages = rawRestoredPages.map((page) => {
+    if (!affectedIds.includes(page.id)) return page;
+    return {
+      ...page,
+      questions: page.questions.map((q) => {
+        const key = `${page.id}:${q.tempId}`;
+        const isActive =
+          singleRecControllers.has(key) ||
+          inFlightOcrKeys.has(key) ||
+          pendingOcrQueue.some((item) => item.pageId === page.id && item.tempId === q.tempId);
+        if (q.recognizing && !isActive) {
+          return {
+            ...q,
+            recognizing: false,
+            ocrStatus: q.markdownContent.trim()
+              ? ('done' as const)
+              : q.renderMode === 'hybrid'
+                ? ('idle' as const)
+                : ('done' as const),
+          };
+        }
+        return q;
+      }),
+    };
+  });
   const nextActiveId =
     snapshot.previousActivePageId &&
     restoredPages.some((p) => p.id === snapshot.previousActivePageId)
@@ -2539,6 +2611,14 @@ export function undoLastQuestionMerge(): boolean {
     activePageId: nextActiveId,
     lastMergeUndo: null,
   });
+  for (const page of restoredPages) {
+    if (!affectedIds.includes(page.id)) continue;
+    for (const q of page.questions) {
+      if (q.selected && q.renderMode === 'hybrid' && q.ocrStatus === 'idle' && !q.recognizing) {
+        enqueueOcrTasksForPage(page.id, [q.tempId]);
+      }
+    }
+  }
   syncCaptureNativeSession();
   return true;
 }
@@ -3085,24 +3165,35 @@ async function runSingleQuestionOcr(
     if (recognized.figure_smiles && Object.keys(recognized.figure_smiles).length > 0) {
       const candidateEntries = Object.entries(recognized.figure_smiles);
       void (async () => {
-        const verified: Record<string, string> = {};
+        const verified = Object.create(null) as Record<string, string>;
         for (const [figId, rawSmiles] of candidateEntries) {
+          if (figId === '__proto__' || figId === 'constructor' || figId === 'prototype') continue;
           const rendered = await validateAndRenderSmilesSvg(rawSmiles);
+          if (!stillAlive()) return;
           if (rendered) {
             verified[figId] = rawSmiles.trim();
           }
         }
         if (Object.keys(verified).length === 0) return;
+        if (state.saving || !stillAlive()) return;
         const currPage = state.pages.find((p) => p.id === pageId);
         if (!currPage || currPage.saved) return;
-        applyQuestionPatch(pageId, tempId, (q) => ({
-          ...q,
-          figures: q.figures.map((fig) =>
-            verified[fig.id] && !fig.smiles
-              ? { ...fig, smiles: verified[fig.id], renderMode: fig.renderMode ?? 'image' }
-              : fig,
-          ),
-        }));
+        applyQuestionPatch(pageId, tempId, (q) => {
+          if (
+            !sameBBox(q.questionBBox, startBBox) &&
+            !(isStage2Batch && computeBBoxIoU(q.questionBBox, startBBox) >= 0.92)
+          ) {
+            return q;
+          }
+          return {
+            ...q,
+            figures: q.figures.map((fig) =>
+              Object.prototype.hasOwnProperty.call(verified, fig.id) && !fig.smiles
+                ? { ...fig, smiles: verified[fig.id], renderMode: fig.renderMode ?? 'image' }
+                : fig,
+            ),
+          };
+        });
       })();
     }
   } catch (err) {
@@ -3417,6 +3508,12 @@ export async function saveCapturePages(
         saved: true,
         savedIds: ids,
       }));
+      if (
+        state.lastMergeUndo &&
+        state.lastMergeUndo.affectedPages.some((p) => p.pageId === page.id)
+      ) {
+        setState({ lastMergeUndo: null });
+      }
     }
 
     setState({ saving: false, saveProgress: '' });
@@ -3430,7 +3527,7 @@ export async function saveCapturePages(
         p.status === 'recognizing' ||
         Boolean(p.streamingLayout) ||
         p.status === 'error' ||
-        (p.status === 'ready' && hasSelectedQuestions(p) && !p.saved),
+        (p.status === 'ready' && !p.saved && (hasSelectedQuestions(p) || mode === 'current')),
     );
 
     if (!remainingUnsavedOrBusy) {

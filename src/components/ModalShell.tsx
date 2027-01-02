@@ -1,6 +1,7 @@
 import { useEffect, useRef, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { acquireBodyScrollLock } from '../utils/bodyScrollLock';
+import { useIsTabActive } from '../utils/tabActive';
 
 export interface ModalShellProps {
   open: boolean;
@@ -57,18 +58,20 @@ export function ModalShell({
   lockScroll = true,
   children,
 }: ModalShellProps) {
+  const isTabActive = useIsTabActive();
+  const effectiveOpen = open && isTabActive;
   const containerRef = useRef<HTMLDivElement | null>(null);
   const backdropPointerDownRef = useRef(false);
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
 
   useEffect(() => {
-    if (!open || !lockScroll) return;
+    if (!effectiveOpen || !lockScroll) return;
     return acquireBodyScrollLock();
-  }, [open, lockScroll]);
+  }, [effectiveOpen, lockScroll]);
 
   useEffect(() => {
-    if (!open || typeof document === 'undefined') {
+    if (!effectiveOpen || typeof document === 'undefined') {
       backdropPointerDownRef.current = false;
       return;
     }
@@ -149,9 +152,9 @@ export function ModalShell({
       }
       void container;
     };
-  }, [open]);
+  }, [effectiveOpen]);
 
-  if (!open) return null;
+  if (!effectiveOpen) return null;
 
   const modalNode = (
     <div

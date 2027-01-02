@@ -337,16 +337,20 @@ export function useSmilesSvgMap(
     [vectorTargets],
   );
 
-  const [svgMap, setSvgMap] = useState<Record<string, string>>({});
+  const [svgMap, setSvgMap] = useState<Record<string, string>>(
+    () => Object.create(null) as Record<string, string>,
+  );
 
   useEffect(() => {
     if (vectorTargets.length === 0) {
-      setSvgMap((prev) => (Object.keys(prev).length === 0 ? prev : {}));
+      setSvgMap((prev) =>
+        Object.keys(prev).length === 0 ? prev : (Object.create(null) as Record<string, string>),
+      );
       return;
     }
     let cancelled = false;
     void (async () => {
-      const next: Record<string, string> = {};
+      const next = Object.create(null) as Record<string, string>;
       for (const item of vectorTargets) {
         const svg = await validateAndRenderSmilesSvg(item.smiles);
         if (cancelled) return;

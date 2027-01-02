@@ -44,6 +44,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.Semaphore;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 @CapacitorPlugin(name = "NativeAndroidOcr")
@@ -53,7 +54,9 @@ public class NativeAndroidOcrPlugin extends Plugin {
     private static final int MAX_BITMAP_LONG_EDGE = 3072;
 
     private final ExecutorService executor = Executors.newSingleThreadExecutor();
+    private final ExecutorService callbackExecutor = Executors.newSingleThreadExecutor();
     private final ExecutorService photoPickerExecutor = Executors.newSingleThreadExecutor();
+    private final Semaphore ocrSemaphore = new Semaphore(1, true);
     private final ConcurrentHashMap<PluginCall, PendingCallState> pendingCalls = new ConcurrentHashMap<>();
 
     private static final class PendingCallState {
@@ -79,7 +82,10 @@ public class NativeAndroidOcrPlugin extends Plugin {
                 Bitmap bitmap = null;
                 TextRecognizer recognizer = null;
                 boolean handedOffToTask = false;
+                boolean acquired = false;
                 try {
+                    ocrSemaphore.acquire();
+                    acquired = true;
                     if (callState.resolved.get()) {
                         return;
                     }
@@ -110,61 +116,77 @@ public class NativeAndroidOcrPlugin extends Plugin {
                     final TextRecognizer finalRecognizer = recognizer;
                     InputImage inputImage = InputImage.fromBitmap(finalBitmap, rotationDegrees);
                     finalRecognizer.process(inputImage)
-                        .addOnSuccessListener(visionText -> {
-                            JSArray lines = new JSArray();
-                            for (Text.TextBlock block : visionText.getTextBlocks()) {
-                                for (Text.Line line : block.getLines()) {
-                                    String lineText = line.getText();
-                                    Rect lineRect = line.getBoundingBox();
-                                    if (lineText == null || lineText.trim().isEmpty() || lineRect == null) {
-                                        continue;
-                                    }
-                                    JSObject lineObj = new JSObject();
-                                    lineObj.put("text", lineText.trim());
-                                    lineObj.put("bbox", toNorm1000(lineRect, effectiveW, effectiveH));
-                                    Float conf = line.getConfidence();
-                                    if (conf != null && !Float.isNaN(conf) && !Float.isInfinite(conf)) {
-                                        lineObj.put("confidence", conf.doubleValue());
-                                    }
-
-                                    JSArray tokens = new JSArray();
-                                    for (Text.Element elem : line.getElements()) {
-                                        String elemText = elem.getText();
-                                        Rect elemRect = elem.getBoundingBox();
-                                        if (elemText == null || elemText.trim().isEmpty() || elemRect == null) {
+                        .addOnCompleteListener(callbackExecutor, task -> {
+                            try {
+                                if (!task.isSuccessful() || task.getResult() == null) {
+                                    resolveUnsupported(call, callState);
+                                    return;
+                                }
+                                Text visionText = task.getResult();
+                                JSArray lines = new JSArray();
+                                for (Text.TextBlock block : visionText.getTextBlocks()) {
+                                    for (Text.Line line : block.getLines()) {
+                                        String lineText = line.getText();
+                                        Rect lineRect = line.getBoundingBox();
+                                        if (lineText == null || lineText.trim().isEmpty() || lineRect == null) {
                                             continue;
                                         }
-                                        JSObject tokObj = new JSObject();
-                                        tokObj.put("text", elemText.trim());
-                                        tokObj.put("bbox", toNorm1000(elemRect, effectiveW, effectiveH));
-                                        tokens.put(tokObj);
-                                    }
-                                    if (tokens.length() > 0) {
-                                        lineObj.put("tokens", tokens);
-                                    }
-                                    lines.put(lineObj);
-                                }
-                            }
+                                        JSObject lineObj = new JSObject();
+                                        lineObj.put("text", lineText.trim());
+                                        lineObj.put("bbox", toNorm1000(lineRect, effectiveW, effectiveH));
+                                        Float conf = line.getConfidence();
+                                        if (conf != null && !Float.isNaN(conf) && !Float.isInfinite(conf)) {
+                                            lineObj.put("confidence", conf.doubleValue());
+                                        }
 
-                            JSObject result = new JSObject();
-                            result.put("supported", true);
-                            result.put("engine", "android-mlkit");
-                            result.put("elapsedMs", Math.max(0L, System.currentTimeMillis() - callState.startMs));
-                            result.put("lines", lines);
-                            resolveOnce(call, callState, result);
-                        })
-                        .addOnFailureListener(e -> resolveUnsupported(call, callState))
-                        .addOnCompleteListener(task -> cleanupResources(finalBitmap, finalRecognizer));
+                                        JSArray tokens = new JSArray();
+                                        for (Text.Element elem : line.getElements()) {
+                                            String elemText = elem.getText();
+                                            Rect elemRect = elem.getBoundingBox();
+                                            if (elemText == null || elemText.trim().isEmpty() || elemRect == null) {
+                                                continue;
+                                            }
+                                            JSObject tokObj = new JSObject();
+                                            tokObj.put("text", elemText.trim());
+                                            tokObj.put("bbox", toNorm1000(elemRect, effectiveW, effectiveH));
+                                            tokens.put(tokObj);
+                                        }
+                                        if (tokens.length() > 0) {
+                                            lineObj.put("tokens", tokens);
+                                        }
+                                        lines.put(lineObj);
+                                    }
+                                }
+
+                                JSObject result = new JSObject();
+                                result.put("supported", true);
+                                result.put("engine", "android-mlkit");
+                                result.put("elapsedMs", Math.max(0L, System.currentTimeMillis() - callState.startMs));
+                                result.put("lines", lines);
+                                resolveOnce(call, callState, result);
+                            } catch (OutOfMemoryError | LinkageError | Exception ignored) {
+                                resolveUnsupported(call, callState);
+                            } finally {
+                                cleanupResources(finalBitmap, finalRecognizer);
+                                ocrSemaphore.release();
+                            }
+                        });
                     handedOffToTask = true;
-                } catch (OutOfMemoryError | Exception ignored) {
+                } catch (InterruptedException ignored) {
+                    Thread.currentThread().interrupt();
+                    resolveUnsupported(call, callState);
+                } catch (OutOfMemoryError | LinkageError | Exception ignored) {
                     resolveUnsupported(call, callState);
                 } finally {
                     if (!handedOffToTask) {
                         cleanupResources(bitmap, recognizer);
+                        if (acquired) {
+                            ocrSemaphore.release();
+                        }
                     }
                 }
             });
-        } catch (Exception ignored) {
+        } catch (OutOfMemoryError | LinkageError | Exception ignored) {
             resolveUnsupported(call, callState);
         }
     }
@@ -431,6 +453,7 @@ public class NativeAndroidOcrPlugin extends Plugin {
     @Override
     protected void handleOnDestroy() {
         executor.shutdownNow();
+        callbackExecutor.shutdownNow();
         photoPickerExecutor.shutdownNow();
         for (Map.Entry<PluginCall, PendingCallState> entry : pendingCalls.entrySet()) {
             resolveUnsupported(entry.getKey(), entry.getValue());

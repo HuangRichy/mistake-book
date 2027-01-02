@@ -225,38 +225,47 @@ export function SigningUpdateSubpage({ onBack }: SigningUpdateSubpageProps) {
     selfSigningService.ensureForegroundAutoPrepareListener();
 
     void (async () => {
-      const [loadedCfg, loadedChannel, thirdPartyList] = await Promise.all([
-        selfSigningService.getConfig(),
-        selfSigningService.getUpdateChannel(),
-        selfSigningService.getInstalledThirdPartyApps(),
-      ]);
-      if (!active) return;
-      setConfig(loadedCfg);
-      setUpdateChannel(loadedChannel);
-      setAnisetteDraft(loadedCfg.anisetteUrl);
-      setMirrorDraft(loadedCfg.githubMirror);
-      setLoopbackIpDraft(loadedCfg.loopbackIp);
-      setInstalledThirdPartyApps(thirdPartyList);
-      setConfigLoaded(true);
+      try {
+        const [loadedCfg, loadedChannel, thirdPartyList] = await Promise.all([
+          selfSigningService.getConfig(),
+          selfSigningService.getUpdateChannel(),
+          selfSigningService.getInstalledThirdPartyApps(),
+        ]);
+        if (!active) return;
+        setConfig(loadedCfg);
+        setUpdateChannel(loadedChannel);
+        setAnisetteDraft(loadedCfg.anisetteUrl);
+        setMirrorDraft(loadedCfg.githubMirror);
+        setLoopbackIpDraft(loadedCfg.loopbackIp);
+        setInstalledThirdPartyApps(thirdPartyList);
+        setConfigLoaded(true);
 
-      const [nextStatus, nextRel] = await Promise.all([
-        refreshStatus(),
-        refreshLatestRelease(loadedCfg.githubMirror, false, loadedChannel),
-      ]);
-      if (!active) return;
+        const [nextStatus, nextRel] = await Promise.all([
+          refreshStatus(),
+          refreshLatestRelease(loadedCfg.githubMirror, false, loadedChannel),
+        ]);
+        if (!active) return;
 
-      if (isNativeIOS && nextStatus) {
-        if (loadedCfg.expiryReminderEnabled && nextStatus.expiresAtUnix) {
-          void selfSigningService.scheduleExpiryReminder(nextStatus.expiresAtUnix).catch(() => undefined);
-        }
-        if (loadedCfg.autoPrepareEnabled) {
-          const prepared = await selfSigningService.maybeRunAutoPrepareOnForeground({
-            latestRelease: nextRel,
-          });
-          if (active && prepared) {
-            await refreshStatus();
+        if (isNativeIOS && nextStatus) {
+          if (loadedCfg.expiryReminderEnabled && nextStatus.expiresAtUnix) {
+            void selfSigningService.scheduleExpiryReminder(nextStatus.expiresAtUnix).catch(() => undefined);
+          }
+          if (loadedCfg.autoPrepareEnabled) {
+            const prepared = await selfSigningService.maybeRunAutoPrepareOnForeground({
+              latestRelease: nextRel,
+            });
+            if (active && prepared) {
+              await refreshStatus();
+            }
           }
         }
+      } catch (err) {
+        if (!active) return;
+        setConfigLoaded(true);
+        setNotice({
+          type: 'error',
+          text: err instanceof Error ? err.message : i18nT('signing.notice.statusLoadFailed'),
+        });
       }
     })();
 
@@ -1352,7 +1361,7 @@ export function SigningUpdateSubpage({ onBack }: SigningUpdateSubpageProps) {
                     type="button"
                     disabled={!isNativeIOS || isBusy}
                     onClick={() => void confirmAndInstallPrepared(status.preparedPackage?.version)}
-                    className="inline-flex min-h-[40px] min-w-0 items-center justify-center gap-1.5 rounded-full bg-[var(--lg-icon-green)] px-3 text-[13px] font-semibold text-white transition-transform active:scale-[0.96] disabled:opacity-45"
+                    className="inline-flex min-h-[40px] min-w-0 items-center justify-center gap-1.5 rounded-full bg-[#1F7A35] px-3 text-[13px] font-semibold text-white transition-transform active:scale-[0.96] disabled:opacity-45"
                   >
                     {activeTask === 'install' ? (
                       <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" />
@@ -1402,8 +1411,9 @@ export function SigningUpdateSubpage({ onBack }: SigningUpdateSubpageProps) {
           >
             <span
               aria-hidden="true"
+              data-tone="tinted"
               className="lg-row-icon"
-              style={{ background: 'var(--lg-icon-blue)' }}
+              style={{ color: 'var(--lg-icon-blue)' }}
             >
               {pickingLocalIpa ? (
                 <Loader2 className="h-[17px] w-[17px] animate-spin" />

@@ -76,6 +76,12 @@ function transpileGraph(absEntryPath) {
   let code = result.outputText;
   code = code.replace(/^\s*import\s+['"][^'"]+\.css['"];?\s*$/gm, '');
   const rewriteSpecifier = (spec) => {
+    if (spec === 'native-ios-kit') {
+      const targetOut = transpileGraph(path.join(rootDir, 'plugins/native-ios-kit/src/index.ts'));
+      let rel = path.relative(path.dirname(outPath), targetOut).replace(/\\/g, '/');
+      if (!rel.startsWith('.')) rel = `./${rel}`;
+      return rel;
+    }
     if (!spec.startsWith('.')) return spec;
     const resolved = resolveLocalTsFile(absEntryPath, spec);
     if (!resolved) return spec;
@@ -85,7 +91,7 @@ function transpileGraph(absEntryPath) {
     return rel;
   };
   code = code.replace(
-    /((?:import|export)\s+(?:[\s\S]*?\s+from\s+)?)(['"])(\.[^'"]+)\2/g,
+    /((?:import|export)\s+(?:[\s\S]*?\s+from\s+)?)(['"])(\.[^'"]+|native-ios-kit)\2/g,
     (_m, prefix, quote, spec) => `${prefix}${quote}${rewriteSpecifier(spec)}${quote}`,
   );
   code = code.replace(
@@ -1032,7 +1038,7 @@ try {
         file: (q) => (q === 'manifest.json' ? spoofedManifest : null),
       });
       await assert.rejects(
-        () => importBackupZipWithStore(new Uint8Array([0x50, 0x4b, 0x05, 0x06]), dummyStore),
+        () => importBackupZipWithStore(new Uint8Array([0x50, 0x4b, 0x03, 0x04]), dummyStore),
         /manifest\.json.*20 MB/,
       );
       assert.equal(spoofedManifest.paused, true);
@@ -1076,7 +1082,7 @@ try {
         },
       });
       await assert.rejects(
-        () => importBackupZipWithStore(new Uint8Array([0x50, 0x4b, 0x05, 0x06]), dummyStore),
+        () => importBackupZipWithStore(new Uint8Array([0x50, 0x4b, 0x03, 0x04]), dummyStore),
         /spoof\.png.*25 MB/,
       );
       assert.equal(spoofedBlobEntry.paused, true);
@@ -1193,8 +1199,338 @@ try {
     assert.equal(parseRetryAfterHeaderMs(null, now), null);
   }
 
+  // 18. v0.4.3 安全与稳定性回归测试
+  {
+    const { assertAllowedVlmBaseUrl } = await loadTsModule('src/features/capture/vlmService.ts');
+    const { generateQuestionAnalysis } = await loadTsModule('src/features/print/analysisService.ts');
+    const { testVlmConnection } = await loadTsModule('src/features/settings/vlmTester.ts');
+    const { withSyncOperationLock } = await loadTsModule('src/services/sync/syncMutex.ts');
+    const { redactSensitiveErrorText } = await loadTsModule('src/utils/friendlyError.ts');
+    const {
+      __setVaultAdapterForTesting,
+      migrateSecretVerifyBeforeWipe,
+      setSecureSecret,
+      getSecureSecret,
+      deleteSecureSecret,
+    } = await loadTsModule('src/services/security/secureSecretStore.ts');
+    const { isOfficialGitHubUrl } = await loadTsModule('src/services/update/githubUrlGuards.ts');
+    const { validateResolvedModelResponseUrl } = await loadTsModule(
+      'src/services/layout/layoutModelManager.ts',
+    );
+    const { importBackupZipWithStore } = await loadTsModule('src/services/sync/zipBackup.ts');
+
+    // 18a. P1-01 / NEW-P1-01 / NEW-P2-02: 公网明文 HTTP 与内嵌凭据拦截
+    assert.throws(() => assertAllowedVlmBaseUrl('http://public.example.com/v1'));
+    assert.throws(() => assertAllowedVlmBaseUrl('https://user:pass@api.openai.com/v1'));
+    assert.equal(assertAllowedVlmBaseUrl('https://api.openai.com/v1'), 'https://api.openai.com/v1');
+    assert.equal(assertAllowedVlmBaseUrl('http://localhost:11434/v1'), 'http://localhost:11434/v1');
+    await assert.rejects(
+      () =>
+        generateQuestionAnalysis(
+          makeQuestion('q_http', 1000),
+          {
+            provider: 'openai',
+            baseUrl: 'http://public-vlm.example.com/v1',
+            apiKey: 'sk-123',
+            model: 'gpt-4o-mini',
+          },
+        ),
+    );
+    await assert.rejects(
+      () =>
+        generateQuestionAnalysis(
+          makeQuestion('q_gem_http', 1000),
+          {
+            provider: 'gemini',
+            baseUrl: 'http://public-gemini.example.com',
+            apiKey: 'AIzaSy' + 'A'.repeat(33),
+            model: 'gemini-2.5-flash',
+          },
+        ),
+    );
+    const testerRes = await testVlmConnection({
+      provider: 'openai',
+      baseUrl: 'http://public-tester.example.com/v1',
+      apiKey: 'sk-123',
+      model: 'gpt-4o-mini',
+    });
+    assert.equal(testerRes.ok, false);
+
+    // 18b. P1-03: 等待前序挂起任务的互斥锁超时后不破坏队列链，前序释放后后续任务可正常执行
+    const origLocks = Object.getOwnPropertyDescriptor(globalThis.navigator ?? {}, 'locks');
+    let unlockHang;
+    const hangPromise = new Promise((resolve) => {
+      unlockHang = resolve;
+    });
+    const holderTask = withSyncOperationLock(async () => {
+      await hangPromise;
+      return 'holder-done';
+    });
+    await assert.rejects(
+      () => withSyncOperationLock(async () => 'should-timeout', { timeoutMs: 25 }),
+      /timeout|超时/i,
+    );
+    unlockHang?.();
+    assert.equal(await holderTask, 'holder-done');
+    const nextVal = await withSyncOperationLock(async () => 'recovered', { timeoutMs: 500 });
+    assert.equal(nextVal, 'recovered');
+    if (origLocks && globalThis.navigator) {
+      Object.defineProperty(globalThis.navigator, 'locks', origLocks);
+    }
+
+    // 18c. P2-03 / NEW-P2-14: Gemini Key、x-goog-api-key、JWT、anon_key、敏感查询参数脱敏
+    const fakeGoogleKey = `AIza${'B1c2D3e4F5g6H7i8J9k0L1m2N3o4P5q6R7s'.slice(0, 35)}`;
+    const fakeJwt = 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.abcDEF123_456-xyz';
+    const rawErr = [
+      `key=${fakeGoogleKey}`,
+      `x-goog-api-key: ${fakeGoogleKey}`,
+      `anon_key=super-anon-secret`,
+      `jwt=${fakeJwt}`,
+      `https://example.com/api?key=secretQ&token=tokQ&access_token=accQ`,
+    ].join(' | ');
+    const redacted = redactSensitiveErrorText(rawErr);
+    assert.ok(!redacted.includes(fakeGoogleKey), 'Gemini AIza key must be redacted');
+    assert.ok(!redacted.includes('super-anon-secret'), 'anon_key must be redacted');
+    assert.ok(!redacted.includes(fakeJwt), 'JWT must be redacted');
+    assert.ok(!redacted.includes('secretQ'), '?key= must be redacted');
+    assert.ok(!redacted.includes('tokQ'), '?token= must be redacted');
+    assert.ok(!redacted.includes('accQ'), '?access_token= must be redacted');
+
+    // 18d. P3-01: 空归档魔数 PK\x05\x06 必须被拒绝
+    const emptyZipBytes = new Uint8Array([0x50, 0x4b, 0x05, 0x06, 0, 0, 0, 0]);
+    const emptyZipStore = new MemoryLocalStore([], [], {});
+    await assert.rejects(
+      () => importBackupZipWithStore(new Blob([emptyZipBytes]), emptyZipStore, {}),
+      /ZIP/,
+    );
+
+    // 18e. P2-10: vault 回读失败/不匹配时执行尽力而为删除，异常收敛固定错误码
+    let deletedKeys = [];
+    __setVaultAdapterForTesting({
+      backend: 'ios-keychain',
+      async setSecureSecret() {
+        return { supported: true, ok: true };
+      },
+      async getSecureSecret() {
+        return { supported: true, ok: true, value: 'wrong-value' };
+      },
+      async deleteSecureSecret({ key }) {
+        deletedKeys.push(key);
+        return { supported: true, ok: true };
+      },
+    });
+    const migRes = await migrateSecretVerifyBeforeWipe('api_key_test', 'expected-secret');
+    assert.equal(migRes.migrated, false);
+    assert.equal(migRes.storedInVault, false);
+    assert.equal(migRes.reason, 'readback_mismatch');
+    assert.ok(deletedKeys.includes('api_key_test'), 'mismatch readback must attempt delete cleanup');
+
+    __setVaultAdapterForTesting({
+      backend: 'ios-keychain',
+      async setSecureSecret() {
+        throw new Error('secret-leak-write-err');
+      },
+      async getSecureSecret() {
+        throw new Error('secret-leak-read-err');
+      },
+      async deleteSecureSecret() {
+        throw new Error('secret-leak-del-err');
+      },
+    });
+    assert.equal((await setSecureSecret('k1', 'v1')).error, 'vault_write_failed');
+    assert.equal((await getSecureSecret('k1', { bypassCache: true })).error, 'vault_read_failed');
+    assert.equal((await deleteSecureSecret('k1')).error, 'vault_delete_failed');
+    __setVaultAdapterForTesting(undefined);
+
+    // 18f. NEW-P1-04: isOfficialGitHubUrl 拒绝查询参数、锚点、多级路径与穿越
+    assert.equal(
+      isOfficialGitHubUrl(
+        'https://github.com/HuangRichy/mistake-book/releases/download/v0.4.3/app.apk',
+      ),
+      true,
+    );
+    assert.equal(
+      isOfficialGitHubUrl(
+        'https://github.com/HuangRichy/mistake-book/releases/download/v0.4.3/app.apk?foo=1',
+      ),
+      false,
+    );
+    assert.equal(
+      isOfficialGitHubUrl(
+        'https://github.com/HuangRichy/mistake-book/releases/download/v0.4.3/app.apk#frag',
+      ),
+      false,
+    );
+    assert.equal(
+      isOfficialGitHubUrl(
+        'https://github.com/HuangRichy/mistake-book/releases/download/v0.4.3/sub/app.apk',
+      ),
+      false,
+    );
+    assert.equal(
+      isOfficialGitHubUrl(
+        'https://github.com/HuangRichy/mistake-book/releases/download/v0.4.3/..%2fapp.apk',
+      ),
+      false,
+    );
+
+    // 18g. NEW-P1-15 / NEW-P2-11: 远端畸形 manifest 与原型键防御
+    const protoProvider = new MockRemoteProvider(SyncConflictError);
+    protoProvider.manifest = {
+      schemaVersion: 1,
+      revision: 1,
+      updatedAt: 1000,
+      questions: [
+        {
+          id: 'q_bad_proto',
+          subject: 123,
+          markdownContent: 'ok',
+          tags: ['ok', 456],
+          answerSpaceMm: 9999,
+          figures: [
+            { id: '__proto__', bbox: [0, 0, 10, 10], cleanMode: 'original', blobKey: 'b.png' },
+            { id: 'constructor', bbox: [0, 0, 10, 10], cleanMode: 'original', blobKey: 'c.png' },
+          ],
+          createdAt: 1000,
+          updatedAt: 1000,
+        },
+        { id: '', markdownContent: 'drop-me' },
+      ],
+      folders: [{ id: 'f_ok', name: 789, createdAt: 1000, updatedAt: 1000 }],
+      blobSha256: {},
+    };
+    const protoLocal = new MemoryLocalStore([], [], {});
+    const protoSync = await runIncrementalSyncWithStore(protoProvider, protoLocal, undefined, opts);
+    assert.equal(protoSync.status, 'success');
+    const savedQ = protoLocal.questions.get('q_bad_proto');
+    assert.ok(savedQ);
+    assert.equal(savedQ.answerSpaceMm, 300);
+    assert.equal(savedQ.figures.length, 0);
+    assert.deepEqual(savedQ.tags, ['ok']);
+    assert.equal(protoLocal.questions.has(''), false);
+
+    // 18h. NEW-P2-16: layoutModelManager IPv6 ULA 锚定校验
+    assert.throws(() => validateResolvedModelResponseUrl('https://[fd00::1]/model.onnx'));
+    assert.throws(() => validateResolvedModelResponseUrl('https://[fe80::1]/model.onnx'));
+    assert.throws(() => validateResolvedModelResponseUrl('https://[::ffff:127.0.0.1]/model.onnx'));
+
+    // 18i. P2-07 / NEW-P2-15: Node 纯净 mock native-ios-kit 校验 base64 预检上限与损坏 ZIP 拒绝恢复
+    const mockKitPath = path.join(tmpDir, 'src_out', 'mock-native-ios-kit.mjs');
+    fs.mkdirSync(path.dirname(mockKitPath), { recursive: true });
+    let consumeCalled = false;
+    globalThis.__mbTestNativeBridge = {
+      checkPendingRestore: async () => ({ exists: true, sizeBytes: 1024 }),
+      readPendingRestore: async () => ({
+        ok: true,
+        exists: true,
+        zipBase64: 'ABCDE',
+      }),
+      consumePendingRestore: async () => {
+        consumeCalled = true;
+        return { ok: true };
+      },
+    };
+    fs.writeFileSync(
+      mockKitPath,
+      [
+        'export const isNativeIOSPlatform = () => true;',
+        'export const NativeIOSKit = {',
+        '  checkPendingRestore: (...a) => globalThis.__mbTestNativeBridge.checkPendingRestore(...a),',
+        '  readPendingRestore: (...a) => globalThis.__mbTestNativeBridge.readPendingRestore(...a),',
+        '  consumePendingRestore: (...a) => globalThis.__mbTestNativeBridge.consumePendingRestore(...a),',
+        '};',
+      ].join('\n'),
+      'utf8',
+    );
+    const albAbs = path.join(rootDir, 'src/services/sync/autoLocalBackup.ts');
+    const albSrc = fs.readFileSync(albAbs, 'utf8') + '\nexport { base64ToUint8Array };\n';
+    let albCode = ts.transpileModule(albSrc, {
+      fileName: albAbs,
+      compilerOptions: {
+        module: ts.ModuleKind.ESNext,
+        target: ts.ScriptTarget.ES2022,
+        moduleResolution: ts.ModuleResolutionKind.Bundler,
+        esModuleInterop: true,
+      },
+    }).outputText;
+    albCode = albCode.replace(
+      /from\s+['"]native-ios-kit['"]/,
+      `from '${pathToFileURL(mockKitPath).href}'`,
+    );
+    albCode = albCode.replace(
+      /((?:import|export)\s+(?:[\s\S]*?\s+from\s+)?)(['"])(\.[^'"]+)\2/g,
+      (_m, prefix, quote, spec) => {
+        const resolved = resolveLocalTsFile(albAbs, spec);
+        if (!resolved) return `${prefix}${quote}${spec}${quote}`;
+        const targetOut = transpileGraph(resolved);
+        return `${prefix}${quote}${pathToFileURL(targetOut).href}${quote}`;
+      },
+    );
+    const albMockOut = path.join(tmpDir, 'src_out', 'autoLocalBackup_mock.mjs');
+    fs.writeFileSync(albMockOut, albCode, 'utf8');
+    const albMockMod = await import(pathToFileURL(albMockOut).href);
+
+    // (a) base64ToUint8Array: 非法长度 %4===1 与超限载荷在调用 atob 前拒绝
+    const origAtob = globalThis.atob;
+    let atobCalls = 0;
+    globalThis.atob = (...args) => {
+      atobCalls += 1;
+      return origAtob(...args);
+    };
+    try {
+      assert.throws(() => albMockMod.base64ToUint8Array('ABCDE'), /Invalid base64/);
+      // 模拟超过 MAX_ZIP_ARCHIVE_BYTES 的长度（不分配真实巨量字符串）
+      const fakeOversized = {
+        length: 400_000_000,
+        replace: () => ({ length: 400_000_000 }),
+      };
+      assert.throws(() => albMockMod.base64ToUint8Array(fakeOversized), /exceeds maximum/);
+      assert.equal(atobCalls, 0, 'atob must not be invoked on invalid/oversized base64');
+    } finally {
+      globalThis.atob = origAtob;
+    }
+
+    // (b) checkAndPromptPendingRestore: 非法 base64 / 损坏 ZIP 仅触发 onError，绝不触发 onRestored 或 consumePendingRestore
+    let restoredCalled = false;
+    let errorCalled = false;
+    await albMockMod.checkAndPromptPendingRestore({
+      confirmRestore: async () => true,
+      onRestored: () => {
+        restoredCalled = true;
+      },
+      onError: () => {
+        errorCalled = true;
+      },
+    });
+    assert.equal(restoredCalled, false);
+    assert.equal(errorCalled, true);
+    assert.equal(consumeCalled, false);
+
+    // (c) 无效 ZIP 魔数同样拒绝恢复
+    restoredCalled = false;
+    errorCalled = false;
+    globalThis.__mbTestNativeBridge.readPendingRestore = async () => ({
+      ok: true,
+      exists: true,
+      zipBase64: 'bm90LWEtemlw', // "not-a-zip"
+    });
+    await albMockMod.checkAndPromptPendingRestore({
+      confirmRestore: async () => true,
+      onRestored: () => {
+        restoredCalled = true;
+      },
+      onError: () => {
+        errorCalled = true;
+      },
+    });
+    assert.equal(restoredCalled, false);
+    assert.equal(errorCalled, true);
+    assert.equal(consumeCalled, false);
+    delete globalThis.__mbTestNativeBridge;
+  }
+
   console.log(
-    '✅ Sync engine & ZIP backup integration tests passed (first sync/zero secrets, incremental sync & idempotency, soft-delete propagation, 412 conflict retry & exhaustion, round-1 failed upload retry & partial status, GC mutex guard & soft-delete protection, ZIP missing/zero-byte preflight, ZIP in-tx re-read protection, equal-timestamp deterministic convergence, Zip Bomb & whitelist, atomic tx rollback, Captive Portal & SHA-256 guard, GC 10-min grace period, WebDAV HTTPS guard, streaming Zip Bomb >256MB & spoofed header guard, v0.4.2 SVG/SHA-256/tombstone/fingerprint/limits/LAN/newBlobGrace/Retry-After).',
+    '✅ Sync engine & ZIP backup integration tests passed (first sync/zero secrets, incremental sync & idempotency, soft-delete propagation, 412 conflict retry & exhaustion, round-1 failed upload retry & partial status, GC mutex guard & soft-delete protection, ZIP missing/zero-byte preflight, ZIP in-tx re-read protection, equal-timestamp deterministic convergence, Zip Bomb & whitelist, atomic tx rollback, Captive Portal & SHA-256 guard, GC 10-min grace period, WebDAV HTTPS guard, streaming Zip Bomb >256MB & spoofed header guard, v0.4.2 SVG/SHA-256/tombstone/fingerprint/limits/LAN/newBlobGrace/Retry-After, v0.4.3 security/stability regressions).',
   );
 } finally {
   fs.rmSync(tmpDir, { recursive: true, force: true });

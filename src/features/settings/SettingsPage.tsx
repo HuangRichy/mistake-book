@@ -360,8 +360,8 @@ export function SettingsPage({
   const isSinglePaneSubpageOpen = !isDualSettings && enteredSubpage !== null;
 
   useLayoutEffect(() => {
-    onSubpageOpenChange?.(isSinglePaneSubpageOpen);
-  }, [isSinglePaneSubpageOpen, onSubpageOpenChange]);
+    onSubpageOpenChange?.(isSinglePaneSubpageOpen && isTabActive);
+  }, [isSinglePaneSubpageOpen, isTabActive, onSubpageOpenChange]);
 
   const handleCloseSubpage = useCallback(() => {
     void haptics.impactLight();
@@ -939,7 +939,12 @@ export function SettingsPage({
           ...prev,
           notice: {
             type: 'info',
-            text: `部分同步完成（${missingCount} 张图片未完成：上传失败 ${result.failedUploadBlobs.length}，下载失败 ${result.failedDownloadBlobs.length}，远端缺失 ${result.missingRemoteBlobs.length}），请稍后重新同步补传。`,
+            text: i18nT('settings.syncPartial', {
+              missing: missingCount,
+              uploadFailed: result.failedUploadBlobs.length,
+              downloadFailed: result.failedDownloadBlobs.length,
+              remoteMissing: result.missingRemoteBlobs.length,
+            }),
           },
         }));
       } else {
@@ -995,7 +1000,7 @@ export function SettingsPage({
       if (res.skippedBecauseBusy) {
         setBackupNotice({
           type: 'info',
-          text: '当前正在执行同步或备份恢复，已安全跳过孤儿图片清理。',
+          text: i18nT('settings.cleanBlobsBusy'),
         });
       } else if (res.deletedCount > 0) {
         void haptics.notifySuccess();
@@ -1409,18 +1414,26 @@ export function SettingsPage({
     const cleaned = sha256.trim();
     if (!cleaned) return;
     void haptics.selection();
+    let copied = false;
     try {
       await navigator.clipboard.writeText(cleaned);
+      copied = true;
     } catch {
       const ta = document.createElement('textarea');
       ta.value = cleaned;
       ta.setAttribute('readonly', '');
       ta.style.cssText = 'position:fixed;opacity:0;pointer-events:none;';
       document.body.appendChild(ta);
-      ta.select();
-      document.execCommand('copy');
-      ta.remove();
+      try {
+        ta.select();
+        copied = document.execCommand('copy');
+      } catch {
+        copied = false;
+      } finally {
+        ta.remove();
+      }
     }
+    if (!copied || !mountedRef.current) return;
     const copiedMsg = i18nT('settings.harmonyUpdate.sha256Copied');
     if (!(isNativeHarmonyPlatform() && harmonyShowToast(copiedMsg, 2000))) {
       setPlatformUpdateNotice({ type: 'success', text: copiedMsg });
@@ -1462,7 +1475,7 @@ export function SettingsPage({
                 { id: 'open', title: i18nT('settings.harmonyUpdate.openReleases'), style: 'default' },
               ],
             });
-            if (actionId === 'open' && releaseReqIdRef.current === reqId) {
+            if (mountedRef.current && actionId === 'open' && releaseReqIdRef.current === reqId) {
               handleOpenReleaseDownload(release);
             }
           }
@@ -1508,7 +1521,7 @@ export function SettingsPage({
     async (nextChannel: UpdateChannel) => {
       if (nextChannel === updateChannel) return;
       void haptics.selection();
-      releaseReqIdRef.current += 1;
+      const channelReqId = ++releaseReqIdRef.current;
       setUpdateChannel(nextChannel);
       setLatestReleaseInfo(null);
       setPlatformUpdateNotice(null);
@@ -1524,6 +1537,7 @@ export function SettingsPage({
         // 忽略持久化异常，仍按新通道即时检查
       }
       await resetAutoUpdateOnChannelChange();
+      if (!mountedRef.current || releaseReqIdRef.current !== channelReqId) return;
       void handleCheckPlatformUpdate(nextChannel);
     },
     [updateChannel, androidUpdateState.phase, handleCheckPlatformUpdate],
@@ -2331,16 +2345,16 @@ export function SettingsPage({
       </div>
 
       <ModalShell
-        open={Boolean(pendingZipConfirm)}
+        open={isTabActive && Boolean(pendingZipConfirm)}
         role="alertdialog"
         ariaLabelledBy="zip-missing-blobs-title"
         usePortal
         backdropClassName={`no-print fixed inset-0 z-[70] flex items-center justify-center p-4 ${
-          isAndroidM3 ? 'm3-sheet-backdrop' : 'bg-black/45 backdrop-blur-sm'
+          isAndroidM3 ? 'bg-[var(--md-sys-color-scrim)]' : 'bg-black/45 backdrop-blur-sm'
         }`}
         className={
           isAndroidM3
-            ? 'm3-dialog w-full max-w-[340px] p-6'
+            ? 'lg-popover w-full max-w-[340px] overflow-hidden p-6'
             : 'lg-popover w-full max-w-[330px] overflow-hidden'
         }
         onClose={() => {

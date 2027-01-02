@@ -204,7 +204,7 @@ export default function SetupScreen({
     if (picked) setLocalIpa(picked);
   };
 
-  const executeInstall = async (refreshFirst = false) => {
+  const executeInstall = async (refreshFirst = false, targetTag: string | null = null) => {
     if (pairingActionBusy || pairingUdid !== null) return;
     if (!onAcquireInstallSource('setup')) return;
     setInstalling(true);
@@ -216,7 +216,7 @@ export default function SetupScreen({
       if (refreshFirst) {
         await loadRelease();
       }
-      const rec = await api.install(selectedUdid, localIpa, 'setup');
+      const rec = await api.install(selectedUdid, localIpa, 'setup', targetTag);
       setInstalledRec(rec);
       onInstallSuccess();
     } catch (err) {
@@ -624,7 +624,7 @@ export default function SetupScreen({
                 className="btn"
                 onClick={() => {
                   setMobileUpdatePrompt(null);
-                  void executeInstall(false);
+                  void executeInstall(false, mobileUpdatePrompt.currentTag);
                 }}
               >
                 {t.autoUpdateKeepCurrent}

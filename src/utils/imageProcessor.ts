@@ -1712,13 +1712,30 @@ let imageWorkerDisabled = false;
 let imageWorkerSeq = 0;
 const imageWorkerPending = new Map<number, WorkerPendingTask>();
 
+const IMAGE_WORKER_TIMEOUT_MS = 15_000;
+
 function canUseImageWorker(): boolean {
   return (
     !imageWorkerDisabled &&
     typeof window !== 'undefined' &&
-    typeof Worker !== 'undefined' &&
-    typeof OffscreenCanvas !== 'undefined'
+    typeof Worker !== 'undefined'
   );
+}
+
+function teardownImageWorker(reason: string): void {
+  const activeWorker = sharedImageWorker;
+  sharedImageWorker = null;
+  for (const [, pending] of imageWorkerPending) {
+    pending.reject(new Error(reason));
+  }
+  imageWorkerPending.clear();
+  if (activeWorker) {
+    try {
+      activeWorker.terminate();
+    } catch {
+      // ignore
+    }
+  }
 }
 
 function getOrCreateImageWorker(): Worker | null {
@@ -1742,16 +1759,7 @@ function getOrCreateImageWorker(): Worker | null {
     };
     worker.onerror = () => {
       imageWorkerDisabled = true;
-      for (const [, pending] of imageWorkerPending) {
-        pending.reject(new Error('imageWorker_error'));
-      }
-      imageWorkerPending.clear();
-      try {
-        worker.terminate();
-      } catch {
-        // ignore
-      }
-      sharedImageWorker = null;
+      teardownImageWorker('imageWorker_error');
     };
     sharedImageWorker = worker;
     return worker;
@@ -1772,9 +1780,31 @@ async function runCleanAndEraseOffMainThread(
     const copy = new Uint8ClampedArray(imageData.data.length);
     copy.set(imageData.data);
     const id = (imageWorkerSeq += 1);
+    let timeoutHandle: ReturnType<typeof setTimeout> | null = null;
     try {
       const outBuffer = await new Promise<ArrayBuffer>((resolve, reject) => {
-        imageWorkerPending.set(id, { resolve, reject });
+        timeoutHandle = setTimeout(() => {
+          timeoutHandle = null;
+          imageWorkerPending.delete(id);
+          teardownImageWorker('imageWorker_timeout');
+          reject(new Error('imageWorker_timeout'));
+        }, IMAGE_WORKER_TIMEOUT_MS);
+        imageWorkerPending.set(id, {
+          resolve: (value) => {
+            if (timeoutHandle !== null) {
+              clearTimeout(timeoutHandle);
+              timeoutHandle = null;
+            }
+            resolve(value);
+          },
+          reject: (err) => {
+            if (timeoutHandle !== null) {
+              clearTimeout(timeoutHandle);
+              timeoutHandle = null;
+            }
+            reject(err);
+          },
+        });
         worker.postMessage(
           {
             id,
@@ -1791,7 +1821,11 @@ async function runCleanAndEraseOffMainThread(
       });
       return new ImageData(new Uint8ClampedArray(outBuffer), imageData.width, imageData.height);
     } catch {
-      // Worker 失败时自动回退至主线程同步执行，绝不阻断裁剪流程
+      if (timeoutHandle !== null) {
+        clearTimeout(timeoutHandle);
+      }
+      imageWorkerPending.delete(id);
+      // Worker 失败或超时时自动回退至主线程同步执行，绝不阻断裁剪流程
     }
   }
 

@@ -871,7 +871,7 @@ export function LibraryPage({
       {/* iOS 页内液态玻璃悬浮顶栏：与错题本主体同帧合成，零原生 TopBar IPC 往返；多选态切换为「取消」并保留原生底部操作栏 */}
       {isNativeIOSOnly && (
         <header
-          className="no-print pointer-events-none fixed inset-x-0 top-0 z-[30] flex items-center justify-between gap-2 px-4 pb-2"
+          className="no-print pointer-events-none fixed inset-x-0 md:left-[calc(56px+var(--safe-left,0px))] top-0 z-[30] flex items-center justify-between gap-2 px-4 pb-2"
           style={{ paddingTop: 'calc(var(--safe-top) + 8px)' }}
         >
           <button
@@ -1561,7 +1561,7 @@ export function LibraryPage({
         ariaLabelledBy="batch-delete-dialog-title"
         usePortal
         closeOnBackdropClick={!batchDeleting}
-        backdropClassName={`lg-animate-backdrop fixed inset-0 z-[90] flex items-center justify-center px-6 ${
+        backdropClassName={`no-print lg-animate-backdrop fixed inset-0 z-[90] flex items-center justify-center px-6 ${
           isAndroidM3 ? 'bg-[var(--md-sys-color-scrim)]' : 'bg-black/45 backdrop-blur-[3px]'
         }`}
         className={

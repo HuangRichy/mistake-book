@@ -270,7 +270,14 @@ export default function SettingsScreen({ lang, onLangChange, appInfo, onSettings
             <button
               type="button"
               className="btn btn-primary"
-              onClick={() => void api.openExternal(setupReleaseUrl)}
+              onClick={() =>
+                void api.openExternal(setupReleaseUrl).catch(() => {
+                  setUpdateStatusMsg({
+                    kind: 'err',
+                    text: t.autoUpdateCheckFailed,
+                  });
+                })
+              }
             >
               {t.autoUpdateDownload}
             </button>

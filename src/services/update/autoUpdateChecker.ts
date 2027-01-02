@@ -170,34 +170,37 @@ export function runSilentUpdateCheck(
 
   const generation = checkGeneration;
   const task = (async (): Promise<AppReleaseInfo | null> => {
-    const settings = await getAutoUpdateSettings();
-    if (generation !== checkGeneration) return null;
-    initializedFromDb = true;
-    if (snapshot.autoCheckOnLaunch !== settings.autoCheckOnLaunch) {
-      emit({ autoCheckOnLaunch: settings.autoCheckOnLaunch });
-    }
+    let emittedChecking = false;
+    try {
+      const settings = await getAutoUpdateSettings();
+      if (generation !== checkGeneration) return null;
+      initializedFromDb = true;
+      if (snapshot.autoCheckOnLaunch !== settings.autoCheckOnLaunch) {
+        emit({ autoCheckOnLaunch: settings.autoCheckOnLaunch });
+      }
 
-    const now = Date.now();
-    if (trigger !== 'manual') {
-      const lastFailureAt = readLastFailureAt();
-      if (lastFailureAt !== null && now >= lastFailureAt && now - lastFailureAt < FAILURE_BACKOFF_MS) {
+      const now = Date.now();
+      if (trigger !== 'manual') {
+        const lastFailureAt = readLastFailureAt();
+        if (lastFailureAt !== null && now >= lastFailureAt && now - lastFailureAt < FAILURE_BACKOFF_MS) {
+          return null;
+        }
+      }
+
+      const shouldCheck = shouldRunSilentCheck({
+        enabled: settings.autoCheckOnLaunch,
+        trigger,
+        lastSuccessCheckAt: settings.lastSuccessCheckAt,
+        now,
+        cooldownMs: COOLDOWN_MS,
+      });
+      if (!shouldCheck) {
         return null;
       }
-    }
 
-    const shouldCheck = shouldRunSilentCheck({
-      enabled: settings.autoCheckOnLaunch,
-      trigger,
-      lastSuccessCheckAt: settings.lastSuccessCheckAt,
-      now,
-      cooldownMs: COOLDOWN_MS,
-    });
-    if (!shouldCheck) {
-      return null;
-    }
+      emit({ checking: true });
+      emittedChecking = true;
 
-    emit({ checking: true });
-    try {
       const channel = await getUpdateChannel();
       const platform = resolveUpdatePlatform();
       let mirror = '';
@@ -264,7 +267,9 @@ export function runSilentUpdateCheck(
       return null;
     } finally {
       if (generation === checkGeneration) {
-        emit({ checking: false });
+        if (emittedChecking) {
+          emit({ checking: false });
+        }
         inFlightCheck = null;
       }
     }

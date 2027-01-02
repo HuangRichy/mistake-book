@@ -69,7 +69,28 @@ const MAX_IMAGE_FILE_BYTES = 30 * 1024 * 1024;
 const DEFAULT_OCR_MAX_LONG_EDGE = 3072;
 const MIN_OCR_MAX_LONG_EDGE = 256;
 const DEFAULT_PROGRESS_NOTIFICATION_ID = 20260402;
-const MAX_BASE64_OCR_CHARS = 45 * 1024 * 1024;
+const MAX_BASE64_OCR_CHARS = 28 * 1024 * 1024;
+const HEADER_NAME_RFC7230_PATTERN = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
+const STRICT_ASCII_HOSTNAME_PATTERN = /^[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?$/;
+const STALE_CACHE_SUBDIR_MAX_AGE_SEC = 30 * 60;
+const activeGlobalSuspendRequests: Set<number> = new Set<number>();
+let copyImageSeqCounter = 0;
+
+export function cancelAllActiveSuspendDelays(): void {
+  if (!canIUse('SystemCapability.ResourceSchedule.BackgroundTaskManager.TransientTask')) {
+    activeGlobalSuspendRequests.clear();
+    return;
+  }
+  const ids: number[] = Array.from(activeGlobalSuspendRequests.values());
+  activeGlobalSuspendRequests.clear();
+  for (const id of ids) {
+    try {
+      backgroundTaskManager.cancelSuspendDelay(id);
+    } catch (_err) {
+      // 忽略销毁时重复取消异常
+    }
+  }
+}
 
 function isValidSecretKey(key: string): boolean {
   return typeof key === 'string' && SECRET_KEY_PATTERN.test(key);
@@ -202,12 +223,148 @@ function extractBaseNameFromUri(rawUri: string): string {
 
 function ensureDirectoryExists(dirPath: string): void {
   try {
-    if (!fileIo.accessSync(dirPath)) {
-      fileIo.mkdirSync(dirPath, true);
+    if (fileIo.accessSync(dirPath)) {
+      return;
     }
   } catch (_e) {
-    fileIo.mkdirSync(dirPath, true);
+    // 目录不存在时继续创建
   }
+  try {
+    fileIo.mkdirSync(dirPath, true);
+  } catch (err) {
+    try {
+      if (fileIo.accessSync(dirPath)) {
+        return;
+      }
+    } catch (_recheckErr) {
+      // 忽略二次检查失败并抛出原始错误
+    }
+    throw err as Error;
+  }
+}
+
+function hasValidImageMagicBytes(bytes: Uint8Array, len: number): boolean {
+  if (len >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) {
+    return true; // JPEG
+  }
+  if (
+    len >= 8 &&
+    bytes[0] === 0x89 &&
+    bytes[1] === 0x50 &&
+    bytes[2] === 0x4e &&
+    bytes[3] === 0x47 &&
+    bytes[4] === 0x0d &&
+    bytes[5] === 0x0a &&
+    bytes[6] === 0x1a &&
+    bytes[7] === 0x0a
+  ) {
+    return true; // PNG
+  }
+  if (
+    len >= 12 &&
+    bytes[0] === 0x52 &&
+    bytes[1] === 0x49 &&
+    bytes[2] === 0x46 &&
+    bytes[3] === 0x46 &&
+    bytes[8] === 0x57 &&
+    bytes[9] === 0x45 &&
+    bytes[10] === 0x42 &&
+    bytes[11] === 0x50
+  ) {
+    return true; // WebP
+  }
+  if (
+    len >= 6 &&
+    bytes[0] === 0x47 &&
+    bytes[1] === 0x49 &&
+    bytes[2] === 0x46 &&
+    bytes[3] === 0x38 &&
+    (bytes[4] === 0x37 || bytes[4] === 0x39) &&
+    bytes[5] === 0x61
+  ) {
+    return true; // GIF
+  }
+  if (len >= 2 && bytes[0] === 0x42 && bytes[1] === 0x4d) {
+    return true; // BMP
+  }
+  if (
+    len >= 12 &&
+    bytes[4] === 0x66 &&
+    bytes[5] === 0x74 &&
+    bytes[6] === 0x79 &&
+    bytes[7] === 0x70
+  ) {
+    return true; // HEIC / HEIF / AVIF ISO BMFF ftyp
+  }
+  return false;
+}
+
+function removeDirectoryRecursiveSafe(dirPath: string): void {
+  try {
+    const entries: string[] = fileIo.listFileSync(dirPath);
+    for (const entry of entries) {
+      const childPath = `${dirPath}/${entry}`;
+      try {
+        const lstat = fileIo.lstatSync(childPath);
+        if (lstat.isDirectory() && !lstat.isSymbolicLink()) {
+          removeDirectoryRecursiveSafe(childPath);
+        } else {
+          fileIo.unlinkSync(childPath);
+        }
+      } catch (_entryErr) {
+        // 忽略单个条目删除失败
+      }
+    }
+    fileIo.rmdirSync(dirPath);
+  } catch (_err) {
+    // 忽略目录清理失败
+  }
+}
+
+export function sweepStaleCacheSubdirs(
+  ctx: common.UIAbilityContext,
+  maxAgeSec: number = STALE_CACHE_SUBDIR_MAX_AGE_SEC,
+): number {
+  let removed = 0;
+  const nowSec = Math.floor(Date.now() / 1000);
+  const effectiveMaxAge = Math.max(60, Math.floor(maxAgeSec));
+  const subdirs: string[] = [PICKED_PHOTOS_SUBDIR, SHARED_INCOMING_SUBDIR];
+  for (const subdir of subdirs) {
+    const rootPath = `${ctx.cacheDir}/${subdir}`;
+    try {
+      if (!fileIo.accessSync(rootPath)) {
+        continue;
+      }
+      const names: string[] = fileIo.listFileSync(rootPath);
+      for (const name of names) {
+        if (!name || name === '.' || name === '..' || name.includes('/') || name.includes('\\')) {
+          continue;
+        }
+        const childPath = `${rootPath}/${name}`;
+        try {
+          const lstat = fileIo.lstatSync(childPath);
+          if (lstat.isSymbolicLink()) {
+            fileIo.unlinkSync(childPath);
+            removed += 1;
+            continue;
+          }
+          if (nowSec - lstat.mtime >= effectiveMaxAge) {
+            if (lstat.isDirectory()) {
+              removeDirectoryRecursiveSafe(childPath);
+            } else {
+              fileIo.unlinkSync(childPath);
+            }
+            removed += 1;
+          }
+        } catch (_childErr) {
+          // 忽略单个子目录清理失败
+        }
+      }
+    } catch (_dirErr) {
+      // 忽略不存在或无法读取的目录
+    }
+  }
+  return removed;
 }
 
 function generateSafeBatchId(): string {
@@ -221,6 +378,12 @@ function generateSafeBatchId(): string {
     // 降级时间戳 ID
   }
   return `batch-${Date.now()}-${Math.floor(Math.random() * 100000)}`;
+}
+
+function makeShortRandomHex(): string {
+  return Math.floor(Math.random() * 0xffff)
+    .toString(16)
+    .padStart(4, '0');
 }
 
 export function copyImageUriToSandboxSubdir(
@@ -239,20 +402,23 @@ export function copyImageUriToSandboxSubdir(
   if (!safeBatch || !safeSubdir) {
     return null;
   }
+  copyImageSeqCounter += 1;
   const rawName = extractBaseNameFromUri(rawUri);
   const mimeType = inferImageMimeType(rawName || rawUri, explicitMime);
   const fallbackName = `photo_${String(index + 1).padStart(2, '0')}.${extensionForImageMime(mimeType)}`;
   const sanitized = sanitizeFileName(rawName, fallbackName);
   const hasImageExt = /\.(jpe?g|png|webp|heic|heif|gif|bmp)$/i.test(sanitized);
-  const finalName = hasImageExt
+  const baseFinalName = hasImageExt
     ? sanitized
     : `${sanitized}.${extensionForImageMime(mimeType)}`;
+  const finalName = `${copyImageSeqCounter}_${makeShortRandomHex()}_${baseFinalName}`;
 
   const targetDir = `${ctx.cacheDir}/${safeSubdir}/${safeBatch}`;
   ensureDirectoryExists(targetDir);
   const destPath = `${targetDir}/${finalName}`;
 
   let srcFile: fileIo.File | null = null;
+  let dstFile: fileIo.File | null = null;
   try {
     srcFile = fileIo.openSync(rawUri, fileIo.OpenMode.READ_ONLY);
     const stat = fileIo.statSync(srcFile.fd);
@@ -265,7 +431,34 @@ export function copyImageUriToSandboxSubdir(
       );
       return null;
     }
-    fileIo.copyFileSync(srcFile.fd, destPath);
+    const headerBuf = new ArrayBuffer(16);
+    const headerLen = fileIo.readSync(srcFile.fd, headerBuf, { offset: 0, length: 16 });
+    if (!hasValidImageMagicBytes(new Uint8Array(headerBuf), headerLen)) {
+      hilog.warn(LOG_DOMAIN, LOG_TAG, 'Rejected shared/picked URI due to invalid image magic bytes');
+      return null;
+    }
+    dstFile = fileIo.openSync(
+      destPath,
+      fileIo.OpenMode.CREATE | fileIo.OpenMode.READ_WRITE | fileIo.OpenMode.TRUNC,
+    );
+    const chunkSize = 64 * 1024;
+    const chunkBuf = new ArrayBuffer(chunkSize);
+    let offset = 0;
+    while (offset < MAX_IMAGE_FILE_BYTES) {
+      const nRead = fileIo.readSync(srcFile.fd, chunkBuf, { offset, length: chunkSize });
+      if (nRead <= 0) {
+        break;
+      }
+      if (offset + nRead > MAX_IMAGE_FILE_BYTES) {
+        throw new Error('Image exceeded maximum allowed byte size');
+      }
+      const outSlice = nRead === chunkBuf.byteLength ? chunkBuf : chunkBuf.slice(0, nRead);
+      fileIo.writeSync(dstFile.fd, outSlice);
+      offset += nRead;
+    }
+    if (offset <= 0) {
+      throw new Error('Empty image copy');
+    }
     const item: HarmonyPickedPhotoItem = {
       filePath: destPath,
       mimeType,
@@ -289,6 +482,13 @@ export function copyImageUriToSandboxSubdir(
     }
     return null;
   } finally {
+    if (dstFile !== null) {
+      try {
+        fileIo.closeSync(dstFile);
+      } catch (_closeDstErr) {
+        // 忽略关闭异常
+      }
+    }
     if (srcFile !== null) {
       try {
         fileIo.closeSync(srcFile);
@@ -312,7 +512,8 @@ function isPathInsideSandbox(ctx: common.UIAbilityContext, candidatePath: string
     normalized.includes('/../') ||
     normalized.endsWith('/..') ||
     normalized === '..' ||
-    normalized.includes('/./')
+    normalized.includes('/./') ||
+    normalized.endsWith('/.')
   ) {
     return false;
   }
@@ -320,25 +521,47 @@ function isPathInsideSandbox(ctx: common.UIAbilityContext, candidatePath: string
     normalizePathSlashes(ctx.cacheDir).replace(/\/$/, ''),
     normalizePathSlashes(ctx.filesDir).replace(/\/$/, ''),
   ];
-  let lexicalOk = false;
+  let matchedRoot = '';
   for (const root of allowedRoots) {
     if (root && normalized.startsWith(`${root}/`)) {
-      lexicalOk = true;
+      matchedRoot = root;
       break;
     }
   }
-  if (!lexicalOk) {
+  if (!matchedRoot) {
     return false;
   }
-  try {
-    const lstat = fileIo.lstatSync(normalized);
-    if (!lstat.isFile() || lstat.isSymbolicLink()) {
+  const relPart = normalized.slice(matchedRoot.length + 1);
+  if (!relPart) {
+    return false;
+  }
+  const segments = relPart.split('/');
+  let current = matchedRoot;
+  for (let i = 0; i < segments.length; i += 1) {
+    const seg = segments[i];
+    if (!seg || seg === '.' || seg === '..') {
       return false;
     }
-    return true;
-  } catch (_statErr) {
-    return false;
+    current = `${current}/${seg}`;
+    try {
+      const segStat = fileIo.lstatSync(current);
+      if (segStat.isSymbolicLink()) {
+        return false;
+      }
+      if (i < segments.length - 1) {
+        if (!segStat.isDirectory()) {
+          return false;
+        }
+      } else {
+        if (!segStat.isFile()) {
+          return false;
+        }
+      }
+    } catch (_statErr) {
+      return false;
+    }
   }
+  return true;
 }
 
 function stripDataUrlBase64(dataUrl: string): string {
@@ -693,6 +916,9 @@ function isRfc1918Ipv4Bytes(bytes: Uint8Array): boolean {
   if (o0 === 10) {
     return true;
   }
+  if (o0 === 100 && o1 >= 64 && o1 <= 127) {
+    return true; // 100.64.0.0/10 CGNAT / Tailscale
+  }
   if (o0 === 172 && o1 >= 16 && o1 <= 31) {
     return true;
   }
@@ -955,6 +1181,13 @@ function parseAndValidateHttpUrl(rawUrl: string): ParsedHttpUrl {
   }
 
   // 禁止回环域名、非标准进制 IPv4 绕过与回环/未指定/链路本地/云元数据 IPv4
+  if (
+    host.length > 253 ||
+    host.includes('..') ||
+    !STRICT_ASCII_HOSTNAME_PATTERN.test(host)
+  ) {
+    throw new Error('请求地址主机名格式无效');
+  }
   if (host === 'localhost' || host.endsWith('.localhost') || isSuspiciousNumericHost(host)) {
     throw new Error('已拦截访问本机回环或非标准数字主机地址的请求');
   }
@@ -1008,9 +1241,15 @@ function sanitizeStringHeaders(rawHeaders?: Record<string, string>): Record<stri
   const keys = Object.keys(rawHeaders);
   for (const key of keys) {
     const val = rawHeaders[key];
-    if (typeof key === 'string' && typeof val === 'string') {
-      out[key] = val;
+    if (
+      typeof key !== 'string' ||
+      typeof val !== 'string' ||
+      !HEADER_NAME_RFC7230_PATTERN.test(key) ||
+      /[\r\n\u0000]/.test(val)
+    ) {
+      continue;
     }
+    out[key] = val;
   }
   return out;
 }
@@ -1062,9 +1301,12 @@ function toRcpRequestHeaders(headers: Record<string, string>): rcp.RequestHeader
 }
 
 function isRfc1918OrPrivateHost(host: string): boolean {
+  if (host === 'localhost' || host.endsWith('.localhost')) {
+    return true;
+  }
   const v4Bytes = parseStrictIpv4Bytes(host);
   if (v4Bytes !== null) {
-    return isRfc1918Ipv4Bytes(v4Bytes);
+    return isRfc1918Ipv4Bytes(v4Bytes) || isBlockedIpv4Bytes(v4Bytes);
   }
   if (host.includes(':')) {
     const v6Bytes = parseIpv6ToBytes(host);
@@ -1072,12 +1314,12 @@ function isRfc1918OrPrivateHost(host: string): boolean {
       return false;
     }
     // fc00::/7 (IPv6 ULA 私有地址)
-    if ((v6Bytes[0] & 0xfe) === 0xfc) {
+    if ((v6Bytes[0] & 0xfe) === 0xfc || isBlockedIpv6Bytes(v6Bytes)) {
       return true;
     }
     const embeddedV4 = extractEmbeddedIpv4FromIpv6(v6Bytes);
     if (embeddedV4 !== null) {
-      return isRfc1918Ipv4Bytes(embeddedV4);
+      return isRfc1918Ipv4Bytes(embeddedV4) || isBlockedIpv4Bytes(embeddedV4);
     }
   }
   return false;
@@ -1241,6 +1483,7 @@ export class NativeHarmonyBridge {
   private shellHost: HarmonyShellHost | null = null;
   private notificationPermissionPrompted: boolean = false;
   private readonly activeSuspendRequests: Set<number> = new Set<number>();
+  private ocrQueueTail: Promise<void> = Promise.resolve();
   private readonly textEncoder: util.TextEncoder = new util.TextEncoder();
   private readonly textDecoder: util.TextDecoder = util.TextDecoder.create('utf-8', {
     fatal: false,
@@ -1249,6 +1492,25 @@ export class NativeHarmonyBridge {
 
   constructor(controller: webview.WebviewController) {
     this.controller = controller;
+  }
+
+  dispose(): void {
+    const ids: number[] = Array.from(this.activeSuspendRequests.values());
+    this.activeSuspendRequests.clear();
+    if (!canIUse('SystemCapability.ResourceSchedule.BackgroundTaskManager.TransientTask')) {
+      for (const id of ids) {
+        activeGlobalSuspendRequests.delete(id);
+      }
+      return;
+    }
+    for (const id of ids) {
+      activeGlobalSuspendRequests.delete(id);
+      try {
+        backgroundTaskManager.cancelSuspendDelay(id);
+      } catch (_err) {
+        // 忽略释放时重复取消异常
+      }
+    }
   }
 
   setShellHost(host: HarmonyShellHost | null): void {
@@ -1278,7 +1540,11 @@ export class NativeHarmonyBridge {
     const script =
       `(function(){if(typeof window.__MISTAKE_BOOK_HARMONY_EVENT__==='function'){` +
       `try{window.__MISTAKE_BOOK_HARMONY_EVENT__(${safeName},JSON.parse(${safePayloadArg}));}catch(_e){}}})();`;
-    this.controller.runJavaScript(script).catch((_e: BusinessError) => undefined);
+    try {
+      this.controller.runJavaScript(script).catch((_e: BusinessError) => undefined);
+    } catch (_syncErr) {
+      // 忽略 WebView 销毁期间同步调用异常
+    }
   }
 
   getPlatformInfo(): string {
@@ -1307,15 +1573,58 @@ export class NativeHarmonyBridge {
     if (parsed === null) {
       return;
     }
+    const clean: HarmonyLocaleConfigPayload = {};
     const loc = clampText(parsed.locale, 32);
     if (loc.length > 0) {
       this.currentLocale = loc;
+      clean.locale = loc;
     }
     const okTitle = clampText(parsed.defaultAlertOkTitle, 40);
     if (okTitle.length > 0) {
       this.defaultAlertOkTitle = okTitle;
+      clean.defaultAlertOkTitle = okTitle;
     }
-    this.shellHost?.onLocaleConfigChanged(parsed);
+    const saveTitle = clampText(parsed.defaultSaveButtonTitle, 40);
+    if (saveTitle.length > 0) {
+      clean.defaultSaveButtonTitle = saveTitle;
+    }
+    if (Array.isArray(parsed.tabTitles) && parsed.tabTitles.length === 3) {
+      clean.tabTitles = [
+        clampText(parsed.tabTitles[0], 32),
+        clampText(parsed.tabTitles[1], 32),
+        clampText(parsed.tabTitles[2], 32),
+      ];
+    }
+    if (parsed.tabTopBarCaches && typeof parsed.tabTopBarCaches === 'object' && !Array.isArray(parsed.tabTopBarCaches)) {
+      const sanitizedCaches: Record<string, HarmonySetTopBarPayload | null> = {};
+      const keys = Object.keys(parsed.tabTopBarCaches);
+      for (const k of keys) {
+        if (k !== '0' && k !== '1' && k !== '2') {
+          continue;
+        }
+        const entry = parsed.tabTopBarCaches[k];
+        if (entry === null || typeof entry !== 'object') {
+          sanitizedCaches[k] = null;
+          continue;
+        }
+        const cleanEntry: HarmonySetTopBarPayload = {};
+        if (Array.isArray(entry.leftItems)) {
+          cleanEntry.leftItems = sanitizeTopBarItems(entry.leftItems);
+        }
+        if (Array.isArray(entry.rightItems)) {
+          cleanEntry.rightItems = sanitizeTopBarItems(entry.rightItems);
+        }
+        if (entry.centerTitle !== undefined) {
+          cleanEntry.centerTitle = clampText(entry.centerTitle, MAX_TITLE_LEN);
+        }
+        if (entry.centerBadge !== undefined) {
+          cleanEntry.centerBadge = clampText(entry.centerBadge, 64);
+        }
+        sanitizedCaches[k] = cleanEntry;
+      }
+      clean.tabTopBarCaches = sanitizedCaches;
+    }
+    this.shellHost?.onLocaleConfigChanged(clean);
   }
 
   // ==================== 原生导航壳（顶栏 / 底栏 / 悬浮操作栏） ====================
@@ -1325,19 +1634,27 @@ export class NativeHarmonyBridge {
     if (payload === null) {
       return;
     }
+    const clean: HarmonySetTopBarPayload = {};
+    if (payload.tabIndex !== undefined && Number.isFinite(payload.tabIndex)) {
+      const idx = Math.floor(payload.tabIndex);
+      if (idx >= 0 && idx <= 2) {
+        clean.tabIndex = idx;
+      }
+    }
+    clean.cacheOnly = payload.cacheOnly === true;
     if (Array.isArray(payload.leftItems)) {
-      payload.leftItems = sanitizeTopBarItems(payload.leftItems);
+      clean.leftItems = sanitizeTopBarItems(payload.leftItems);
     }
     if (Array.isArray(payload.rightItems)) {
-      payload.rightItems = sanitizeTopBarItems(payload.rightItems);
+      clean.rightItems = sanitizeTopBarItems(payload.rightItems);
     }
     if (payload.centerTitle !== undefined) {
-      payload.centerTitle = clampText(payload.centerTitle, MAX_TITLE_LEN);
+      clean.centerTitle = clampText(payload.centerTitle, MAX_TITLE_LEN);
     }
     if (payload.centerBadge !== undefined) {
-      payload.centerBadge = clampText(payload.centerBadge, 64);
+      clean.centerBadge = clampText(payload.centerBadge, 64);
     }
-    this.shellHost?.onSetTopBar(payload);
+    this.shellHost?.onSetTopBar(clean);
   }
 
   hideTopBar(optionsJson: string): void {
@@ -1363,22 +1680,25 @@ export class NativeHarmonyBridge {
     if (payload === null) {
       return;
     }
+    const clean: HarmonyActionBarPayload = {
+      visible: payload.visible === true,
+    };
     if (payload.title !== undefined) {
-      payload.title = clampText(payload.title, MAX_TITLE_LEN);
+      clean.title = clampText(payload.title, MAX_TITLE_LEN);
     }
     if (payload.subtitle !== undefined) {
-      payload.subtitle = clampText(payload.subtitle, MAX_TITLE_LEN);
+      clean.subtitle = clampText(payload.subtitle, MAX_TITLE_LEN);
     }
     if (payload.buttonTitle !== undefined) {
-      payload.buttonTitle = clampText(payload.buttonTitle, 80);
+      clean.buttonTitle = clampText(payload.buttonTitle, 80);
     }
     if (Array.isArray(payload.actions)) {
-      payload.actions = sanitizeFloatingActions(payload.actions);
+      clean.actions = sanitizeFloatingActions(payload.actions);
     }
     if (Array.isArray(payload.subtitleMenu)) {
-      payload.subtitleMenu = sanitizeMenuOptions(payload.subtitleMenu);
+      clean.subtitleMenu = sanitizeMenuOptions(payload.subtitleMenu);
     }
-    this.shellHost?.onSetActionBar(payload);
+    this.shellHost?.onSetActionBar(clean);
   }
 
   // ==================== 原生弹窗 / 操作菜单 / Toast ====================
@@ -1958,7 +2278,10 @@ export class NativeHarmonyBridge {
           // 忽略单个文件清理失败
         }
       }
-      const res: GenericBridgeResponse = { ok: true, deletedCount };
+      const res: GenericBridgeResponse = {
+        ok: true,
+        deletedCount: deletedCount + sweepStaleCacheSubdirs(ctx, maxAgeSec),
+      };
       return JSON.stringify(res);
     } catch (err) {
       const e = err as BusinessError;
@@ -2000,9 +2323,15 @@ export class NativeHarmonyBridge {
 
       const connectTimeoutMs = clampTimeout(req.connectTimeout, 20000, 1000, 60000);
       const readTimeoutMs = clampTimeout(req.readTimeout, 60000, 1000, 180000);
+      let initialIsPrivate = false;
 
       for (let hop = 0; hop <= MAX_HTTP_REDIRECTS; hop += 1) {
         const parsedUrl = parseAndValidateHttpUrl(currentUrl);
+        if (hop === 0) {
+          initialIsPrivate = isRfc1918OrPrivateHost(parsedUrl.host);
+        } else if (!initialIsPrivate && isRfc1918OrPrivateHost(parsedUrl.host)) {
+          throw new Error('已拦截公网请求重定向至内网或保留地址');
+        }
         if (
           parsedUrl.scheme === 'http' &&
           hasAuthorizationHeader(currentHeaders) &&
@@ -2011,6 +2340,58 @@ export class NativeHarmonyBridge {
           throw new Error('禁止通过明文 http:// 向公网主机发送 Authorization 凭据');
         }
 
+        let responseAbortedForSize = false;
+        let receivedBytes = 0;
+        let activeReq: rcp.Request | null = null;
+        const activeSession = session;
+        const eventsHandler: rcp.HttpEventsHandler = {
+          onHeaderReceive: (headers: rcp.ResponseHeaders): void => {
+            if (!headers || typeof headers !== 'object') {
+              return;
+            }
+            let lenText: string | undefined = undefined;
+            const keys = Object.keys(headers);
+            for (const key of keys) {
+              if (key.toLowerCase() === 'content-length') {
+                const rawLen = (headers as Record<string, string | string[] | undefined>)[key];
+                lenText = Array.isArray(rawLen) ? rawLen[0] : rawLen;
+                break;
+              }
+            }
+            if (typeof lenText === 'string') {
+              const parsedLen = Number.parseInt(lenText.trim(), 10);
+              if (Number.isFinite(parsedLen) && parsedLen > MAX_HTTP_RESPONSE_BYTES) {
+                responseAbortedForSize = true;
+                if (activeSession !== null && activeReq !== null) {
+                  try {
+                    activeSession.cancel(activeReq);
+                  } catch (_cancelErr) {
+                    // 忽略取消异常
+                  }
+                }
+              }
+            }
+          },
+          onDataReceive: (incomingData: ArrayBuffer): number => {
+            const chunkLen = incomingData ? incomingData.byteLength : 0;
+            receivedBytes += chunkLen;
+            if (receivedBytes > MAX_HTTP_RESPONSE_BYTES) {
+              responseAbortedForSize = true;
+              if (activeSession !== null && activeReq !== null) {
+                try {
+                  activeSession.cancel(activeReq);
+                } catch (_cancelErr) {
+                  // 忽略取消异常
+                }
+              }
+              return 0;
+            }
+            return chunkLen;
+          },
+        };
+        const tracingCfg: rcp.TracingConfiguration = {
+          httpEventsHandler: eventsHandler,
+        };
         const transferCfg: rcp.TransferConfiguration = {
           autoRedirect: false,
           timeout: {
@@ -2020,6 +2401,7 @@ export class NativeHarmonyBridge {
         };
         const reqCfg: rcp.Configuration = {
           transfer: transferCfg,
+          tracing: tracingCfg,
         };
         const rcpReq = new rcp.Request(
           parsedUrl.normalizedUrl,
@@ -2030,8 +2412,12 @@ export class NativeHarmonyBridge {
           undefined,
           reqCfg,
         );
+        activeReq = rcpReq;
 
         const resp = await session.fetch(rcpReq);
+        if (responseAbortedForSize) {
+          throw new Error('HTTP 响应体积超过 20 MB 安全上限');
+        }
         const headerMap: Record<string, string> = {};
         if (resp.headers && typeof resp.headers === 'object') {
           const respHeaders = resp.headers as Record<string, string | string[] | undefined>;
@@ -2063,6 +2449,9 @@ export class NativeHarmonyBridge {
           }
           const nextRawUrl = resolveRedirectUrl(parsedUrl, locationHeader);
           const nextParsed = parseAndValidateHttpUrl(nextRawUrl);
+          if (!initialIsPrivate && isRfc1918OrPrivateHost(nextParsed.host)) {
+            throw new Error('已拦截公网请求重定向至内网或保留地址');
+          }
           if (
             nextParsed.origin !== parsedUrl.origin ||
             (parsedUrl.scheme === 'https' && nextParsed.scheme === 'http')
@@ -2093,6 +2482,9 @@ export class NativeHarmonyBridge {
         } else {
           const textVal = resp.toString();
           dataStr = textVal !== null ? textVal : '';
+          if (dataStr.length > MAX_HTTP_RESPONSE_BYTES) {
+            throw new Error('HTTP 响应体积超过 20 MB 安全上限');
+          }
         }
 
         const okRes: NativeHttpResponse = {
@@ -2240,6 +2632,7 @@ export class NativeHarmonyBridge {
     }
 
     const aliasBytes: Uint8Array = this.textEncoder.encodeInto(key);
+    let rawSecretBytes: Uint8Array | null = null;
     let copiedSecret: Uint8Array | null = null;
     try {
       const query: asset.AssetMap = new Map<asset.Tag, asset.Value>();
@@ -2263,6 +2656,7 @@ export class NativeHarmonyBridge {
         };
         return JSON.stringify(empty);
       }
+      rawSecretBytes = rawVal;
       copiedSecret = new Uint8Array(rawVal.byteLength);
       copiedSecret.set(rawVal);
       const decoded = this.textDecoder.decodeToString(copiedSecret);
@@ -2294,6 +2688,9 @@ export class NativeHarmonyBridge {
       };
       return JSON.stringify(fail);
     } finally {
+      if (rawSecretBytes !== null) {
+        zeroOutBytes(rawSecretBytes);
+      }
       if (copiedSecret !== null) {
         zeroOutBytes(copiedSecret);
       }
@@ -2482,6 +2879,7 @@ export class NativeHarmonyBridge {
         backgroundTaskManager.requestSuspendDelay(safeReason, () => {
           if (capturedId >= 0) {
             this.activeSuspendRequests.delete(capturedId);
+            activeGlobalSuspendRequests.delete(capturedId);
             try {
               backgroundTaskManager.cancelSuspendDelay(capturedId);
             } catch (_cancelErr) {
@@ -2491,6 +2889,7 @@ export class NativeHarmonyBridge {
         });
       capturedId = delayInfo.requestId;
       this.activeSuspendRequests.add(capturedId);
+      activeGlobalSuspendRequests.add(capturedId);
       const okRes: HarmonyBackgroundTaskResponse = {
         supported: true,
         ok: true,
@@ -2529,6 +2928,7 @@ export class NativeHarmonyBridge {
     }
     const id = Math.floor(requestId);
     this.activeSuspendRequests.delete(id);
+    activeGlobalSuspendRequests.delete(id);
     if (!canIUse('SystemCapability.ResourceSchedule.BackgroundTaskManager.TransientTask')) {
       const unsupported: HarmonyBackgroundTaskResponse = {
         supported: false,
@@ -2671,6 +3071,20 @@ export class NativeHarmonyBridge {
   // ==================== CoreVisionKit 高分 OCR（@kit.CoreVisionKit + @kit.ImageKit） ====================
 
   async recognizeTextLayout(payloadJson?: string): Promise<string> {
+    let result = '';
+    const run = async (): Promise<void> => {
+      result = await this.recognizeTextLayoutInternal(payloadJson);
+    };
+    const next = this.ocrQueueTail.then(run, run);
+    this.ocrQueueTail = next.then(
+      () => undefined,
+      () => undefined,
+    );
+    await next;
+    return result;
+  }
+
+  private async recognizeTextLayoutInternal(payloadJson?: string): Promise<string> {
     const startMs = Date.now();
     const emptyRes: HarmonyOcrResponse = {
       supported: false,
@@ -2702,7 +3116,7 @@ export class NativeHarmonyBridge {
         if (!ctx) {
           return JSON.stringify(emptyRes);
         }
-        const safePath = req.filePath.trim();
+        const safePath = normalizePathSlashes(req.filePath.trim());
         if (!isPathInsideSandbox(ctx, safePath)) {
           const rejected: HarmonyOcrResponse = {
             supported: true,
@@ -2712,6 +3126,10 @@ export class NativeHarmonyBridge {
             error: 'Image path outside app sandbox',
           };
           return JSON.stringify(rejected);
+        }
+        const fileStat = fileIo.lstatSync(safePath);
+        if (!fileStat.isFile() || fileStat.isSymbolicLink() || fileStat.size <= 0 || fileStat.size > MAX_IMAGE_FILE_BYTES) {
+          return JSON.stringify(emptyRes);
         }
         imageSource = image.createImageSource(safePath);
       } else {
