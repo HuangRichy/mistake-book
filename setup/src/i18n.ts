@@ -3,7 +3,7 @@ export type Lang = 'zh' | 'en';
 export const dict = {
   zh: {
     appName: '错题本安装助手',
-    appSub: 'MistakeBook Setup · MIT',
+    appSub: 'MistakeBook Setup',
     navSetup: '一键安装',
     navDevices: '我的设备',
     navSettings: '设置',
@@ -172,10 +172,15 @@ export const dict = {
       `检测到手机端新版 ${remote}（当前 ${current}），是否改为安装新版？`,
     autoUpdateInstallNew: '安装新版',
     autoUpdateKeepCurrent: '继续当前版本',
+    minimizeToTrayLabel: '关闭窗口时隐藏到系统托盘（默认关闭）',
+    autoUpdateOpenFallbackCopied: (url: string) =>
+      `未能自动打开浏览器，已复制下载链接到剪贴板：${url}`,
+    autoUpdateOpenFallbackFailed: (url: string) =>
+      `未能自动打开浏览器，请手动复制访问：${url}`,
   },
   en: {
     appName: 'MistakeBook Setup',
-    appSub: 'MIT Edition',
+    appSub: 'MistakeBook Setup',
     navSetup: 'Install',
     navDevices: 'Devices',
     navSettings: 'Settings',
@@ -344,5 +349,10 @@ export const dict = {
       `A newer mobile build ${remote} is available (current: ${current}). Install the new version instead?`,
     autoUpdateInstallNew: 'Install new version',
     autoUpdateKeepCurrent: 'Keep current',
+    minimizeToTrayLabel: 'Hide to system tray on close (off by default)',
+    autoUpdateOpenFallbackCopied: (url: string) =>
+      `Could not open browser automatically. Download link copied to clipboard: ${url}`,
+    autoUpdateOpenFallbackFailed: (url: string) =>
+      `Could not open browser automatically. Please visit manually: ${url}`,
   },
 } as const;

@@ -340,7 +340,10 @@ const USBMUX_CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 const DEVICE_RPC_TIMEOUT: Duration = Duration::from_secs(15);
 
 #[tauri::command]
-pub async fn phones() -> CmdResult<Vec<PhoneView>> {
+pub async fn phones(state: State<'_, Arc<AppState>>) -> CmdResult<Vec<PhoneView>> {
+    if state.is_exiting.load(Ordering::SeqCst) {
+        return Ok(Vec::new());
+    }
     let mut mux = tokio::time::timeout(USBMUX_CONNECT_TIMEOUT, UsbmuxdConnection::default())
         .await
         .map_err(|_| ApiError::usbmuxd(usbmuxd_missing_msg()))?
@@ -876,10 +879,17 @@ pub fn get_settings() -> AppSettings {
 }
 
 #[tauri::command]
-pub async fn update_settings(settings: AppSettings) -> CmdResult<()> {
+pub async fn update_settings(
+    state: State<'_, Arc<AppState>>,
+    settings: AppSettings,
+) -> CmdResult<()> {
     let prev_anisette = normalize_anisette_url_for_compare(&load_settings().anisette_url);
     save_settings(&settings).map_err(ApiError::msg)?;
-    let next_anisette = normalize_anisette_url_for_compare(&load_settings().anisette_url);
+    let saved = load_settings();
+    state
+        .minimize_to_tray
+        .store(saved.minimize_to_tray, Ordering::SeqCst);
+    let next_anisette = normalize_anisette_url_for_compare(&saved.anisette_url);
     if prev_anisette != next_anisette {
         log::info!("Anisette server URL changed; resetting cached Anisette state.");
         let _ = clear_anisette_cache_store();
@@ -1475,6 +1485,23 @@ async fn clear_clipboard_if_hash_matches_async(
     })
     .await
     .unwrap_or(false)
+}
+
+/// 进程退出前非阻塞中止仍在等待的 2FA / 证书确认弹窗，并释放已登录会话句柄（避免 UI 线程 blocking_lock 死锁）。
+pub fn abort_pending_interactive_requests_on_exit(state: &Arc<AppState>) {
+    if let Ok(mut guard) = state.twofa_tx.try_lock()
+        && let Some((_, tx)) = guard.take()
+    {
+        let _ = tx.send(TwoFactorCallbackResponse::Abort);
+    }
+    if let Ok(mut guard) = state.cert_revoke_tx.try_lock()
+        && let Some((_, tx)) = guard.take()
+    {
+        let _ = tx.send(None);
+    }
+    if let Ok(mut guard) = state.auth.try_lock() {
+        *guard = None;
+    }
 }
 
 /// 进程退出（托盘「完全退出」或 `RunEvent::Exit`）前在全局剪贴板同步互斥锁内清空尚未过期的敏感配对内容，

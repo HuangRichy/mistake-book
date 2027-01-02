@@ -12,11 +12,10 @@ import {
 import FriendlyErrorBox from './components/FriendlyErrorBox';
 import { dict, type Lang } from './i18n';
 import { evaluateSetupDualUpdate } from './utils/autoUpdatePolicy';
+import { openOfficialReleaseUrl, resolveOfficialReleaseUrl } from './utils/openReleaseLink';
 import SetupScreen from './screens/Setup';
 import DevicesScreen from './screens/Devices';
 import SettingsScreen from './screens/Settings';
-
-const OFFICIAL_RELEASE_PREFIX = 'https://github.com/HuangRichy/mistake-book/releases/';
 
 type Tab = 'setup' | 'devices' | 'settings';
 export type InstallSource = 'setup' | 'devices';
@@ -64,6 +63,7 @@ export default function App() {
   });
   const [appInfo, setAppInfo] = useState<AppInfo | null>(null);
   const [account, setAccount] = useState<AccountView | null>(null);
+  const [minimizeToTray, setMinimizeToTray] = useState(false);
   const [settingsVersion, setSettingsVersion] = useState(0);
   const [recordsVersion, setRecordsVersion] = useState(0);
 
@@ -87,6 +87,10 @@ export default function App() {
   const [setupUpdateBanner, setSetupUpdateBanner] = useState<{
     target: DualUpdateTarget;
     settings: AppSettings;
+  } | null>(null);
+  const [updateBannerNotice, setUpdateBannerNotice] = useState<{
+    kind: 'ok' | 'err';
+    text: string;
   } | null>(null);
 
   const t = dict[lang];
@@ -140,6 +144,21 @@ export default function App() {
     },
     [clearCertRevoke]
   );
+
+  useEffect(() => {
+    let active = true;
+    api
+      .getSettings()
+      .then((s) => {
+        if (active) {
+          setMinimizeToTray(Boolean(s.minimize_to_tray));
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [settingsVersion]);
 
   useEffect(() => {
     api.appInfo().then(setAppInfo).catch(() => {});
@@ -201,7 +220,7 @@ export default function App() {
           if (cancelled || !settings.auto_check_updates) return;
           const res = await api.checkUpdates(settings.update_channel, 8000);
           if (cancelled || !res.setup) return;
-          if (!res.setup.release_url.startsWith(OFFICIAL_RELEASE_PREFIX)) return;
+          const safeUrl = resolveOfficialReleaseUrl(res.setup.release_url);
           const evalRes = evaluateSetupDualUpdate({
             currentSetupVersion: appInfo.version,
             remoteSetupVersion: res.setup.tag,
@@ -211,7 +230,11 @@ export default function App() {
             channel: settings.update_channel,
           });
           if (evalRes.setupUpdate.shouldPrompt) {
-            setSetupUpdateBanner({ target: res.setup, settings });
+            setSetupUpdateBanner({
+              target: { ...res.setup, release_url: safeUrl },
+              settings,
+            });
+            setUpdateBannerNotice(null);
           }
         } catch {
           // 静默不打扰原则：断网、超时或限流时绝不弹窗或报错
@@ -227,14 +250,34 @@ export default function App() {
   const handleIgnoreSetupUpdate = async () => {
     const current = setupUpdateBanner;
     setSetupUpdateBanner(null);
+    setUpdateBannerNotice(null);
     if (!current) return;
     try {
+      const latest = await api.getSettings().catch(() => current.settings);
       await api.updateSettings({
-        ...current.settings,
+        ...latest,
         ignored_setup_version: current.target.tag,
       });
     } catch {
       // ignore
+    }
+  };
+
+  const handleDownloadSetupUpdate = async () => {
+    if (!setupUpdateBanner) return;
+    const result = await openOfficialReleaseUrl(setupUpdateBanner.target.release_url);
+    if (result.status === 'opened') {
+      setUpdateBannerNotice(null);
+    } else if (result.status === 'copied') {
+      setUpdateBannerNotice({
+        kind: 'ok',
+        text: t.autoUpdateOpenFallbackCopied(result.url),
+      });
+    } else {
+      setUpdateBannerNotice({
+        kind: 'err',
+        text: t.autoUpdateOpenFallbackFailed(result.url),
+      });
     }
   };
 
@@ -321,20 +364,32 @@ export default function App() {
           <p>{t.appSub}{appInfo ? ` · v${appInfo.version}` : ''}</p>
         </div>
 
-        <button className={`nav-btn ${tab === 'setup' ? 'active' : ''}`} onClick={() => setTab('setup')}>
+        <button
+          type="button"
+          className={`nav-btn ${tab === 'setup' ? 'active' : ''}`}
+          onClick={() => setTab('setup')}
+        >
           <IconInstall />
           <span>{t.navSetup}</span>
         </button>
-        <button className={`nav-btn ${tab === 'devices' ? 'active' : ''}`} onClick={() => setTab('devices')}>
+        <button
+          type="button"
+          className={`nav-btn ${tab === 'devices' ? 'active' : ''}`}
+          onClick={() => setTab('devices')}
+        >
           <IconPhone />
           <span>{t.navDevices}</span>
         </button>
-        <button className={`nav-btn ${tab === 'settings' ? 'active' : ''}`} onClick={() => setTab('settings')}>
+        <button
+          type="button"
+          className={`nav-btn ${tab === 'settings' ? 'active' : ''}`}
+          onClick={() => setTab('settings')}
+        >
           <IconSettings />
           <span>{t.navSettings}</span>
         </button>
 
-        <div className="sidebar-footer">{t.trayNote}</div>
+        {minimizeToTray && <div className="sidebar-footer">{t.trayNote}</div>}
       </aside>
 
       <main className="main">
@@ -350,12 +405,7 @@ export default function App() {
               <button
                 type="button"
                 className="btn btn-primary"
-                onClick={() => {
-                  const url = setupUpdateBanner.target.release_url;
-                  if (url.startsWith(OFFICIAL_RELEASE_PREFIX)) {
-                    void api.openExternal(url).catch(() => undefined);
-                  }
-                }}
+                onClick={() => void handleDownloadSetupUpdate()}
               >
                 {t.autoUpdateDownload}
               </button>
@@ -367,6 +417,13 @@ export default function App() {
                 {t.autoUpdateIgnore}
               </button>
             </div>
+            {updateBannerNotice && (
+              <div
+                className={`update-fallback-note ${updateBannerNotice.kind === 'err' ? 'is-error' : ''}`}
+              >
+                {updateBannerNotice.text}
+              </div>
+            )}
           </div>
         )}
         {/* 同时保持 SetupScreen 与 DevicesScreen 挂载，切换标签页时不丢失安装与续签进度 */}
@@ -400,6 +457,7 @@ export default function App() {
             lang={lang}
             onLangChange={changeLang}
             appInfo={appInfo}
+            onMinimizeToTrayChange={setMinimizeToTray}
             onSettingsSaved={() => setSettingsVersion((v) => v + 1)}
           />
         )}

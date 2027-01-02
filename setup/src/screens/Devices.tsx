@@ -238,20 +238,21 @@ export default function DevicesScreen({
 
   return (
     <div className="stack">
-      <div className="between">
-        <h2 style={{ fontSize: 18 }}>{t.devicesTitle}</h2>
-        <button className="btn" onClick={() => void load()} disabled={anyInstallBusy}>
-          {t.refresh}
-        </button>
-      </div>
-
-      {error && <FriendlyErrorBox error={error} lang={lang} />}
-      {notice && <div className="banner banner-ok">{notice}</div>}
+      <section className="card stack-head">
+        <div className="card-head">
+          <h2 className="page-title">{t.devicesTitle}</h2>
+          <button className="btn" onClick={() => void load()} disabled={anyInstallBusy}>
+            {t.refresh}
+          </button>
+        </div>
+        {error && <FriendlyErrorBox error={error} lang={lang} />}
+        {notice && <div className="banner banner-ok">{notice}</div>}
+      </section>
 
       {records.length === 0 ? (
-        <div className="card">
+        <section className="card">
           <p className="muted">{t.devicesEmpty}</p>
-        </div>
+        </section>
       ) : (
         records.map((rec) => {
           const totalDays = rec.paid_team ? 365 : 7;
