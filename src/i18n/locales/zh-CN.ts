@@ -1133,6 +1133,8 @@ const zhCN = {
   'signing.mirrorPlaceholder': '例如 https://gh-proxy.com/',
   'signing.loopbackIpLabel': '本机回环 IP 地址',
   'signing.saveAdvancedBtn': '保存高级配置',
+  'signing.resetAnisetteBtn': '重置 Apple 登录缓存',
+  'signing.resetAnisetteResetting': '正在重置…',
 
   // Signing Notices & Alerts
   'signing.notice.needAppleIdPass': '请填写完整的 Apple ID 邮箱与密码。',
@@ -1217,6 +1219,9 @@ const zhCN = {
   'signingService.errAnisette': 'Anisette 验证服务异常，请稍后重试或在「高级」中切换 Anisette 节点。',
   'signingService.errGeneric': '操作失败，请稍后重试',
   'signingService.errNoCachedIpa': '该应用未缓存原 IPA 文件，请重新从「文件」选择原 IPA 安装。',
+  'signing.notice.anisetteResetOk': 'Apple 登录缓存已重置，下次登录将重新初始化认证状态。',
+  'signing.notice.anisetteResetFailed': '重置 Apple 登录缓存失败，请稍后重试。',
+  'signingService.errResetAnisette': '重置 Apple 登录缓存失败',
   'signingService.errInvalidUrl': '下载地址未通过官方 GitHub 安全校验，已拒绝下载。',
   'signingService.reminder48hTitle': '错题本签名将于 2 天后到期',
   'signingService.reminder48hBody': '请打开错题本检查续签准备状态并点按「安装」，防止签名过期后无法打开。',

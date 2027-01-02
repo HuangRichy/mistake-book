@@ -1135,6 +1135,8 @@ const zhTW: Record<TranslationKey, string> = {
   'signing.mirrorPlaceholder': '例如 https://gh-proxy.com/',
   'signing.loopbackIpLabel': '本機迴路 IP 位址',
   'signing.saveAdvancedBtn': '儲存進階設定',
+  'signing.resetAnisetteBtn': '重設 Apple 登入快取',
+  'signing.resetAnisetteResetting': '正在重設…',
 
   // Signing Notices & Alerts
   'signing.notice.needAppleIdPass': '請填寫完整的 Apple ID 電子郵件與密碼。',
@@ -1219,6 +1221,9 @@ const zhTW: Record<TranslationKey, string> = {
   'signingService.errAnisette': 'Anisette 驗證服務異常，請稍後重試或在「進階」中切換 Anisette 節點。',
   'signingService.errGeneric': '操作失敗，請稍後重試',
   'signingService.errNoCachedIpa': '此應用程式未快取原 IPA 檔案，請重新從「檔案」選取原 IPA 安裝。',
+  'signing.notice.anisetteResetOk': 'Apple 登入快取已重設，下次登入將重新初始化驗證狀態。',
+  'signing.notice.anisetteResetFailed': '重設 Apple 登入快取失敗，請稍後重試。',
+  'signingService.errResetAnisette': '重設 Apple 登入快取失敗',
   'signingService.errInvalidUrl': '下載網址未通過官方 GitHub 安全驗證，已拒絕下載。',
   'signingService.reminder48hTitle': '錯題本簽章將於 2 天後到期',
   'signingService.reminder48hBody': '請開啟錯題本檢查續簽準備狀態並點選「安裝」，避免簽章過期後無法開啟。',

@@ -13,7 +13,7 @@ crate-type = ["staticlib", "rlib"]
 
 [dependencies]
 # MIT-licensed signing and Apple developer portal client (without desktop keyring crate for iOS compatibility)
-isideload = { version = "0.6.0", default-features = false, features = ["install", "tokio-mt"] }
+isideload = { version = "1.0.4", default-features = false, features = ["install", "tokio-mt"] }
 # MIT-licensed iOS lockdownd / misagent / afc / installation_proxy over TCP loopback (10.7.0.1)
 idevice = { version = "0.1.68", default-features = false, features = ["ring", "tcp", "afc", "installation_proxy", "misagent"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "tls12", "std"] }

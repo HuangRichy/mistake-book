@@ -1085,7 +1085,6 @@ where
         session.sideloader.sign_app(
             normalized_input,
             Some(team.clone()),
-            false,
             Some(sign_progress),
             None,
             Some(&udid),
@@ -1376,7 +1375,6 @@ where
         session.sideloader.sign_app(
             app_dir,
             Some(team.clone()),
-            false,
             Some(sign_progress),
             None,
             Some(&udid),

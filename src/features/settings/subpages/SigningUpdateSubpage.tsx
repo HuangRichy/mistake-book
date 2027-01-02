@@ -159,6 +159,7 @@ export function SigningUpdateSubpage({ onBack }: SigningUpdateSubpageProps) {
   const [mirrorDraft, setMirrorDraft] = useState('');
   const [loopbackIpDraft, setLoopbackIpDraft] = useState(DEFAULT_SELF_SIGNING_CONFIG.loopbackIp);
   const [savingAdvanced, setSavingAdvanced] = useState(false);
+  const [resettingAnisetteCache, setResettingAnisetteCache] = useState(false);
 
   const refreshStatus = useCallback(async () => {
     if (mountedRef.current) {
@@ -778,6 +779,31 @@ export function SigningUpdateSubpage({ onBack }: SigningUpdateSubpageProps) {
     } finally {
       if (mountedRef.current) {
         setSavingAdvanced(false);
+      }
+    }
+  };
+
+  const handleResetAnisetteCache = async () => {
+    if (!isNativeIOS || resettingAnisetteCache) return;
+    setResettingAnisetteCache(true);
+    setNotice(null);
+    try {
+      await selfSigningService.resetAnisetteCache();
+      if (!mountedRef.current) return;
+      setNotice({ type: 'success', text: i18nT('signing.notice.anisetteResetOk') });
+    } catch (err) {
+      if (mountedRef.current) {
+        setNotice({
+          type: 'error',
+          text:
+            err instanceof Error
+              ? err.message
+              : i18nT('signing.notice.anisetteResetFailed'),
+        });
+      }
+    } finally {
+      if (mountedRef.current) {
+        setResettingAnisetteCache(false);
       }
     }
   };
@@ -2056,6 +2082,23 @@ export function SigningUpdateSubpage({ onBack }: SigningUpdateSubpageProps) {
                 >
                   {savingAdvanced && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
                   <span>{t('signing.saveAdvancedBtn')}</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={!isNativeIOS || isBusy || resettingAnisetteCache}
+                  onClick={() => void handleResetAnisetteCache()}
+                  className="lg-pill-btn min-h-[40px] w-full px-4 text-[13.5px] font-medium"
+                >
+                  {resettingAnisetteCache ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <RefreshCw className="h-3.5 w-3.5" />
+                  )}
+                  <span>
+                    {resettingAnisetteCache
+                      ? t('signing.resetAnisetteResetting')
+                      : t('signing.resetAnisetteBtn')}
+                  </span>
                 </button>
               </div>
             </div>

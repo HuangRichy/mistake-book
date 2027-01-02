@@ -1664,6 +1664,35 @@ final class SelfSignerRuntime: @unchecked Sendable {
         }
     }
 
+    func resetAnisetteCache() async throws -> Int {
+        ensureInitialized()
+        var removedCount = 0
+        #if canImport(MistakeBookSigner)
+        let data = try await runOnWorker { () -> Data in
+            let ptr = mb_signer_reset_anisette_cache()
+            return try self.decodeEnvelopeData(ptr)
+        }
+        if let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+           let count = json["removedCount"] as? Int {
+            removedCount += count
+        }
+        #endif
+        let cacheDir = PairingFileStore.cacheDirectory
+        let fileNames = ["adi.pb", "anisette_state", "ani_state", "ani_state_2", "ani_state_3"]
+        for dir in [cacheDir, cacheDir.appendingPathComponent("anisette", isDirectory: true)] {
+            for name in fileNames {
+                let candidate = dir.appendingPathComponent(name)
+                if let vals = try? candidate.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey]),
+                   vals.isSymbolicLink != true, vals.isRegularFile == true {
+                    if (try? FileManager.default.removeItem(at: candidate)) != nil {
+                        removedCount += 1
+                    }
+                }
+            }
+        }
+        return removedCount
+    }
+
     func clearPreparedPackage() async throws {
         ensureInitialized()
         let cachePath = PairingFileStore.cacheDirectory.path
@@ -2617,6 +2646,17 @@ extension NativeIOSKitPlugin {
             do {
                 try await SelfSignerRuntime.shared.appleSignOut()
                 call.resolve(["signedOut": true])
+            } catch {
+                Self.rejectCall(call, error: error)
+            }
+        }
+    }
+
+    @objc public func resetAnisetteCache(_ call: CAPPluginCall) {
+        Task {
+            do {
+                let removed = try await SelfSignerRuntime.shared.resetAnisetteCache()
+                call.resolve(["cleared": true, "removedCount": removed])
             } catch {
                 Self.rejectCall(call, error: error)
             }

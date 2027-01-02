@@ -49,6 +49,7 @@ public class NativeIOSKitPlugin: CAPPlugin, CAPBridgedPlugin {
         CAPPluginMethod(name: "appleSignIn", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "submit2FA", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "appleSignOut", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "resetAnisetteCache", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "prepareRenewalOrUpdate", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "installPreparedPackage", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "clearPreparedPackage", returnType: CAPPluginReturnPromise),

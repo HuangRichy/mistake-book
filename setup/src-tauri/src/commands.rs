@@ -3,8 +3,9 @@ use crate::release::{self, ReleaseInfo};
 use crate::state::{
     ActiveOperation, AppSettings, AppState, AuthSession, BUNDLE_ID, DEFAULT_ANISETTE_NODES,
     DEFAULT_ANISETTE_V3_URL, DeviceRecord, GITHUB_REPO, KEYRING_SERVICE,
-    atomic_write_exported_file, data_dir, load_records, load_settings, now_unix, put_record,
-    remove_record, save_settings, update_record_pairing,
+    atomic_write_exported_file, data_dir, has_anisette_cache, load_records, load_settings,
+    now_unix, put_record, remove_record, reset_anisette_cache as clear_anisette_cache_store,
+    run_anisette_schema_migration_if_needed, save_settings, update_record_pairing,
 };
 use idevice::amfi::AmfiClient;
 use idevice::lockdown::LockdownClient;
@@ -12,7 +13,7 @@ use idevice::provider::IdeviceProvider;
 use idevice::usbmuxd::{Connection, UsbmuxdAddr, UsbmuxdConnection};
 use idevice::{IdeviceError, IdeviceService};
 use isideload::{
-    anisette::remote_v3::{ANISETTE_STATE_KEY, RemoteV3AnisetteProvider},
+    anisette::remote_v3::RemoteV3AnisetteProvider,
     auth::apple_account::{
         AppleAccount, TrustedNumber, TwoFactorCallbackParams, TwoFactorCallbackResponse,
     },
@@ -70,6 +71,49 @@ impl ApiError {
 
 type CmdResult<T> = Result<T, ApiError>;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LoginRetryKind {
+    AnisetteDirty,
+    Auth20970,
+}
+
+fn classify_login_retry_reason(err_text: &str) -> Option<LoginRetryKind> {
+    let lower = err_text.to_ascii_lowercase();
+    if lower.contains("-20209")
+        || lower.contains("-22406")
+        || lower.contains("account has been locked")
+        || lower.contains("abort")
+        || lower.contains("cancel")
+        || lower.contains("已取消")
+        || lower.contains("timed out")
+        || lower.contains("timeout")
+        || lower.contains("超时")
+    {
+        return None;
+    }
+    if lower.contains("-22410")
+        || lower.contains("-22421")
+        || lower.contains("provisioning")
+        || lower.contains("adi.pb")
+        || lower.contains("adi_pb")
+        || lower.contains("md-lu")
+        || lower.contains("x-apple-i-md")
+        || lower.contains("hsc == 434")
+        || lower.contains("resync failed")
+        || lower.contains("anisette")
+    {
+        return Some(LoginRetryKind::AnisetteDirty);
+    }
+    if lower.contains("-20970") {
+        return Some(LoginRetryKind::Auth20970);
+    }
+    None
+}
+
+fn normalize_anisette_url_for_compare(url: &str) -> String {
+    url.trim().trim_end_matches('/').to_ascii_lowercase()
+}
+
 /// 单一互斥状态机 RAII 守卫：统一互斥 sign_in / sign_out / install，彻底消除双锁 TOCTOU 窗口
 struct ActiveOperationGuard {
     state: Arc<AppState>,
@@ -114,6 +158,7 @@ fn op_busy_error(current: ActiveOperation) -> ApiError {
         }
         ActiveOperation::SigningOut => ApiError::msg("正在切换账户中，请稍后再试。"),
         ActiveOperation::Pairing => ApiError::msg("正在执行设备配对或凭证操作，请等待完成后再试。"),
+        ActiveOperation::Clearing => ApiError::msg("正在重置登录缓存中，请稍后再试。"),
     }
 }
 
@@ -135,15 +180,19 @@ fn humanize_sideload_error(raw: &str) -> String {
     if lower.contains("7460") || lower.contains("maximum number of certificates") {
         return "该 Apple ID 的开发证书数量已达上限（最多 2 个），且未确认撤销旧证书，已取消本次安装。".into();
     }
-    if lower.contains("bad credentials")
+    if lower.contains("account has been locked") || lower.contains("-20209") {
+        return "该 Apple ID 已被苹果临时锁定，请前往 iforgot.apple.com 解锁后再登录。".into();
+    }
+    if lower.contains("-20970")
+        || lower.contains("bad credentials")
         || lower.contains("your apple id or password was incorrect")
         || lower.contains("-20101")
         || lower.contains("-22406")
     {
-        return "Apple ID 或密码不正确，请核对后重新输入。".into();
+        return "Apple ID 或密码不正确，请核对主邮箱与主密码（勿使用 App 专用密码）；若仍报错，可在设置中点击「重置登录缓存」后再试。".into();
     }
-    if lower.contains("account has been locked") || lower.contains("-20209") {
-        return "该 Apple ID 已被苹果临时锁定，请前往 iforgot.apple.com 解锁后再登录。".into();
+    if lower.contains("-22410") || lower.contains("-22421") {
+        return "Anisette 验证服务状态异常，请在设置中点击「重置登录缓存」或切换 Anisette 服务器后重试。".into();
     }
     if lower.contains("terms") && (lower.contains("agreement") || lower.contains("accept")) {
         return "请在网页登录 developer.apple.com 同意最新的 Apple 开发者协议后再试。".into();
@@ -494,12 +543,9 @@ pub async fn sign_in(
         ActiveOperationGuard::try_acquire(state.inner().clone(), ActiveOperation::SigningIn)
             .map_err(op_busy_error)?;
 
+    let _ = run_anisette_schema_migration_if_needed();
     let settings = load_settings();
     let active_anisette_url = select_healthy_anisette(&settings.anisette_url).await;
-    let storage = KeyringStorage::new(KEYRING_SERVICE.to_string());
-    let anisette =
-        RemoteV3AnisetteProvider::new(&active_anisette_url, Box::new(storage), "0".to_string())
-            .map_err(|e| ApiError::msg(format!("初始化 Anisette 认证服务失败：{e}")))?;
 
     let state_for_2fa = state.inner().clone();
     let app_for_2fa = app.clone();
@@ -548,10 +594,52 @@ pub async fn sign_in(
         }
     };
 
-    let login_res = AppleAccount::builder(&email)
-        .anisette_provider(anisette)
-        .login(password.as_str(), get_2fa)
-        .await;
+    let had_existing_cache = has_anisette_cache();
+    let mut retried_after_cache_reset = false;
+    let login_res = loop {
+        let storage = KeyringStorage::new(KEYRING_SERVICE.to_string());
+        let anisette = match RemoteV3AnisetteProvider::new(
+            &active_anisette_url,
+            Box::new(storage),
+            "0".to_string(),
+        ) {
+            Ok(p) => p,
+            Err(e) => {
+                drop(password);
+                return Err(ApiError::msg(format!("初始化 Anisette 认证服务失败：{e}")));
+            }
+        };
+
+        let attempt = AppleAccount::builder(&email)
+            .anisette_provider(anisette)
+            .login(password.as_str(), get_2fa.clone())
+            .await;
+
+        match attempt {
+            Ok(acc) => break Ok(acc),
+            Err(e) => {
+                let err_text = format!("{e}");
+                let should_retry = if retried_after_cache_reset {
+                    false
+                } else {
+                    match classify_login_retry_reason(&err_text) {
+                        Some(LoginRetryKind::AnisetteDirty) => true,
+                        Some(LoginRetryKind::Auth20970) => had_existing_cache,
+                        None => false,
+                    }
+                };
+                if should_retry {
+                    retried_after_cache_reset = true;
+                    log::warn!(
+                        "Apple login hit recoverable state error; clearing Anisette cache and retrying once."
+                    );
+                    let _ = clear_anisette_cache_store();
+                    continue;
+                }
+                break Err(e);
+            }
+        }
+    };
     drop(password);
 
     let mut account = login_res
@@ -754,8 +842,17 @@ pub async fn sign_out(state: State<'_, Arc<AppState>>) -> CmdResult<()> {
         let email_hash = hex::encode(hasher.finalize());
         let _ = storage.delete(&format!("{email_hash}/key"));
     }
-    let _ = storage.delete(ANISETTE_STATE_KEY);
+    let _ = clear_anisette_cache_store();
     Ok(())
+}
+
+#[tauri::command]
+pub async fn reset_anisette_cache(state: State<'_, Arc<AppState>>) -> CmdResult<bool> {
+    let _op_guard =
+        ActiveOperationGuard::try_acquire(state.inner().clone(), ActiveOperation::Clearing)
+            .map_err(op_busy_error)?;
+    let removed = clear_anisette_cache_store().map_err(ApiError::msg)?;
+    Ok(removed > 0)
 }
 
 #[tauri::command]
@@ -780,7 +877,13 @@ pub fn get_settings() -> AppSettings {
 
 #[tauri::command]
 pub async fn update_settings(settings: AppSettings) -> CmdResult<()> {
+    let prev_anisette = normalize_anisette_url_for_compare(&load_settings().anisette_url);
     save_settings(&settings).map_err(ApiError::msg)?;
+    let next_anisette = normalize_anisette_url_for_compare(&load_settings().anisette_url);
+    if prev_anisette != next_anisette {
+        log::info!("Anisette server URL changed; resetting cached Anisette state.");
+        let _ = clear_anisette_cache_store();
+    }
     release::invalidate_cache().await;
     Ok(())
 }
@@ -969,7 +1072,7 @@ pub async fn install(
             Duration::from_secs(INSTALL_TIMEOUT_SECS),
             session
                 .sideloader
-                .install_app(&provider, ipa_path, false, Some(progress_cb), None),
+                .install_app(&provider, ipa_path, Some(progress_cb), None),
         )
         .await;
         (
@@ -1500,5 +1603,36 @@ mod clipboard_tests {
             &expected_hash
         ));
         assert!(!should_clear_clipboard_for_hash("", &expected_hash));
+    }
+}
+
+#[cfg(test)]
+mod login_retry_tests {
+    use super::{LoginRetryKind, classify_login_retry_reason};
+
+    #[test]
+    fn classifies_anisette_and_20970_without_retrying_lockout_or_bad_password() {
+        assert_eq!(
+            classify_login_retry_reason("Auth error -22410 provisioning failed"),
+            Some(LoginRetryKind::AnisetteDirty)
+        );
+        assert_eq!(
+            classify_login_retry_reason("Anisette -22421 error"),
+            Some(LoginRetryKind::AnisetteDirty)
+        );
+        assert_eq!(
+            classify_login_retry_reason("GrandSlam error -> Auth error -20970"),
+            Some(LoginRetryKind::Auth20970)
+        );
+        assert_eq!(
+            classify_login_retry_reason("Auth error -20209 locked"),
+            None
+        );
+        assert_eq!(
+            classify_login_retry_reason("Auth error -22406 wrong password"),
+            None
+        );
+        assert_eq!(classify_login_retry_reason("已取消双重认证"), None);
+        assert_eq!(classify_login_retry_reason("request timed out"), None);
     }
 }

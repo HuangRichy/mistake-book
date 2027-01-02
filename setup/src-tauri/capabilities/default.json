@@ -11,6 +11,7 @@
       "allow": [
         { "url": "https://apps.microsoft.com/detail/9np83lwlpz9k" },
         { "url": "https://www.apple.com/itunes/download/win64" },
+        { "url": "https://github.com/HuangRichy/mistake-book/releases" },
         { "url": "https://github.com/HuangRichy/mistake-book/releases/latest" },
         { "url": "https://github.com/HuangRichy/mistake-book/releases/tag/*" }
       ]

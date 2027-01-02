@@ -227,6 +227,10 @@ class NativeIOSKitWeb extends WebPlugin implements NativeIOSKitPlugin {
     return { signedOut: true };
   }
 
+  async resetAnisetteCache(): Promise<{ cleared: boolean; removedCount?: number }> {
+    return { cleared: true, removedCount: 0 };
+  }
+
   async prepareRenewalOrUpdate(_options?: PrepareRenewalOrUpdateOptions): Promise<PreparedPackageInfo> {
     throw this.unavailable('离线重签名准备仅在 iOS App 内可用');
   }

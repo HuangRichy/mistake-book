@@ -164,6 +164,7 @@ pub extern "C" fn mb_signer_init(callbacks: MbKeychainCallbacks) {
     let _ = catch_unwind(AssertUnwindSafe(move || {
         crate::ensure_runtime_initialized();
         register_keychain_callbacks(callbacks);
+        let _ = auth::ensure_anisette_cache_schema_migrated();
     }));
 }
 
@@ -322,6 +323,22 @@ pub extern "C" fn mb_signer_sign_out() -> *mut c_char {
             ),
             Err(m) => into_c_json::<serde_json::Value>(Err(("runtime_error", m))),
         }
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn mb_signer_reset_anisette_cache() -> *mut c_char {
+    ffi_guard(|| {
+        crate::ensure_runtime_initialized();
+        let _guard = match auth::OpGuard::try_acquire(auth::ActiveAuthOp::Clearing) {
+            Ok(g) => g,
+            Err(msg) => return into_c_json::<serde_json::Value>(Err(("busy", msg))),
+        };
+        into_c_json(
+            auth::reset_anisette_cache()
+                .map(|removed| serde_json::json!({ "cleared": true, "removedCount": removed }))
+                .map_err(|m| ("reset_anisette_failed", m)),
+        )
     })
 }
 

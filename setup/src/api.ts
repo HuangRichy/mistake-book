@@ -165,6 +165,7 @@ export const api = {
   submitCertRevoke: (nonce: number, serials: string[] | null) =>
     invoke<void>('submit_cert_revoke', { nonce, serials }),
   signOut: () => invoke<void>('sign_out'),
+  resetAnisetteCache: () => invoke<boolean>('reset_anisette_cache'),
   latestRelease: () => invoke<ReleaseInfo>('latest_release'),
   checkUpdates: (channel?: 'stable' | 'snapshot', timeoutMs?: number) =>
     invoke<DualUpdateCheckResult>('check_updates', {

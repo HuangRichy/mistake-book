@@ -351,13 +351,13 @@ export default function SetupScreen({
                 <div className="row" style={{ marginTop: 10 }}>
                   <button
                     className="btn btn-primary"
-                    onClick={() => api.openExternal('https://apps.microsoft.com/detail/9np83lwlpz9k')}
+                    onClick={() => void api.openExternal('https://apps.microsoft.com/detail/9np83lwlpz9k').catch(() => undefined)}
                   >
                     {t.openMsStore}
                   </button>
                   <button
                     className="btn"
-                    onClick={() => api.openExternal('https://www.apple.com/itunes/download/win64')}
+                    onClick={() => void api.openExternal('https://www.apple.com/itunes/download/win64').catch(() => undefined)}
                   >
                     {t.openItunes}
                   </button>

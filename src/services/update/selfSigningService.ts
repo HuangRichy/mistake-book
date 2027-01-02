@@ -44,6 +44,7 @@ import {
   pickNativeLocalIpa,
   prepareNativeRenewalOrUpdate,
   renewNativeCachedThirdPartyApp,
+  resetNativeAnisetteCache,
   scheduleNativeExpiryReminder,
   signInNativeAppleAccount,
   signOutNativeAppleAccount,
@@ -1289,8 +1290,14 @@ async function wrapNativeError<T>(fn: () => Promise<T>, fallback: string): Promi
 export const selfSigningService = {
   getConfig: getSelfSigningConfig,
   saveConfig: async (cfg: SelfSigningConfig): Promise<void> => {
+    const prev = await getSelfSigningConfig().catch(() => null);
     await saveSelfSigningConfig(cfg);
     invalidateReleaseCache();
+    const prevAni = (prev?.anisetteUrl ?? '').trim().replace(/\/+$/, '').toLowerCase();
+    const nextAni = (cfg.anisetteUrl ?? '').trim().replace(/\/+$/, '').toLowerCase();
+    if (prev && prevAni !== nextAni) {
+      await resetNativeAnisetteCache().catch(() => undefined);
+    }
   },
   getUpdateChannel,
   saveUpdateChannel: async (channel: UpdateChannel): Promise<void> => {
@@ -1317,6 +1324,8 @@ export const selfSigningService = {
     wrapNativeError(() => submitNative2FA(options), '提交双重认证失败'),
   signOut: (): Promise<{ signedOut: boolean }> =>
     wrapNativeError(() => signOutNativeAppleAccount(), '退出 Apple 账号失败'),
+  resetAnisetteCache: (): Promise<{ cleared: boolean; removedCount?: number }> =>
+    wrapNativeError(() => resetNativeAnisetteCache(), t('signingService.errResetAnisette')),
   fetchLatestRelease: fetchLatestAppRelease,
   prepareUpdate: (
     release: AppReleaseInfo,

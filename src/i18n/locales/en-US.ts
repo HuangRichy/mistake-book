@@ -1135,6 +1135,8 @@ const enUS: Record<TranslationKey, string> = {
   'signing.mirrorPlaceholder': 'e.g. https://gh-proxy.com/',
   'signing.loopbackIpLabel': 'Loopback IP Address',
   'signing.saveAdvancedBtn': 'Save Advanced Settings',
+  'signing.resetAnisetteBtn': 'Reset Apple login cache',
+  'signing.resetAnisetteResetting': 'Resetting…',
 
   // Signing Notices & Alerts
   'signing.notice.needAppleIdPass': 'Please enter both your Apple ID email and password.',
@@ -1219,6 +1221,9 @@ const enUS: Record<TranslationKey, string> = {
   'signingService.errAnisette': 'Anisette authentication service error. Retry later or switch Anisette servers under Advanced.',
   'signingService.errGeneric': 'Operation failed. Please try again.',
   'signingService.errNoCachedIpa': 'No cached IPA found for this app. Pick the original IPA from Files to install again.',
+  'signing.notice.anisetteResetOk': 'Apple login cache has been reset. Authentication will re-initialize on next sign-in.',
+  'signing.notice.anisetteResetFailed': 'Failed to reset Apple login cache. Please try again.',
+  'signingService.errResetAnisette': 'Failed to reset Apple login cache',
   'signingService.errInvalidUrl': 'Download URL failed official GitHub security validation and was rejected.',
   'signingService.reminder48hTitle': 'MistakeBook Signature Expires in 2 Days',
   'signingService.reminder48hBody': 'Open MistakeBook, check renewal readiness, and tap Install before the signature expires.',
